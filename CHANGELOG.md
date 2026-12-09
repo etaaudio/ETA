@@ -4,6 +4,12 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-09
+
+- **More receiver distributions:** an Arch package for AudioLinux and Arch Linux ARM (`packaging/arch`), a Gentoo ebuild with an OpenRC service for GentooPlayer (`packaging/gentoo`), and a prebuilt tarball whose `install.sh` works with systemd or OpenRC on any glibc Linux. CI builds and installs each in its own distribution (`.github/workflows/packages.yml`).
+- **DNS-SD is loaded at run time:** `eta-rx` no longer links Avahi's compat library; with `libdns_sd.so.1` present it announces, without it everything else works. No build dependency.
+- `make WERROR=` for distribution builds; `first-config.sh` writes the starting config for every package.
+
 - **Renamed: WaveField Transport is now ETA (aEther Transport Audio).** Programs, paths, services and the Mac's output device use the new name (`eta-rx`, `etad`, `eta`, `eta-tui`, "ETA: <DAC>"). The wire format is unchanged. Installing over an older version keeps its pairing, device ID and settings.
 - **Packages:** `ETA-<version>-macOS.pkg` (packaging/macos-pkg.sh) and `eta-receiver_<version>_<arch>.deb` for the Raspberry Pi (packaging/deb.sh), which detects the wired port and USB DAC.
 - **Screenshots:** `eta-tui --svg <file>` saves a frame as a picture (README images).
