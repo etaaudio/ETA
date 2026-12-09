@@ -190,17 +190,39 @@ void status_sock_start(void);                  /* serve on a dispatch source */
 void control_wake(void);
 
 /* ---- source_test.c ---- */
+#define PLAY_MAX_TRACKS 200
 typedef struct {
     bool file;
-    int fd;                   /* file: an open WAV */
-    char name[128];
+    int n;                                 /* file: tracks, played in order */
+    int fd[PLAY_MAX_TRACKS];               /* opened by `eta` as the user (etad can't see their files) */
+    char name[PLAY_MAX_TRACKS][128];
     uint64_t seed;
-    uint32_t phys, rate;      /* testsignal */
+    uint32_t phys, rate;                   /* testsignal */
     double seconds;
 } play_req;
-int  play_start(const play_req *r, const char **err);
+typedef struct {
+    bool active, paused;
+    char name[128];
+    int index, count;
+    uint32_t phys, rate;
+    double position_s, duration_s;
+} play_status;
+int  play_start(const play_req *r, const char **err);   /* takes the descriptors */
 void play_stop(void);
+void play_pause(void);
+void play_resume(void);
+void play_skip(int dir);                   /* +1 next, -1 previous (or restart after 3 s) */
 bool play_active(void);
+bool play_paused(void);
 const char *play_name(void);
+void play_info(play_status *o);
+
+/* ---- decode.c: lossless files (WAV, AIFF, CAF, FLAC, ALAC) as integer PCM, exactly ---- */
+typedef struct dec dec;
+/* Takes ownership of fd. Sets ETA_SHM_PHYS_S16/S24_3/S32, the rate and the length; NULL with *err. */
+dec     *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err);
+uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames);   /* frames read; fewer at the end */
+int      dec_seek(dec *d, uint64_t frame);
+void     dec_close(dec *d);
 
 #endif
