@@ -20,6 +20,7 @@ rm "$r/etc/eta-rx.conf"   # the template is in /usr/share/eta
 mkdir -p "$r/usr/lib/systemd/system"   # a package's unit; /etc/systemd/system is for local overrides
 mv "$r/etc/systemd/system/eta-rx.service" "$r/usr/lib/systemd/system/"
 rm -rf "$r/etc"
+install -D -m 0644 linux/eta-send/50-eta.alsa.conf "$r/etc/alsa/conf.d/50-eta.conf"   # sender device: "eta" for ALSA apps
 cp LICENSE "$r/usr/share/doc/eta-receiver/copyright"
 cat > "$r/DEBIAN/control" <<CTRL
 Package: eta-receiver

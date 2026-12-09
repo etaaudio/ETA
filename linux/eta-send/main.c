@@ -37,6 +37,21 @@ void net_win_list_interfaces(void);
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#ifdef __linux__   /* the ETA loopback card (snd-aloop) behind --driver */
+#include "../../windows/source_drv.h"
+#include <time.h>
+#define Sleep(ms) nanosleep(&(struct timespec){ (ms) / 1000, (long)((ms) % 1000) * 1000000 }, NULL)
+#define HOST "Linux"
+#define RATE_HINT "play another rate to the eta device"
+#else
+#define HOST "Windows"
+#define RATE_HINT "choose another format for ETA in Sound settings"
+#endif
+#if defined(_WIN32) || defined(__linux__)
+#define HAVE_DRV 1
+#else
+#define HAVE_DRV 0
+#endif
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -51,13 +66,14 @@ static struct {
     const char *iface, *file;
     eta_format fmt;
     uint32_t rate, max_packet;   /* max_packet 0 = interface MTU */
+    uint32_t cycle_us;           /* --cycle (SPEC 1.6): 250..4000 us, default 500 */
     double seconds;
     uint64_t seed;
     int binding;                 /* NET_RAW, or NET_UDP with --udp */
     const char *loopback;        /* Windows: capture this output (WASAPI loopback); format/rate from the device and DAC */
     bool driver;                 /* Windows: the ETA speaker driver; format/rate from the device and DAC */
     const char *device_id_file;  /* where our DEVICE_ID lives (SPEC 11.1); NULL = the per-user default */
-} cfg = { .seed = 1 };
+} cfg = { .seed = 1, .cycle_us = ETA_CYCLE_US };
 
 static struct {
     net_tx net;
@@ -216,7 +232,7 @@ static void send_probe(uint64_t now)
 static void send_open(uint64_t now)
 {
     uint8_t g[2], f = (uint8_t)cfg.fmt, r[4], mp[2], ppc = (uint8_t)s.ppc, cy[2];
-    eta_put16(g, s.gen); eta_put32(r, cfg.rate); eta_put16(mp, (uint16_t)s.max_packet); eta_put16(cy, ETA_CYCLE_US);
+    eta_put16(g, s.gen); eta_put32(r, cfg.rate); eta_put16(mp, (uint16_t)s.max_packet); eta_put16(cy, (uint16_t)cfg.cycle_us);
     eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_OPEN, s.epoch);
     ADD(ETA_TAG_GENERATION, g, 2);
     ADD(ETA_TAG_FORMAT, &f, 1);
@@ -255,7 +271,7 @@ static void start_probe(uint64_t now)
 static void start_open(uint64_t now)
 {
     uint32_t payload = s.max_packet - ETA_AUDIO_HDR;
-    s.ppc = eta_packets_per_cycle(cfg.rate, s.bpf, (uint16_t)payload);
+    s.ppc = eta_packets_per_cycle(cfg.rate, s.bpf, (uint16_t)payload, cfg.cycle_us);
     s.cap_frames = payload / s.bpf;
     if (s.ppc < 1 || s.ppc > 255) quit(1, "rate too high for this packet size (more than 255 packets per cycle)");
     s.gen = s.next_gen++;
@@ -301,7 +317,7 @@ static void send_cycle(uint64_t now)
         s.cur_ppb = ppb;
         eta_lap_next(&s.next, s.cur_ppb);
     }
-#ifdef _WIN32
+#if HAVE_DRV
     if (cfg.driver) drv_set_ppb(s.cur_ppb);   /* Windows plays at the DAC's pace: the ring level holds */
 #endif
     eta_anchor_val a = { s.cur.sample, s.cur.host, s.cur_ppb };
@@ -322,6 +338,8 @@ static void send_cycle(uint64_t now)
 #ifdef _WIN32
         } else if (cfg.loopback) {
             loop_read(cfg.fmt, abuf + ETA_AUDIO_HDR, f);
+#endif
+#if HAVE_DRV
         } else if (cfg.driver) {
             drv_read(cfg.fmt, abuf + ETA_AUDIO_HDR, f);
 #endif
@@ -426,12 +444,12 @@ static void on_caps(const tlvs *t, const net_addr *src, uint16_t epoch, uint64_t
         s.caps.e[s.caps.n++] = (eta_cap_entry){ t->list[1][i], eta_get32(t->list[1] + i + 1) };
     if ((cfg.loopback || cfg.driver) && t->nlist[1]) {   /* the DAC's best format for the device's */
         eta_caps c = s.caps;
-#ifdef _WIN32
+#if HAVE_DRV
         eta_phys ph = cfg.driver ? drv_get_format().phys : ETA_PHYS_F32;   /* loopback: a float mix */
 #else
         eta_phys ph = ETA_PHYS_F32;
 #endif
-#ifdef _WIN32
+#if HAVE_DRV
         if (cfg.driver) {   /* the device's format now, not the one at startup */
             drv_format df = drv_get_format();
             if (df.known) cfg.rate = df.rate;
@@ -440,7 +458,7 @@ static void on_caps(const tlvs *t, const net_addr *src, uint16_t epoch, uint64_t
         eta_format w = eta_choose_wire(ph, cfg.rate, &c);
         s.fmt_wait = !w && cfg.driver;
         if (s.fmt_wait) {   /* driver: Windows may switch format any time; wait for one the DAC takes */
-            fprintf(stderr, "eta-send: the DAC doesn't take %u Hz; waiting for Windows to play at a rate it lists\n", cfg.rate);
+            fprintf(stderr, "eta-send: the DAC doesn't take %u Hz; waiting for " HOST " to play at a rate it lists\n", cfg.rate);
         } else if (!w) {
             fprintf(stderr, "eta-send: the DAC doesn't take %u Hz. Set the Windows output to a rate it lists:", cfg.rate);
             for (uint32_t i = 0; i < c.n; i++) fprintf(stderr, " %s@%u", fmt_name(c.e[i].format), c.e[i].rate);
@@ -524,7 +542,12 @@ static void on_error(const tlvs *t, uint64_t now)
         if (s.st == STREAMING) stop_stream(now, false);
         go(READY);
         break;
-    case ETA_ERR_BAD_PACKET_SIZE:     s.max_packet = 0; go(READY); break;
+    case ETA_ERR_BAD_PACKET_SIZE:     /* SPEC 9.1: re-probe; a receiver before 1.6 only takes the 500 us cycle */
+        if (cfg.cycle_us != ETA_CYCLE_US) {
+            fprintf(stderr, "eta-send: the receiver refused a %u us cycle (older than revision 1.6?): using 500\n", cfg.cycle_us);
+            cfg.cycle_us = ETA_CYCLE_US;
+        }
+        s.max_packet = 0; go(READY); break;
     default:                          if (s.st == STREAMING) stop_stream(now, false); go(FAULT); break;
     }
 }
@@ -589,7 +612,7 @@ static void on_packet(const uint8_t *b, int len, const net_addr *src, uint64_t n
 
 /* ---- timers ---- */
 
-#ifdef _WIN32
+#if HAVE_DRV
 /* Is Windows playing to the ETA speaker? Asked of the driver at most every 100 ms. */
 static bool driver_playing(uint64_t now)
 {
@@ -600,7 +623,7 @@ static bool driver_playing(uint64_t now)
         if (s.st != STREAMING && df.known && s.caps.n) {   /* between streams: follow Windows' format */
             eta_format w = eta_choose_wire(df.phys, df.rate, &s.caps);
             if (w && (s.fmt_wait || w != cfg.fmt || df.rate != cfg.rate)) {
-                fprintf(stderr, "eta-send: Windows plays at %u Hz: sending as %s\n", df.rate, fmt_name((uint8_t)w));
+                fprintf(stderr, "eta-send: " HOST " plays at %u Hz: sending as %s\n", df.rate, fmt_name((uint8_t)w));
                 cfg.rate = df.rate;
                 cfg.fmt = w;
                 s.bpf = eta_bytes_per_frame(w);
@@ -611,6 +634,7 @@ static bool driver_playing(uint64_t now)
     }
     return s.drv_playing;
 }
+#ifdef _WIN32
 
 /* JSON string: printable ASCII kept, quotes and backslashes escaped, the rest '?'. */
 static const char *jstr(const char *in, char *out, size_t cap)
@@ -669,6 +693,7 @@ static void publish_status(uint64_t now)
              jstr(cfg.iface, c, sizeof c), s.net.mtu);
     status_win_publish(st, pe, in);
 }
+#endif
 
 /* Windows switched the ETA speaker to another rate or format: close
  * the stream and open it again in the DAC's matching format. */
@@ -678,10 +703,10 @@ static void driver_reformat(uint64_t now)
     eta_format w = eta_choose_wire(df.phys, df.rate, &s.caps);
     s.reformat = false;
     if (!w) {
-        fprintf(stderr, "eta-send: the DAC doesn't take %u Hz; choose another format for ETA in Sound settings\n", df.rate);
+        fprintf(stderr, "eta-send: the DAC doesn't take %u Hz; " RATE_HINT "\n", df.rate);
         return;   /* keep streaming the old format: silence until Windows plays something the DAC takes */
     }
-    fprintf(stderr, "eta-send: Windows switched to %u Hz; re-opening as %s\n", df.rate, fmt_name((uint8_t)w));
+    fprintf(stderr, "eta-send: " HOST " switched to %u Hz; re-opening as %s\n", df.rate, fmt_name((uint8_t)w));
     cfg.rate = df.rate;
     cfg.fmt = w;
     s.bpf = eta_bytes_per_frame(w);
@@ -703,7 +728,7 @@ static void timers(uint64_t now)
         break;
     case READY:
         if (s.finished) exit(0);
-#ifdef _WIN32
+#if HAVE_DRV
         if (cfg.driver && !driver_playing(now)) break;   /* open only while Windows plays: an idle PC leaves the receiver free */
 #endif
         if (!s.pair_ok || now < s.retry_at) break;
@@ -734,12 +759,14 @@ static void timers(uint64_t now)
             fprintf(stderr, "eta-send: %.1f s sent, level %.1f ms, offset %+.1f ppm, gaps %u, late %u, underruns %u\n",
                     (double)s.pos / cfg.rate, eta_clock_level_ms(&s.clk), s.clk.ppb / 1000.0,
                     s.counters[0], s.counters[1], s.counters[3]);
+#if HAVE_DRV
 #ifdef _WIN32
             if (cfg.loopback) {
                 loop_stats ls = loop_get_stats();
                 fprintf(stderr, "          capture: fifo %u ms, dropped %llu, repeated %llu, silent %llu frames\n", ls.fifo_ms,
                         (unsigned long long)ls.dropped, (unsigned long long)ls.repeated, (unsigned long long)ls.silent);
             }
+#endif
             if (cfg.driver) {
                 drv_stats ds = drv_get_stats();
                 fprintf(stderr, "          driver: level %.1f ms, silent %llu frames, resyncs %llu\n", ds.level_ms,
@@ -750,12 +777,12 @@ static void timers(uint64_t now)
             }
 #endif
         }
-#ifdef _WIN32
+#if HAVE_DRV
         if (s.reformat) driver_reformat(now);
         if (cfg.driver && !driver_playing(now) && s.st == STREAMING) {
             if (!s.drv_idle_since) s.drv_idle_since = now;
             if (now - s.drv_idle_since > 3000 * MS) {   /* Windows stopped: give the receiver back */
-                fprintf(stderr, "eta-send: Windows stopped playing; closing the stream\n");
+                fprintf(stderr, "eta-send: " HOST " stopped playing; closing the stream\n");
                 stop_stream(now, true);
             }
         } else {
@@ -788,7 +815,7 @@ static void timers(uint64_t now)
 static void usage(void)
 {
     fprintf(stderr,
-        "usage: eta-send --iface <if> --format S16_LE|S24_3LE|S24_LE|S32_LE --rate <Hz>\n"
+        "usage: eta-send --iface <if> --format S16_LE|S24_3LE|S24_LE|S32_LE --rate <Hz> [--cycle <us>]\n"
         "                [--udp] [--max-packet <bytes>] [--seconds <n>] [--testsignal <seed> | --file <raw>]\n"
         "  --udp:  the IPv6 link-local UDP binding (SPEC 2.5; no privileges) instead of raw Ethernet.\n"
         "  --file: a stereo PCM WAV (format and rate come from it), or headerless interleaved\n"
@@ -802,6 +829,10 @@ static void usage(void)
         "         exclusive mode; --loopback <output|default> captures another output instead (not\n"
         "         bit-perfect); --list-outputs, --list-interfaces show the names to use.\n"
 #endif
+#ifdef __linux__
+        "  --driver: send what apps play to the \"eta\" ALSA device (the ETA loopback card,\n"
+        "          snd-aloop id=ETA), bit-perfect for integer formats.\n"
+#endif
         );
     exit(2);
 }
@@ -809,7 +840,7 @@ static void usage(void)
 static void parse_args(int argc, char **argv)
 {
     static const struct option o[] = {
-        { "iface", 1, 0, 'i' }, { "format", 1, 0, 'f' }, { "rate", 1, 0, 'r' }, { "max-packet", 1, 0, 'm' },
+        { "iface", 1, 0, 'i' }, { "format", 1, 0, 'f' }, { "rate", 1, 0, 'r' }, { "max-packet", 1, 0, 'm' }, { "cycle", 1, 0, 'c' },
         { "seconds", 1, 0, 's' }, { "testsignal", 1, 0, 't' }, { "file", 1, 0, 'F' }, { "udp", 0, 0, 'u' },
         { "loopback", 1, 0, 'L' }, { "list-outputs", 0, 0, 'O' }, { "list-interfaces", 0, 0, 'I' },
         { "driver", 0, 0, 'D' }, { "device-id-file", 1, 0, 'E' }, { 0, 0, 0, 0 },
@@ -823,6 +854,10 @@ static void parse_args(int argc, char **argv)
         case 'i': cfg.iface = optarg; break;
         case 'r': cfg.rate = (uint32_t)strtoul(optarg, NULL, 10); break;
         case 'm': cfg.max_packet = (uint32_t)strtoul(optarg, NULL, 10); break;
+        case 'c':
+            cfg.cycle_us = (uint32_t)strtoul(optarg, NULL, 10);
+            if (!eta_cycle_ok(cfg.cycle_us)) { fprintf(stderr, "eta-send: --cycle must be 250..4000 us in steps of 250\n"); exit(2); }
+            break;
         case 's': cfg.seconds = strtod(optarg, NULL); break;
         case 't': cfg.seed = strtoull(optarg, NULL, 0); break;
         case 'F': cfg.file = optarg; break;
@@ -830,9 +865,11 @@ static void parse_args(int argc, char **argv)
 #ifndef _WIN32
         case 'E': cfg.device_id_file = optarg; break;
 #endif
+#if HAVE_DRV
+        case 'D': cfg.driver = true; break;
+#endif
 #ifdef _WIN32
         case 'L': cfg.loopback = optarg; break;
-        case 'D': cfg.driver = true; break;
         case 'O': loop_list_outputs(); exit(0);
         case 'I': net_win_list_interfaces(); exit(0);
 #endif
@@ -933,11 +970,13 @@ int main(int argc, char **argv)
         if (loop_open(cfg.loopback, &cfg.rate)) return 1;
         if (!cfg.fmt) cfg.fmt = ETA_FMT_S32_LE;   /* provisional: the receiver's CAPS picks the real one */
     }
+#endif
+#if HAVE_DRV
     if (cfg.driver) {
         while (drv_open() && !stop) Sleep(1000);   /* at logon or during a driver update the device may not be there yet */
         if (stop) return 1;
         drv_format df = drv_get_format();
-        if (!df.known) fprintf(stderr, "eta-send: waiting for Windows to play to Speakers (ETA)\n");
+        if (!df.known) fprintf(stderr, "eta-send: waiting for " HOST " to play to ETA\n");
         while (!df.known && !stop) { Sleep(200); df = drv_get_format(); }
         cfg.rate = df.rate;
         cfg.fmt = ETA_FMT_S32_LE;   /* provisional: the receiver's CAPS picks the real one */
@@ -973,9 +1012,10 @@ int main(int argc, char **argv)
     for (;;) {
         wait_until(deadline);
         uint64_t now = mono();
-        if (now - deadline >= ETA_CYCLE_NS) {   /* woke a cycle late or more: skip, never burst */
+        uint64_t cycle_ns = (uint64_t)cfg.cycle_us * 1000;   /* SPEC 1.6: may drop to 500 after an older receiver refuses */
+        if (now - deadline >= cycle_ns) {   /* woke a cycle late or more: skip, never burst */
             if (s.st == STREAMING) s.late_cycles++;
-            deadline += (now - deadline) / ETA_CYCLE_NS * ETA_CYCLE_NS;
+            deadline += (now - deadline) / cycle_ns * cycle_ns;
         }
         if (s.st == STREAMING) send_cycle(now);
         int r;
@@ -987,6 +1027,6 @@ int main(int argc, char **argv)
         }
         if (stop && s.st != STREAMING && s.st != CLOSING) quit(0, "stopped");
         timers(now);
-        deadline += ETA_CYCLE_NS;
+        deadline += cycle_ns;
     }
 }

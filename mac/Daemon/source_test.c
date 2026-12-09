@@ -1,5 +1,5 @@
-/* Design item 41: `eta play` - the test signal or a WAV feeds the ring in the
- * plug-in's place. SPDX-License-Identifier: MIT
+/* Design item 41: `eta play`, the bit-perfect player: lossless files (decode.c) or the test
+ * signal feed the ring in the plug-in's place. SPDX-License-Identifier: MIT
  *
  * It plays the plug-in's part exactly: format fields + format_epoch, a lap
  * timeline published in the anchor, ring writes ahead of that timeline. So the
@@ -19,68 +19,85 @@
 #include <unistd.h>
 
 static struct {
-    _Atomic bool active, stop;
-    play_req r;
+    _Atomic bool active, stop, paused, want_pause, want_resume;
+    _Atomic int skip;              /* +1 next, -1 previous; taken by the play thread */
+    play_req r;                    /* tracks (file) or the test signal */
+    int idx;                       /* current track */
+    dec *d;                        /* its decoder, or NULL */
+    uint32_t tphys, trate;         /* its format */
+    uint64_t tframes, tpos;        /* its length; frames read from it so far */
+    uint32_t phys, rate;           /* the stream's format (a segment: tracks in one format, gapless) */
     eta_ts ts;
     eta_format fill_fmt;
-    uint64_t end_pos;         /* 0 = no end yet */
+    uint64_t total, limit;         /* frames written in all; --seconds (0 = none) */
+    uint64_t seg_pos0;             /* stream position where the current track began (for its position) */
+    pthread_mutex_t mu;            /* name, index, lengths for status */
     char name[128];
-} P;
+} P = { .mu = PTHREAD_MUTEX_INITIALIZER };
 
 bool play_active(void) { return atomic_load(&P.active); }
-const char *play_name(void) { return P.name; }
+bool play_paused(void) { return atomic_load(&P.paused); }
 void play_stop(void) { atomic_store(&P.stop, true); }
+void play_pause(void) { if (atomic_load(&P.active)) atomic_store(&P.want_pause, true); }
+void play_resume(void) { atomic_store(&P.want_resume, true); }
+void play_skip(int dir) { if (atomic_load(&P.active)) atomic_store(&P.skip, dir); }
 
-static bool rd(int fd, void *b, size_t n)
+const char *play_name(void) { return P.name; }
+
+void play_info(play_status *o)
 {
-    uint8_t *p = b;
-    while (n) {
-        ssize_t r = read(fd, p, n);
-        if (r <= 0) { if (r < 0 && errno == EINTR) continue; return false; }
-        p += r;
-        n -= (size_t)r;
+    memset(o, 0, sizeof *o);
+    o->active = atomic_load(&P.active);
+    if (!o->active) return;
+    eta_shm *s = W.shm;
+    pthread_mutex_lock(&P.mu);
+    snprintf(o->name, sizeof o->name, "%s", P.name);
+    o->index = P.idx;
+    o->count = P.r.file ? P.r.n : 1;
+    o->phys = P.phys;
+    o->rate = P.rate;
+    o->duration_s = P.rate && P.tframes ? (double)P.tframes / P.rate : 0;
+    uint64_t rp = atomic_load_explicit(&s->read_pos, memory_order_acquire);   /* frames sent: what the DAC is about to play */
+    o->position_s = P.rate && rp > P.seg_pos0 ? (double)(rp - P.seg_pos0) / P.rate : 0;
+    if (o->duration_s && o->position_s > o->duration_s) o->position_s = o->duration_s;
+    pthread_mutex_unlock(&P.mu);
+    o->paused = atomic_load(&P.paused);
+}
+
+/* Open track i (closing the current one). False: unplayable, logged and skipped by the caller. */
+static bool open_track(int i)
+{
+    if (P.d) dec_close(P.d);
+    P.d = NULL;
+    const char *err;
+    int fd = dup(P.r.fd[i]);   /* keep the original, so `previous` can reopen it */
+    uint32_t phys, rate;
+    uint64_t frames;
+    dec *d = fd < 0 ? NULL : dec_open(fd, &phys, &rate, &frames, &err);
+    if (!d) {
+        fprintf(stderr, "etad: play: skipping %s: %s\n", P.r.name[i], fd < 0 ? "no descriptor" : err);
+        return false;
     }
+    pthread_mutex_lock(&P.mu);
+    P.d = d;
+    P.idx = i;
+    P.tphys = phys;
+    P.trate = rate;
+    P.tframes = frames;
+    P.tpos = 0;
+    snprintf(P.name, sizeof P.name, "%s", P.r.name[i]);
+    pthread_mutex_unlock(&P.mu);
+    fprintf(stderr, "etad: play %d/%d: %s (format %u, %u Hz, %.1f s)\n", i + 1, P.r.n, P.r.name[i], phys, rate,
+            rate ? (double)frames / rate : 0);
     return true;
 }
 
-/* Leaves fd at the samples; returns frames, or 0 with *err set. */
-static uint64_t wav_open(int fd, uint32_t *phys, uint32_t *rate, const char **err)
+/* The next playable track from i on (in direction dir), or false at the end. */
+static bool open_from(int i, int dir)
 {
-    uint8_t h[12], c[8], f[40];
-    bool have_fmt = false;
-    uint16_t bpf = 0;
-    static char why[96];
-    /* The descriptor shares its file offset with whoever opened it: start from the top. */
-    errno = 0;
-    if (lseek(fd, 0, SEEK_SET) < 0 || !rd(fd, h, 12)) {
-        snprintf(why, sizeof why, "can't read the file in etad: %s", errno ? strerror(errno) : "too short");
-        *err = why;
-        fprintf(stderr, "etad: %s (fd %d)\n", why, fd);
-        return 0;
-    }
-    *err = "not a WAV";
-    if (memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) return 0;
-    while (rd(fd, c, 8)) {
-        uint32_t n = eta_get32(c + 4);
-        if (!memcmp(c, "fmt ", 4) && n >= 16 && n <= sizeof f) {
-            if (!rd(fd, f, n)) break;
-            uint16_t tag = eta_get16(f), ch = eta_get16(f + 2), bits = eta_get16(f + 14);
-            if (tag == 0xFFFE && n >= 26) tag = eta_get16(f + 24);
-            *rate = eta_get32(f + 4);
-            *phys = bits == 16 ? ETA_SHM_PHYS_S16 : bits == 24 ? ETA_SHM_PHYS_S24_3 : bits == 32 ? ETA_SHM_PHYS_S32 : 99;
-            bpf = eta_get16(f + 12);
-            if (tag != 1 || ch != 2 || *phys == 99 || bpf != ch * bits / 8) { *err = "WAV must be stereo 16/24/32-bit integer PCM"; return 0; }
-            have_fmt = true;
-            if (n & 1) lseek(fd, 1, SEEK_CUR);
-        } else if (!memcmp(c, "data", 4) && have_fmt) {
-            *err = NULL;   /* success: callers treat any *err as a failure */
-            return n / bpf;
-        } else if (lseek(fd, n + (n & 1), SEEK_CUR) < 0) {
-            break;
-        }
-    }
-    *err = "WAV has no fmt or data chunk";
-    return 0;
+    for (; i >= 0 && i < P.r.n; i += dir)
+        if (open_track(i)) return true;
+    return false;
 }
 
 static uint32_t bpf_of(uint32_t phys)
@@ -89,45 +106,80 @@ static uint32_t bpf_of(uint32_t phys)
     return phys < 5 ? b[phys] : 0;
 }
 
-/* Write frames [pos, pos + n) of the source into the ring. Returns frames written. */
+/* Write stream frames [pos, pos + n) into the ring. Crosses into the next track when it has the same
+ * format (gapless); returns fewer than n where the segment ends (last track, or a format change). */
 static uint32_t fill(uint64_t pos, uint32_t n)
 {
     eta_shm *s = W.shm;
     uint32_t rf = s->ring_frames, bpf = s->bytes_per_frame, done = 0;
+    if (P.limit && P.total + n > P.limit) n = P.total < P.limit ? (uint32_t)(P.limit - P.total) : 0;
     while (done < n) {
         uint32_t at = (uint32_t)((pos + done) % rf), k = rf - at < n - done ? rf - at : n - done;
         uint8_t *dst = s->ring + (size_t)at * bpf;
-        if (P.r.file) {   /* read whole frames: a short read must not split one */
-            size_t want = (size_t)k * bpf, got = 0;
-            while (got < want) {
-                ssize_t r = read(P.r.fd, dst + got, want - got);
-                if (r < 0 && errno == EINTR) continue;
-                if (r <= 0) break;
-                got += (size_t)r;
+        if (P.r.file) {
+            if (!P.d) break;
+            uint32_t got = dec_read(P.d, dst, k);
+            P.tpos += got;
+            done += got;
+            if (got < k) {   /* end of this track: on to the next, in this stream if the format matches */
+                int next = P.idx + 1;
+                if (!open_from(next, 1)) { dec_close(P.d); P.d = NULL; P.idx = P.r.n; break; }
+                if (P.tphys != P.phys || P.trate != P.rate) break;   /* a new stream for it */
+                pthread_mutex_lock(&P.mu);
+                P.seg_pos0 = pos + done;
+                pthread_mutex_unlock(&P.mu);
             }
-            if (got < want) { done += (uint32_t)(got / bpf); break; }   /* end of file */
         } else {
             eta_ts_fill(&P.ts, P.fill_fmt, pos + done, k, dst);
+            done += k;
         }
-        done += k;
     }
+    P.total += done;
     return done;
 }
 
-static void *thread_main(void *arg)
+static bool link_streaming(void) { return atomic_load_explicit(&W.shm->link_state, memory_order_acquire) == ETA_LINK_STREAMING; }
+
+static void nap(void) { struct timespec t = { 0, 2000000 }; nanosleep(&t, NULL); }
+
+/* Announce the segment's format the way the plug-in would; control (re)opens the stream for it. */
+static void publish_format(void)
 {
-    (void)arg;
     eta_shm *s = W.shm;
     mach_timebase_info_data_t mtb;
     mach_timebase_info(&mtb);
-    /* Wait until control has the stream open, then start the timeline at sample 0. */
-    while (!atomic_load(&P.stop) && atomic_load_explicit(&s->link_state, memory_order_acquire) != ETA_LINK_STREAMING) {
-        struct timespec t = { 0, 2000000 };
-        nanosleep(&t, NULL);
+    eta_lap none = { 0 };
+    eta_anchor_publish(&s->anchor, &none, 0);   /* no timeline until the stream opens */
+    s->phys = P.phys;
+    s->rate = P.rate;
+    s->bytes_per_frame = bpf_of(P.phys);
+    s->ring_frames = s->ring_bytes / s->bytes_per_frame;
+    s->timebase = (eta_timebase){ mtb.numer, mtb.denom };
+    atomic_store_explicit(&s->bit_perfect, 1, memory_order_relaxed);
+    atomic_store_explicit(&s->write_pos, 0, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->format_epoch, 1, memory_order_release);
+    control_wake();
+}
+
+enum { SEG_END, SEG_STOP, SEG_PAUSE, SEG_SKIP };
+
+/* One stream: wait for it to open, then keep the ring 50 ms ahead of its timeline. */
+static int segment(bool reopen)
+{
+    eta_shm *s = W.shm;
+    publish_format();
+    /* a stream already open (another format, or before a skip) closes first; then wait for the new one */
+    for (int i = 0; reopen && i < 1000 && link_streaming() && !atomic_load(&P.stop); i++) nap();
+    while (!link_streaming()) {
+        if (atomic_load(&P.stop)) return SEG_STOP;
+        if (atomic_load(&P.skip)) return SEG_SKIP;
+        nap();
     }
-    uint32_t rf = s->ring_frames, rate = s->rate;
-    uint64_t wp = fill(0, rate * ETA_TARGET_MS / 1000);   /* write ahead before the first anchor */
-    bool eof = wp < rate * ETA_TARGET_MS / 1000 && P.r.file;
+    uint32_t rf = s->ring_frames, rate = s->rate, ahead = rate * ETA_TARGET_MS / 1000;
+    pthread_mutex_lock(&P.mu);
+    P.seg_pos0 = 0;
+    pthread_mutex_unlock(&P.mu);
+    uint64_t wp = fill(0, ahead), end = wp < ahead ? wp : 0;   /* write ahead before the first anchor */
     atomic_store_explicit(&s->write_pos, wp, memory_order_release);
     eta_lap cur, next;
     int64_t ppb = atomic_load(&s->rate_offset_ppb);
@@ -136,7 +188,11 @@ static void *thread_main(void *arg)
     next = cur;
     eta_lap_next(&next, ppb);
     eta_anchor_publish(&s->anchor, &cur, ppb);
-    while (!atomic_load(&P.stop)) {
+    int why = SEG_END;
+    while (1) {
+        if (atomic_load(&P.stop)) { why = SEG_STOP; break; }
+        if (atomic_exchange(&P.want_pause, false)) { why = SEG_PAUSE; break; }
+        if (atomic_load(&P.skip)) { why = SEG_SKIP; break; }
         uint64_t now = mach_absolute_time();
         while (now >= next.host) {   /* a new lap takes etad's current offset */
             cur = next;
@@ -147,28 +203,74 @@ static void *thread_main(void *arg)
         eta_anchor_val a = eta_anchor_read(&s->anchor);
         int64_t target = eta_target_pos(&a, now, rate, &s->timebase);
         uint64_t rp = atomic_load_explicit(&s->read_pos, memory_order_acquire);
-        if (!eof) {   /* stay 50 ms ahead of the timeline, never over unread frames */
-            uint64_t want = (uint64_t)(target < 0 ? 0 : target) + rate * ETA_TARGET_MS / 1000;
-            if (P.end_pos && want > P.end_pos) want = P.end_pos;
+        if (!end) {   /* stay 50 ms ahead of the timeline, never over unread frames */
+            uint64_t want = (uint64_t)(target < 0 ? 0 : target) + ahead;
             if (want > rp + rf) want = rp + rf;
             if (want > wp) {
                 uint32_t got = fill(wp, (uint32_t)(want - wp));
-                if (got < want - wp && P.r.file) { eof = true; P.end_pos = wp + got; }
+                if (got < want - wp) end = wp + got;
                 wp += got;
                 atomic_store_explicit(&s->write_pos, wp, memory_order_release);
                 atomic_fetch_add_explicit(&s->plugin_heartbeat, 1, memory_order_relaxed);
+                if (end && end == wp && wp == 0) end = 1;   /* an empty segment still ends */
             }
-            if (P.end_pos && wp >= P.end_pos) eof = true;
         }
-        if (eof && rp >= wp) break;   /* everything sent */
+        if (end && rp >= wp) break;   /* everything sent */
         struct timespec t = { 0, 1000000 };
         nanosleep(&t, NULL);
     }
-    fprintf(stderr, "etad: play finished (%s)\n", P.name);
+    if (why == SEG_PAUSE && P.d) {   /* resume where the DAC stopped, not where decoding had got to */
+        uint64_t rp = atomic_load_explicit(&s->read_pos, memory_order_acquire), unsent = wp > rp ? wp - rp : 0;
+        uint64_t back = unsent <= P.tpos ? P.tpos - unsent : 0;
+        if (!dec_seek(P.d, back)) P.tpos = back;
+    }
+    eta_lap none = { 0 };
+    eta_anchor_publish(&s->anchor, &none, 0);
+    return why;
+}
+
+static void *thread_main(void *arg)
+{
+    (void)arg;
+    eta_shm *s = W.shm;
+    bool reopen = false;
+    if (P.r.file && !open_from(0, 1)) goto done;
+    while (!atomic_load(&P.stop)) {
+        if (P.r.file && !P.d) break;   /* past the last track */
+        P.phys = P.r.file ? P.tphys : P.r.phys;
+        P.rate = P.r.file ? P.trate : P.r.rate;
+        int why = segment(reopen);
+        reopen = true;
+        if (why == SEG_STOP) break;
+        if (why == SEG_PAUSE) {
+            atomic_store(&P.paused, true);   /* control closes the stream (wants_stream is false) */
+            control_wake();
+            atomic_store(&P.want_resume, false);
+            while (!atomic_load(&P.stop) && !atomic_load(&P.skip) && !atomic_exchange(&P.want_resume, false)) nap();
+            atomic_store(&P.paused, false);
+            control_wake();
+            reopen = false;   /* the stream is already closed */
+            continue;
+        }
+        if (why == SEG_SKIP && P.r.file) {
+            int dir = atomic_exchange(&P.skip, 0);
+            /* previous: restart this track if more than 3 s of it has played */
+            int to = dir > 0 ? P.idx + 1 : (P.tpos > 3ull * P.trate ? P.idx : P.idx - 1);
+            if (to < 0) to = 0;
+            if (!open_from(to, dir > 0 ? 1 : -1) && !(dir < 0 && open_from(to, 1))) break;
+            continue;
+        }
+        if (!P.r.file) break;   /* the test signal ends at its limit */
+    }
+done:
+    fprintf(stderr, "etad: play finished\n");
     eta_lap none = { 0 };
     eta_anchor_publish(&s->anchor, &none, 0);   /* no timeline until the plug-in publishes its own */
     atomic_store_explicit(&s->source_override, 0, memory_order_release);
-    if (P.r.file) close(P.r.fd);
+    if (P.d) dec_close(P.d);
+    P.d = NULL;
+    for (int i = 0; P.r.file && i < P.r.n; i++) close(P.r.fd[i]);
+    atomic_store(&P.paused, false);
     atomic_store(&P.active, false);
     control_wake();
     return NULL;
@@ -181,43 +283,33 @@ int play_start(const play_req *r, const char **err)
         for (int i = 0; i < 200 && atomic_load(&P.active); i++) usleep(10000);
         if (atomic_load(&P.active)) { *err = "previous play did not stop"; return -1; }
     }
-    memset(&P.r, 0, sizeof P.r);
     P.r = *r;
-    P.end_pos = 0;
-    uint32_t phys = r->phys, rate = r->rate;
-    if (r->file) {
-        uint64_t frames = wav_open(r->fd, &phys, &rate, err);
-        if (!frames) { close(r->fd); return -1; }
-        P.end_pos = frames;
-        snprintf(P.name, sizeof P.name, "%s", r->name);
-    } else {
+    P.idx = 0;
+    P.d = NULL;
+    P.total = 0;
+    P.limit = 0;
+    *err = NULL;
+    if (!r->file) {
         static const eta_format ff[] = { ETA_FMT_S16_LE, ETA_FMT_S24_3LE, ETA_FMT_S24_LE, ETA_FMT_S32_LE };
-        if (phys > ETA_SHM_PHYS_S32 || !rate) { *err = "testsignal needs format S16|S24|S32 and a rate"; return -1; }
-        P.fill_fmt = ff[phys];
-        P.ts = (eta_ts){ r->seed, 0, (uint8_t)(phys == ETA_SHM_PHYS_S16 ? 16 : phys == ETA_SHM_PHYS_S32 ? 32 : 24) };
+        if (r->phys > ETA_SHM_PHYS_S32 || !r->rate) { *err = "testsignal needs format S16|S24|S32 and a rate"; return -1; }
+        P.fill_fmt = ff[r->phys];
+        P.ts = (eta_ts){ r->seed, 0, (uint8_t)(r->phys == ETA_SHM_PHYS_S16 ? 16 : r->phys == ETA_SHM_PHYS_S32 ? 32 : 24) };
         snprintf(P.name, sizeof P.name, "test signal, seed %llu", (unsigned long long)r->seed);
+        if (r->seconds > 0) P.limit = (uint64_t)(r->seconds * r->rate);
+        P.tframes = P.limit;
+    } else if (r->n <= 0) {
+        *err = "no files";
+        return -1;
+    } else if (r->seconds > 0) {
+        P.limit = (uint64_t)(r->seconds * 44100);   /* approximate across formats; for tests */
     }
-    if (r->seconds > 0) {
-        uint64_t lim = (uint64_t)(r->seconds * rate);
-        if (!P.end_pos || lim < P.end_pos) P.end_pos = lim;
-    }
-    eta_shm *s = W.shm;
-    mach_timebase_info_data_t mtb;
-    mach_timebase_info(&mtb);
-    atomic_store_explicit(&s->source_override, 1, memory_order_release);   /* the plug-in's IO is ignored */
-    eta_lap none = { 0 };
-    eta_anchor_publish(&s->anchor, &none, 0);   /* no timeline until the stream opens */
-    s->phys = phys;
-    s->rate = rate;
-    s->bytes_per_frame = bpf_of(phys);
-    s->ring_frames = s->ring_bytes / s->bytes_per_frame;
-    s->timebase = (eta_timebase){ mtb.numer, mtb.denom };
-    atomic_store_explicit(&s->bit_perfect, 1, memory_order_relaxed);
-    atomic_store_explicit(&s->write_pos, 0, memory_order_relaxed);
-    atomic_fetch_add_explicit(&s->format_epoch, 1, memory_order_release);
+    atomic_store_explicit(&W.shm->source_override, 1, memory_order_release);   /* the plug-in's IO is ignored */
     atomic_store(&P.stop, false);
+    atomic_store(&P.skip, 0);
+    atomic_store(&P.want_pause, false);
+    atomic_store(&P.want_resume, false);
+    atomic_store(&P.paused, false);
     atomic_store(&P.active, true);
-    fprintf(stderr, "etad: play %s: format %u at %u Hz\n", P.name, phys, rate);
     pthread_t t;
     pthread_create(&t, NULL, thread_main, NULL);
     pthread_detach(t);

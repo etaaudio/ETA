@@ -6,6 +6,8 @@
 *   **Revision 1.2 (2026-12-09):** a receiver MAY pair with up to 8 senders (Section 11); only one streams at a time, and an OPEN from another paired sender during a stream gets the new ERROR `BUSY` (`0x0007`). No change to packet formats; a revision 1.1 sender treats BUSY like any unknown error.
 *   **Revision 1.3 (2026-12-09):** devices carry a permanent DEVICE_ID (tag `0x19`) in HELLO and CAPS, and pairing follows it instead of the address, so a paired peer can move between interfaces and bindings (Section 11.1). Receivers MAY announce themselves with DNS-SD (Section 2.6). A sender MAY fail over to another path to its paired receiver (Section 11.2; off by default). Packets without DEVICE_ID still work as in revision 1.2.
 *   **Revision 1.4 (2026-12-09):** the receiver chooses the buffer level (10–500 ms) and says so in CAPS with BUFFER_MS (tag `0x1A`); it starts playback at that level and the sender aims for it (Sections 8.1, 10.2). Without BUFFER_MS the level is 50 ms, as before.
+*   **Revision 1.5 (2026-12-09):** a receiver MAY list its playback devices in CAPS (OUTPUTS, tag `0x1B`), and a paired sender MAY change the receiver's buffer level or device with SET (type `0x17`; Section 7.4). A receiver that doesn't support SET ignores it.
+*   **Revision 1.6 (2026-12-09):** the cycle is the sender's choice, 250–4,000 µs in steps of 250 (OPEN CYCLE_US; Sections 4.2, 8.2). A receiver before 1.6 answers anything but 500 with ERROR `BAD_PACKET_SIZE`; the sender then uses 500 for that receiver.
 *   **License:** CC BY 4.0 (see `docs/LICENSE-SPEC`)
 *   **Design document:** `docs/designs/eta_design.md` (revision 3). Where the two disagree on wire behavior, this document wins.
 
@@ -13,7 +15,7 @@
 
 ETA (ETA) carries stereo audio from one sender (an Apple Silicon Mac) to one receiver (a Linux computer driving a USB DAC) over one direct Ethernet cable.
 
-*   **What travels:** audio packets go out on a fixed 500 µs cycle.
+*   **What travels:** audio packets go out on a fixed cycle, 500 µs by default (250 µs to 4 ms, the sender's choice).
 *   **Who sets the speed:** the receiver reports how far the DAC has played, and the sender adjusts its rate so the DAC's clock sets the speed.
 *   **What arrives:** samples reach the DAC unchanged.
 
@@ -35,7 +37,7 @@ The words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as defined in RFC 
 | Term | Meaning |
 |---|---|
 | **Audio frame** | One sample for each of the two channels. For native DSD, one 32-bit DSD word for each channel. |
-| **Cycle** | A 500 µs period. The sender sends a fixed number of audio packets every cycle. |
+| **Cycle** | A fixed period, 500 µs unless the sender chose another (250–4,000 µs). The sender sends a fixed number of audio packets every cycle. |
 | **Wire position** | A 64-bit count of audio frames since the stream opened. The first frame of a stream is position 0. |
 | **Stream** | The audio sent between one OPEN and the next CLOSE or OPEN. |
 | **Generation** | A 16-bit stream identifier chosen by the sender for each stream. |
@@ -154,7 +156,7 @@ Every ETA packet begins with these four bytes:
     *   **Exception:** if the sender skips audio it could not read in time, it MUST advance the position by the frames skipped. The receiver then sees a gap and plays silence.
 *   **Splitting a cycle:** when a cycle's frames don't divide evenly between packets, earlier packets carry the extra frame.
 *   **When to start:** a sender MUST NOT send audio for a generation before receiving OPEN_OK for it.
-*   **Cycle timing (informative):** the cycle is measured on the sender's clock, with deadlines at `start + n × 500 µs`. A sender that wakes late SHOULD send one cycle's packets carrying all frames due, and SHOULD NOT send several cycles back to back.
+*   **Cycle timing (informative):** the cycle is measured on the sender's clock, with deadlines at `start + n × cycle`. A sender that wakes late SHOULD send one cycle's packets carrying all frames due, and SHOULD NOT send several cycles back to back.
 
 ### 4.3 Receiver rules
 
@@ -235,7 +237,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x08` | FORMAT | 1 byte format code | single |
 | `0x09` | RATE | 4 bytes, meaning per Section 5.1 | single |
 | `0x0A` | PACKETS_PER_CYCLE | 1 byte, 1–255 | single |
-| `0x0B` | CYCLE_US | 2 bytes; MUST be 500 | single |
+| `0x0B` | CYCLE_US | 2 bytes: the cycle in µs, 250–4,000, a multiple of 250 (500 before revision 1.6) | single |
 | `0x0C` | ALSA_BUFFER | 4 bytes: receiver output buffer size in frames | single |
 | `0x0D` | ALSA_PERIOD | 4 bytes: receiver output period in frames | single |
 | `0x10` | PLAYED_POS | 8 bytes: wire position of the next frame the DAC will play (Section 10) | single |
@@ -249,6 +251,8 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x18` | PAD | any bytes; value ignored | list |
 | `0x19` | DEVICE_ID | 16 bytes: the sending device's permanent identifier (Section 11.1) | single |
 | `0x1A` | BUFFER_MS | 2 bytes: the buffer level the receiver uses, in ms, 10–500 (Sections 8.1, 10.2) | single |
+| `0x1B` | OUTPUTS | the receiver's playback devices, repeated entries: flags (1 byte: bit 0 = in use), id length (1), id (UTF-8), name length (1), name (UTF-8); at most 8 entries, names cut to 40 bytes | list |
+| `0x1C` | OUTPUT_ID | UTF-8: a playback device id from OUTPUTS | single |
 | `0x20` | ERROR_CODE | 2 bytes (Section 9) | single |
 | `0x21` | ERROR_TEXT | UTF-8, for logs only | single |
 
@@ -266,6 +270,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x14` | CLOSE | sender → receiver | unicast |
 | `0x15` | PROBE | sender → receiver | unicast |
 | `0x16` | PROBE_OK | receiver → sender | unicast |
+| `0x17` | SET | sender → receiver | unicast |
 | `0x20` | STATUS | receiver → sender | unicast |
 | `0x21` | NACK | reserved for retransmission; MUST NOT be sent in version 1 | — |
 | `0x7F` | ERROR | either | unicast |
@@ -275,7 +280,8 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | Message | Required | Optional |
 |---|---|---|
 | HELLO | VERSIONS | NAME, DEVICE_ID |
-| CAPS | VERSIONS (the one chosen version), NAME, FORMATS, MAX_PACKET, STATE | DAC_NAME, DEVICE_ID, BUFFER_MS |
+| CAPS | VERSIONS (the one chosen version), NAME, FORMATS, MAX_PACKET, STATE | DAC_NAME, DEVICE_ID, BUFFER_MS, OUTPUTS |
+| SET | at least one of BUFFER_MS, OUTPUT_ID | — |
 | OPEN | GENERATION, FORMAT, RATE, MAX_PACKET, PACKETS_PER_CYCLE, CYCLE_US | — |
 | OPEN_OK | GENERATION | ALSA_BUFFER, ALSA_PERIOD |
 | CLOSE | GENERATION | — |
@@ -312,6 +318,14 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 *   **STATUS:** sent by a paired receiver to each of its paired peers every 100 ms ± 10 ms, in every state, whether or not a stream is open. A sender that isn't streaming ignores the stream fields (GENERATION does not match its own).
 *   **ERROR:** see Section 9. An implementation MUST NOT send more than one ERROR per second to the same peer.
 
+### 7.4 Remote settings (SET)
+
+*   **Who:** only a paired sender (Section 11). A receiver MUST ignore SET from anyone else, and MAY ignore all SET by local configuration.
+*   **BUFFER_MS:** the receiver changes its buffer level (10–500 ms) exactly as a local change would (Section 10.2): it ends a running stream and sends CAPS to its paired senders.
+*   **OUTPUT_ID:** the receiver switches to that playback device (an id from its latest OUTPUTS): it stops a running stream, opens the device, and sends CAPS with the new formats.
+*   **Reply:** the new CAPS. A value it can't use gets ERROR `BAD_SETTING` and changes nothing.
+*   **Rate:** a sender SHOULD NOT send more than one SET per second.
+
 ## 8. Streams
 
 ### 8.1 Opening a stream
@@ -335,13 +349,15 @@ The sender computes:
 
 ```text
 sample_payload    = max_packet − 24
-max_due           = ceil(rate × 0.0005 × 1.0005) + 1
+max_due           = ceil(rate × cycle × 1.0005) + 1      (cycle in seconds: CYCLE_US ÷ 1,000,000)
 packets_per_cycle = ceil(max_due × bytes_per_frame ÷ sample_payload)
 ```
 
 *   **`max_due`:** the largest number of frames one cycle may need. The 1.0005 allows for the sender's rate being up to 500 ppm fast; the +1 allows for wake-up timing.
 *   **Rate for DSD formats:** the word rate.
-*   **Fixed per stream:** the value doesn't change during a stream.
+*   **Fixed per stream:** the value doesn't change during a stream, and neither does the cycle.
+*   **Choosing the cycle (informative):** a shorter cycle sends more, smaller packets (steadier on a quiet wired link, more interrupts); a longer one sends fewer, larger packets (less load, better for Wi-Fi). The buffer level is independent of it.
+*   **Receivers:** a receiver MUST accept any CYCLE_US in range and judge arrival spacing against it. Before revision 1.6, receivers accept only 500.
 
 ### 8.3 PROBE: agreeing the packet size
 
@@ -361,11 +377,13 @@ packets_per_cycle = ceil(max_due × bytes_per_frame ÷ sample_payload)
 | `0x0002` | UNSUPPORTED_FORMAT | receiver | OPEN for a pair not in CAPS | The sender MUST NOT retry the same pair. It re-reads CAPS (sending HELLO if needed) and chooses again, or reports to the user. |
 | `0x0003` | NOT_PAIRED | receiver | HELLO, PROBE or OPEN from an address that is not one of its paired peers | The sender MUST stop sending to that receiver and tell the user it is paired to another Mac. |
 | `0x0004` | NO_DAC | receiver | OPEN while in NO_DAC | The sender goes to READY and waits for a CAPS with formats. |
-| `0x0005` | BAD_PACKET_SIZE | receiver | OPEN MAX_PACKET above the receiver's limit, or PACKETS_PER_CYCLE inconsistent with Section 8.2 | The sender re-runs PROBE, then sends OPEN again. |
+| `0x0005` | BAD_PACKET_SIZE | receiver | OPEN MAX_PACKET above the receiver's limit, PACKETS_PER_CYCLE inconsistent with Section 8.2, or CYCLE_US out of range | The sender re-runs PROBE, then sends OPEN again; a sender using a cycle other than 500 µs first falls back to 500 for that receiver (it may predate revision 1.6). |
 | `0x0006` | INTERNAL | either | Any other failure | The other side logs ERROR_TEXT. A sender goes to FAULT. |
 | `0x0007` | BUSY | receiver | OPEN from a paired sender while another paired sender's stream is open | The sender goes to READY and SHOULD send OPEN again no sooner than 1 s later; it MAY tell the user it is waiting. A sender acts on BUSY only while waiting for OPEN_OK. |
 
-Codes `0x0008`–`0x7FFF` are reserved. Codes `0x8000`–`0xFFFF` are for experiments.
+| `0x0008` | BAD_SETTING | receiver | SET with a buffer level out of range or an unknown device id | The sender reports it to the user; nothing changed. |
+
+Codes `0x0009`–`0x7FFF` are reserved. Codes `0x8000`–`0xFFFF` are for experiments.
 
 ### 9.2 Choosing a version
 

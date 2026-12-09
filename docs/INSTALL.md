@@ -45,6 +45,7 @@ Installed files: `/usr/bin/eta-rx`, `/usr/lib/eta/{eta-tune,eta-hwstamp}`, `/etc
 | `interface` | none (required) | Port wired to the sender, e.g. `eth0` (or `wlan0`, experimental) |
 | `alsa_device` | `hw:0` | The DAC; `aplay -l` lists cards (card 1 → `hw:1`) |
 | `mode` | `busy` | `busy`: real-time polling (needs `PREEMPT_RT` and an isolated core). `sleep`: runs on any kernel, for trying it out |
+| `remote_control` | `on` | `off` stops paired senders changing `buffer_ms` and the DAC over the network (SPEC 7.4) |
 | `buffer_ms` | `50` | Buffer level, 10–500 ms. Larger rides out network stalls (Wi-Fi: 200), smaller lowers latency; below about 30 needs `mode = busy` on a `PREEMPT_RT` kernel. `eta-tui` → `b` changes it live |
 | `name` | hostname | Shown on the sender if the DAC has no name |
 | `poll_cpu`, `irq_cpu` | 3, 2 | Busy mode: the core the polling thread owns, and the core network interrupts go to |
@@ -92,6 +93,30 @@ cd tools/eta-tui && cargo build --release      # Rust 1.85 or newer
 ```
 
 Keys: `i` output path (sender), `p` pairing, `u` unpair, `q` quit. Any admin user can use it on the Mac; on the receiver, members of group `eta` (`sudo usermod -aG eta $USER`).
+
+## 2b. Sender (Linux)
+
+A Linux machine (a Raspberry Pi, a desktop, a music server) can send too. Apps play to an **ETA** device; `eta-send` passes exactly what they play to the receiver, with the receiver's DAC clock setting the pace.
+
+The device is the kernel's loopback card (`snd-aloop`), named ETA. Apps play to its first half, and `eta-send` reads the second half and steers the card's clock to the DAC's. Nothing is resampled. Integer formats (16, 24 and 32-bit) arrive bit-perfect; a float desktop mix is converted to 24-bit.
+
+The receiver package (`.deb`) and `sudo make -C linux install` include it, switched off. To turn it on:
+
+```sh
+sudo cp /usr/share/eta/eta-send.default /etc/default/eta-send   # set ETA_IFACE to the port toward the receiver
+sudo systemctl enable --now eta-send
+```
+
+Then play to it:
+
+| App | Output |
+|---|---|
+| ALSA apps (`aplay`, MPD, squeezelite, Roon Bridge, HQPlayer NAA hosts) | `eta`, or `hw:CARD=ETA,DEV=0` |
+| PipeWire desktops (GNOME, KDE) | **ETA** in sound settings (WirePlumber 0.5 rule, `/usr/share/wireplumber/wireplumber.conf.d/50-eta.conf`). For bit-perfect output, let PipeWire follow the music's rate (`default.clock.allowed-rates`) and keep the volume at 100%. |
+
+The stream opens when an app starts playing and closes 3 s after it stops, so the receiver is free for other senders in between. Pair it on the receiver like any sender. Known limit: when a player closes the device, the last ~12 ms still queued may come out as silence (gapless players that keep the device open between tracks aren't affected).
+
+Test: `sh tests/aloop_test.sh` on a Linux box with sudo (aplay → ETA card → `eta-send` → `eta-rx --verify`).
 
 ## 3. Pairing
 

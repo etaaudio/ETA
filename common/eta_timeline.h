@@ -50,7 +50,7 @@ eta_anchor_val eta_anchor_read(const eta_anchor *a);
 int64_t eta_target_pos(const eta_anchor_val *a, uint64_t now, uint32_t frame_rate, const eta_timebase *tb);
 
 /* SPEC 8.2: packets per cycle for a stream. sample_payload = max_packet - 24. */
-uint32_t eta_packets_per_cycle(uint32_t frame_rate, uint16_t bytes_per_frame, uint16_t sample_payload);
+uint32_t eta_packets_per_cycle(uint32_t frame_rate, uint16_t bytes_per_frame, uint16_t sample_payload, uint32_t cycle_us);
 
 /* Split `due` frames over `packets` packets of at most cap_frames each,
  * earlier packets taking the extra frame (SPEC 4.2). Returns frames placed;

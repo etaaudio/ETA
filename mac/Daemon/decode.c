@@ -1,0 +1,117 @@
+/* Lossless audio files for `eta play`, decoded with macOS's own AudioToolbox.
+ * SPDX-License-Identifier: MIT
+ *
+ * WAV, AIFF/AIFC, CAF, FLAC and ALAC (Apple Lossless) come out as integer PCM at
+ * the file's own bit depth and rate: the original samples, exactly. Lossy files
+ * (MP3, AAC) and float files are refused, since nothing about them can be bit-perfect
+ * to an integer DAC. The file is read through the descriptor `eta` handed over:
+ * etad runs as _eta and can't open the user's files by path. */
+#include "etad.h"
+#include <AudioToolbox/AudioToolbox.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+struct dec {
+    int fd;
+    off_t size;
+    AudioFileID af;
+    ExtAudioFileRef ext;
+    uint32_t bpf;
+};
+
+static OSStatus cb_read(void *ctx, SInt64 pos, UInt32 n, void *buf, UInt32 *got)
+{
+    dec *d = ctx;
+    ssize_t r = pread(d->fd, buf, n, pos);
+    *got = r > 0 ? (UInt32)r : 0;
+    return r < 0 ? kAudioFileUnspecifiedError : noErr;
+}
+
+static SInt64 cb_size(void *ctx) { return ((dec *)ctx)->size; }
+
+/* The bit depth of the source samples, or 0 for lossy or float. */
+static uint32_t source_bits(const AudioStreamBasicDescription *f)
+{
+    switch (f->mFormatID) {
+    case kAudioFormatLinearPCM:
+        if (f->mFormatFlags & kAudioFormatFlagIsFloat) return 0;
+        return f->mBitsPerChannel;
+    case kAudioFormatAppleLossless:
+    case kAudioFormatFLAC:   /* both carry the source depth in the flags */
+        switch (f->mFormatFlags) {
+        case kAppleLosslessFormatFlag_16BitSourceData: return 16;
+        case kAppleLosslessFormatFlag_20BitSourceData: return 24;   /* 20-bit fits a 24-bit container exactly */
+        case kAppleLosslessFormatFlag_24BitSourceData: return 24;
+        case kAppleLosslessFormatFlag_32BitSourceData: return 32;
+        default: return 0;
+        }
+    default:
+        return 0;
+    }
+}
+
+dec *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err)
+{
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size <= 0) { *err = "can't read the file"; return NULL; }
+    dec *d = calloc(1, sizeof *d);
+    if (!d) { *err = "out of memory"; return NULL; }
+    d->fd = fd;
+    d->size = st.st_size;
+    AudioStreamBasicDescription f = { 0 };
+    UInt32 sz = sizeof f;
+    SInt64 n = 0;
+    UInt32 nsz = sizeof n;
+    if (AudioFileOpenWithCallbacks(d, cb_read, NULL, cb_size, NULL, 0, &d->af)) { *err = "not an audio file macOS can read"; goto fail; }
+    if (ExtAudioFileWrapAudioFileID(d->af, false, &d->ext) ||
+        ExtAudioFileGetProperty(d->ext, kExtAudioFileProperty_FileDataFormat, &sz, &f) ||
+        ExtAudioFileGetProperty(d->ext, kExtAudioFileProperty_FileLengthFrames, &nsz, &n)) { *err = "can't read the file's format"; goto fail; }
+    uint32_t bits = source_bits(&f);
+    if (!bits) { *err = "not lossless (MP3, AAC or float): it can't play bit-perfect"; goto fail; }
+    if (f.mChannelsPerFrame != 2) { *err = "not stereo"; goto fail; }
+    if (bits != 16 && bits != 24 && bits != 32) { *err = "unusual bit depth"; goto fail; }
+    *phys = bits == 16 ? ETA_SHM_PHYS_S16 : bits == 24 ? ETA_SHM_PHYS_S24_3 : ETA_SHM_PHYS_S32;
+    *rate = (uint32_t)f.mSampleRate;
+    *frames = n > 0 ? (uint64_t)n : 0;
+    d->bpf = 2 * bits / 8;
+    /* The client format: the same depth, packed, signed, little-endian, interleaved. Decoding a
+     * lossless file to its own depth is exact; no dither or conversion happens. */
+    AudioStreamBasicDescription c = {
+        .mSampleRate = f.mSampleRate, .mFormatID = kAudioFormatLinearPCM,
+        .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+        .mBytesPerPacket = d->bpf, .mFramesPerPacket = 1, .mBytesPerFrame = d->bpf,
+        .mChannelsPerFrame = 2, .mBitsPerChannel = bits,
+    };
+    if (ExtAudioFileSetProperty(d->ext, kExtAudioFileProperty_ClientDataFormat, sizeof c, &c)) { *err = "can't decode it to integer PCM"; goto fail; }
+    *err = NULL;
+    return d;
+fail:
+    dec_close(d);
+    return NULL;
+}
+
+uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames)
+{
+    uint32_t done = 0;
+    while (done < frames) {
+        AudioBufferList bl = { 1, { { 2, (frames - done) * d->bpf, out + (size_t)done * d->bpf } } };
+        UInt32 n = frames - done;
+        if (ExtAudioFileRead(d->ext, &n, &bl) || !n) break;   /* error or end of file */
+        done += n;
+    }
+    return done;
+}
+
+int dec_seek(dec *d, uint64_t frame) { return ExtAudioFileSeek(d->ext, (SInt64)frame) ? -1 : 0; }
+
+void dec_close(dec *d)
+{
+    if (!d) return;
+    if (d->ext) ExtAudioFileDispose(d->ext);
+    if (d->af) AudioFileClose(d->af);
+    close(d->fd);
+    free(d);
+}
