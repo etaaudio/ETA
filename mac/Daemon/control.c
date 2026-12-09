@@ -45,6 +45,8 @@ static struct {
     uint32_t stream_fmt_epoch;
     eta_format refused_fmt;
     uint32_t buffer_ms;               /* the receiver's buffer level, CAPS BUFFER_MS (SPEC 1.4) */
+    struct { char id[65], name[41]; bool cur; } rx_out[8];   /* its playback devices, CAPS OUTPUTS (SPEC 1.5) */
+    int n_rx_out;
     uint32_t refused_rate;
     eta_clock clk;
     int64_t saved_ppb;
@@ -596,6 +598,23 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
     bool restarted = new_epoch(eta_get16(b + 4));
     c.last_error[0] = 0;
     c.caps_max_packet = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
+    /* SPEC 1.5: the receiver's devices, for `rx output` and eta-tui's o */
+    uint8_t ob[1024];
+    int ol = eta_tlv_join(b, len, ETA_TAG_OUTPUTS, ob, sizeof ob);
+    c.n_rx_out = 0;
+    for (int i = 0; ol > 0 && i + 3 <= ol && c.n_rx_out < 8;) {
+        int il = ob[i + 1];
+        if (i + 2 + il + 1 > ol) break;
+        int nl = ob[i + 2 + il];
+        if (i + 3 + il + nl > ol || il > 64 || nl > 40) break;
+        c.rx_out[c.n_rx_out].cur = ob[i] & 1;
+        memcpy(c.rx_out[c.n_rx_out].id, ob + i + 2, (size_t)il);
+        c.rx_out[c.n_rx_out].id[il] = 0;
+        memcpy(c.rx_out[c.n_rx_out].name, ob + i + 3 + il, (size_t)nl);
+        c.rx_out[c.n_rx_out].name[nl] = 0;
+        c.n_rx_out++;
+        i += 3 + il + nl;
+    }
     /* SPEC 1.4: the level to aim for; the Core Audio device reports it as latency */
     uint32_t bm = t->v[ETA_TAG_BUFFER_MS] && t->n[ETA_TAG_BUFFER_MS] == 2 ? eta_get16(t->v[ETA_TAG_BUFFER_MS]) : ETA_TARGET_MS;
     if (bm != c.buffer_ms) {
@@ -699,6 +718,9 @@ static void on_error(const eta_tlv_index *t, const uint8_t src[6], uint64_t now)
         c.refused_rate = c.sp.rate;
         if (c.st == STREAMING) stop_stream(now, false);
         go(READY);
+        break;
+    case ETA_ERR_BAD_SETTING:   /* SPEC 7.4: our SET was refused; nothing changed */
+        set_error("receiver %s refused the setting", src);
         break;
     case ETA_ERR_BUSY:   /* another paired sender is playing: wait, then try again */
         if (c.st != OPENING) break;   /* only ever a reply to OPEN */
@@ -1124,6 +1146,27 @@ int control_pair(const char *id, const char **err)
 /* ---- path selection (docs/status-socket.md: interfaces, interface, failover) ---- */
 
 /* SPEC 11.2: failover works within `interface auto`; a pinned interface is the only path. */
+int control_rx_set(uint32_t buffer_ms, const char *output_id, const char **err)
+{
+    __block int r = 0;
+    __block const char *e = NULL;
+    dispatch_sync(q, ^{
+        if (!c.pr.paired || atomic_load(&c.pinned) < 0) { e = "no receiver connected"; r = -1; return; }
+        if (buffer_ms && (buffer_ms < ETA_BUFFER_MIN_MS || buffer_ms > ETA_BUFFER_MAX_MS)) { e = "buffer must be 10..500 ms"; r = -1; return; }
+        if (output_id && (!*output_id || strlen(output_id) > 64)) { e = "bad output id"; r = -1; return; }
+        uint8_t bm[2];
+        eta_put16(bm, (uint16_t)buffer_ms);
+        eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, c.epoch);
+        if (buffer_ms) ADD(ETA_TAG_BUFFER_MS, bm, 2);
+        if (output_id) ADD(ETA_TAG_OUTPUT_ID, output_id, (uint8_t)strlen(output_id));
+        send_ctrl(c.pr.mac);   /* the reply is a CAPS with the new settings, or ERROR BAD_SETTING */
+        fprintf(stderr, "etad: asked the receiver for%s%s%s\n", buffer_ms ? " a new buffer level" : "",
+                buffer_ms && output_id ? " and" : "", output_id ? " another output" : "");
+    });
+    *err = e;
+    return r;
+}
+
 int control_set_failover(bool on)
 {
     __block int r = 0;
@@ -1229,7 +1272,7 @@ char *control_status_json(void)
 {
     __block char *out = NULL;
     dispatch_sync(q, ^{
-        size_t cap = 6144;
+        size_t cap = 8192;
         char *o = malloc(cap), a[160], b[160];
         if (!o) return;
         /* SPEC 11.1, 11.2: identities, the failover setting and the paths to the receiver */
@@ -1253,6 +1296,15 @@ char *control_status_json(void)
         int pin = atomic_load(&c.pinned);
         bool live = c.st == STREAMING;
         double level = live ? eta_clock_level_ms(&c.clk) : 0;
+        char rxo[1400] = "[";   /* SPEC 1.5: the receiver's devices */
+        for (int i = 0; i < c.n_rx_out; i++) {
+            char ji[140], jn[100];
+            if (json_str(ji, sizeof ji, c.rx_out[i].id, true) < 0 || json_str(jn, sizeof jn, c.rx_out[i].name, true) < 0) continue;
+            size_t k = strlen(rxo);
+            snprintf(rxo + k, sizeof rxo - k, "%s{\"id\":%s,\"name\":%s,\"current\":%s}", k > 1 ? "," : "", ji, jn,
+                     c.rx_out[i].cur ? "true" : "false");
+        }
+        strlcat(rxo, "]", sizeof rxo);
         char player[512] = "null", tn[300];   /* eta play: what is playing, and where */
         play_status ps;
         play_info(&ps);
@@ -1267,7 +1319,7 @@ char *control_status_json(void)
             "\"device_format\":\"%s\",\"rate\":%u,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
             "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
-            "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx\":",
+            "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx\":",
             stname[c.st], pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, c.pr.paired ? "true" : "false", c.pr.mac[0], c.pr.mac[1], c.pr.mac[2], c.pr.mac[3],
             c.pr.mac[4], c.pr.mac[5], pid, mine, c.failover ? "true" : "false", paths, b, a, phys_name(phys), rate,
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
@@ -1276,7 +1328,7 @@ char *control_status_json(void)
             atomic_load(&s->rate_offset_ppb) / 1000.0, level, c.buffer_ms ? c.buffer_ms : ETA_TARGET_MS, (unsigned long long)atomic_load(&W.gaps),
             (unsigned long long)atomic_load(&W.late_cycles), (unsigned long long)atomic_load(&W.underruns),
             (unsigned long long)atomic_load(&W.packets), (unsigned long long)atomic_load(&s->overwrites),
-            (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped, player);
+            (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped, player, rxo);
         if (n < 0 || (size_t)n >= cap) { free(o); return; }
         if (c.rx.have)
             n += snprintf(o + n, cap - (size_t)n,

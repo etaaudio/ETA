@@ -4,7 +4,7 @@
 # Not root? It re-runs itself in a user + network namespace (unshare -rn), so no sudo is needed.
 # Knobs: SECS (default 20), PPM (simulated DAC offset, default 0), PAIRS, SIZES, UDP_PAIRS,
 #        BINDINGS ("raw udp multi move buffer" by default; "multi" = two paired senders taking turns,
-#        "move" = one sender changing interface, recognised by DEVICE_ID; "buffer" = a 200 ms buffer level).
+#        "move" = one sender changing interface, recognised by DEVICE_ID; "buffer" = a 200 ms buffer level; "set" = a paired sender's SET changing it).
 set -u
 if [ "$(id -u)" != 0 ] && [ -z "${ETA_IN_NS:-}" ]; then
     exec env ETA_IN_NS=1 unshare -rn sh "$0" "$@"
@@ -178,13 +178,55 @@ buffer_pass() {
     ip link del wa
 }
 
-for b in ${BINDINGS:-raw udp multi move buffer}; do
+# Remote settings (SPEC 7.4): the paired sender's SET changes the receiver's buffer level, which
+# is saved. The SET is built here (eta-send doesn't send it) and
+# multicast from the sender's own link-local address on UDP, which is what pairing matches.
+set_pass() {
+    printf 'interface = ub\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    rm -f "$D/rx.pid" "$D/rx.ready" "$D/peer" "$D/buffer_ms"
+    ip link add name ua type veth peer name ub || exit 1
+    unshare -n sh -c '
+        echo $$ > "$1/rx.pid"
+        while ! ip link show ub >/dev/null 2>&1; do sleep 0.05; done
+        ip link set lo up && ip link set ub up
+        i=0; while [ $i -lt 100 ] && { ! ip -6 addr show dev ub scope link | grep -q inet6 || ip -6 addr show dev ub tentative | grep -q inet6; }; do sleep 0.1; i=$((i+1)); done
+        touch "$1/rx.ready"
+        exec ./eta-rx/eta-rx --config "$1/rx.conf" --no-alsa --seconds 12 --status-socket "$1/s.sock"
+    ' sh "$D" > "$D/rx.out" 2> "$D/rx.err" &
+    rxp=$!
+    while [ ! -s "$D/rx.pid" ]; do sleep 0.05; done
+    ip link set ub netns "$(cat "$D/rx.pid")" && ip link set ua up || exit 1
+    wait_ll ua || { fail=1; kill "$rxp"; return; }
+    while [ ! -e "$D/rx.ready" ]; do sleep 0.05; done
+    ./eta-send/eta-send --device-id-file "$D/id.tx" --udp --iface ua --format S32_LE --rate 48000 --seconds 8 > "$D/tx.err" 2>&1 &
+    txp=$!
+    sleep 3
+    python3 -c '
+import socket, struct, sys
+ms = int(sys.argv[1])
+tlv = bytes([0x1A, 2]) + struct.pack("<H", ms)
+pkt = b"WF" + bytes([1, 0x17]) + struct.pack("<HH", 0x1234, len(tlv)) + tlv
+s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+s.sendto(pkt, ("ff02::1%ua", 47111))
+' 120
+    sleep 2
+    wait "$txp"; wait "$rxp"
+    rc=0
+    grep -q "buffer level 120 ms" "$D/rx.err" || rc=1
+    [ "$(cat "$D/buffer_ms" 2>/dev/null)" = 120 ] || rc=1
+    echo "SET buffer 120 from the paired sender: $(grep -c 'buffer level 120 ms' "$D/rx.err") change(s), saved: $(cat "$D/buffer_ms" 2>/dev/null || echo none)" > "$D/rx.out"
+    report set S32_LE 48000 1500 "$rc"
+    ip link del ua 2>/dev/null
+}
+
+for b in ${BINDINGS:-raw udp multi move buffer set}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
         multi) multi_pass ;;
         move) move_pass ;;
         buffer) buffer_pass ;;
+        set) set_pass ;;
     esac
 done
 [ "$fail" -eq 0 ] && echo "all runs bit-perfect" || echo "FAILED"
