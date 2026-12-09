@@ -1,0 +1,206 @@
+/* etad internals (design items 38-45). SPDX-License-Identifier: MIT
+ *
+ * Threads:
+ *   sender  (time-constraint)  sender.c: the 500 us cycle; reads the shm ring
+ *   control (serial dispatch)  control.c: state machine, packets in, timers, XPC work
+ *   source  (normal)           source_test.c: only while `eta play` feeds the ring
+ * Control -> sender: stream params under a sequence counter (W.sp_seq).
+ * Sender -> control: atomics (sent_wire_pos, counters). */
+#ifndef ETAD_H
+#define ETAD_H
+
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <dispatch/dispatch.h>
+#include <netinet/in.h>
+#include <sys/types.h>
+#include "eta_format.h"
+#include "eta_histo.h"
+#include "eta_proto.h"
+#include "eta_shm.h"
+
+#define ETAD_MAX_IF 16
+
+/* ---- transport_bpf.c ---- */
+typedef struct {
+    int fd;
+    char name[16];
+    char label[64];           /* user-visible name, e.g. "USB 10/100/1000 LAN", "Wi-Fi" */
+    bool wifi;
+    uint8_t mac[6];
+    uint32_t mtu;
+    uint8_t *rbuf;
+    size_t rcap, rlen, roff;
+} bpf_if;
+
+/* An Ethernet-type BSD interface (en*): wired or Wi-Fi. No root needed. */
+typedef struct {
+    char name[16];
+    char label[64];
+    bool wifi, link;
+    uint32_t mtu;
+} iface_info;
+
+extern const uint8_t etad_broadcast[6];
+int  bpf_open(const char *ifname, bpf_if *t);                       /* 0 or -errno (logged) */
+int  bpf_set_peer(bpf_if *t, const uint8_t mac[6]);                 /* narrow the filter after pairing; NULL: any sender */
+int  bpf_send(bpf_if *t, const uint8_t dst[6], const void *buf, size_t len);
+int  bpf_recv(bpf_if *t, uint8_t *buf, size_t cap, uint8_t src[6]); /* >0 len, 0 none, -errno */
+void bpf_close(bpf_if *t);
+int  iface_scan(iface_info *out, int max);                         /* every en* wired or Wi-Fi interface, up */
+void iface_refresh(const char *name, bool *link, uint32_t *mtu);   /* current link state and MTU */
+
+/* ---- json.c ---- */
+/* Append a JSON string literal for s (quotes included). Control characters are
+ * escaped; bytes >= 0x80 pass through when utf8 is set (trusted UTF-8, e.g.
+ * macOS labels), else become '?' (names from the network). Returns the length
+ * written, or -1 if it doesn't fit. */
+int  json_str(char *out, size_t cap, const char *s, bool utf8);
+/* The `interfaces` reply (docs/status-socket.md). selected: index into f, or -1. */
+char *json_interfaces(const iface_info *f, int n, const char *mode, int selected);   /* malloc'd */
+
+/* ---- peers.c: receivers heard recently (docs/status-socket.md: peers) ---- */
+#define PEERS_MAX 16
+enum { PEER_PAIRED, PEER_AVAILABLE, PEER_REFUSED, PEER_DISCOVERED };
+typedef struct {
+    char id[2 * ETA_DEVID_LEN + 1];   /* DEVICE_ID hex when known (SPEC 11.1), else the MAC string */
+    uint8_t mac[6];           /* all zero: only announced by DNS-SD, never heard */
+    bool has_id;
+    uint8_t devid[ETA_DEVID_LEN];
+    char name[64], detail[64];   /* CAPS NAME, DAC_NAME ("" if unknown) */
+    int status;               /* PEER_* when last heard */
+    int ifi;                  /* index into the BPF interfaces it was heard on; -1 unknown */
+    uint64_t last_ns;
+} peer_seen;
+typedef struct { peer_seen e[PEERS_MAX]; int n; } peer_list;   /* newest first */
+/* Insert or refresh a device, found by DEVICE_ID when both sides have one, else by MAC.
+ * devid NULL: none in this message. name/detail NULL keep what was known. Full: the oldest goes. */
+void peers_note(peer_list *l, const uint8_t mac[6], const uint8_t *devid, int status, const char *name, const char *detail, int ifi,
+                uint64_t now);
+void peers_age(peer_list *l, uint64_t now);                        /* drop entries older than 60 s */
+const peer_seen *peers_find(const peer_list *l, const char *id);
+
+/* ---- pairing.c: the pair record, moving peers, paths, failover (SPEC 11.1, 11.2) ---- */
+enum { BIND_RAW, BIND_UDP };
+typedef struct {
+    bool paired, has_id;
+    uint8_t id[ETA_DEVID_LEN];   /* the receiver's DEVICE_ID, if it sent one */
+    uint8_t mac[6];           /* its last address */
+    char ifname[16];          /* the interface it was last reached on; "" from a revision 1.2 file */
+    uint8_t binding;          /* BIND_RAW (etad has no UDP binding yet) */
+} pair_rec;
+#define PAIR_FILE_LEN 41
+size_t pair_encode(const pair_rec *p, uint8_t out[PAIR_FILE_LEN]);
+bool   pair_decode(const uint8_t *b, ssize_t n, pair_rec *p);   /* accepts the revision 1.2 6-byte file */
+/* A CAPS from mac on ifname, with DEVICE_ID devid (NULL: none): the paired receiver where
+ * it was (PM_PEER), the paired receiver somewhere else (PM_MOVE), or not ours. */
+enum { PM_STRANGER, PM_PEER, PM_MOVE };
+int pair_match(const pair_rec *p, const uint8_t mac[6], const char *ifname, const uint8_t *devid);
+typedef struct { bool usable, wifi, link, known; } path_in;   /* per interface; known: the receiver was heard or announced there */
+/* Paths to the paired receiver in SPEC 11.2 order, as interface indices into out.
+ * pinned: the current interface (always listed), -1 none. only: the user's pinned interface, -1 auto. */
+int paths_order(const path_in *in, int n, int pinned, int only, int *out);
+/* Failover: the path (index into the ordered list) to try in T_HELLO round `round` of
+ * FAULT besides the current one cur (-1 none): the others in order, round-robin. -1: none. */
+int failover_pick(int npaths, int cur, unsigned round);
+
+/* The `peers` reply. paired NULL when unpaired. malloc'd. */
+char *json_peers(const peer_list *l, const pair_rec *paired, const char *paired_name, uint64_t now);
+
+/* ---- dnssd.c: DNS-SD browse for _eta._udp (SPEC 2.6) ---- */
+#define DISC_MAX 16
+typedef struct {
+    bool used, have_txt, have_id, have_addr, udp, raw, v1;
+    char name[64];            /* instance name: for people only (SPEC 2.6: identify by id) */
+    uint32_t ifindex;
+    char ifname[16];          /* "" for kDNSServiceInterfaceIndexLocalOnly */
+    uint8_t id[ETA_DEVID_LEN];
+    struct in6_addr addr;     /* its IPv6 address on that interface, link-local preferred */
+    uint64_t last_ns;         /* last announcement or answer (etad_now_ns clock) */
+} disc_rec;
+int  dnssd_start(dispatch_queue_t q);          /* browse on q; 0, or -1 if mDNSResponder is unavailable */
+void dnssd_stop(void);
+const disc_rec *dnssd_table(void);             /* DISC_MAX entries (check used); read only on q */
+bool dnssd_parse_txt(const void *txt, uint16_t len, disc_rec *r);   /* true if it has a valid id */
+bool eui64_mac(const struct in6_addr *a, uint8_t mac[6]);           /* a MAC from an EUI-64 interface id */
+
+/* ---- sender.c ---- */
+typedef struct {
+    bool live;
+    uint32_t epoch;            /* +1 per stream: the sender restarts its positions */
+    uint16_t gen;
+    uint8_t peer[6];
+    uint32_t rate, phys;
+    eta_format wire;
+    uint16_t bpf_phys, bpf_wire;
+    uint32_t ppc, cap_frames;
+} stream_params;
+
+typedef struct {
+    eta_shm *shm;
+    size_t shm_size;
+    /* the pinned interface's send; tests replace it */
+    int (*send)(const uint8_t dst[6], const void *buf, size_t len);
+    /* control -> sender */
+    _Atomic uint32_t sp_seq;
+    stream_params sp;
+    /* sender -> control */
+    _Atomic uint64_t sent_wire_pos;   /* wire position just past the last frame sent */
+    _Atomic uint32_t started_epoch;   /* stream epoch whose first cycle has run */
+    _Atomic uint64_t gaps, underruns, late_cycles, packets;
+    eta_histo send_h;                 /* send spacing, us */
+} etad_t;
+extern etad_t W;
+
+void stream_publish(const stream_params *p);   /* control */
+void sender_cycle(uint64_t now_ticks);         /* one cycle; tests call it with a fake clock */
+void sender_start(void);                       /* the real thread */
+uint64_t etad_ns_to_ticks(uint64_t ns);
+uint64_t etad_now_ns(void);
+
+/* ---- caps.c ---- */
+/* Physical formats to advertise for a receiver's CAPS: every (phys, rate) the
+ * wire can carry losslessly, plus float, rates ascending. Returns the count. */
+uint32_t caps_advertise(const eta_caps *c, eta_shm_format *out, uint32_t max);
+void     caps_publish(eta_shm *shm, const eta_shm_format *f, uint32_t n, const char *name);
+eta_phys phys_of(uint32_t shm_phys);
+
+/* ---- control.c ---- */
+typedef struct {
+    const char *state_dir;
+    const char *interface;    /* "auto" or a name */
+} etad_cfg;
+void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs);
+void control_stop_and_exit(void);              /* SIGTERM: CLOSE, save clock, exit */
+char *control_status_json(void);               /* malloc'd; runs on the control queue */
+char *control_interfaces_json(void);           /* malloc'd */
+int  control_set_interface(const char *name, const char **err);   /* "auto" or a name; 0, or -1 with *err */
+char *control_histo_csv(void);
+int  control_pair_reset(void);
+char *control_peers_json(void);                /* malloc'd */
+int  control_set_failover(bool on);            /* SPEC 11.2; persisted; 0 or -errno (saving) */
+int  control_pair(const char *id, const char **err);   /* 0, or -1 with *err */
+
+/* ---- status_sock.c: /var/run/eta/etad.sock (docs/status-socket.md) ---- */
+int  status_sock_open(void);                   /* as root, before dropping privileges */
+void status_sock_start(void);                  /* serve on a dispatch source */
+/* play: source_test.c asks control to stream; returns 0 or -1 with *err set */
+void control_wake(void);
+
+/* ---- source_test.c ---- */
+typedef struct {
+    bool file;
+    int fd;                   /* file: an open WAV */
+    char name[128];
+    uint64_t seed;
+    uint32_t phys, rate;      /* testsignal */
+    double seconds;
+} play_req;
+int  play_start(const play_req *r, const char **err);
+void play_stop(void);
+bool play_active(void);
+const char *play_name(void);
+
+#endif

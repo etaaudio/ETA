@@ -1,0 +1,66 @@
+name: Release
+
+# Push a tag like v0.1.0 to build packages and attach them to a DRAFT release for review.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Receiver .deb (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - { arch: arm64, runner: ubuntu-24.04-arm }   # Raspberry Pi 4/5, 64-bit OS
+          - { arch: amd64, runner: ubuntu-latest }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libavahi-compat-libdnssd-dev
+      - name: Build eta-tui (included in the package)
+        run: cargo build --release --locked
+        working-directory: tools/eta-tui
+      - run: sh packaging/deb.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*.deb
+
+  macos:
+    name: macOS .pkg (ad-hoc signed)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build eta-tui (included in the package)
+        run: cargo build --release --locked
+        working-directory: tools/eta-tui
+      # TODO(release): sign and notarize with an Apple Developer ID; see packaging/macos-pkg.sh.
+      - run: sh packaging/macos-pkg.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.pkg
+
+  release:
+    name: Draft release
+    needs: [linux, macos]
+    if: ${{ needs.macos.result == 'success' && needs.linux.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create a draft release with the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "ETA ${GITHUB_REF_NAME#v}" \
+            --notes "Pre-release. Raspberry Pi: sudo apt install ./eta-receiver_*_arm64.deb. Mac: open the .pkg (not notarized yet: System Settings > Privacy & Security > Open Anyway). See CHANGELOG.md, and SECURITY.md: no authentication yet."

@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [SemVer](https://semver.org/); before 1.0 the protocol, file formats and command interfaces may change between minor versions.
+
+## [Unreleased]
+
+- **Renamed: WaveField Transport is now ETA (aEther Transport Audio).** Programs, paths, services and the Mac's output device use the new name (`eta-rx`, `etad`, `eta`, `eta-tui`, "ETA: <DAC>"). The wire format is unchanged. Installing over an older version keeps its pairing, device ID and settings.
+- **Packages:** `ETA-<version>-macOS.pkg` (packaging/macos-pkg.sh) and `eta-receiver_<version>_<arch>.deb` for the Raspberry Pi (packaging/deb.sh), which detects the wired port and USB DAC.
+- **Screenshots:** `eta-tui --svg <file>` saves a frame as a picture (README images).
+
+- **Several paired senders:** a receiver pairs with up to 8 senders (SPEC revision 1.2). One plays at a time: a sender that opens while another plays gets the new ERROR `BUSY` and waits, then plays once the first stops. `pair <id>` adds a sender, `unpair <id>` removes one, `unpair` clears all; the TUI's pairing popup does both. `eta-send --driver` on Windows only holds the receiver while Windows is playing. `eta-send` ignores frames addressed to other MACs. The loopback test gained a two-sender run.
+
+- **Windows driver:** Speakers (ETA), a virtual audio device built from Microsoft's SimpleAudioSample (MS-PL). `eta-send --driver` reads what Windows played and steers the device's clock to the DAC's: bit-perfect in exclusive mode, 44.1 kHz to 1,411.2 kHz. `drv-check.exe` verifies it (all formats pass). Test-signed only.
+- **Mac:** volume control on the ETA device (skipped at 100%, so full volume stays bit-exact).
+- **1,411.2 kHz PCM** (32x 44.1) on the receiver; the Mac's format table holds 64 entries (it was cutting off the top rates).
+
+## [0.1.0] - 2026-12-08
+
+First development release. Private; not yet for general use (see [SECURITY.md](SECURITY.md)).
+
+### Added
+- **Protocol:** ETA version 1 specification (`docs/SPEC.md`, CC BY 4.0) and the design document. EtherType `0x88B5` and UDP port 47111 are experimental values (SPEC 15).
+- **Shared C code (`common/`):** packet encoding and validation, TLV helpers, the integer timeline, the clock-following loop, lossless format conversion, the test signal, lock-free histograms, config and atomic state files. Unit-tested on macOS and Linux (arm64).
+- **Linux receiver `eta-rx`:** TPACKET_V2 packet ring, position-addressed receive ring, polling and helper threads, memory-mapped ALSA output with DAC retry, simulated output (`--no-alsa`), `--verify` bit-perfect checking, status socket (`status`, `peers`, `pair <id>`, `unpair`), drop counters by reason.
+- **Receiver install:** `eta-tune`, `eta-hwstamp`, `setup-receiver.sh`, systemd unit, `make install`.
+- **Test sender `eta-send`:** Linux (AF_PACKET) and macOS (BPF); WAV (format and rate from the file), raw files and the test signal.
+- **Mac:** Core Audio plug-in ("ETA: <DAC>" output device whose name and formats follow the receiver's DAC), `etad` daemon (sender state machine, 500 µs sender thread, BPF on every Ethernet-type interface including Wi-Fi, CAPS cache, per-DAC clock state), `eta` CLI (`status`, `play`, `interfaces`, `interface`, `peers`, `pair`), `dev_install.sh`, `eta-play.sh`.
+- **`eta-tui` (Rust):** live status for either end, output-path picker (sender), pairing popup (both ends).
+- **Tools and tests:** `eta-mkfile` (test-signal WAVs), unit tests (`tests/run.sh`), unprivileged veth loopback test (`tests/ci_loopback.sh`: 16 format/rate/size runs, each verified bit-perfect).
+
+### Known limitations
+- No authentication or encryption (SECURITY.md).
+- Real-time `busy` mode (PREEMPT_RT, isolated core) is written but untested.
+- Wi-Fi works but is experimental: bursts of up to ~42 ms cause occasional dropouts with the 50 ms buffer (docs/spikes/M0.md).
+- Pairing follows MAC addresses; changing adapters or a rotating Private Wi-Fi Address needs re-pairing.
+- macOS builds are ad-hoc signed (development installs only); no notarized installer yet.
+- No DSD; no Windows sender yet.

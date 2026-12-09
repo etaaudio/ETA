@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+systemctl daemon-reload 2>/dev/null || true
+if [ "$1" = purge ]; then
+    rm -rf /etc/eta-rx.conf /var/lib/eta-rx
+    userdel eta 2>/dev/null || true
+    groupdel eta 2>/dev/null || true
+fi

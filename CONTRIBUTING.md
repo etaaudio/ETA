@@ -1,0 +1,37 @@
+# Contributing
+
+Thanks for helping. Read [PROVENANCE.md](PROVENANCE.md) first: the clean-room rules apply to every contribution.
+
+## Build
+
+| What | Command | Needs |
+|---|---|---|
+| Linux receiver, test sender, tools | `make -C linux` | gcc or clang, `libasound2-dev` |
+| Mac plug-in, `etad`, `eta` | `make -C mac` | Xcode or Command Line Tools |
+| macOS test sender | `make -C linux eta-send-mac` | Xcode |
+| `eta-tui` | `cargo build --release` in `tools/eta-tui` | Rust 1.85+ |
+
+## Test
+
+```sh
+sh tests/run.sh                                  # unit tests (SAN=undefined on a Raspberry Pi 4)
+sh tests/ci_loopback.sh                          # Linux: bit-perfect loopback, no root needed
+make -C mac test-driver test-etad                # Mac
+```
+
+CI runs all of these on every push and pull request ([.github/workflows/ci.yml](.github/workflows/ci.yml)). Hardware-dependent changes (ALSA, BPF, real-time) should also say what you ran by hand; see [docs/TESTING.md](docs/TESTING.md).
+
+## Style
+
+*   **C11**, `-Wall -Wextra -Werror`, no compiler extensions beyond what the build already uses. `common/` stays dependency-free and portable.
+*   **Minimal code.** Prefer the standard library and the platform before new code, and new code before new dependencies. No abstraction with one implementation, no options nobody needs yet. Mark deliberate simplifications with a `ponytail:` comment naming the limit and the upgrade path.
+*   **Real-time paths** (the receiver's polling thread, the Mac sender thread and plug-in IO) never block, allocate or take locks; the receiver's polling thread makes no system calls in busy mode.
+*   **Protocol changes start in `docs/SPEC.md`** (and the design), then code. Wire behaviour must match the spec.
+*   Non-trivial logic leaves one runnable check behind (a test in `tests/`).
+*   Comments say why, not what. Keep line length reasonable (the code uses ~120).
+
+## Pull requests
+
+*   One topic per pull request; describe what changed, why, and how you tested it.
+*   No contributor licence agreement and no DCO sign-off. By contributing you agree your code is licensed MIT, and changes to `docs/SPEC.md` CC BY 4.0, like the rest of the project.
+*   Don't include anything you can't license that way, and don't include captures, logs or binaries from other audio-over-network products.

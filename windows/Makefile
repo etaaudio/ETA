@@ -1,0 +1,27 @@
+# Windows sender (MSYS2 UCRT64: pacman -S mingw-w64-ucrt-x86_64-gcc make). Run from windows/: make
+# ponytail: plain make, like linux/ and mac/; a Visual Studio project only if someone needs MSVC.
+CC      ?= gcc
+CFLAGS  ?= -O2 -g
+CFLAGS  += -std=c11 -Wall -Wextra -Werror -DNET_UDP_ONLY -D_WIN32_WINNT=0x0A00 -I../common -I../linux/eta-send -I.
+COMMON  := ../common
+SRC     := ../linux/eta-send/main.c net_tx_win.c source_wasapi.c source_drv.c status_win.c \
+           $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c $(COMMON)/eta_clock.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_format.c
+LIBS    := -lws2_32 -liphlpapi -lole32 -luuid -lavrt -lwinmm -lbcrypt -lsetupapi -static
+
+all: eta-send.exe drv-check.exe eta-driver.exe
+
+eta-send.exe: $(SRC) $(wildcard *.h) driver/Source/Inc/eta_drv.h ../linux/eta-send/net_tx.h $(wildcard $(COMMON)/*.h)
+	$(CC) $(CFLAGS) $(SRC) -o $@ $(LIBS)
+
+# Bit-perfect check of the ETA speaker driver (windows/driver): exclusive-mode test signal in, ring out.
+drv-check.exe: drv_check.c source_drv.c source_drv.h driver/Source/Inc/eta_drv.h $(COMMON)/eta_testsignal.c $(COMMON)/eta_format.c $(COMMON)/eta_proto.c
+	$(CC) $(CFLAGS) drv_check.c source_drv.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_format.c $(COMMON)/eta_proto.c -o $@ -lole32 -luuid -lwinmm -lsetupapi -static
+
+# Adds or removes the root-enumerated ETA device (devcon isn't redistributable).
+eta-driver.exe: eta_driver.c
+	$(CC) $(CFLAGS) -municode eta_driver.c -o $@ -lsetupapi -lnewdev -static
+
+clean:
+	rm -f eta-send.exe drv-check.exe eta-driver.exe
+
+.PHONY: all clean

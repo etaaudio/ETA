@@ -1,0 +1,171 @@
+# Status sockets (eta-rx and etad)
+
+Both ends serve the same line protocol on a Unix stream socket, so one client (`eta-tui`) drives either:
+
+| Side | Socket | Who may connect |
+|---|---|---|
+| Receiver `eta-rx` | `/run/eta-rx/eta-rx.sock` (`--status-socket <path>` changes it) | group `eta`, mode 0660 |
+| Sender `etad` (Mac) | `/var/run/eta/etad.sock` | group `admin`, mode 0660 (created by root before etad drops privileges) |
+
+Every `status` reply carries `"role": "receiver"` or `"role": "sender"`.
+
+## Protocol
+
+*   The client connects, writes one command line ending in `\n`, and reads one line of JSON ending in `\n`. The server then closes the connection.
+*   Every reply has `"ok": true` or `"ok": false` with `"error": "<text>"`.
+*   Unknown commands get `{"ok": false, "error": "unknown command"}`.
+*   Clients poll by reconnecting (the TUI does it about 5 times a second).
+
+## Commands
+
+| Command | Side | Reply |
+|---|---|---|
+| `status` | both | the status object for that side (below) |
+| `interfaces` | sender | the network interfaces etad can send on (below) |
+| `interface <name>` or `interface auto` | sender | `{"ok": true}` once switched; persisted across restarts |
+| `outputs` | receiver | the playback devices (DACs) and which one is in use (below) |
+| `output <id>` | receiver | `{"ok": true}` once switched to that device (an `id` from `outputs`); stops any stream, re-reads the DAC's formats and sends the sender new CAPS; persisted, overriding the config's `alsa_device` |
+| `peers` | both | the paired device and the devices heard recently (below) |
+| `pair <id>` | both | `{"ok": true}` once paired with that device (one listed by `peers`); persisted. The receiver **adds** it to its paired senders (up to 8; error when full); a sender replaces its one receiver |
+| `unpair` | both | `{"ok": true}`; forgets the paired device, on the receiver **every** paired sender (sender: as `eta pair --reset`; receiver: as `eta-rx --unpair`) |
+| `unpair <id>` | receiver | `{"ok": true}`; forgets just that sender (an `id` from `peers`); the others stay. If it was streaming, the stream stops |
+
+More commands (controls) will be added here. A client must check `"ok"` and show the error rather than assume a command exists.
+
+## Receiver `status` reply
+
+```json
+{
+  "ok": true,
+  "version": 1,
+  "role": "receiver",
+  "uptime_s": 123.4,
+  "state": "STREAMING",
+  "name": "eta-rx",
+  "interface": "eth0",
+  "mtu": 1500,
+  "peer": { "mac": "aa:bb:cc:dd:ee:ff", "name": "Studio-Mac-mini" },
+  "dac": { "name": "bcm2835 Headphones", "output": "alsa" },
+  "stream": {
+    "generation": 52573,
+    "format": "S32_LE",
+    "rate": 44100,
+    "max_packet": 1500,
+    "packets_per_cycle": 1,
+    "played_pos": 441000,
+    "committed_pos": 441882,
+    "output_delay_frames": 882,
+    "ring_level_frames": 1323,
+    "buffered_ms": 50.0,
+    "output_running": true
+  },
+  "net": { "packets_per_s": 2000.0, "bytes_per_s": 400000.0 },
+  "counters": {
+    "packets": 123456, "bytes": 24000000,
+    "gaps": 0, "late": 0, "too_far": 0, "underruns": 0,
+    "sw_timestamps": 0, "wrong_generation": 0, "missing_cycles": 0
+  },
+  "arrival_us": { "p50": 500, "p99": 510, "p999": 530, "max": 547, "count": 246000 },
+  "write_us":   { "p50": 500, "p99": 500, "p999": 510, "max": 520, "count": 246000 },
+  "verify": { "synced": true, "checked": 440000, "mismatches": 0, "missing": 0 }
+}
+```
+
+*   `state`: `UNPAIRED`, `IDLE`, `STREAMING` or `NO_DAC`.
+*   `udp` (receiver): `true` if the IPv6 link-local UDP binding (SPEC 2.5) is listening on port 47111 next to raw Ethernet.
+*   `binding` (receiver): how the paired sender talks to it, `raw` or `udp`; `null` when unpaired.
+*   `senders` (receiver): every paired sender, `[{"id", "name", "active"}]`; `peer` is the active one (streaming, or the last to open). Only one streams at a time; the others are told BUSY and wait (SPEC 11).
+*   `peer.id` (receiver): the sender's MAC, or `udp:[fe80::…%<interface>]` on the UDP binding (then `peer.mac` is `""`).
+*   `peer`: `null` when unpaired. `name` is the sender's HELLO name, or `null` if no HELLO arrived since `eta-rx` started. A sender that notices a receiver restart re-opens without a new HELLO, so the name can stay `null` until the sender itself restarts or loses the link.
+*   `dac.output`: `alsa` or `simulated` (`--no-alsa`). `dac.name` is `null` when there is no DAC.
+*   `stream`: `null` unless `state` is `STREAMING`. `format` is a SPEC 5.1 name. `buffered_ms` = (ring level + output delay) ÷ rate.
+*   `uptime_s`: seconds since `eta-rx` started.
+*   `net`: averaged over the last second; zeros when nothing arrives.
+*   `counters.packets`, `counters.bytes`: audio received since `eta-rx` started.
+*   `drops` (receiver): audio packets thrown away before the ring, since `eta-rx` started, by reason: `stranger` (not from the paired sender's MAC), `no_stream` (no stream open, or after CLOSE), `bad_header`, `short` (claims more bytes than arrived).
+*   Other `counters`, `arrival_us`, `write_us`: since the current stream's OPEN. They keep their last values after the stream ends, until the next OPEN.
+*   `arrival_us`: spacing between the first packets of consecutive cycles since OPEN (SPEC 6.3 ARRIVAL_SUMMARY). `write_us`: spacing of the receiver's output cycles while the output runs (a cycle may write nothing when the DAC has no room). Values have 10 µs resolution.
+*   `verify`: `null` unless `eta-rx` runs with `--verify`.
+*   **Not available:** track titles and other song metadata. The protocol carries only the stream's format and the two machines' names; a Core Audio output device never sees what is playing.
+*   **Compatibility:** fields are only ever added. Clients ignore fields they don't know.
+
+## Sender `status` reply
+
+The same keys `eta status` prints, plus `ok`, `version` and `role`:
+
+```json
+{
+  "ok": true, "version": 1, "role": "sender",
+  "state": "STREAMING", "interface": "en14", "interface_mode": "auto",
+  "paired": true, "peer": "02:00:00:00:00:3e", "receiver": "eta-rx", "dac": "Questyle M18i Max",
+  "device_format": "float", "rate": 44100, "io_running": true, "playing": false, "bit_perfect": false,
+  "wire_format": "S32_LE", "max_packet": 1500, "packets_per_cycle": 1, "generation": 37032,
+  "ppm": 12.6, "level_ms": 49.8,
+  "gaps": 0, "late_cycles": 0, "underruns": 0, "packets": 120000, "overwrites": 0, "late_io": 0, "dropped": 0,
+  "rx": { "state": 2, "output_running": true, "played_pos": 0, "output_delay": 0, "ring_level": 0,
+          "gaps": 0, "late": 0, "too_far": 0, "underruns": 0, "sw_timestamps": 0, "wrong_generation": 0,
+          "arrival_us": [490, 540, 620, 1390], "write_us": [490, 520, 560, 1726] }
+}
+```
+
+*   `state`: the SPEC 12.1 sender state (`DISCOVERING`, `READY`, `PROBING`, `OPENING`, `STREAMING`, `CLOSING`, `FAULT`).
+*   `interface_mode`: `auto` (wired Ethernet first; Wi-Fi when no cable has a link or no wired path answers; back to the cable when it answers while nothing plays) or the interface name chosen with `interface <name>`.
+*   `peer`: the receiver's MAC as a string, `""` when unpaired (the receiver's own reply uses an object or `null`).
+*   `last_error` (optional string): the last problem worth showing, such as a receiver's `NOT_PAIRED`. Absent when there is none; cleared by the next CAPS from the receiver.
+*   `rx`: the receiver's last STATUS. `state` is the numeric SPEC STATE (0 UNPAIRED, 1 IDLE, 2 STREAMING, 3 NO_DAC). `arrival_us` / `write_us` are `[p50, p99, p99.9, max]`.
+*   No `uptime_s` on the sender (yet).
+
+## Sender `interfaces` reply
+
+```json
+{
+  "ok": true, "mode": "auto",
+  "interfaces": [
+    { "name": "en14", "kind": "ethernet", "label": "USB 10/100/1000 LAN", "mtu": 1500, "link": true, "selected": true },
+    { "name": "en0",  "kind": "wifi",     "label": "Wi-Fi",               "mtu": 1500, "link": true, "selected": false }
+  ]
+}
+```
+
+*   `mode`: what was chosen (`auto` or a name). `selected`: the interface actually in use (pinned) now; with `auto` before a receiver answers, none is selected.
+*   `kind`: `ethernet` or `wifi`. `auto` uses `wifi` only when no wired path works; choosing it explicitly is allowed. Either way Wi-Fi is **experimental**: ETA v1 is designed for a cable (500 µs cycle, 50 ms buffer, no retransmission), so expect higher jitter and dropouts.
+*   **Pairing follows MAC addresses**, and each interface has its own. After switching, the receiver may answer `NOT_PAIRED`; `status` then shows it in `state`/`rx`, and the receiver needs `eta-rx --unpair` (and the sender `unpair`).
+
+## `peers` reply (both sides)
+
+```json
+{
+  "ok": true,
+  "paired": { "id": "02:00:00:00:00:d0", "mac": "02:00:00:00:00:d0", "name": "Studio-Mac.local" },
+  "seen": [
+    { "id": "02:00:00:00:00:d0", "mac": "02:00:00:00:00:d0", "name": "Studio-Mac.local", "detail": "",
+      "status": "paired", "last_seen_s": 0.1 },
+    { "id": "3c:06:30:aa:bb:cc", "mac": "3c:06:30:aa:bb:cc", "name": "Studio-Mac-mini", "detail": "",
+      "status": "refused", "last_seen_s": 4.2 }
+  ]
+}
+```
+
+*   `paired`: `null` when unpaired. On the receiver, the active sender (streaming, or the last to open).
+*   `paired_all`, `max_paired` (receiver): every paired sender, `[{"id", "mac", "name", "active"}]`, and the limit (8).
+*   `seen`: devices heard in the last 60 s, newest first, at most 16. A receiver lists senders that sent HELLO (including ones it answered `NOT_PAIRED`); a sender lists receivers that sent CAPS or `ERROR NOT_PAIRED`.
+*   `id`: **today the address**: a MAC on raw Ethernet, or `udp:[fe80::…%<interface>]` (link-local address and interface) on the UDP binding, where `mac` is `""`. With key-based pairing it becomes the public-key fingerprint (`SHA256:...`). Clients must treat it as an opaque string, display it, and pass it back unchanged to `pair <id>`.
+*   `name`: the HELLO/CAPS `NAME`, `""` if unknown (e.g. a receiver that only answered `NOT_PAIRED`). `detail`: a receiver's DAC name on the sender side, else `""`.
+*   `status`: `paired`, `available` (would accept pairing: an unpaired receiver's CAPS, or on a receiver any sender not yet paired while fewer than 8 are) or `refused` (paired to someone else; on a receiver, the paired list is full).
+*   `pair <id>`: the receiver adds that sender to its paired senders and sends it CAPS at once; the sender pairs with that receiver, pins the interface it was heard on and starts over at DISCOVERING. Pairing a device that is itself paired elsewhere still needs `unpair` on that device.
+
+## Receiver `outputs` reply
+
+```json
+{
+  "ok": true, "current": "hw:CARD=E2", "dac": "Eitr 2",
+  "outputs": [
+    { "id": "hw:CARD=Headphones,DEV=0", "name": "bcm2835 Headphones", "card": 0, "current": false },
+    { "id": "hw:CARD=E2,DEV=0",         "name": "Eitr 2",             "card": 3, "current": true }
+  ]
+}
+```
+
+*   `id`: an ALSA device name that stays the same across reboots and replugging (card numbers do not). Pass it unchanged to `output <id>`.
+*   `current`: the device in use (`current` at the top is the configured or chosen name as given).
+*   `output <id>` on a device that is busy or offers no usable format replies `ok: false` but keeps the choice; the receiver retries it every second (NO_DAC) and announces it with CAPS once it opens.

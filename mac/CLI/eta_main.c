@@ -1,0 +1,272 @@
+/* eta: talk to etad (design item 49). SPDX-License-Identifier: MIT */
+#include "eta_xpc.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#include <xpc/xpc.h>
+
+static void usage(void)
+{
+    fprintf(stderr,
+        "usage: eta status\n"
+        "       eta interfaces\n"
+        "       eta interface <name|auto>        (choose the path to the receiver; Wi-Fi is experimental)\n"
+        "       eta failover on|off               (with interface auto: switch to another wired path if this one dies)\n"
+        "       eta histo --dump <file.csv>\n"
+        "       eta peers                         (receivers heard recently)\n"
+        "       eta pair <id>                     (pair with one of them)\n"
+        "       sudo eta pair --reset\n"
+        "       sudo eta play --file <path.wav> [--seconds n]\n"
+        "       sudo eta play --testsignal <seed> --format S16|S24|S32 --rate <Hz> [--seconds n]\n"
+        "       sudo eta play --stop\n");
+    exit(2);
+}
+
+/* Send one request; returns the reply, or exits with the error. */
+static xpc_object_t request(xpc_object_t msg)
+{
+    xpc_connection_t c = xpc_connection_create_mach_service(ETA_XPC_CLI_SERVICE, NULL, 0);
+    xpc_connection_set_event_handler(c, ^(xpc_object_t e) { (void)e; });
+    xpc_connection_resume(c);
+    xpc_object_t r = xpc_connection_send_message_with_reply_sync(c, msg);
+    if (xpc_get_type(r) != XPC_TYPE_DICTIONARY) {
+        fprintf(stderr, "eta: can't reach etad (%s). Is it installed? sudo launchctl print system/com.etaaudio.etad\n",
+                r == XPC_ERROR_CONNECTION_INVALID ? "service not found" : "connection interrupted");
+        exit(1);
+    }
+    const char *err = xpc_dictionary_get_string(r, ETA_XPC_ERROR);
+    if (err) { fprintf(stderr, "eta: %s\n", err); exit(1); }
+    return r;
+}
+
+/* The status socket (docs/status-socket.md): one command line, one JSON line back. */
+static char *sock_cmd(const char *cmd)
+{
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    strlcpy(a.sun_path, "/var/run/eta/etad.sock", sizeof a.sun_path);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a)) {
+        fprintf(stderr, "eta: can't reach %s: %s%s\n", a.sun_path, strerror(errno),
+                errno == EACCES ? " (administrators only)" : " (is etad running?)");
+        exit(1);
+    }
+    if (write(fd, cmd, strlen(cmd)) < 0 || write(fd, "\n", 1) < 0) { perror("eta"); exit(1); }
+    size_t cap = 8192, n = 0;
+    char *o = malloc(cap);
+    ssize_t r;
+    while (o && n < cap - 1 && (r = read(fd, o + n, cap - 1 - n)) > 0) n += (size_t)r;
+    close(fd);
+    if (!o) exit(1);
+    o[n] = 0;
+    return o;
+}
+
+/* Value after "key": in a flat JSON object (strings unquoted, escapes kept as is). */
+static void field(const char *obj, const char *key, char *out, size_t cap)
+{
+    char k[32];
+    snprintf(k, sizeof k, "\"%s\":", key);
+    const char *p = strstr(obj, k);
+    out[0] = 0;
+    if (!p) return;
+    p += strlen(k);
+    size_t n = 0;
+    if (*p == '"') {
+        for (p++; *p && *p != '"' && n < cap - 1; p++) {
+            if (*p == '\\' && p[1]) p++;
+            out[n++] = *p;
+        }
+    } else {
+        while (*p && *p != ',' && *p != '}' && *p != ']' && n < cap - 1) out[n++] = *p++;
+    }
+    out[n] = 0;
+}
+
+static int print_reply_error(const char *j)
+{
+    if (strstr(j, "\"ok\":true")) return 0;
+    char e[256];
+    field(j, "error", e, sizeof e);
+    fprintf(stderr, "eta: %s\n", e[0] ? e : j);
+    return 1;
+}
+
+static xpc_object_t msg(const char *type)
+{
+    xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(m, ETA_XPC_TYPE, type);
+    return m;
+}
+
+/* Indent a one-line JSON object, one key per line. */
+static void pretty(const char *j)
+{
+    int depth = 0;
+    bool str = false;
+    for (const char *p = j; *p; p++) {
+        char ch = *p;
+        if (str) {
+            putchar(ch);
+            if (ch == '\\' && p[1]) putchar(*++p);
+            else if (ch == '"') str = false;
+            continue;
+        }
+        switch (ch) {
+        case '"': str = true; putchar(ch); break;
+        case '{': printf("{\n%*s", (depth + 1) * 2, ""); depth++; break;
+        case '}': depth--; printf("\n%*s}", depth * 2, ""); break;
+        case ',': printf(",\n%*s", depth * 2, ""); break;
+        case ':': printf(": "); break;
+        default: putchar(ch);
+        }
+    }
+    putchar('\n');
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) usage();
+    const char *cmd = argv[1];
+    if (!strcmp(cmd, "status") && argc == 2) {
+        xpc_object_t r = request(msg(ETA_XPC_STATUS));
+        pretty(xpc_dictionary_get_string(r, "json"));
+        return 0;
+    }
+    if (!strcmp(cmd, "interfaces") && argc == 2) {
+        char *j = sock_cmd("interfaces"), mode[32];
+        if (print_reply_error(j)) return 1;
+        field(j, "mode", mode, sizeof mode);
+        printf("path: %s\n\n  %-7s %-9s %-5s %-6s %s\n", strcmp(mode, "auto") ? mode : "auto (wired Ethernet only)", "NAME", "KIND", "LINK",
+               "MTU", "LABEL");
+        for (const char *p = strstr(j, "{\"name\""); p; p = strstr(p + 1, "{\"name\"")) {
+            char name[16], kind[16], link[8], mtu[8], label[96], sel[8];
+            field(p, "name", name, sizeof name);
+            field(p, "kind", kind, sizeof kind);
+            field(p, "link", link, sizeof link);
+            field(p, "mtu", mtu, sizeof mtu);
+            field(p, "label", label, sizeof label);
+            field(p, "selected", sel, sizeof sel);
+            printf("%s %-7s %-9s %-5s %-6s %s%s\n", strcmp(sel, "true") ? " " : "*", name, kind, strcmp(link, "true") ? "down" : "up", mtu,
+                   label, strcmp(kind, "wifi") ? "" : "  (experimental)");
+        }
+        free(j);
+        return 0;
+    }
+    if (!strcmp(cmd, "interface") && argc == 3) {
+        char c[64];
+        snprintf(c, sizeof c, "interface %s", argv[2]);
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        printf("path set to %s; etad is looking for the receiver there (eta status to watch)\n", argv[2]);
+        if (strcmp(argv[2], "auto"))
+            printf("note: a receiver that sends a DEVICE_ID (revision 1.3) keeps its pairing on any interface. An older one\n"
+                   "      pairs by MAC address: if status shows a pairing error, run eta pair --reset here and eta-rx --unpair there.\n");
+        free(j);
+        return 0;
+    }
+    if (!strcmp(cmd, "failover") && argc == 3 && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off"))) {
+        char c[32];
+        snprintf(c, sizeof c, "failover %s", argv[2]);
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        printf("failover %s%s\n", argv[2], strcmp(argv[2], "on") ? "" : ": a path change restarts the stream (eta status shows the paths)");
+        free(j);
+        return 0;
+    }
+    if (!strcmp(cmd, "histo") && argc == 4 && !strcmp(argv[2], "--dump")) {
+        xpc_object_t r = request(msg(ETA_XPC_HISTO_DUMP));
+        FILE *f = fopen(argv[3], "w");
+        if (!f || fputs(xpc_dictionary_get_string(r, "csv"), f) < 0 || fclose(f)) { perror(argv[3]); return 1; }
+        printf("wrote %s\n", argv[3]);
+        return 0;
+    }
+    if (!strcmp(cmd, "pair") && argc == 3 && !strcmp(argv[2], "--reset")) {
+        request(msg(ETA_XPC_PAIR_RESET));
+        printf("pairing cleared on the Mac; also run eta-rx --unpair on the receiver\n");
+        return 0;
+    }
+    if (!strcmp(cmd, "peers") && argc == 2) {
+        char *j = sock_cmd("peers");
+        if (print_reply_error(j)) return 1;
+        const char *pd = strstr(j, "\"paired\":{");
+        if (pd) {
+            char id[64], name[96];
+            field(pd, "id", id, sizeof id);
+            field(pd, "name", name, sizeof name);
+            printf("paired: %s  %s\n\n", id, name);
+        } else {
+            printf("paired: none\n\n");
+        }
+        const char *p = strstr(j, "\"seen\":[");
+        int n = 0;
+        if (p) {
+            printf("  %-32s %-10s %-8s %-24s %s\n", "ID", "STATUS", "SEEN", "NAME", "DAC");
+            for (p = strstr(p, "{\"id\""); p; p = strstr(p + 1, "{\"id\"")) {
+                char id[64], st[16], ago[16], name[96], dac[96];
+                field(p, "id", id, sizeof id);
+                field(p, "status", st, sizeof st);
+                field(p, "last_seen_s", ago, sizeof ago);
+                field(p, "name", name, sizeof name);
+                field(p, "detail", dac, sizeof dac);
+                printf("  %-32s %-10s %-8s %-24s %s\n", id, st, strcat(ago, " s"), name[0] ? name : "-", dac[0] ? dac : "-");
+                n++;
+            }
+        }
+        if (!n) printf("  no receivers heard in the last 60 s\n");
+        free(j);
+        return 0;
+    }
+    if (!strcmp(cmd, "pair") && argc == 3 && strcmp(argv[2], "--reset")) {
+        char c[96];
+        snprintf(c, sizeof c, "pair %s", argv[2]);
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        printf("paired with %s; etad is opening the link (eta status to watch)\n", argv[2]);
+        printf("note: if that receiver is paired with another sender, run eta-rx --unpair on it\n");
+        free(j);
+        return 0;
+    }
+    if (!strcmp(cmd, "play")) {
+        if (argc == 3 && !strcmp(argv[2], "--stop")) {
+            request(msg(ETA_XPC_PLAY_STOP));
+            return 0;
+        }
+        xpc_object_t m = msg(ETA_XPC_PLAY_START);
+        const char *file = NULL, *fmt = NULL;
+        bool ts = false;
+        for (int i = 2; i < argc; i += 2) {
+            const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
+            if (!v) usage();
+            if (!strcmp(a, "--file")) file = v;
+            else if (!strcmp(a, "--testsignal")) { ts = true; xpc_dictionary_set_uint64(m, ETA_XPC_P_SEED, strtoull(v, NULL, 0)); }
+            else if (!strcmp(a, "--format")) fmt = v;
+            else if (!strcmp(a, "--rate")) xpc_dictionary_set_uint64(m, ETA_XPC_P_RATE, strtoull(v, NULL, 10));
+            else if (!strcmp(a, "--seconds")) xpc_dictionary_set_double(m, ETA_XPC_P_SECONDS, strtod(v, NULL));
+            else usage();
+        }
+        if (!file == !ts) usage();
+        if (file) {   /* opened here, as you: etad runs as _eta and can't see your files */
+            int fd = open(file, O_RDONLY);
+            if (fd < 0) { perror(file); return 1; }
+            const char *base = strrchr(file, '/');
+            xpc_dictionary_set_string(m, ETA_XPC_P_SOURCE, "file");
+            xpc_dictionary_set_fd(m, ETA_XPC_P_FD, fd);
+            xpc_dictionary_set_string(m, ETA_XPC_P_NAME, base ? base + 1 : file);
+            close(fd);
+        } else {
+            if (!fmt) usage();
+            xpc_dictionary_set_string(m, ETA_XPC_P_SOURCE, "testsignal");
+            xpc_dictionary_set_string(m, ETA_XPC_P_FORMAT, fmt);
+        }
+        request(m);
+        printf("playing; eta status to watch, sudo eta play --stop to stop\n");
+        return 0;
+    }
+    usage();
+}
