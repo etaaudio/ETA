@@ -114,7 +114,7 @@ static void buffer_target(void)
     assert(c.target_ms == ETA_BUFFER_MIN_MS);
     eta_clock_set_target(&c, 9000);
     assert(c.target_ms == ETA_BUFFER_MAX_MS);
-    printf("ok   buffer target: holds 200 ms against an 80 ppm DAC; clamped to 30..500\n");
+    printf("ok   buffer target: holds 200 ms against an 80 ppm DAC; clamped to 10..500\n");
 }
 
 int main(void)

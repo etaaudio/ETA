@@ -16,10 +16,11 @@
 
 /* Buffer levels. */
 #define ETA_TARGET_MS            50          /* default buffer level; the receiver's buffer_ms overrides it (SPEC 1.4) */
-#define ETA_BUFFER_MIN_MS        30
+#define ETA_BUFFER_MIN_MS        10          /* below ~30 needs a real-time receiver (busy mode, PREEMPT_RT) */
 #define ETA_BUFFER_MAX_MS        500
-#define ETA_ALSA_FILL_MS         20
-#define ETA_START_MIN_MS         30          /* SPEC 8.1: never start below this */
+#define ETA_ALSA_FILL_MS         20          /* queued to the DAC driver; less for small buffers: eta_alsa_fill_ms() */
+#define ETA_LOW_LATENCY_MS       40          /* buffers below this use 1 ms ALSA periods */
+#define ETA_START_MIN_MS         10          /* SPEC 8.1: never start below this */
 #define ETA_RX_RING_MS           600         /* holds ETA_BUFFER_MAX_MS plus jitter */
 #define ETA_MAC_RING_MS          250
 
@@ -31,5 +32,13 @@
 #define ETA_STATUS_TIMEOUT_NS    500000000ull   /* clock freezes */
 #define ETA_RX_IDLE_TIMEOUT_NS   2000000000ull  /* SPEC 12.3 T_IDLE */
 #define ETA_LIVENESS_GRACE_S     60
+
+/* How much of a buffer level sits in the DAC driver's queue: 20 ms normally; for small
+ * buffers half the level (at least 3 ms), so the rest still covers network jitter. */
+static inline unsigned eta_alsa_fill_ms(unsigned buffer_ms)
+{
+    unsigned f = buffer_ms / 2;
+    return f > ETA_ALSA_FILL_MS ? ETA_ALSA_FILL_MS : f < 3 ? 3 : f;
+}
 
 #endif

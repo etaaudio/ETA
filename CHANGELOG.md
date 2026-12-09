@@ -4,7 +4,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-- **Adjustable buffer level (SPEC 1.4):** the receiver's `buffer_ms` (30–500 ms, default 50) in `/etc/eta-rx.conf` or live with `eta-tui` (`b`) / the `buffer <ms>` command. It travels to senders in CAPS (new BUFFER_MS tag); the clock loop aims for it and the Mac's device reports it as latency, so A/V sync follows. A change restarts the stream at the new level. Senders without it, and receivers that don't send it, keep 50 ms.
+- **Adjustable buffer level (SPEC 1.4):** the receiver's `buffer_ms` (10–500 ms, default 50; below 40 ms it queues less to the DAC, in 1 ms ALSA periods) in `/etc/eta-rx.conf` or live with `eta-tui` (`b`) / the `buffer <ms>` command. It travels to senders in CAPS (new BUFFER_MS tag); the clock loop aims for it and the Mac's device reports it as latency, so A/V sync follows. A change restarts the stream at the new level. Senders without it, and receivers that don't send it, keep 50 ms.
 
 ## [0.1.1] - 2026-12-09
 

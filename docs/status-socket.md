@@ -25,7 +25,7 @@ Every `status` reply carries `"role": "receiver"` or `"role": "sender"`.
 | `interface <name>` or `interface auto` | sender | `{"ok": true}` once switched; persisted across restarts |
 | `outputs` | receiver | the playback devices (DACs) and which one is in use (below) |
 | `output <id>` | receiver | `{"ok": true}` once switched to that device (an `id` from `outputs`); stops any stream, re-reads the DAC's formats and sends the sender new CAPS; persisted, overriding the config's `alsa_device` |
-| `buffer <ms>` | receiver | `{"ok": true}` once the buffer level is set (30–500 ms, SPEC 1.4); saved across restarts, overriding the config's `buffer_ms`. Senders hear it in CAPS; a running stream restarts at the new level |
+| `buffer <ms>` | receiver | `{"ok": true}` once the buffer level is set (10–500 ms, SPEC 1.4); saved across restarts, overriding the config's `buffer_ms`. Senders hear it in CAPS; a running stream restarts at the new level |
 | `peers` | both | the paired device and the devices heard recently (below) |
 | `pair <id>` | both | `{"ok": true}` once paired with that device (one listed by `peers`); persisted. The receiver **adds** it to its paired senders (up to 8; error when full); a sender replaces its one receiver |
 | `unpair` | both | `{"ok": true}`; forgets the paired device, on the receiver **every** paired sender (sender: as `eta pair --reset`; receiver: as `eta-rx --unpair`) |
