@@ -18,7 +18,7 @@
 #include "eta_timeline.h"
 
 #define ETA_SHM_MAGIC          0x57465348u   /* "WFSH" */
-#define ETA_SHM_LAYOUT_VERSION 2
+#define ETA_SHM_LAYOUT_VERSION 3
 #define ETA_SHM_FORMATS        64   /* 12 PCM rates x 5 physical formats */
 #define ETA_SHM_RING_BYTES     (2822400u * 8u / 4u)   /* 0.25 s at the largest format (DoP 2,822.4 kHz x 8 bytes) */
 #define ETA_SHM_LINE           128
@@ -52,6 +52,7 @@ typedef struct {
     _Alignas(ETA_SHM_LINE) _Atomic uint32_t link_state;
     _Atomic uint64_t daemon_heartbeat;    /* +1 every sender cycle (500 us); stale after 200 ms */
     _Atomic int64_t rate_offset_ppb;      /* target clock offset; the plug-in slews toward it at <= 20 ppm/s */
+    _Atomic uint32_t buffer_ms;           /* the receiver's buffer level (CAPS BUFFER_MS); 0 = not known yet (50) */
     _Atomic uint64_t read_pos;            /* Mac position: frames etad has consumed */
     _Atomic uint64_t stream_base;         /* Mac position of wire position 0 */
     _Atomic uint32_t source_override;     /* 1 while `eta play` feeds the ring. etad then owns the format fields,

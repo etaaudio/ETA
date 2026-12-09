@@ -94,9 +94,33 @@ static void freeze_and_pause(void)
     printf("ok   startup hold, freeze, underrun pause, cap\n");
 }
 
+/* The receiver's BUFFER_MS: the loop holds that level instead of 50 ms; out of range is clamped. */
+static void buffer_target(void)
+{
+    eta_clock c;
+    const double rate = 44100, dac_ppm = 80;
+    eta_clock_init(&c, (uint32_t)rate, 0, 0);
+    eta_clock_set_target(&c, 200);
+    assert(c.target_ms == 200);
+    double sent = rate * 0.200, played = 0;   /* playback starts at the 200 ms level */
+    int64_t ppb = 0;
+    for (long ms = 1; ms <= 3600 * 1000; ms++) {
+        sent += rate * (1 + ppb * 1e-9) * 0.001;
+        played += rate * (1 + dac_ppm * 1e-6) * 0.001;
+        if (ms % 100 == 0) ppb = eta_clock_on_status(&c, (uint64_t)sent, (uint64_t)played, true, (uint64_t)ms * 1000000);
+        if (ms > 600 * 1000) assert(fabs((sent - played) * 1000 / rate - 200) < 5);   /* settled: within 5 ms of 200 */
+    }
+    eta_clock_set_target(&c, 5);
+    assert(c.target_ms == ETA_BUFFER_MIN_MS);
+    eta_clock_set_target(&c, 9000);
+    assert(c.target_ms == ETA_BUFFER_MAX_MS);
+    printf("ok   buffer target: holds 200 ms against an 80 ppm DAC; clamped to 30..500\n");
+}
+
 int main(void)
 {
     freeze_and_pause();
+    buffer_target();
     static const double dacs[] = { -300, -80, 0, 80, 300 };
     printf("     DAC ppm  start   peak level error   offset settles (±2 ppm)   applied jitter\n");
     for (int s = 0; s < 2; s++)

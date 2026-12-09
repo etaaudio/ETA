@@ -45,6 +45,7 @@ Installed files: `/usr/bin/eta-rx`, `/usr/lib/eta/{eta-tune,eta-hwstamp}`, `/etc
 | `interface` | none (required) | Port wired to the sender, e.g. `eth0` (or `wlan0`, experimental) |
 | `alsa_device` | `hw:0` | The DAC; `aplay -l` lists cards (card 1 → `hw:1`) |
 | `mode` | `busy` | `busy`: real-time polling (needs `PREEMPT_RT` and an isolated core). `sleep`: runs on any kernel, for trying it out |
+| `buffer_ms` | `50` | Buffer level, 30–500 ms. Larger rides out network stalls (Wi-Fi: 200), smaller lowers latency. `eta-tui` → `b` changes it live |
 | `name` | hostname | Shown on the sender if the DAC has no name |
 | `poll_cpu`, `irq_cpu` | 3, 2 | Busy mode: the core the polling thread owns, and the core network interrupts go to |
 | `fair_server_ns` | unset | Kernel 6.12+ busy mode: fair-server runtime on `poll_cpu` |

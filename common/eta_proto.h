@@ -62,6 +62,7 @@ enum {
     ETA_TAG_PROBE_SIZE        = 0x17,
     ETA_TAG_PAD               = 0x18,
     ETA_TAG_DEVICE_ID         = 0x19,   /* revision 1.3: permanent device identifier (SPEC 11.1) */
+    ETA_TAG_BUFFER_MS         = 0x1A,   /* revision 1.4: the receiver's buffer level, ms (SPEC 8.1, 10.2) */
     ETA_TAG_ERROR_CODE        = 0x20,
     ETA_TAG_ERROR_TEXT        = 0x21,
 };

@@ -44,6 +44,7 @@ static struct {
     stream_params sp;
     uint32_t stream_fmt_epoch;
     eta_format refused_fmt;
+    uint32_t buffer_ms;               /* the receiver's buffer level, CAPS BUFFER_MS (SPEC 1.4) */
     uint32_t refused_rate;
     eta_clock clk;
     int64_t saved_ppb;
@@ -459,6 +460,7 @@ static bool start_open(uint64_t now)
 static void begin_streaming(uint64_t now)
 {
     eta_clock_init(&c.clk, c.sp.rate, c.saved_ppb, c.saved_integral);
+    eta_clock_set_target(&c.clk, c.buffer_ms ? c.buffer_ms : ETA_TARGET_MS);   /* SPEC 10.2: the receiver's level */
     c.sp.live = true;
     c.sp.epoch++;
     stream_publish(&c.sp);
@@ -594,6 +596,14 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
     bool restarted = new_epoch(eta_get16(b + 4));
     c.last_error[0] = 0;
     c.caps_max_packet = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
+    /* SPEC 1.4: the level to aim for; the Core Audio device reports it as latency */
+    uint32_t bm = t->v[ETA_TAG_BUFFER_MS] && t->n[ETA_TAG_BUFFER_MS] == 2 ? eta_get16(t->v[ETA_TAG_BUFFER_MS]) : ETA_TARGET_MS;
+    if (bm != c.buffer_ms) {
+        c.buffer_ms = bm;
+        eta_clock_set_target(&c.clk, bm);
+        if (W.shm) atomic_store_explicit(&W.shm->buffer_ms, bm, memory_order_release);
+        fprintf(stderr, "etad: receiver buffer %u ms\n", bm);
+    }
     eta_caps nc = { 0 };
     for (int i = 0; i + 5 <= nf && nc.n < ETA_CAPS_MAX; i += 5) nc.e[nc.n++] = (eta_cap_entry){ fm[i], eta_get32(fm + i + 1) };
     char dac[64] = { 0 }, rx[64] = { 0 };
@@ -1247,14 +1257,14 @@ char *control_status_json(void)
             "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
             "\"device_format\":\"%s\",\"rate\":%u,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
-            "\"ppm\":%.2f,\"level_ms\":%.2f,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
+            "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
             "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"rx\":",
             stname[c.st], pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, c.pr.paired ? "true" : "false", c.pr.mac[0], c.pr.mac[1], c.pr.mac[2], c.pr.mac[3],
             c.pr.mac[4], c.pr.mac[5], pid, mine, c.failover ? "true" : "false", paths, b, a, phys_name(phys), rate,
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
             atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 ? "true" : "false",
             live ? wire_name(c.sp.wire) : "", live ? c.max_packet : 0, live ? c.sp.ppc : 0, live ? c.sp.gen : 0,
-            atomic_load(&s->rate_offset_ppb) / 1000.0, level, (unsigned long long)atomic_load(&W.gaps),
+            atomic_load(&s->rate_offset_ppb) / 1000.0, level, c.buffer_ms ? c.buffer_ms : ETA_TARGET_MS, (unsigned long long)atomic_load(&W.gaps),
             (unsigned long long)atomic_load(&W.late_cycles), (unsigned long long)atomic_load(&W.underruns),
             (unsigned long long)atomic_load(&W.packets), (unsigned long long)atomic_load(&s->overwrites),
             (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped);

@@ -25,6 +25,7 @@ Every `status` reply carries `"role": "receiver"` or `"role": "sender"`.
 | `interface <name>` or `interface auto` | sender | `{"ok": true}` once switched; persisted across restarts |
 | `outputs` | receiver | the playback devices (DACs) and which one is in use (below) |
 | `output <id>` | receiver | `{"ok": true}` once switched to that device (an `id` from `outputs`); stops any stream, re-reads the DAC's formats and sends the sender new CAPS; persisted, overriding the config's `alsa_device` |
+| `buffer <ms>` | receiver | `{"ok": true}` once the buffer level is set (30–500 ms, SPEC 1.4); saved across restarts, overriding the config's `buffer_ms`. Senders hear it in CAPS; a running stream restarts at the new level |
 | `peers` | both | the paired device and the devices heard recently (below) |
 | `pair <id>` | both | `{"ok": true}` once paired with that device (one listed by `peers`); persisted. The receiver **adds** it to its paired senders (up to 8; error when full); a sender replaces its one receiver |
 | `unpair` | both | `{"ok": true}`; forgets the paired device, on the receiver **every** paired sender (sender: as `eta pair --reset`; receiver: as `eta-rx --unpair`) |
@@ -72,6 +73,8 @@ More commands (controls) will be added here. A client must check `"ok"` and show
 ```
 
 *   `state`: `UNPAIRED`, `IDLE`, `STREAMING` or `NO_DAC`.
+*   `buffer_ms` (receiver): the buffer level in use (the target `stream.buffered_ms` is held near).
+*   `buffer_ms` (sender): the receiver's level from its last CAPS (50 if it sent none): the target `level_ms` is held near, and the latency the Mac's device reports.
 *   `udp` (receiver): `true` if the IPv6 link-local UDP binding (SPEC 2.5) is listening on port 47111 next to raw Ethernet.
 *   `binding` (receiver): how the paired sender talks to it, `raw` or `udp`; `null` when unpaired.
 *   `senders` (receiver): every paired sender, `[{"id", "name", "active"}]`; `peer` is the active one (streaming, or the last to open). Only one streams at a time; the others are told BUSY and wait (SPEC 11).

@@ -3,8 +3,8 @@
 # Runs both bindings: raw Ethernet (SPEC 2) and IPv6 link-local UDP (SPEC 2.5).
 # Not root? It re-runs itself in a user + network namespace (unshare -rn), so no sudo is needed.
 # Knobs: SECS (default 20), PPM (simulated DAC offset, default 0), PAIRS, SIZES, UDP_PAIRS,
-#        BINDINGS ("raw udp multi move" by default; "multi" = two paired senders taking turns,
-#        "move" = one sender changing interface, recognised by DEVICE_ID).
+#        BINDINGS ("raw udp multi move buffer" by default; "multi" = two paired senders taking turns,
+#        "move" = one sender changing interface, recognised by DEVICE_ID; "buffer" = a 200 ms buffer level).
 set -u
 if [ "$(id -u)" != 0 ] && [ -z "${ETA_IN_NS:-}" ]; then
     exec env ETA_IN_NS=1 unshare -rn sh "$0" "$@"
@@ -159,12 +159,32 @@ move_pass() {
     ip link del wa
 }
 
-for b in ${BINDINGS:-raw udp multi move}; do
+# Buffer level (SPEC 1.4): a receiver set to 200 ms says so in CAPS, starts at 200 ms, and the
+# sender's clock loop holds that level instead of 50 ms; still bit-perfect.
+buffer_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nbuffer_ms = 200\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds $((SECS + 10)) --status-socket "$D/s.sock" \
+        > "$D/rx.out" 2> "$D/rx.err" &
+    rxp=$!
+    sleep 0.3
+    ./eta-send/eta-send --device-id-file "$D/id.tx" --iface wa --format S32_LE --rate 48000 --seconds "$SECS" > "$D/tx.err" 2>&1
+    wait "$rxp"
+    rc=$?
+    lvl=$(sed -n 's/.*level \([0-9.]*\) ms.*/\1/p' "$D/tx.err" | tail -n 1)
+    echo "buffer level at the end: ${lvl:-?} ms (target 200)" >> "$D/rx.out"
+    case ${lvl%.*} in 1[89][0-9]|2[01][0-9]) ;; *) rc=1 ;; esac
+    report buf S32_LE 48000 1500 "$rc"
+    ip link del wa
+}
+
+for b in ${BINDINGS:-raw udp multi move buffer}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
         multi) multi_pass ;;
         move) move_pass ;;
+        buffer) buffer_pass ;;
     esac
 done
 [ "$fail" -eq 0 ] && echo "all runs bit-perfect" || echo "FAILED"

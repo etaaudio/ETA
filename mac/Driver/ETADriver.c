@@ -60,6 +60,7 @@ static struct {
     uint32_t phys, rate;
     /* read by the IO thread */
     _Atomic uint32_t bpf, ring_frames;
+    _Atomic uint32_t buffer_ms;        /* the receiver's buffer level: the device's latency */
     _Atomic(eta_shm *) shm;
     _Atomic bool link_down, alive, need_anchor;
     _Atomic uint32_t io_clients;
@@ -334,6 +335,9 @@ static void tick(void)
         }
         uint32_t ls = atomic_load(&s->link_state);
         if (fresh && (ls == ETA_LINK_READY || ls == ETA_LINK_STREAMING)) g.last_good_ns = now;
+        uint32_t bm = atomic_load_explicit(&s->buffer_ms, memory_order_acquire);   /* SPEC 1.4: the receiver's level */
+        if (!bm) bm = ETA_TARGET_MS;
+        if (bm != atomic_exchange(&g.buffer_ms, bm) && g.published) notify(kObjDevice, kAudioDevicePropertyLatency, 0);
     }
     atomic_store(&g.link_down, !fresh);
     bool alive = g.published && now - g.last_good_ns < LIVENESS_NS;
@@ -454,7 +458,7 @@ static OSStatus prop(AudioObjectID obj, const AudioObjectPropertyAddress *a, UIn
         case kAudioDevicePropertyDeviceIsRunning:      SCALAR(UInt32, atomic_load(&g.io_clients) > 0);
         case kAudioDevicePropertyDeviceCanBeDefaultDevice:
         case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: SCALAR(UInt32, output);
-        case kAudioDevicePropertyLatency:              SCALAR(UInt32, output ? st.rate * ETA_TARGET_MS / 1000 : 0);
+        case kAudioDevicePropertyLatency:              SCALAR(UInt32, output ? st.rate * (atomic_load(&g.buffer_ms) ? atomic_load(&g.buffer_ms) : ETA_TARGET_MS) / 1000 : 0);
         case kAudioDevicePropertyStreams:              ARRAY(AudioObjectID, str, output ? 1 : 0);
         case kAudioDevicePropertySafetyOffset:         SCALAR(UInt32, output ? (UInt32)((uint64_t)st.rate * ETA_CYCLE_NS / 1000000000ull) : 0);
         case kAudioDevicePropertyNominalSampleRate:    SCALAR(Float64, st.rate);
