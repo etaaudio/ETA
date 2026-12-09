@@ -1,0 +1,20 @@
+[Unit]
+Description=ETA sender: what apps play to the "eta" device, to an ETA receiver
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+# The network interface toward the receiver: eth0 unless /etc/default/eta-send says otherwise
+# (template: /usr/share/eta/eta-send.default).
+Environment=ETA_IFACE=eth0
+EnvironmentFile=-/etc/default/eta-send
+ExecStartPre=modprobe snd-aloop
+ExecStart=/usr/bin/eta-send --driver --iface ${ETA_IFACE} $ETA_ARGS
+StateDirectory=eta-send
+Environment=XDG_STATE_HOME=/var/lib/eta-send
+Restart=always
+RestartSec=2
+Nice=-10
+
+[Install]
+WantedBy=multi-user.target

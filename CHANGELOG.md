@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Linux sender device:** apps play to an **ETA** output (ALSA `eta`, and **ETA** in PipeWire desktops), and `eta-send --driver` sends it bit-perfect for integer formats, steering the kernel loopback card's clock to the DAC's. `eta-send.service` (off by default), module and ALSA/WirePlumber config ship in the receiver package. Test: `tests/aloop_test.sh` (verified on a Raspberry Pi 4).
+
 - **Adjustable send cycle (SPEC 1.6):** 250 µs to 4 ms (default 500), so 4,000 down to 250 cycles a second: shorter is steadier on a quiet wire, longer sends fewer, bigger packets (lighter load, Wi-Fi). `eta cycle <us>`, `eta-tui` → `c` on the Mac, `eta-send --cycle`. Receivers accept any cycle in range and judge timing against it; a receiver before 1.6 refuses and the sender falls back to 500. Timing histograms now cover 0–8 ms.
 
 - **Control the receiver from the Mac (SPEC 1.5):** the receiver lists its DACs in CAPS (OUTPUTS) and accepts SET from paired senders; `eta-tui` on the Mac has the same `b` (buffer level) and `o` (DAC) pickers as on the Pi (status socket `rx buffer <ms>`, `rx output <id>`). `remote_control = off` in eta-rx.conf turns it off.
