@@ -51,7 +51,7 @@ Tracks in the same format play gaplessly. Lossy files (MP3, AAC) are skipped: th
 | **Pairing (`p`)** | **Network path on the Mac (`i`)** |
 | ![The pairing popup](docs/images/tui-pairing.png) | ![The output path picker](docs/images/tui-picker.png) |
 
-Keys: `b` buffer level (Pi: 10–500 ms; smaller is lower latency, bigger rides out network stalls), `o` output DAC (Pi), `p` pairing, `u` unpair, `i` network path (Mac: automatic picks wired first, then Wi-Fi), `q` quit.
+Keys: `b` buffer level (10–500 ms; smaller is lower latency, bigger rides out network stalls), `o` output DAC: both work on the Pi and, over the network, from the Mac; `p` pairing, `u` unpair, `i` network path (Mac: automatic picks wired first, then Wi-Fi), `q` quit.
 
 ## What works
 

@@ -29,6 +29,7 @@ enum {
     ETA_T_CLOSE    = 0x14,
     ETA_T_PROBE    = 0x15,
     ETA_T_PROBE_OK = 0x16,
+    ETA_T_SET      = 0x17,         /* revision 1.5: a paired sender changes the receiver's settings (SPEC 7.4) */
     ETA_T_STATUS   = 0x20,
     ETA_T_NACK     = 0x21,         /* reserved: never sent in v1 */
     ETA_T_ERROR    = 0x7F,
@@ -63,6 +64,8 @@ enum {
     ETA_TAG_PAD               = 0x18,
     ETA_TAG_DEVICE_ID         = 0x19,   /* revision 1.3: permanent device identifier (SPEC 11.1) */
     ETA_TAG_BUFFER_MS         = 0x1A,   /* revision 1.4: the receiver's buffer level, ms (SPEC 8.1, 10.2) */
+    ETA_TAG_OUTPUTS           = 0x1B,   /* revision 1.5: the receiver's playback devices (list) */
+    ETA_TAG_OUTPUT_ID         = 0x1C,   /* revision 1.5: a device id, in SET */
     ETA_TAG_ERROR_CODE        = 0x20,
     ETA_TAG_ERROR_TEXT        = 0x21,
 };
@@ -89,6 +92,7 @@ enum {
     ETA_ERR_BAD_PACKET_SIZE     = 0x0005,
     ETA_ERR_INTERNAL            = 0x0006,
     ETA_ERR_BUSY                = 0x0007,   /* another paired sender is streaming: retry later (SPEC 9.1) */
+    ETA_ERR_BAD_SETTING         = 0x0008,   /* SET out of range or an unknown device (SPEC 7.4) */
 };
 
 /* Local return codes. Functions return 0 (or a length) on success, or one of

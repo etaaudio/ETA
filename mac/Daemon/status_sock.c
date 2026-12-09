@@ -81,6 +81,10 @@ static char *reply_for(char *cmd)
             else play_stop();
             return strdup("{\"ok\":true}\n");
         }
+    } else if (!strncmp(cmd, "rx buffer ", 10) || !strncmp(cmd, "rx output ", 10)) {   /* SPEC 7.4: the receiver's settings */
+        bool buf = cmd[3] == 'b';
+        if (control_rx_set(buf ? (uint32_t)strtoul(cmd + 10, NULL, 10) : 0, buf ? NULL : cmd + 10, &err) == 0)
+            return strdup("{\"ok\":true}\n");
     } else if (!strcmp(cmd, "unpair")) {
         if (control_pair_reset() == 0) return strdup("{\"ok\":true}\n");
         err = "could not remove the pairing file";

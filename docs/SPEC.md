@@ -6,6 +6,7 @@
 *   **Revision 1.2 (2026-12-09):** a receiver MAY pair with up to 8 senders (Section 11); only one streams at a time, and an OPEN from another paired sender during a stream gets the new ERROR `BUSY` (`0x0007`). No change to packet formats; a revision 1.1 sender treats BUSY like any unknown error.
 *   **Revision 1.3 (2026-12-09):** devices carry a permanent DEVICE_ID (tag `0x19`) in HELLO and CAPS, and pairing follows it instead of the address, so a paired peer can move between interfaces and bindings (Section 11.1). Receivers MAY announce themselves with DNS-SD (Section 2.6). A sender MAY fail over to another path to its paired receiver (Section 11.2; off by default). Packets without DEVICE_ID still work as in revision 1.2.
 *   **Revision 1.4 (2026-12-09):** the receiver chooses the buffer level (10–500 ms) and says so in CAPS with BUFFER_MS (tag `0x1A`); it starts playback at that level and the sender aims for it (Sections 8.1, 10.2). Without BUFFER_MS the level is 50 ms, as before.
+*   **Revision 1.5 (2026-12-09):** a receiver MAY list its playback devices in CAPS (OUTPUTS, tag `0x1B`), and a paired sender MAY change the receiver's buffer level or device with SET (type `0x17`; Section 7.4). A receiver that doesn't support SET ignores it.
 *   **License:** CC BY 4.0 (see `docs/LICENSE-SPEC`)
 *   **Design document:** `docs/designs/eta_design.md` (revision 3). Where the two disagree on wire behavior, this document wins.
 
@@ -249,6 +250,8 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x18` | PAD | any bytes; value ignored | list |
 | `0x19` | DEVICE_ID | 16 bytes: the sending device's permanent identifier (Section 11.1) | single |
 | `0x1A` | BUFFER_MS | 2 bytes: the buffer level the receiver uses, in ms, 10–500 (Sections 8.1, 10.2) | single |
+| `0x1B` | OUTPUTS | the receiver's playback devices, repeated entries: flags (1 byte: bit 0 = in use), id length (1), id (UTF-8), name length (1), name (UTF-8); at most 8 entries, names cut to 40 bytes | list |
+| `0x1C` | OUTPUT_ID | UTF-8: a playback device id from OUTPUTS | single |
 | `0x20` | ERROR_CODE | 2 bytes (Section 9) | single |
 | `0x21` | ERROR_TEXT | UTF-8, for logs only | single |
 
@@ -266,6 +269,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x14` | CLOSE | sender → receiver | unicast |
 | `0x15` | PROBE | sender → receiver | unicast |
 | `0x16` | PROBE_OK | receiver → sender | unicast |
+| `0x17` | SET | sender → receiver | unicast |
 | `0x20` | STATUS | receiver → sender | unicast |
 | `0x21` | NACK | reserved for retransmission; MUST NOT be sent in version 1 | — |
 | `0x7F` | ERROR | either | unicast |
@@ -275,7 +279,8 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | Message | Required | Optional |
 |---|---|---|
 | HELLO | VERSIONS | NAME, DEVICE_ID |
-| CAPS | VERSIONS (the one chosen version), NAME, FORMATS, MAX_PACKET, STATE | DAC_NAME, DEVICE_ID, BUFFER_MS |
+| CAPS | VERSIONS (the one chosen version), NAME, FORMATS, MAX_PACKET, STATE | DAC_NAME, DEVICE_ID, BUFFER_MS, OUTPUTS |
+| SET | at least one of BUFFER_MS, OUTPUT_ID | — |
 | OPEN | GENERATION, FORMAT, RATE, MAX_PACKET, PACKETS_PER_CYCLE, CYCLE_US | — |
 | OPEN_OK | GENERATION | ALSA_BUFFER, ALSA_PERIOD |
 | CLOSE | GENERATION | — |
@@ -311,6 +316,14 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 *   **PROBE / PROBE_OK:** see Section 8.3.
 *   **STATUS:** sent by a paired receiver to each of its paired peers every 100 ms ± 10 ms, in every state, whether or not a stream is open. A sender that isn't streaming ignores the stream fields (GENERATION does not match its own).
 *   **ERROR:** see Section 9. An implementation MUST NOT send more than one ERROR per second to the same peer.
+
+### 7.4 Remote settings (SET)
+
+*   **Who:** only a paired sender (Section 11). A receiver MUST ignore SET from anyone else, and MAY ignore all SET by local configuration.
+*   **BUFFER_MS:** the receiver changes its buffer level (10–500 ms) exactly as a local change would (Section 10.2): it ends a running stream and sends CAPS to its paired senders.
+*   **OUTPUT_ID:** the receiver switches to that playback device (an id from its latest OUTPUTS): it stops a running stream, opens the device, and sends CAPS with the new formats.
+*   **Reply:** the new CAPS. A value it can't use gets ERROR `BAD_SETTING` and changes nothing.
+*   **Rate:** a sender SHOULD NOT send more than one SET per second.
 
 ## 8. Streams
 
@@ -365,7 +378,9 @@ packets_per_cycle = ceil(max_due × bytes_per_frame ÷ sample_payload)
 | `0x0006` | INTERNAL | either | Any other failure | The other side logs ERROR_TEXT. A sender goes to FAULT. |
 | `0x0007` | BUSY | receiver | OPEN from a paired sender while another paired sender's stream is open | The sender goes to READY and SHOULD send OPEN again no sooner than 1 s later; it MAY tell the user it is waiting. A sender acts on BUSY only while waiting for OPEN_OK. |
 
-Codes `0x0008`–`0x7FFF` are reserved. Codes `0x8000`–`0xFFFF` are for experiments.
+| `0x0008` | BAD_SETTING | receiver | SET with a buffer level out of range or an unknown device id | The sender reports it to the user; nothing changed. |
+
+Codes `0x0009`–`0x7FFF` are reserved. Codes `0x8000`–`0xFFFF` are for experiments.
 
 ### 9.2 Choosing a version
 
