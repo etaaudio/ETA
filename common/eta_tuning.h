@@ -15,10 +15,12 @@
 #define ETA_RESUME_BAND_MS       20.0        /* integration resumes inside ±20 ms after an underrun */
 
 /* Buffer levels. */
-#define ETA_TARGET_MS            50
+#define ETA_TARGET_MS            50          /* default buffer level; the receiver's buffer_ms overrides it (SPEC 1.4) */
+#define ETA_BUFFER_MIN_MS        30
+#define ETA_BUFFER_MAX_MS        500
 #define ETA_ALSA_FILL_MS         20
 #define ETA_START_MIN_MS         30          /* SPEC 8.1: never start below this */
-#define ETA_RX_RING_MS           200
+#define ETA_RX_RING_MS           600         /* holds ETA_BUFFER_MAX_MS plus jitter */
 #define ETA_MAC_RING_MS          250
 
 /* Cycle. */

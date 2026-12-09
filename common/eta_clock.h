@@ -12,6 +12,7 @@
 
 typedef struct {
     uint32_t frame_rate;
+    double   target_ms;       /* level to hold: the receiver's BUFFER_MS (ETA_TARGET_MS by default) */
     int64_t  ppb;             /* applied offset, slewed and capped */
     double   integral;        /* ms*s; holds the DAC's offset */
     double   levels[ETA_LEVEL_AVG_N];
@@ -27,6 +28,8 @@ void    eta_clock_init(eta_clock *c, uint32_t frame_rate, int64_t saved_ppb, dou
 int64_t eta_clock_on_status(eta_clock *c, uint64_t sender_pos, uint64_t played_pos, bool alsa_running, uint64_t now_ns);
 int64_t eta_clock_tick(eta_clock *c, uint64_t now_ns);
 void    eta_clock_underrun(eta_clock *c);
+/* The receiver's buffer level (CAPS BUFFER_MS); out-of-range values are clamped to 30..500. */
+void    eta_clock_set_target(eta_clock *c, uint32_t ms);
 void    eta_clock_save(const eta_clock *c, int64_t *ppb, double *integral);
 
 /* Averaged level in ms (diagnostics and tests). */

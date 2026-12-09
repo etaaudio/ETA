@@ -5,6 +5,7 @@
 *   **Revision 1.1 (2026-12-08):** the IPv6 link-local UDP binding (Section 2.5) becomes a normative, optional binding; "address" in pairing rules covers both bindings. No change to packet formats.
 *   **Revision 1.2 (2026-12-09):** a receiver MAY pair with up to 8 senders (Section 11); only one streams at a time, and an OPEN from another paired sender during a stream gets the new ERROR `BUSY` (`0x0007`). No change to packet formats; a revision 1.1 sender treats BUSY like any unknown error.
 *   **Revision 1.3 (2026-12-09):** devices carry a permanent DEVICE_ID (tag `0x19`) in HELLO and CAPS, and pairing follows it instead of the address, so a paired peer can move between interfaces and bindings (Section 11.1). Receivers MAY announce themselves with DNS-SD (Section 2.6). A sender MAY fail over to another path to its paired receiver (Section 11.2; off by default). Packets without DEVICE_ID still work as in revision 1.2.
+*   **Revision 1.4 (2026-12-09):** the receiver chooses the buffer level (30–500 ms) and says so in CAPS with BUFFER_MS (tag `0x1A`); it starts playback at that level and the sender aims for it (Sections 8.1, 10.2). Without BUFFER_MS the level is 50 ms, as before.
 *   **License:** CC BY 4.0 (see `docs/LICENSE-SPEC`)
 *   **Design document:** `docs/designs/eta_design.md` (revision 3). Where the two disagree on wire behavior, this document wins.
 
@@ -247,6 +248,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x17` | PROBE_SIZE | 2 bytes: total ETA packet size of the PROBE being sent or acknowledged | single |
 | `0x18` | PAD | any bytes; value ignored | list |
 | `0x19` | DEVICE_ID | 16 bytes: the sending device's permanent identifier (Section 11.1) | single |
+| `0x1A` | BUFFER_MS | 2 bytes: the buffer level the receiver uses, in ms, 30–500 (Sections 8.1, 10.2) | single |
 | `0x20` | ERROR_CODE | 2 bytes (Section 9) | single |
 | `0x21` | ERROR_TEXT | UTF-8, for logs only | single |
 
@@ -273,7 +275,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | Message | Required | Optional |
 |---|---|---|
 | HELLO | VERSIONS | NAME, DEVICE_ID |
-| CAPS | VERSIONS (the one chosen version), NAME, FORMATS, MAX_PACKET, STATE | DAC_NAME, DEVICE_ID |
+| CAPS | VERSIONS (the one chosen version), NAME, FORMATS, MAX_PACKET, STATE | DAC_NAME, DEVICE_ID, BUFFER_MS |
 | OPEN | GENERATION, FORMAT, RATE, MAX_PACKET, PACKETS_PER_CYCLE, CYCLE_US | — |
 | OPEN_OK | GENERATION | ALSA_BUFFER, ALSA_PERIOD |
 | CLOSE | GENERATION | — |
@@ -321,7 +323,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 3.  The receiver checks the request, prepares its output and answers OPEN_OK. If it can't, it answers ERROR (`UNSUPPORTED_FORMAT`, `BAD_PACKET_SIZE` or `NO_DAC`).
 4.  After OPEN_OK, the sender starts the cycle at wire position 0, sequence 0.
 
-**Starting playback.** A receiver MUST NOT start playback until it has buffered at least 30 ms of audio. It SHOULD start once it holds 50 ms, counting frames queued to the DAC driver plus frames received and not yet written.
+**Starting playback.** A receiver MUST NOT start playback until it has buffered at least 30 ms of audio. It SHOULD start once it holds its buffer level (the BUFFER_MS it sent in CAPS, else 50 ms), counting frames queued to the DAC driver plus frames received and not yet written.
 
 **Changing format.** A sender MUST send a new OPEN, with a new generation, for any change of format or rate.
 
@@ -394,7 +396,8 @@ These are the minimum rules that let any sender follow any receiver's DAC clock.
 *   **No resampling:** the sender MUST follow the DAC by changing its frame rate, never by resampling.
 *   **Limits:** it MUST NOT change its rate offset by more than 20 ppm per second, and MUST NOT let the offset exceed ±500 ppm of nominal.
 *   **Lost STATUS:** if no STATUS arrives for 500 ms, the sender MUST hold its rate offset where it is.
-*   **Target level (informative):** the reference sender aims for 50 ms.
+*   **Target level:** the sender aims for the receiver's BUFFER_MS from its latest CAPS, or 50 ms if CAPS had none. A larger level rides out longer network stalls (Wi-Fi); a smaller one lowers latency. A sender that reports output latency to its audio system SHOULD include the level.
+*   **Changing the level:** a receiver that changes its BUFFER_MS sends CAPS to its paired senders and ends a running stream as if T_IDLE had expired, so the next stream starts at the new level.
 
 ## 11. Pairing
 

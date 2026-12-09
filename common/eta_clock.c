@@ -6,6 +6,7 @@ void eta_clock_init(eta_clock *c, uint32_t frame_rate, int64_t saved_ppb, double
 {
     memset(c, 0, sizeof *c);
     c->frame_rate = frame_rate;
+    c->target_ms = ETA_TARGET_MS;
     c->ppb = saved_ppb > ETA_PPB_CAP ? ETA_PPB_CAP : saved_ppb < -ETA_PPB_CAP ? -ETA_PPB_CAP : saved_ppb;
     c->integral = saved_integral;
 }
@@ -35,7 +36,7 @@ int64_t eta_clock_on_status(eta_clock *c, uint64_t sender_pos, uint64_t played_p
     if (alsa_running) c->running = true;
     if (!c->running) return c->ppb;  /* startup: hold the saved offset */
 
-    double err = eta_clock_level_ms(c) - ETA_TARGET_MS;
+    double err = eta_clock_level_ms(c) - c->target_ms;
     if (c->paused && err > -ETA_RESUME_BAND_MS && err < ETA_RESUME_BAND_MS) c->paused = false;
 
     /* Integrate unless paused, or unless the output is pinned at the cap and
@@ -74,4 +75,11 @@ void eta_clock_save(const eta_clock *c, int64_t *ppb, double *integral)
 {
     *ppb = c->ppb;
     *integral = c->integral;
+}
+
+void eta_clock_set_target(eta_clock *c, uint32_t ms)
+{
+    if (ms < ETA_BUFFER_MIN_MS) ms = ETA_BUFFER_MIN_MS;
+    if (ms > ETA_BUFFER_MAX_MS) ms = ETA_BUFFER_MAX_MS;
+    c->target_ms = ms;
 }

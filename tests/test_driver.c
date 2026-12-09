@@ -212,6 +212,19 @@ int main(void)
     assert(get(3, kAudioStreamPropertyAvailablePhysicalFormats, kAudioObjectPropertyScopeGlobal, fm, sizeof fm) == 8 * sizeof *fm);
     printf("ok   caps change: formats replaced, current format re-chosen\n");
 
+    /* ---- latency: the receiver's buffer level (SPEC 1.4), 50 ms until etad says otherwise ---- */
+    UInt32 lat;
+    Float64 sr;
+    get(2, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, &sr, sizeof sr);
+    get(2, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, &lat, sizeof lat);
+    assert(lat == (UInt32)(sr * 50 / 1000));
+    changed = 0;
+    atomic_store(&s->buffer_ms, 200);
+    eta_driver_test_tick();
+    get(2, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, &lat, sizeof lat);
+    assert(lat == (UInt32)(sr * 200 / 1000) && changed);
+    printf("ok   latency follows the receiver's buffer level, with a change notice\n");
+
     /* ---- volume: a control on the device; gain in ProcessMix, none at 100% ---- */
     AudioObjectID ctl[2];
     assert(get(2, kAudioObjectPropertyControlList, kAudioObjectPropertyScopeGlobal, ctl, sizeof ctl) == 4 && ctl[0] == 4);

@@ -89,6 +89,7 @@ static struct {
     /* our counters */
     uint64_t packets, late_cycles, dropped;
     eta_caps caps;               /* the receiver's last CAPS formats */
+    uint32_t buffer_ms;          /* the receiver's buffer level, CAPS BUFFER_MS (SPEC 1.4); 0 = 50 */
     bool reformat;               /* driver: Windows switched format; re-open */
     uint64_t retry_at;           /* BUSY: another sender has the receiver; open again after this */
     bool busy_said, drv_playing, fmt_wait;   /* fmt_wait: driver plays a rate the DAC doesn't take */
@@ -268,6 +269,7 @@ static void start_stream(uint64_t now)
     s.pos = 0;
     s.seq = 0;
     eta_clock_init(&s.clk, cfg.rate, s.saved_ppb, s.saved_integral);
+    eta_clock_set_target(&s.clk, s.buffer_ms ? s.buffer_ms : ETA_TARGET_MS);
     eta_lap_init(&s.cur, now, cfg.rate * ETA_MAC_RING_MS / 1000, cfg.rate, (eta_timebase){ 1, 1 });
     s.cur_ppb = s.clk.ppb;
     s.next = s.cur;
@@ -417,6 +419,8 @@ static void on_caps(const tlvs *t, const net_addr *src, uint16_t epoch, uint64_t
     s.last_error[0] = 0;
     bool restarted = new_epoch(epoch);
     s.caps_max_packet = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
+    s.buffer_ms = t->v[ETA_TAG_BUFFER_MS] && t->n[ETA_TAG_BUFFER_MS] == 2 ? eta_get16(t->v[ETA_TAG_BUFFER_MS]) : ETA_TARGET_MS;
+    eta_clock_set_target(&s.clk, s.buffer_ms);   /* SPEC 10.2: aim for the receiver's level */
     s.caps.n = 0;
     for (size_t i = 0; i + 5 <= t->nlist[1] && s.caps.n < ETA_CAPS_MAX; i += 5)
         s.caps.e[s.caps.n++] = (eta_cap_entry){ t->list[1][i], eta_get32(t->list[1] + i + 1) };
@@ -643,10 +647,10 @@ static void publish_status(uint64_t now)
         cfg.driver && df.running ? "true" : "false", cfg.driver && df.known && df.phys != ETA_PHYS_F32 ? "true" : "false",
         cfg.driver ? (df.running ? "Windows (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
     n += snprintf(st + n, sizeof st - (size_t)n,
-        "\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,"
+        "\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,"
         "\"gaps\":%u,\"late_cycles\":%llu,\"underruns\":%u,\"packets\":%llu,\"overwrites\":0,\"late_io\":0,\"dropped\":%llu,",
         streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", s.max_packet, streaming ? s.ppc : 0, s.gen,
-        s.clk.ppb / 1000.0, streaming ? eta_clock_level_ms(&s.clk) : 0.0, s.counters[0], (unsigned long long)s.late_cycles,
+        s.clk.ppb / 1000.0, streaming ? eta_clock_level_ms(&s.clk) : 0.0, s.buffer_ms ? s.buffer_ms : ETA_TARGET_MS, s.counters[0], (unsigned long long)s.late_cycles,
         s.counters[3], (unsigned long long)s.packets, (unsigned long long)s.dropped);
     if (s.last_error[0]) n += snprintf(st + n, sizeof st - (size_t)n, "\"last_error\":%s,", jstr(s.last_error, a, sizeof a));
     if (cfg.driver)
