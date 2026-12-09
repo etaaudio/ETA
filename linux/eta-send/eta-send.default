@@ -1,0 +1,5 @@
+# Copy to /etc/default/eta-send, then: sudo systemctl enable --now eta-send
+# The interface toward the receiver:
+ETA_IFACE=eth0
+# More options, e.g. --udp or --cycle 1000 (see eta-send --help):
+ETA_ARGS=
