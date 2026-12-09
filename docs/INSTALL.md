@@ -9,7 +9,19 @@ From the [Releases](https://github.com/etaaudio/ETA/releases) page:
 *   **Raspberry Pi (64-bit Raspberry Pi OS):** `sudo apt install ./eta-receiver_<version>_arm64.deb`. It writes `/etc/eta-rx.conf` with the wired port and the first USB DAC it finds, `mode = sleep`, and starts `eta-rx`. Remove with `sudo apt remove eta-receiver` (`purge` also removes the config and pairing).
 *   **Mac (Apple Silicon):** open `ETA-<version>-macOS.pkg`. It is not notarized yet: allow it under System Settings → Privacy & Security → Open Anyway. Remove with `sudo sh "/Library/Application Support/ETA/uninstall.sh"`.
 
-Both keep the pairing and settings of an install from before the rename (WaveField). The rest of this page builds from source.
+*   **AudioLinux, Arch Linux ARM (Arch):** `sudo pacman -U eta-receiver-<version>-<arch>.pkg.tar.zst` (`aarch64` for a Raspberry Pi), or build it with `makepkg -si` in `packaging/arch`. AudioLinux in RAM mode: install in normal mode, as with any package.
+*   **GentooPlayer, Gentoo:** the ebuild compiles on the machine. Add the overlay once, then emerge:
+    ```sh
+    sudo mkdir -p /var/db/repos/eta /etc/portage/repos.conf
+    sudo git clone --depth 1 https://github.com/etaaudio/ETA /tmp/eta && sudo cp -r /tmp/eta/packaging/gentoo/. /var/db/repos/eta/
+    printf '[eta]\nlocation = /var/db/repos/eta\n' | sudo tee /etc/portage/repos.conf/eta.conf
+    sudo emerge -av media-sound/eta-receiver
+    sudo rc-update add eta-rx default && sudo rc-service eta-rx start
+    ```
+    Compiling on a Pi is slow; the tarball below needs no compiler.
+*   **Any other Linux (glibc, systemd or OpenRC):** the prebuilt `eta-receiver-<version>-linux-<arch>.tar.gz`: unpack it and run `sudo sh install.sh`.
+
+All of them keep the pairing and settings of an install from before the rename (WaveField). The rest of this page builds from source.
 
 ## 1. Receiver (Linux)
 

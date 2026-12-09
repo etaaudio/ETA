@@ -1,0 +1,32 @@
+# ETA receiver for Arch Linux and Arch-based systems (AudioLinux, Arch Linux ARM on a Raspberry Pi).
+# Build:   makepkg -si        (from this folder; fetches the release source from GitHub)
+# Or install a prebuilt package from the Releases page:  sudo pacman -U eta-receiver-*.pkg.tar.zst
+# SPDX-License-Identifier: MIT
+pkgname=eta-receiver
+pkgver=0.1.1
+pkgrel=1
+pkgdesc="ETA (aEther Transport Audio) receiver: bit-perfect audio from an ETA sender to a USB DAC"
+arch=('aarch64' 'x86_64' 'armv7h')
+url="https://github.com/etaaudio/ETA"
+license=('MIT')
+depends=('alsa-lib' 'glibc')
+optdepends=('avahi: announce the receiver on the network (DNS-SD; provides libdns_sd.so.1)')
+makedepends=('rust')
+install=eta-receiver.install
+source=("$pkgname-$pkgver.tar.gz::https://github.com/etaaudio/ETA/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "ETA-$pkgver"
+    make -C linux WERROR= eta-rx/eta-rx eta-hwstamp
+    cd tools/eta-tui && cargo build --release --locked
+}
+
+package() {
+    cd "ETA-$pkgver"
+    make -C linux WERROR= install DESTDIR="$pkgdir"
+    # a package's unit lives in /usr/lib; /etc/eta-rx.conf is written by first-config.sh at install
+    install -D -m 0644 "$pkgdir/etc/systemd/system/eta-rx.service" "$pkgdir/usr/lib/systemd/system/eta-rx.service"
+    rm -rf "$pkgdir/etc"
+    install -D -m 0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

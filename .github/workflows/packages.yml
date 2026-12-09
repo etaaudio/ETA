@@ -1,0 +1,96 @@
+name: Packages
+
+# Builds and tests the receiver for each distribution family: a prebuilt tarball (any glibc
+# Linux, systemd or OpenRC), Arch packages (AudioLinux, Arch Linux ARM) and the Gentoo ebuild
+# (GentooPlayer). Runs on demand and when packaging or receiver code changes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['packaging/**', 'linux/**', 'common/**', 'tools/eta-tui/**', '.github/workflows/packages.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  tarball:
+    name: Tarball (${{ matrix.arch }}), installed with systemd
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04 }        # glibc 2.35: runs on newer systems too
+          - { arch: aarch64, runner: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo build --release --locked
+        working-directory: tools/eta-tui
+      - run: sh packaging/linux-tarball.sh dist
+      - name: Install it like a user would, and check the service runs
+        run: |
+          tar -C /tmp -xzf dist/*.tar.gz
+          sudo sh /tmp/eta-receiver-*/install.sh
+          cat /etc/eta-rx.conf | grep -E '^(interface|alsa_device|mode)'
+          sleep 2
+          systemctl is-active eta-rx
+          sudo eta-rx --status | head -c 300; echo
+          sudo sh /tmp/eta-receiver-*/install.sh --remove
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarball-${{ matrix.arch }}
+          path: dist/*.tar.gz
+
+  arch:
+    name: Arch package (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest, image: 'archlinux:latest' }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, image: 'menci/archlinuxarm:latest' }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    steps:
+      - run: |
+          pacman-key --init && pacman-key --populate >/dev/null 2>&1 || true
+          pacman -Syu --noconfirm --needed base-devel git rust alsa-lib
+      - uses: actions/checkout@v5
+      - name: makepkg from this commit (as the release tarball would be)
+        run: |
+          ver=$(cat VERSION)
+          git config --global --add safe.directory "$PWD"
+          useradd -m builder
+          mkdir /build && cp packaging/arch/PKGBUILD packaging/arch/eta-receiver.install /build/
+          git archive --prefix="ETA-$ver/" HEAD -o "/build/eta-receiver-$ver.tar.gz"
+          sed -i "s/^pkgver=.*/pkgver=$ver/" /build/PKGBUILD
+          chown -R builder /build
+          su builder -c 'cd /build && makepkg -f --noconfirm'
+          pacman -Qlp /build/*.pkg.tar.zst
+          pacman -U --noconfirm /build/*.pkg.tar.zst || true   # scriptlets call systemctl: no systemd in a container
+          test -x /usr/bin/eta-rx && test -x /usr/bin/eta-tui && test -f /usr/lib/systemd/system/eta-rx.service
+          ldd /usr/bin/eta-rx
+          mkdir -p dist && cp /build/*.pkg.tar.zst dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-${{ matrix.arch }}
+          path: dist/*.pkg.tar.zst
+
+  gentoo:
+    name: Gentoo ebuild (amd64, OpenRC)
+    runs-on: ubuntu-latest
+    container: gentoo/stage3:latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: emerge the overlay's ebuild from this commit
+        run: |
+          ver=$(cat VERSION)
+          emerge-webrsync -q
+          git config --global --add safe.directory "$PWD" || true
+          mkdir -p /var/db/repos/eta /var/cache/distfiles /etc/portage/repos.conf
+          cp -r packaging/gentoo/. /var/db/repos/eta/
+          printf '[eta]\nlocation = /var/db/repos/eta\n' > /etc/portage/repos.conf/eta.conf
+          tar --transform "s,^,ETA-$ver/," -czf "/var/cache/distfiles/eta-receiver-$ver.tar.gz" --exclude=.git .
+          ebuild "/var/db/repos/eta/media-sound/eta-receiver/eta-receiver-$ver.ebuild" manifest
+          USE="-dnssd" FEATURES="-sandbox -usersandbox" emerge --oneshot --quiet-build=y "=media-sound/eta-receiver-$ver"
+          test -x /usr/bin/eta-rx && test -x /etc/init.d/eta-rx && test -f /etc/eta-rx.conf
+          cat /etc/init.d/eta-rx | head -5

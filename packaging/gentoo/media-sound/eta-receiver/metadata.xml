@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<name>etaaudio</name>
+	</maintainer>
+	<use>
+		<flag name="dnssd">Pull in Avahi's dns_sd compatibility library so the receiver announces itself (DNS-SD)</flag>
+	</use>
+	<upstream>
+		<remote-id type="github">etaaudio/ETA</remote-id>
+	</upstream>
+</pkgmetadata>

@@ -4,25 +4,7 @@
 set -e
 [ "$1" = configure ] || exit 0
 sh /usr/lib/eta/migrate.sh
-if [ ! -e /etc/eta-rx.conf ]; then
-    IF=""
-    for d in /sys/class/net/*; do
-        n=${d##*/}
-        case "$n" in lo|wl*|docker*|veth*|br*|virbr*|tun*|tap*) continue ;; esac
-        [ -e "$d/device" ] || continue                 # real hardware only
-        [ -z "$IF" ] && IF=$n
-        [ "$(cat "$d/operstate" 2>/dev/null)" = up ] && { IF=$n; break; }
-    done
-    DAC=hw:0
-    for c in /proc/asound/card*; do
-        [ -e "$c/usbid" ] || continue                  # the first USB audio device
-        DAC="hw:CARD=$(cat "$c/id"),DEV=0"
-        break
-    done
-    sed -e "s/^interface *=.*/interface = $IF/" -e "s/^alsa_device *=.*/alsa_device = $DAC/" -e "s/^mode *=.*/mode = sleep/" \
-        /usr/share/eta/eta-rx.conf > /etc/eta-rx.conf
-    echo "eta-receiver: wrote /etc/eta-rx.conf (interface $IF, DAC $DAC, mode sleep); change it there or with eta-tui (o)"
-fi
+sh /usr/lib/eta/first-config.sh
 # The person installing can watch and pair without sudo.
 U=${SUDO_USER:-}
 if [ -n "$U" ] && [ "$U" != root ]; then usermod -aG eta "$U" && echo "eta-receiver: added $U to group eta (log in again for eta-tui)"; fi

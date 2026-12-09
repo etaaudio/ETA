@@ -15,8 +15,8 @@ r="$stage/eta-receiver"
 make -C linux clean all >/dev/null
 make -C linux install DESTDIR="$r" >/dev/null
 # The config is written by postinst (detected port and DAC), never overwritten: ship a template.
-mkdir -p "$r/usr/share/eta" "$r/usr/share/doc/eta-receiver" "$r/DEBIAN"
-mv "$r/etc/eta-rx.conf" "$r/usr/share/eta/eta-rx.conf"
+mkdir -p "$r/usr/share/doc/eta-receiver" "$r/DEBIAN"
+rm "$r/etc/eta-rx.conf"   # the template is in /usr/share/eta
 mkdir -p "$r/usr/lib/systemd/system"   # a package's unit; /etc/systemd/system is for local overrides
 mv "$r/etc/systemd/system/eta-rx.service" "$r/usr/lib/systemd/system/"
 rm -rf "$r/etc"
