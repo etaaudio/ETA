@@ -26,6 +26,17 @@ The first time, pair them: the Pi pairs with the first Mac it hears; to add more
 
 Building from source, configuration and real-time tuning: **[docs/INSTALL.md](docs/INSTALL.md)**.
 
+## Bit-perfect playback on the Mac
+
+macOS mixes every app through its own audio system, so most players (Apple Music, Spotify) can't be bit-perfect. ETA's built-in player bypasses it and sends a file's own samples, at its own rate and bit depth, straight to the DAC:
+
+```sh
+eta play ~/Music/Album            # a folder (in name order), or files: FLAC, ALAC, WAV, AIFF, CAF
+eta pause      eta resume      eta next      eta prev      eta stop
+```
+
+Tracks in the same format play gaplessly. Lossy files (MP3, AAC) are skipped: they can't be bit-perfect. `eta-tui` on the Mac shows the track and position, with `space` to pause and `<` `>` to change tracks. Players with an exclusive (hog) mode, such as Audirvana or Roon, are bit-perfect through the "ETA" device too.
+
 ## Watch it
 
 `eta-tui` runs on either machine and says in plain words whether it is playing cleanly. The screenshots below use sample data.

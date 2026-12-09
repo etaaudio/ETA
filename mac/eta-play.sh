@@ -1,5 +1,6 @@
 #!/bin/sh
-# eta-play: play files or folders to the ETA receiver.
+# eta-play: play files or folders to the ETA receiver. For lossless files, `eta play` does this itself
+# (no ffmpeg, a queue, gapless); this script remains for formats it refuses, such as MP3 and Ogg.
 #   eta-play <file or folder>...     WAV plays unchanged (bit-perfect);
 #                                    FLAC/MP3/M4A/AIFF/OGG/Opus are decoded with ffmpeg first.
 # With etad installed and running, tracks go through it (eta play): no sudo, no interface to choose.

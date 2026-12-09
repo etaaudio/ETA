@@ -378,7 +378,7 @@ static bool plugin_io_running(void)
 
 static bool wants_stream(void)
 {
-    if (play_active()) return true;
+    if (play_active()) return !play_paused();   /* eta play paused: close the stream, reopen on resume */
     return plugin_io_running() && !atomic_load_explicit(&W.shm->source_override, memory_order_acquire);
 }
 
@@ -1253,12 +1253,21 @@ char *control_status_json(void)
         int pin = atomic_load(&c.pinned);
         bool live = c.st == STREAMING;
         double level = live ? eta_clock_level_ms(&c.clk) : 0;
+        char player[512] = "null", tn[300];   /* eta play: what is playing, and where */
+        play_status ps;
+        play_info(&ps);
+        if (ps.active) {
+            if (json_str(tn, sizeof tn, ps.name, true) < 0) strcpy(tn, "\"\"");
+            snprintf(player, sizeof player, "{\"state\":\"%s\",\"track\":%s,\"index\":%d,\"count\":%d,\"format\":\"%s\",\"rate\":%u,"
+                     "\"position_s\":%.1f,\"duration_s\":%.1f,\"bit_perfect\":true}",
+                     ps.paused ? "paused" : "playing", tn, ps.index + 1, ps.count, phys_name(ps.phys), ps.rate, ps.position_s, ps.duration_s);
+        }
         int n = snprintf(o, cap,
             "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
             "\"device_format\":\"%s\",\"rate\":%u,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
             "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
-            "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"rx\":",
+            "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx\":",
             stname[c.st], pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, c.pr.paired ? "true" : "false", c.pr.mac[0], c.pr.mac[1], c.pr.mac[2], c.pr.mac[3],
             c.pr.mac[4], c.pr.mac[5], pid, mine, c.failover ? "true" : "false", paths, b, a, phys_name(phys), rate,
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
@@ -1267,7 +1276,7 @@ char *control_status_json(void)
             atomic_load(&s->rate_offset_ppb) / 1000.0, level, c.buffer_ms ? c.buffer_ms : ETA_TARGET_MS, (unsigned long long)atomic_load(&W.gaps),
             (unsigned long long)atomic_load(&W.late_cycles), (unsigned long long)atomic_load(&W.underruns),
             (unsigned long long)atomic_load(&W.packets), (unsigned long long)atomic_load(&s->overwrites),
-            (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped);
+            (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped, player);
         if (n < 0 || (size_t)n >= cap) { free(o); return; }
         if (c.rx.have)
             n += snprintf(o + n, cap - (size_t)n,

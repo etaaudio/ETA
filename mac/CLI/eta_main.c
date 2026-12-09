@@ -6,7 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <xpc/xpc.h>
@@ -22,9 +24,10 @@ static void usage(void)
         "       eta peers                         (receivers heard recently)\n"
         "       eta pair <id>                     (pair with one of them)\n"
         "       sudo eta pair --reset\n"
-        "       sudo eta play --file <path.wav> [--seconds n]\n"
-        "       sudo eta play --testsignal <seed> --format S16|S24|S32 --rate <Hz> [--seconds n]\n"
-        "       sudo eta play --stop\n");
+        "       eta play <files or folders>...   (bit-perfect: FLAC, ALAC, WAV, AIFF, CAF; skips macOS's mixer)\n"
+        "       eta pause | resume | next | prev | stop\n"
+        "       eta play --testsignal <seed> --format S16|S24|S32 --rate <Hz> [--seconds n]\n"
+        "  (play and its controls: administrators; folders play in name order, up to 200 tracks)\n");
     exit(2);
 }
 
@@ -46,6 +49,45 @@ static xpc_object_t request(xpc_object_t msg)
 }
 
 /* The status socket (docs/status-socket.md): one command line, one JSON line back. */
+/* ---- eta play: gather the queue ---- */
+static bool lossless_ext(const char *name)
+{
+    static const char *const ok[] = { ".flac", ".m4a", ".alac", ".wav", ".wave", ".aif", ".aiff", ".aifc", ".caf" };
+    const char *dot = strrchr(name, '.');
+    for (size_t i = 0; dot && i < sizeof ok / sizeof ok[0]; i++)
+        if (!strcasecmp(dot, ok[i])) return true;
+    return false;
+}
+
+static int by_name(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+/* Files go in as given; folders contribute their audio files, recursively, in name order. */
+static void gather(const char *path, char **out, int *n, int max)
+{
+    struct stat st;
+    if (*n >= max || stat(path, &st)) return;
+    if (!S_ISDIR(st.st_mode)) { out[(*n)++] = strdup(path); return; }
+    DIR *d = opendir(path);
+    if (!d) return;
+    char *names[4096];
+    int k = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && k < 4096) {
+        if (e->d_name[0] == '.') continue;   /* hidden files, and macOS's ._ resource forks */
+        char p[2048];
+        snprintf(p, sizeof p, "%s/%s", path, e->d_name);
+        struct stat es;
+        if (stat(p, &es)) continue;
+        if (S_ISDIR(es.st_mode) || lossless_ext(e->d_name)) names[k++] = strdup(p);
+    }
+    closedir(d);
+    qsort(names, (size_t)k, sizeof names[0], by_name);
+    for (int i = 0; i < k; i++) {
+        gather(names[i], out, n, max);
+        free(names[i]);
+    }
+}
+
 static char *sock_cmd(const char *cmd)
 {
     struct sockaddr_un a = { .sun_family = AF_UNIX };
@@ -232,6 +274,41 @@ int main(int argc, char **argv)
         free(j);
         return 0;
     }
+    if (!strcmp(cmd, "pause") || !strcmp(cmd, "resume") || !strcmp(cmd, "next") || !strcmp(cmd, "prev") ||
+        (!strcmp(cmd, "stop") && argc == 2)) {
+        char c[32];
+        snprintf(c, sizeof c, "play %s", cmd);
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        free(j);
+        return 0;
+    }
+    if (!strcmp(cmd, "play") && argc >= 3 && argv[2][0] != '-') {   /* eta play <files or folders>... */
+        static char *paths[200];
+        int n = 0;
+        for (int i = 2; i < argc; i++) gather(argv[i], paths, &n, 200);
+        if (!n) { fprintf(stderr, "eta: no audio files (FLAC, ALAC, WAV, AIFF, CAF) in %s\n", argv[2]); return 1; }
+        xpc_object_t m = msg(ETA_XPC_PLAY_START), files = xpc_array_create(NULL, 0);
+        xpc_dictionary_set_string(m, ETA_XPC_P_SOURCE, "file");
+        int ok = 0;
+        for (int i = 0; i < n; i++) {   /* opened here, as you: etad runs as _eta and can't see your files */
+            int fd = open(paths[i], O_RDONLY);
+            if (fd < 0) { perror(paths[i]); continue; }
+            const char *base = strrchr(paths[i], '/');
+            xpc_object_t f = xpc_dictionary_create(NULL, NULL, 0);
+            xpc_dictionary_set_fd(f, ETA_XPC_P_FD, fd);
+            xpc_dictionary_set_string(f, ETA_XPC_P_NAME, base ? base + 1 : paths[i]);
+            xpc_array_append_value(files, f);
+            xpc_release(f);
+            close(fd);
+            ok++;
+        }
+        if (!ok) return 1;
+        xpc_dictionary_set_value(m, ETA_XPC_P_FILES, files);
+        request(m);
+        printf("playing %d track%s bit-perfect; eta pause | next | prev | stop, eta status or eta-tui to watch\n", ok, ok == 1 ? "" : "s");
+        return 0;
+    }
     if (!strcmp(cmd, "play")) {
         if (argc == 3 && !strcmp(argv[2], "--stop")) {
             request(msg(ETA_XPC_PLAY_STOP));
@@ -265,7 +342,7 @@ int main(int argc, char **argv)
             xpc_dictionary_set_string(m, ETA_XPC_P_FORMAT, fmt);
         }
         request(m);
-        printf("playing; eta status to watch, sudo eta play --stop to stop\n");
+        printf("playing; eta status to watch, eta stop to stop\n");
         return 0;
     }
     usage();

@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Bit-perfect player:** `eta play <files or folders>` plays FLAC, ALAC, WAV, AIFF and CAF without macOS's mixer, decoded by AudioToolbox to the files' own samples (tested bit-exact against afconvert's FLAC/ALAC/AIFF/CAF output), at each file's rate and depth. A queue of up to 200 tracks, gapless within a format; `eta pause | resume | next | prev | stop` (no sudo for administrators); the status socket's `play ...` commands and `player` object; a now-playing line and keys in `eta-tui`. Lossy files are refused.
+
 - **Adjustable buffer level (SPEC 1.4):** the receiver's `buffer_ms` (10–500 ms, default 50; below 40 ms it queues less to the DAC, in 1 ms ALSA periods) in `/etc/eta-rx.conf` or live with `eta-tui` (`b`) / the `buffer <ms>` command. It travels to senders in CAPS (new BUFFER_MS tag); the clock loop aims for it and the Mac's device reports it as latency, so A/V sync follows. A change restarts the stream at the new level. Senders without it, and receivers that don't send it, keep 50 ms.
 
 ## [0.1.1] - 2026-12-09

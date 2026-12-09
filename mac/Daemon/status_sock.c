@@ -68,6 +68,19 @@ static char *reply_for(char *cmd)
     } else if (!strcmp(cmd, "failover on") || !strcmp(cmd, "failover off")) {
         if (control_set_failover(cmd[10] == 'n') == 0) return strdup("{\"ok\":true}\n");
         err = "could not save the failover setting";
+    } else if (!strcmp(cmd, "play pause") || !strcmp(cmd, "play resume") || !strcmp(cmd, "play next") ||
+               !strcmp(cmd, "play prev") || !strcmp(cmd, "play stop") || !strcmp(cmd, "play toggle")) {
+        const char *w = cmd + 5;   /* eta play's controls (the socket is for administrators only) */
+        if (!play_active()) err = "nothing is playing (eta play <files>)";
+        else {
+            if (!strcmp(w, "pause")) play_pause();
+            else if (!strcmp(w, "resume")) play_resume();
+            else if (!strcmp(w, "toggle")) { if (play_paused()) play_resume(); else play_pause(); }
+            else if (!strcmp(w, "next")) play_skip(1);
+            else if (!strcmp(w, "prev")) play_skip(-1);
+            else play_stop();
+            return strdup("{\"ok\":true}\n");
+        }
     } else if (!strcmp(cmd, "unpair")) {
         if (control_pair_reset() == 0) return strdup("{\"ok\":true}\n");
         err = "could not remove the pairing file";

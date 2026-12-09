@@ -26,6 +26,7 @@ Every `status` reply carries `"role": "receiver"` or `"role": "sender"`.
 | `outputs` | receiver | the playback devices (DACs) and which one is in use (below) |
 | `output <id>` | receiver | `{"ok": true}` once switched to that device (an `id` from `outputs`); stops any stream, re-reads the DAC's formats and sends the sender new CAPS; persisted, overriding the config's `alsa_device` |
 | `buffer <ms>` | receiver | `{"ok": true}` once the buffer level is set (10–500 ms, SPEC 1.4); saved across restarts, overriding the config's `buffer_ms`. Senders hear it in CAPS; a running stream restarts at the new level |
+| `play pause`, `play resume`, `play toggle`, `play next`, `play prev`, `play stop` | sender (Mac) | `{"ok": true}`; controls `eta play` (the bit-perfect player). `prev` restarts the track if more than 3 s of it has played. Error `nothing is playing` otherwise |
 | `peers` | both | the paired device and the devices heard recently (below) |
 | `pair <id>` | both | `{"ok": true}` once paired with that device (one listed by `peers`); persisted. The receiver **adds** it to its paired senders (up to 8; error when full); a sender replaces its one receiver |
 | `unpair` | both | `{"ok": true}`; forgets the paired device, on the receiver **every** paired sender (sender: as `eta pair --reset`; receiver: as `eta-rx --unpair`) |
@@ -114,6 +115,7 @@ The same keys `eta status` prints, plus `ok`, `version` and `role`:
 *   `state`: the SPEC 12.1 sender state (`DISCOVERING`, `READY`, `PROBING`, `OPENING`, `STREAMING`, `CLOSING`, `FAULT`).
 *   `interface_mode`: `auto` (wired Ethernet first; Wi-Fi when no cable has a link or no wired path answers; back to the cable when it answers while nothing plays) or the interface name chosen with `interface <name>`.
 *   `peer`: the receiver's MAC as a string, `""` when unpaired (the receiver's own reply uses an object or `null`).
+*   `player` (Mac sender): `null`, or while `eta play` runs `{"state": "playing"|"paused", "track": "<file name>", "index": 2, "count": 12, "format": "S24_3", "rate": 96000, "position_s": 61.2, "duration_s": 245.0, "bit_perfect": true}`. `position_s` follows what has been sent, so it leads the DAC by the buffer level.
 *   `last_error` (optional string): the last problem worth showing, such as a receiver's `NOT_PAIRED`. Absent when there is none; cleared by the next CAPS from the receiver.
 *   `rx`: the receiver's last STATUS. `state` is the numeric SPEC STATE (0 UNPAIRED, 1 IDLE, 2 STREAMING, 3 NO_DAC). `arrival_us` / `write_us` are `[p50, p99, p99.9, max]`.
 *   No `uptime_s` on the sender (yet).
