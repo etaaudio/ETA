@@ -47,6 +47,8 @@ static struct {
     uint32_t buffer_ms;               /* the receiver's buffer level, CAPS BUFFER_MS (SPEC 1.4) */
     struct { char id[65], name[41]; bool cur; } rx_out[8];   /* its playback devices, CAPS OUTPUTS (SPEC 1.5) */
     int n_rx_out;
+    uint32_t cycle_us;                /* the send cycle setting (SPEC 1.6), default 500 */
+    bool cycle_fallback;              /* the receiver refused it (older than 1.6): 500 until the setting changes */
     uint32_t refused_rate;
     eta_clock clk;
     int64_t saved_ppb;
@@ -340,7 +342,7 @@ static void send_probe(uint64_t now)
 static void send_open(uint64_t now)
 {
     uint8_t g[2], f = (uint8_t)c.sp.wire, r[4], mp[2], ppc = (uint8_t)c.sp.ppc, cy[2];
-    eta_put16(g, c.sp.gen); eta_put32(r, c.sp.rate); eta_put16(mp, (uint16_t)c.max_packet); eta_put16(cy, ETA_CYCLE_US);
+    eta_put16(g, c.sp.gen); eta_put32(r, c.sp.rate); eta_put16(mp, (uint16_t)c.max_packet); eta_put16(cy, (uint16_t)c.sp.cycle_us);
     eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_OPEN, c.epoch);
     ADD(ETA_TAG_GENERATION, g, 2);
     ADD(ETA_TAG_FORMAT, &f, 1);
@@ -448,7 +450,8 @@ static bool start_open(uint64_t now)
     p.wire = w;
     p.bpf_phys = (uint16_t)bpf;
     p.bpf_wire = eta_bytes_per_frame(w);
-    p.ppc = eta_packets_per_cycle(rate, p.bpf_wire, (uint16_t)payload);
+    p.cycle_us = c.cycle_fallback || !eta_cycle_ok(c.cycle_us) ? ETA_CYCLE_US : c.cycle_us;
+    p.ppc = eta_packets_per_cycle(rate, p.bpf_wire, (uint16_t)payload, p.cycle_us);
     p.cap_frames = payload / p.bpf_wire;
     if (p.ppc < 1 || p.ppc > 255) { fprintf(stderr, "etad: rate too high for max_packet %u\n", c.max_packet); return false; }
     c.sp = p;
@@ -735,6 +738,10 @@ static void on_error(const eta_tlv_index *t, const uint8_t src[6], uint64_t now)
         go(READY);
         break;
     case ETA_ERR_BAD_PACKET_SIZE:
+        if (c.sp.cycle_us != ETA_CYCLE_US && !c.cycle_fallback) {   /* SPEC 9.1: a receiver before 1.6 takes only 500 us */
+            c.cycle_fallback = true;
+            fprintf(stderr, "etad: the receiver refused a %u us cycle (older than revision 1.6?): using 500\n", c.sp.cycle_us);
+        }
         c.max_packet = 0;
         if (c.st == STREAMING) stop_stream(now, false);
         go(READY);
@@ -981,6 +988,11 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
     } else if (pn > 0) {
         fprintf(stderr, "etad: %s unreadable; unpaired\n", p);
     }
+    char cy[16] = { 0 };   /* SPEC 1.6: the send cycle, set with `eta cycle` */
+    path(p, sizeof p, "cycle_us");
+    c.cycle_us = eta_state_load(p, cy, sizeof cy - 1) > 0 ? (uint32_t)strtoul(cy, NULL, 10) : ETA_CYCLE_US;
+    if (!eta_cycle_ok(c.cycle_us)) c.cycle_us = ETA_CYCLE_US;
+    fprintf(stderr, "etad: send cycle %u us\n", c.cycle_us);
     char fo[8] = { 0 };
     path(p, sizeof p, "failover");
     c.failover = eta_state_load(p, fo, sizeof fo - 1) > 0 && !strncmp(fo, "on", 2);
@@ -1167,6 +1179,27 @@ int control_rx_set(uint32_t buffer_ms, const char *output_id, const char **err)
     return r;
 }
 
+int control_set_cycle(uint32_t us, const char **err)
+{
+    if (!eta_cycle_ok(us)) { *err = "cycle must be 250..4000 us in steps of 250"; return -1; }
+    __block int r = 0;
+    dispatch_sync(q, ^{
+        char v[16], p[512];
+        int n = snprintf(v, sizeof v, "%u\n", us);
+        path(p, sizeof p, "cycle_us");
+        r = eta_state_save(p, v, (size_t)n);
+        bool changed = us != c.cycle_us || c.cycle_fallback;
+        c.cycle_us = us;
+        c.cycle_fallback = false;
+        fprintf(stderr, "etad: send cycle %u us\n", us);
+        if (changed && (c.st == STREAMING || c.st == OPENING)) {   /* fixed per stream (SPEC 8.2): reopen at the new cycle */
+            stop_stream(etad_now_ns(), true);
+        }
+    });
+    *err = r ? "could not save the cycle setting" : NULL;
+    return r;
+}
+
 int control_set_failover(bool on)
 {
     __block int r = 0;
@@ -1318,14 +1351,15 @@ char *control_status_json(void)
             "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
             "\"device_format\":\"%s\",\"rate\":%u,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
-            "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
+            "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
             "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx\":",
             stname[c.st], pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, c.pr.paired ? "true" : "false", c.pr.mac[0], c.pr.mac[1], c.pr.mac[2], c.pr.mac[3],
             c.pr.mac[4], c.pr.mac[5], pid, mine, c.failover ? "true" : "false", paths, b, a, phys_name(phys), rate,
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
             atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 ? "true" : "false",
             live ? wire_name(c.sp.wire) : "", live ? c.max_packet : 0, live ? c.sp.ppc : 0, live ? c.sp.gen : 0,
-            atomic_load(&s->rate_offset_ppb) / 1000.0, level, c.buffer_ms ? c.buffer_ms : ETA_TARGET_MS, (unsigned long long)atomic_load(&W.gaps),
+            atomic_load(&s->rate_offset_ppb) / 1000.0, level, c.buffer_ms ? c.buffer_ms : ETA_TARGET_MS,
+            live ? c.sp.cycle_us : (c.cycle_fallback ? ETA_CYCLE_US : c.cycle_us), c.cycle_us, (unsigned long long)atomic_load(&W.gaps),
             (unsigned long long)atomic_load(&W.late_cycles), (unsigned long long)atomic_load(&W.underruns),
             (unsigned long long)atomic_load(&W.packets), (unsigned long long)atomic_load(&s->overwrites),
             (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped, player, rxo);

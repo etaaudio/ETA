@@ -1,6 +1,7 @@
 /* Design item 55. SPDX-License-Identifier: MIT
  * Build: cc -std=c11 -O2 -Wall -Wextra -Werror -I common common/eta_timeline.c tests/test_timeline.c -o /tmp/test_timeline */
 #include "eta_timeline.h"
+#include "eta_proto.h"
 #include "eta_tuning.h"
 #include <assert.h>
 #include <stdio.h>
@@ -114,11 +115,15 @@ static void pacing_table(void)
         { 192000, 8, 1, 1 }, { 352800, 8, 1, 1 }, { 384000, 8, 2, 1 }, { 768000, 8, 3, 1 },
         { 352800, 8, 1, 1 } /* DSD256 */, { 705600, 8, 2, 1 } /* DSD512 */, { 1411200, 8, 4, 1 } /* DSD1024 */ };
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
-        assert(eta_packets_per_cycle(t[i][0], (uint16_t)t[i][1], 1476) == t[i][2]);
-        assert(eta_packets_per_cycle(t[i][0], (uint16_t)t[i][1], 8936) == t[i][3]);
+        assert(eta_packets_per_cycle(t[i][0], (uint16_t)t[i][1], 1476, ETA_CYCLE_US) == t[i][2]);
+        assert(eta_packets_per_cycle(t[i][0], (uint16_t)t[i][1], 8936, ETA_CYCLE_US) == t[i][3]);
     }
     /* SPEC A.13 */
-    assert(eta_packets_per_cycle(44100, 8, 1476) == 1);
+    assert(eta_packets_per_cycle(44100, 8, 1476, ETA_CYCLE_US) == 1);
+    /* revision 1.6 cycles: 4 ms at 768 kHz S32 needs 3073 frames x 8 bytes = 17 packets of 1476; 250 us at 44.1 kHz, 1 */
+    assert(eta_packets_per_cycle(768000, 8, 1476, 4000) == 17 && eta_packets_per_cycle(44100, 8, 1476, 250) == 1);
+    assert(eta_packets_per_cycle(44100, 8, 1476, 2000) == 1 && eta_packets_per_cycle(44100, 8, 1476, 4000) == 1);   /* 178 frames x 8 = 1424 bytes */
+    assert(eta_cycle_ok(250) && eta_cycle_ok(4000) && !eta_cycle_ok(300) && !eta_cycle_ok(4250) && !eta_cycle_ok(0));
 }
 
 static void split(void)

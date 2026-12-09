@@ -136,6 +136,7 @@ typedef struct {
     eta_format wire;
     uint16_t bpf_phys, bpf_wire;
     uint32_t ppc, cap_frames;
+    uint32_t cycle_us;         /* SPEC 1.6: the send cycle, 250..4000 us */
 } stream_params;
 
 typedef struct {
@@ -181,6 +182,7 @@ char *control_histo_csv(void);
 int  control_pair_reset(void);
 char *control_peers_json(void);                /* malloc'd */
 int  control_set_failover(bool on);            /* SPEC 11.2; persisted; 0 or -errno (saving) */
+int  control_set_cycle(uint32_t us, const char **err);   /* SPEC 1.6; persisted; restarts a running stream */
 /* SPEC 7.4: ask the paired receiver for a buffer level (0 = leave it) and/or a device (NULL = leave it). */
 int  control_rx_set(uint32_t buffer_ms, const char *output_id, const char **err);
 int  control_pair(const char *id, const char **err);   /* 0, or -1 with *err */

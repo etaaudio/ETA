@@ -65,10 +65,10 @@ int64_t eta_target_pos(const eta_anchor_val *a, uint64_t now, uint32_t frame_rat
     return (int64_t)a->sample + (int64_t)floordiv(num, (i128)tb->denom * E18);
 }
 
-uint32_t eta_packets_per_cycle(uint32_t frame_rate, uint16_t bytes_per_frame, uint16_t sample_payload)
+uint32_t eta_packets_per_cycle(uint32_t frame_rate, uint16_t bytes_per_frame, uint16_t sample_payload, uint32_t cycle_us)
 {
-    /* max_due = ceil(rate * 0.0005 * 1.0005) + 1 = ceil(rate * 10005 / 2e7) + 1 */
-    uint64_t max_due = ((uint64_t)frame_rate * 10005 + 19999999) / 20000000 + 1;
+    /* SPEC 8.2: max_due = ceil(rate * cycle * 1.0005) + 1 = ceil(rate * cycle_us * 10005 / 1e10) + 1 */
+    uint64_t max_due = ((uint64_t)frame_rate * cycle_us * 10005 + 9999999999ull) / 10000000000ull + 1;
     return (uint32_t)((max_due * bytes_per_frame + sample_payload - 1) / sample_payload);
 }
 

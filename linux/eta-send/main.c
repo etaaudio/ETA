@@ -51,13 +51,14 @@ static struct {
     const char *iface, *file;
     eta_format fmt;
     uint32_t rate, max_packet;   /* max_packet 0 = interface MTU */
+    uint32_t cycle_us;           /* --cycle (SPEC 1.6): 250..4000 us, default 500 */
     double seconds;
     uint64_t seed;
     int binding;                 /* NET_RAW, or NET_UDP with --udp */
     const char *loopback;        /* Windows: capture this output (WASAPI loopback); format/rate from the device and DAC */
     bool driver;                 /* Windows: the ETA speaker driver; format/rate from the device and DAC */
     const char *device_id_file;  /* where our DEVICE_ID lives (SPEC 11.1); NULL = the per-user default */
-} cfg = { .seed = 1 };
+} cfg = { .seed = 1, .cycle_us = ETA_CYCLE_US };
 
 static struct {
     net_tx net;
@@ -216,7 +217,7 @@ static void send_probe(uint64_t now)
 static void send_open(uint64_t now)
 {
     uint8_t g[2], f = (uint8_t)cfg.fmt, r[4], mp[2], ppc = (uint8_t)s.ppc, cy[2];
-    eta_put16(g, s.gen); eta_put32(r, cfg.rate); eta_put16(mp, (uint16_t)s.max_packet); eta_put16(cy, ETA_CYCLE_US);
+    eta_put16(g, s.gen); eta_put32(r, cfg.rate); eta_put16(mp, (uint16_t)s.max_packet); eta_put16(cy, (uint16_t)cfg.cycle_us);
     eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_OPEN, s.epoch);
     ADD(ETA_TAG_GENERATION, g, 2);
     ADD(ETA_TAG_FORMAT, &f, 1);
@@ -255,7 +256,7 @@ static void start_probe(uint64_t now)
 static void start_open(uint64_t now)
 {
     uint32_t payload = s.max_packet - ETA_AUDIO_HDR;
-    s.ppc = eta_packets_per_cycle(cfg.rate, s.bpf, (uint16_t)payload);
+    s.ppc = eta_packets_per_cycle(cfg.rate, s.bpf, (uint16_t)payload, cfg.cycle_us);
     s.cap_frames = payload / s.bpf;
     if (s.ppc < 1 || s.ppc > 255) quit(1, "rate too high for this packet size (more than 255 packets per cycle)");
     s.gen = s.next_gen++;
@@ -524,7 +525,12 @@ static void on_error(const tlvs *t, uint64_t now)
         if (s.st == STREAMING) stop_stream(now, false);
         go(READY);
         break;
-    case ETA_ERR_BAD_PACKET_SIZE:     s.max_packet = 0; go(READY); break;
+    case ETA_ERR_BAD_PACKET_SIZE:     /* SPEC 9.1: re-probe; a receiver before 1.6 only takes the 500 us cycle */
+        if (cfg.cycle_us != ETA_CYCLE_US) {
+            fprintf(stderr, "eta-send: the receiver refused a %u us cycle (older than revision 1.6?): using 500\n", cfg.cycle_us);
+            cfg.cycle_us = ETA_CYCLE_US;
+        }
+        s.max_packet = 0; go(READY); break;
     default:                          if (s.st == STREAMING) stop_stream(now, false); go(FAULT); break;
     }
 }
@@ -788,7 +794,7 @@ static void timers(uint64_t now)
 static void usage(void)
 {
     fprintf(stderr,
-        "usage: eta-send --iface <if> --format S16_LE|S24_3LE|S24_LE|S32_LE --rate <Hz>\n"
+        "usage: eta-send --iface <if> --format S16_LE|S24_3LE|S24_LE|S32_LE --rate <Hz> [--cycle <us>]\n"
         "                [--udp] [--max-packet <bytes>] [--seconds <n>] [--testsignal <seed> | --file <raw>]\n"
         "  --udp:  the IPv6 link-local UDP binding (SPEC 2.5; no privileges) instead of raw Ethernet.\n"
         "  --file: a stereo PCM WAV (format and rate come from it), or headerless interleaved\n"
@@ -809,7 +815,7 @@ static void usage(void)
 static void parse_args(int argc, char **argv)
 {
     static const struct option o[] = {
-        { "iface", 1, 0, 'i' }, { "format", 1, 0, 'f' }, { "rate", 1, 0, 'r' }, { "max-packet", 1, 0, 'm' },
+        { "iface", 1, 0, 'i' }, { "format", 1, 0, 'f' }, { "rate", 1, 0, 'r' }, { "max-packet", 1, 0, 'm' }, { "cycle", 1, 0, 'c' },
         { "seconds", 1, 0, 's' }, { "testsignal", 1, 0, 't' }, { "file", 1, 0, 'F' }, { "udp", 0, 0, 'u' },
         { "loopback", 1, 0, 'L' }, { "list-outputs", 0, 0, 'O' }, { "list-interfaces", 0, 0, 'I' },
         { "driver", 0, 0, 'D' }, { "device-id-file", 1, 0, 'E' }, { 0, 0, 0, 0 },
@@ -823,6 +829,10 @@ static void parse_args(int argc, char **argv)
         case 'i': cfg.iface = optarg; break;
         case 'r': cfg.rate = (uint32_t)strtoul(optarg, NULL, 10); break;
         case 'm': cfg.max_packet = (uint32_t)strtoul(optarg, NULL, 10); break;
+        case 'c':
+            cfg.cycle_us = (uint32_t)strtoul(optarg, NULL, 10);
+            if (!eta_cycle_ok(cfg.cycle_us)) { fprintf(stderr, "eta-send: --cycle must be 250..4000 us in steps of 250\n"); exit(2); }
+            break;
         case 's': cfg.seconds = strtod(optarg, NULL); break;
         case 't': cfg.seed = strtoull(optarg, NULL, 0); break;
         case 'F': cfg.file = optarg; break;
@@ -973,9 +983,10 @@ int main(int argc, char **argv)
     for (;;) {
         wait_until(deadline);
         uint64_t now = mono();
-        if (now - deadline >= ETA_CYCLE_NS) {   /* woke a cycle late or more: skip, never burst */
+        uint64_t cycle_ns = (uint64_t)cfg.cycle_us * 1000;   /* SPEC 1.6: may drop to 500 after an older receiver refuses */
+        if (now - deadline >= cycle_ns) {   /* woke a cycle late or more: skip, never burst */
             if (s.st == STREAMING) s.late_cycles++;
-            deadline += (now - deadline) / ETA_CYCLE_NS * ETA_CYCLE_NS;
+            deadline += (now - deadline) / cycle_ns * cycle_ns;
         }
         if (s.st == STREAMING) send_cycle(now);
         int r;
@@ -987,6 +998,6 @@ int main(int argc, char **argv)
         }
         if (stop && s.st != STREAMING && s.st != CLOSING) quit(0, "stopped");
         timers(now);
-        deadline += ETA_CYCLE_NS;
+        deadline += cycle_ns;
     }
 }
