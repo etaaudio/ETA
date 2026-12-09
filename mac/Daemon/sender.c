@@ -140,8 +140,18 @@ static void *thread_main(void *arg)
         fprintf(stderr, "etad: warning: no time-constraint policy for the sender thread\n");
     /* ponytail: no audio work interval yet (design step 2); M0(c) decides if it's needed. */
     uint64_t cycle = etad_ns_to_ticks(ETA_CYCLE_NS), early = etad_ns_to_ticks(ETA_SEND_EARLY_WAKE_NS);
+    uint32_t cycle_us = ETA_CYCLE_US;
     uint64_t deadline = mach_absolute_time();
     for (;;) {
+        uint32_t want = stream_read().cycle_us;   /* SPEC 1.6: the stream's cycle (500 between streams) */
+        if (!eta_cycle_ok(want)) want = ETA_CYCLE_US;
+        if (want != cycle_us) {   /* a new period for the scheduler too */
+            cycle_us = want;
+            cycle = etad_ns_to_ticks((uint64_t)cycle_us * 1000);
+            pol.period = (uint32_t)cycle;
+            pol.constraint = (uint32_t)(cycle * 4 / 5);
+            thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&pol, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+        }
         if (deadline > early) mach_wait_until(deadline - early);
         while (mach_absolute_time() < deadline) {}
         uint64_t now = mach_absolute_time();

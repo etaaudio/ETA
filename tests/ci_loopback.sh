@@ -4,7 +4,7 @@
 # Not root? It re-runs itself in a user + network namespace (unshare -rn), so no sudo is needed.
 # Knobs: SECS (default 20), PPM (simulated DAC offset, default 0), PAIRS, SIZES, UDP_PAIRS,
 #        BINDINGS ("raw udp multi move buffer" by default; "multi" = two paired senders taking turns,
-#        "move" = one sender changing interface, recognised by DEVICE_ID; "buffer" = a 200 ms buffer level; "set" = a paired sender's SET changing it).
+#        "move" = one sender changing interface, recognised by DEVICE_ID; "buffer" = a 200 ms buffer level; "set" = a paired sender's SET changing it; "cycle" = 250 us and 4 ms send cycles).
 set -u
 if [ "$(id -u)" != 0 ] && [ -z "${ETA_IN_NS:-}" ]; then
     exec env ETA_IN_NS=1 unshare -rn sh "$0" "$@"
@@ -219,7 +219,30 @@ s.sendto(pkt, ("ff02::1%ua", 47111))
     ip link del ua 2>/dev/null
 }
 
-for b in ${BINDINGS:-raw udp multi move buffer set}; do
+# Send cycle (SPEC 1.6): 250 us and 4 ms streams verify bit-perfect, and the receiver's arrival
+# spacing (p50) follows the chosen cycle.
+cycle_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa mtu 9000 && ip link set wb mtu 9000 &&
+        ip link set wa up && ip link set wb up || exit 1
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    for cyc in 250 4000; do
+        ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds $((SECS + 10)) --status-socket "$D/s.sock" \
+            > "$D/rx.out" 2> "$D/rx.err" &
+        rxp=$!
+        sleep 0.3
+        ./eta-send/eta-send --device-id-file "$D/id.tx" --iface wa --format S32_LE --rate 48000 --cycle "$cyc" --seconds "$SECS" > "$D/tx.err" 2>&1
+        wait "$rxp"
+        rc=$?
+        p50=$(sed -n 's/.*arrival us: p50 \([0-9]*\).*/\1/p' "$D/rx.out")
+        # within 20% of the cycle (10 us resolution)
+        [ -n "$p50" ] && [ "$p50" -ge $((cyc * 8 / 10)) ] && [ "$p50" -le $((cyc * 12 / 10)) ] || rc=1
+        grep -q "per $cyc us cycle" "$D/rx.err" || rc=1
+        report c$cyc S32_LE 48000 1500 "$rc"
+    done
+    ip link del wa
+}
+
+for b in ${BINDINGS:-raw udp multi move buffer set cycle}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
@@ -227,6 +250,7 @@ for b in ${BINDINGS:-raw udp multi move buffer set}; do
         move) move_pass ;;
         buffer) buffer_pass ;;
         set) set_pass ;;
+        cycle) cycle_pass ;;
     esac
 done
 [ "$fail" -eq 0 ] && echo "all runs bit-perfect" || echo "FAILED"

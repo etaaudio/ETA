@@ -20,6 +20,7 @@ static void usage(void)
         "       eta interfaces\n"
         "       eta interface <name|auto>        (choose the path to the receiver; Wi-Fi is experimental)\n"
         "       eta failover on|off               (with interface auto: switch to another wired path if this one dies)\n"
+        "       eta cycle <us>                    (send cycle 250..4000 us, default 500: longer = fewer, bigger packets)\n"
         "       eta histo --dump <file.csv>\n"
         "       eta peers                         (receivers heard recently)\n"
         "       eta pair <id>                     (pair with one of them)\n"
@@ -272,6 +273,15 @@ int main(int argc, char **argv)
         printf("paired with %s; etad is opening the link (eta status to watch)\n", argv[2]);
         printf("note: if that receiver is paired with another sender, run eta-rx --unpair on it\n");
         free(j);
+        return 0;
+    }
+    if (!strcmp(cmd, "cycle") && argc == 3) {   /* SPEC 1.6 */
+        char c[32];
+        snprintf(c, sizeof c, "cycle %s", argv[2]);
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        free(j);
+        printf("send cycle %s us (a playing stream restarts at it)\n", argv[2]);
         return 0;
     }
     if (!strcmp(cmd, "pause") || !strcmp(cmd, "resume") || !strcmp(cmd, "next") || !strcmp(cmd, "prev") ||

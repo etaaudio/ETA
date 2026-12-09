@@ -98,7 +98,7 @@ static stream_params params(uint32_t epoch)
     uint32_t payload = 1500 - ETA_AUDIO_HDR;
     return (stream_params){ .live = true, .epoch = epoch, .gen = 7, .peer = { 1, 2, 3, 4, 5, 6 }, .rate = RATE,
                             .phys = ETA_SHM_PHYS_S16, .wire = ETA_FMT_S32_LE, .bpf_phys = 4, .bpf_wire = 8,
-                            .ppc = eta_packets_per_cycle(RATE, 8, (uint16_t)payload), .cap_frames = payload / 8 };
+                            .ppc = eta_packets_per_cycle(RATE, 8, (uint16_t)payload, ETA_CYCLE_US), .cap_frames = payload / 8 };
 }
 
 /* Run cycles from cycle a to b; the plug-in stays `ahead` frames past the timeline unless paused. */

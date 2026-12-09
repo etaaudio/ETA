@@ -17,7 +17,11 @@
 #define ETA_CTRL_HDR     8
 #define ETA_MAX_PACKET   8960
 #define ETA_CTRL_MAX     1500          /* SPEC 2.4; PROBE is the exception */
-#define ETA_CYCLE_US     500
+#define ETA_CYCLE_US     500           /* default cycle; revision 1.6: 250..4000 in steps of 250 */
+#define ETA_CYCLE_MIN_US 250
+#define ETA_CYCLE_MAX_US 4000
+#define ETA_CYCLE_STEP_US 250
+static inline int eta_cycle_ok(unsigned us) { return us >= ETA_CYCLE_MIN_US && us <= ETA_CYCLE_MAX_US && us % ETA_CYCLE_STEP_US == 0; }
 
 /* Message types (SPEC 7.1). */
 enum {
