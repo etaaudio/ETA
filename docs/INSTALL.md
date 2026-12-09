@@ -15,6 +15,7 @@ From the [Releases](https://github.com/etaaudio/ETA/releases) page:
     sudo mkdir -p /var/db/repos/eta /etc/portage/repos.conf
     sudo git clone --depth 1 https://github.com/etaaudio/ETA /tmp/eta && sudo cp -r /tmp/eta/packaging/gentoo/. /var/db/repos/eta/
     printf '[eta]\nlocation = /var/db/repos/eta\n' | sudo tee /etc/portage/repos.conf/eta.conf
+    echo 'media-sound/eta-receiver ~arm64 ~amd64' | sudo tee /etc/portage/package.accept_keywords/eta
     sudo emerge -av media-sound/eta-receiver
     sudo rc-update add eta-rx default && sudo rc-service eta-rx start
     ```
