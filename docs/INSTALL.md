@@ -9,7 +9,7 @@ From the [Releases](https://github.com/etaaudio/ETA/releases) page:
 *   **Raspberry Pi (64-bit Raspberry Pi OS):** `sudo apt install ./eta-receiver_<version>_arm64.deb`. It writes `/etc/eta-rx.conf` with the wired port and the first USB DAC it finds, `mode = sleep`, and starts `eta-rx`. Remove with `sudo apt remove eta-receiver` (`purge` also removes the config and pairing).
 *   **Mac (Apple Silicon):** open `ETA-<version>-macOS.pkg`. It is not notarized yet: allow it under System Settings → Privacy & Security → Open Anyway. Remove with `sudo sh "/Library/Application Support/ETA/uninstall.sh"`.
 
-*   **AudioLinux, Arch Linux ARM (Arch):** `sudo pacman -U eta-receiver-<version>-<arch>.pkg.tar.zst` (`aarch64` for a Raspberry Pi), or build it with `makepkg -si` in `packaging/arch`. AudioLinux in RAM mode: install in normal mode, as with any package.
+*   **AudioLinux, Arch Linux ARM (Arch):** `sudo pacman -U eta-receiver-<version>-<arch>.pkg.tar.*` (`aarch64` for a Raspberry Pi), or build it with `makepkg -si` in `packaging/arch`. AudioLinux in RAM mode: install in normal mode, as with any package.
 *   **GentooPlayer, Gentoo:** the ebuild compiles on the machine. Add the overlay once, then emerge:
     ```sh
     sudo mkdir -p /var/db/repos/eta /etc/portage/repos.conf

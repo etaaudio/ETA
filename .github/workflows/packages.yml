@@ -69,15 +69,15 @@ jobs:
           sed -i "s/^pkgver=.*/pkgver=$ver/" /build/PKGBUILD
           chown -R builder /build
           su builder -c 'cd /build && makepkg -f --noconfirm'
-          pacman -Qlp /build/*.pkg.tar.zst
-          pacman -U --noconfirm /build/*.pkg.tar.zst || true   # scriptlets call systemctl: no systemd in a container
+          pacman -Qlp /build/*.pkg.tar.*
+          pacman -U --noconfirm /build/*.pkg.tar.* || true   # scriptlets call systemctl: no systemd in a container
           test -x /usr/bin/eta-rx && test -x /usr/bin/eta-tui && test -f /usr/lib/systemd/system/eta-rx.service
           ldd /usr/bin/eta-rx
-          mkdir -p dist && cp /build/*.pkg.tar.zst dist/
+          mkdir -p dist && cp /build/*.pkg.tar.* dist/
       - uses: actions/upload-artifact@v4
         with:
           name: arch-${{ matrix.arch }}
-          path: dist/*.pkg.tar.zst
+          path: dist/*.pkg.tar.*
 
   gentoo:
     name: Gentoo ebuild (amd64, OpenRC)
@@ -94,7 +94,7 @@ jobs:
           printf '[eta]\nlocation = /var/db/repos/eta\n' > /etc/portage/repos.conf/eta.conf
           tar --transform "s,^,ETA-$ver/," -czf "/var/cache/distfiles/eta-receiver-$ver.tar.gz" --exclude=.git .
           ebuild "/var/db/repos/eta/media-sound/eta-receiver/eta-receiver-$ver.ebuild" manifest
-          echo "media-sound/eta-receiver ~amd64" > /etc/portage/package.accept_keywords   # a new overlay package is 'testing'
+          mkdir -p /etc/portage/package.accept_keywords && echo "media-sound/eta-receiver ~amd64" > /etc/portage/package.accept_keywords/eta   # a new overlay package is "testing"
           USE="-dnssd" FEATURES="-sandbox -usersandbox -ipc-sandbox -network-sandbox -pid-sandbox" emerge --oneshot --quiet-build=y "=media-sound/eta-receiver-$ver"
           test -x /usr/bin/eta-rx && test -x /etc/init.d/eta-rx && test -f /etc/eta-rx.conf
           cat /etc/init.d/eta-rx | head -5
