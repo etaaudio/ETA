@@ -28,13 +28,19 @@ Building from source, configuration and real-time tuning: **[docs/INSTALL.md](do
 
 ## Watch it
 
-`eta-tui` runs on either machine and says in plain words whether it is playing cleanly.
+`eta-tui` runs on either machine and says in plain words whether it is playing cleanly. The screenshots below use sample data.
 
-| Receiver (Pi) | Pairing (`p`) |
+**Receiver (Pi):** status at a glance, with the buffer level, DAC and pairing a key away.
+
+![The receiver's view](docs/images/tui-receiver.png)
+
+| Buffer level (`b`) | Output DAC (`o`) |
 |---|---|
-| ![The receiver's view](docs/images/tui-receiver.png) | ![The pairing popup](docs/images/tui-pairing.png) |
+| ![The buffer level picker: 10 ms to 500 ms](docs/images/tui-buffer.png) | ![The DAC picker](docs/images/tui-outputs.png) |
+| **Pairing (`p`)** | **Network path on the Mac (`i`)** |
+| ![The pairing popup](docs/images/tui-pairing.png) | ![The output path picker](docs/images/tui-picker.png) |
 
-Keys: `p` pairing, `u` unpair, `i` network path (Mac: automatic picks wired first, then Wi-Fi), `o` output DAC (Pi), `q` quit.
+Keys: `b` buffer level (Pi: 10–500 ms; smaller is lower latency, bigger rides out network stalls), `o` output DAC (Pi), `p` pairing, `u` unpair, `i` network path (Mac: automatic picks wired first, then Wi-Fi), `q` quit.
 
 ## What works
 
@@ -44,7 +50,8 @@ Keys: `p` pairing, `u` unpair, `i` network path (Mac: automatic picks wired firs
 | **Raspberry Pi / Linux receiver** `eta-rx` (any ALSA DAC), systemd service | Working; verified bit-perfect in loopback tests up to 1,411.2 kHz |
 | **Pairing and discovery**: several senders per receiver, device IDs, Bonjour (DNS-SD) announcements | Working |
 | **Moving between networks** (Mac: wired first, Wi-Fi when no cable answers, back to the cable when it returns) | Working |
-| **`eta-tui`**: plain-language status, pairing, network and DAC pickers | Working |
+| **`eta-tui`**: plain-language status, pairing, network, DAC and buffer pickers | Working |
+| **Adjustable buffer** (10–500 ms, on the receiver; the Mac follows it and reports it as latency) | Working; 10 ms tested on a Raspberry Pi 4 with a USB DAC |
 | **Wi-Fi** | Experimental: plays, with occasional dropouts |
 | **Windows sender** `eta-send.exe`: the **Speakers (ETA)** driver (bit-perfect in exclusive mode) | Working, test-signed: development machines only ([windows/driver](windows/driver/README.md)) |
 | **Real-time `busy` mode** (`PREEMPT_RT`, isolated core) | Written, not yet tested |
