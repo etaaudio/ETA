@@ -31,6 +31,7 @@
 #define ETA_XPC_P_FD           "fd"           /* xpc_fd, file: an open stereo PCM WAV. The CLI opens it as the user:
                                                * etad runs as _eta and macOS privacy rules keep it out of ~/Downloads etc. */
 #define ETA_XPC_P_NAME         "name"         /* string, file: for status display */
+#define ETA_XPC_P_FILES        "files"        /* array of dictionaries { fd, name }: the queue, in order (up to 200) */
 #define ETA_XPC_P_FORMAT       "format"       /* string S16|S24|S32, testsignal */
 #define ETA_XPC_P_RATE         "rate"         /* uint64, testsignal */
 #define ETA_XPC_P_SECONDS      "seconds"      /* double, 0 = until stopped or end of file */

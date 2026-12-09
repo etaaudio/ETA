@@ -79,15 +79,32 @@ static void on_cli(xpc_connection_t p, xpc_object_t msg)
     } else if (!strcmp(type, ETA_XPC_PLAY_STOP)) {
         play_stop();
     } else if (!strcmp(type, ETA_XPC_PLAY_START)) {
-        play_req q = { 0 };
+        static play_req q;   /* 26 KB: not on the stack; this queue is serial */
+        memset(&q, 0, sizeof q);
         const char *src = xpc_dictionary_get_string(msg, ETA_XPC_P_SOURCE), *err = NULL;
         q.seconds = xpc_dictionary_get_double(msg, ETA_XPC_P_SECONDS);
+        xpc_object_t files = xpc_dictionary_get_value(msg, ETA_XPC_P_FILES);
         if (src && !strcmp(src, "file")) {
-            const char *name = xpc_dictionary_get_string(msg, ETA_XPC_P_NAME);
             q.file = true;
-            q.fd = xpc_dictionary_dup_fd(msg, ETA_XPC_P_FD);
-            snprintf(q.name, sizeof q.name, "%s", name ? name : "file");
-            if (q.fd < 0) err = "no file descriptor";
+            if (files && xpc_get_type(files) == XPC_TYPE_ARRAY) {   /* the queue */
+                size_t n = xpc_array_get_count(files);
+                for (size_t i = 0; i < n && q.n < PLAY_MAX_TRACKS; i++) {
+                    xpc_object_t f = xpc_array_get_value(files, i);
+                    if (xpc_get_type(f) != XPC_TYPE_DICTIONARY) continue;
+                    int fd = xpc_dictionary_dup_fd(f, ETA_XPC_P_FD);
+                    if (fd < 0) continue;
+                    const char *name = xpc_dictionary_get_string(f, ETA_XPC_P_NAME);
+                    q.fd[q.n] = fd;
+                    snprintf(q.name[q.n], sizeof q.name[0], "%s", name ? name : "file");
+                    q.n++;
+                }
+            } else {   /* one file (older eta) */
+                const char *name = xpc_dictionary_get_string(msg, ETA_XPC_P_NAME);
+                q.fd[0] = xpc_dictionary_dup_fd(msg, ETA_XPC_P_FD);
+                snprintf(q.name[0], sizeof q.name[0], "%s", name ? name : "file");
+                q.n = q.fd[0] >= 0;
+            }
+            if (!q.n) err = "no file descriptor";
         } else {
             const char *f = xpc_dictionary_get_string(msg, ETA_XPC_P_FORMAT);
             q.seed = xpc_dictionary_get_uint64(msg, ETA_XPC_P_SEED);

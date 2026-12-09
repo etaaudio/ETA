@@ -10,7 +10,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
-#define ETA_HISTO_BUCKETS 200   /* 10 µs each: 0-1999 µs, then one overflow bucket */
+#define ETA_HISTO_BUCKETS 800   /* 10 µs each: 0-7999 µs (two 4 ms cycles, SPEC 1.6), then one overflow bucket */
 #define ETA_HISTO_US      10
 
 typedef struct {

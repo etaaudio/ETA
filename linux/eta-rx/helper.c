@@ -31,7 +31,7 @@ static struct {
     char buffer_path[512];               /* the buffer level chosen with `buffer`, saved across restarts */
     const char *name;
     eta_caps caps;
-    uint32_t s_max_packet, s_ppc;   /* the stream's */
+    uint32_t s_max_packet, s_ppc, s_cycle_us;   /* the stream's */
     uint64_t start_ns, next_status, last_error, verify_done_at, rate_t, next_dac_try;
     uint64_t rate_packets, rate_bytes;
     double pps, bps;
@@ -114,6 +114,15 @@ static rx_snap get_snap(void)
 
 /* ---- sends ---- */
 
+/* The configured device names this output: exactly, by card number, or by card name without DEV. */
+static bool output_current(const rx_output *o)
+{
+    char card[16];
+    snprintf(card, sizeof card, "hw:%d", o->card);
+    size_t l = strlen(rx.alsa_device);
+    return !strcmp(rx.alsa_device, o->id) || !strcmp(rx.alsa_device, card) || (!strncmp(o->id, rx.alsa_device, l) && o->id[l] == ',');
+}
+
 static void send_caps(const rx_addr *dst)
 {
     uint8_t v = ETA_VERSION, mp[2], st = (uint8_t)h.st, fm[ETA_CAPS_MAX * 5];
@@ -134,6 +143,22 @@ static void send_caps(const rx_addr *dst)
     uint8_t bm[2];
     eta_put16(bm, (uint16_t)atomic_load(&rx.buffer_ms));
     ADD(ETA_TAG_BUFFER_MS, bm, 2);   /* SPEC 1.4: the level senders aim for */
+    if (rx.sink == &alsa_sink) {   /* SPEC 1.5: the devices a sender may switch to with SET (at most 8, names cut to 40) */
+        rx_output o[8];
+        uint8_t e[255];
+        int k = alsa_outputs(o, 8);
+        for (int i = 0; i < k; i++) {
+            size_t il = strlen(o[i].id), nl = strlen(o[i].name);
+            if (il > 64) continue;
+            if (nl > 40) nl = 40;
+            e[0] = output_current(&o[i]);
+            e[1] = (uint8_t)il;
+            memcpy(e + 2, o[i].id, il);
+            e[2 + il] = (uint8_t)nl;
+            memcpy(e + 3 + il, o[i].name, nl);
+            ADD(ETA_TAG_OUTPUTS, e, (uint8_t)(3 + il + nl));
+        }
+    }
     send_to(dst);
 }
 
@@ -278,7 +303,7 @@ static void on_open(const eta_tlv_index *t, const rx_addr *src)
     uint16_t gen = eta_get16(t->v[ETA_TAG_GENERATION]);
     eta_format f = (eta_format)t->v[ETA_TAG_FORMAT][0];
     uint32_t rate = eta_get32(t->v[ETA_TAG_RATE]), mp = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
-    uint32_t ppc = t->v[ETA_TAG_PACKETS_PER_CYCLE][0];
+    uint32_t ppc = t->v[ETA_TAG_PACKETS_PER_CYCLE][0], cyc = eta_get16(t->v[ETA_TAG_CYCLE_US]);
     rx_cfg c = get_cfg();
     uint8_t g[2];
     eta_put16(g, gen);
@@ -288,23 +313,27 @@ static void on_open(const eta_tlv_index *t, const rx_addr *src)
     for (uint32_t i = 0; i < h.caps.n; i++) listed |= h.caps.e[i].format == f && h.caps.e[i].rate == rate;
     if (!listed || !eta_bytes_per_frame(f)) { send_error(src, ETA_ERR_UNSUPPORTED_FORMAT, "format/rate not in CAPS"); return; }
     if (mp > net_max_packet(&rx.net, src) || mp <= (uint32_t)ETA_AUDIO_HDR + eta_bytes_per_frame(f) ||
-        ppc != eta_packets_per_cycle(rate, eta_bytes_per_frame(f), (uint16_t)(mp - ETA_AUDIO_HDR)) ||
-        eta_get16(t->v[ETA_TAG_CYCLE_US]) != ETA_CYCLE_US) {
-        send_error(src, ETA_ERR_BAD_PACKET_SIZE, "max_packet or packets_per_cycle");
+        !eta_cycle_ok(cyc) ||   /* SPEC 1.6: the sender's cycle, 250..4000 us */
+        ppc != eta_packets_per_cycle(rate, eta_bytes_per_frame(f), (uint16_t)(mp - ETA_AUDIO_HDR), cyc)) {
+        send_error(src, ETA_ERR_BAD_PACKET_SIZE, "max_packet, packets_per_cycle or cycle");
         return;
     }
     int e = rx.sink->open(f, rate);
     if (e) { send_error(src, (uint16_t)e, e == ETA_ERR_NO_DAC ? "DAC unavailable" : "DAC refused format"); return; }
     h.s_max_packet = mp;
     h.s_ppc = ppc;
+    h.s_cycle_us = cyc;
     set_cfg(true, true, gen, f, rate);
-    fprintf(stderr, "eta-rx: stream %u: format 0x%02x at %u Hz, max_packet %u, %u packets/cycle\n", gen, f, rate, mp, ppc);
+    fprintf(stderr, "eta-rx: stream %u: format 0x%02x at %u Hz, max_packet %u, %u packets per %u us cycle\n", gen, f, rate, mp, ppc, cyc);
     go(STREAMING);
 ok:
     eta_ctrl_begin(out, sizeof out, ETA_T_OPEN_OK, h.epoch);
     ADD(ETA_TAG_GENERATION, g, 2);
     send_to(src);
 }
+
+static const char *apply_output(const char *id);
+static const char *apply_buffer(long ms);
 
 static void on_ctrl(const uint8_t *b, size_t len, const rx_addr *src)
 {
@@ -363,6 +392,20 @@ static void on_ctrl(const uint8_t *b, size_t len, const rx_addr *src)
             go(IDLE);
             if (rx.verify) h.verify_done_at = rx_mono() + 100 * MS;
         }
+        break;
+    }
+    case ETA_T_SET: {   /* SPEC 7.4: a paired sender changes our buffer level or device */
+        if (pi < 0 || !rx.remote_control) break;
+        const char *err = NULL;
+        if (t.v[ETA_TAG_BUFFER_MS] && t.n[ETA_TAG_BUFFER_MS] == 2) err = apply_buffer(eta_get16(t.v[ETA_TAG_BUFFER_MS]));
+        if (!err && t.v[ETA_TAG_OUTPUT_ID] && t.n[ETA_TAG_OUTPUT_ID] && t.n[ETA_TAG_OUTPUT_ID] < 64) {
+            char id[64];
+            memcpy(id, t.v[ETA_TAG_OUTPUT_ID], t.n[ETA_TAG_OUTPUT_ID]);
+            id[t.n[ETA_TAG_OUTPUT_ID]] = 0;
+            err = apply_output(id);
+        }
+        if (err) send_error(src, ETA_ERR_BAD_SETTING, err);
+        else send_caps(src);   /* the reply, even when nothing changed */
         break;
     }
     default:
@@ -468,10 +511,10 @@ static int build_status(char *o, size_t cap)
     P(",\"output\":\"%s\"},\"stream\":", rx.sink == &sim_sink ? "simulated" : "alsa");
     if (h.st == STREAMING && s.cfg_seq == c.seq) {
         int64_t buffered = s.delay + (s.ring_level > 0 ? s.ring_level : 0);
-        P("{\"generation\":%u,\"format\":\"%s\",\"rate\":%u,\"max_packet\":%u,\"packets_per_cycle\":%u,"
+        P("{\"generation\":%u,\"format\":\"%s\",\"rate\":%u,\"max_packet\":%u,\"packets_per_cycle\":%u,\"cycle_us\":%u,"
           "\"played_pos\":%llu,\"committed_pos\":%llu,\"output_delay_frames\":%lld,\"ring_level_frames\":%lld,"
           "\"buffered_ms\":%.2f,\"output_running\":%s}",
-          c.gen, fmt_name(c.fmt), c.rate, h.s_max_packet, h.s_ppc, (unsigned long long)(s.committed - (uint64_t)s.delay),
+          c.gen, fmt_name(c.fmt), c.rate, h.s_max_packet, h.s_ppc, h.s_cycle_us, (unsigned long long)(s.committed - (uint64_t)s.delay),
           (unsigned long long)s.committed, (long long)s.delay, (long long)s.ring_level,
           c.rate ? buffered * 1000.0 / c.rate : 0.0, s.running ? "true" : "false");
     } else P("null");
@@ -561,12 +604,7 @@ static int build_outputs(char *o, size_t cap)
     if (rx.dac_name[0]) S(rx.dac_name); else P("null");
     P(",\"outputs\":[");
     for (int i = 0; i < k; i++) {
-        char card[16];
-        snprintf(card, sizeof card, "hw:%d", out[i].card);
-        size_t l = strlen(rx.alsa_device);
-        /* current if named exactly, by card number, or by card name without DEV (hw:CARD=E2) */
-        bool cur = !strcmp(rx.alsa_device, out[i].id) || !strcmp(rx.alsa_device, card) ||
-                   (!strncmp(out[i].id, rx.alsa_device, l) && out[i].id[l] == ',');
+        bool cur = output_current(&out[i]);
         P("%s{\"id\":", i ? "," : "");
         S(out[i].id);
         P(",\"name\":");
@@ -578,13 +616,14 @@ static int build_outputs(char *o, size_t cap)
 }
 
 /* Switch DACs: stop the stream, release the old device, probe the new one,
- * tell the sender its new formats (SPEC 7.3: CAPS whenever formats change). */
-static int switch_output(const char *id, char *o, size_t cap)
+ * tell the sender its new formats (SPEC 7.3: CAPS whenever formats change).
+ * From the status socket (`output <id>`) or a sender's SET (SPEC 7.4). NULL, or why not. */
+static const char *apply_output(const char *id)
 {
     rx_output out[16];
     int k = alsa_outputs(out, 16), i = 0;
     while (i < k && strcmp(out[i].id, id)) i++;
-    if (i == k) return ok_reply(o, cap, "unknown output (see outputs)");
+    if (i == k) return "unknown output (see outputs)";
     stop_stream();
     for (int w = 0; w < 100 && get_snap().cfg_seq != get_cfg().seq; w++) {   /* let the polling thread let go first */
         struct timespec ts = { 0, 1000000 };
@@ -601,17 +640,22 @@ static int switch_output(const char *id, char *o, size_t cap)
         go(h.caps.n ? IDLE : NO_DAC);
         caps_to_all();
     }
-    return ok_reply(o, cap, h.caps.n ? NULL : "switched; the device is busy or offers no usable format (retrying every second)");
+    if (!h.caps.n) fprintf(stderr, "eta-rx: %s is busy or offers no usable format (retrying every second)\n", id);
+    return NULL;
+}
+
+static int switch_output(const char *id, char *o, size_t cap)
+{
+    const char *err = apply_output(id);
+    return ok_reply(o, cap, err ? err : h.caps.n ? NULL : "switched; the device is busy or offers no usable format (retrying every second)");
 }
 
 /* SPEC 1.4: a new buffer level. Saved; senders hear it in CAPS; a running stream ends
  * (as T_IDLE) so the next one starts at the new level instead of drifting there slowly. */
-static int set_buffer(const char *arg, char *o, size_t cap)
+static const char *apply_buffer(long ms)
 {
-    char *end;
-    long ms = strtol(arg, &end, 10);
-    if (end == arg || *end || ms < ETA_BUFFER_MIN_MS || ms > ETA_BUFFER_MAX_MS) return ok_reply(o, cap, "buffer must be 10..500 ms");
-    if ((uint32_t)ms == atomic_load(&rx.buffer_ms)) return ok_reply(o, cap, NULL);
+    if (ms < ETA_BUFFER_MIN_MS || ms > ETA_BUFFER_MAX_MS) return "buffer must be 10..500 ms";
+    if ((uint32_t)ms == atomic_load(&rx.buffer_ms)) return NULL;
     atomic_store(&rx.buffer_ms, (uint32_t)ms);
     char v[16];
     int n = snprintf(v, sizeof v, "%ld", ms);
@@ -619,7 +663,14 @@ static int set_buffer(const char *arg, char *o, size_t cap)
     fprintf(stderr, "eta-rx: buffer level %ld ms\n", ms);
     if (h.st == STREAMING) end_stream_idle();
     if (h.paired) caps_to_all();
-    return ok_reply(o, cap, NULL);
+    return NULL;
+}
+
+static int set_buffer(const char *arg, char *o, size_t cap)
+{
+    char *end;
+    long ms = strtol(arg, &end, 10);
+    return ok_reply(o, cap, end == arg || *end ? "buffer must be 10..500 ms" : apply_buffer(ms));
 }
 
 static int handle_cmd(const char *cmd, char *o, size_t cap)

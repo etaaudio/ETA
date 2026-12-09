@@ -45,6 +45,10 @@ static struct {
     uint32_t stream_fmt_epoch;
     eta_format refused_fmt;
     uint32_t buffer_ms;               /* the receiver's buffer level, CAPS BUFFER_MS (SPEC 1.4) */
+    struct { char id[65], name[41]; bool cur; } rx_out[8];   /* its playback devices, CAPS OUTPUTS (SPEC 1.5) */
+    int n_rx_out;
+    uint32_t cycle_us;                /* the send cycle setting (SPEC 1.6), default 500 */
+    bool cycle_fallback;              /* the receiver refused it (older than 1.6): 500 until the setting changes */
     uint32_t refused_rate;
     eta_clock clk;
     int64_t saved_ppb;
@@ -338,7 +342,7 @@ static void send_probe(uint64_t now)
 static void send_open(uint64_t now)
 {
     uint8_t g[2], f = (uint8_t)c.sp.wire, r[4], mp[2], ppc = (uint8_t)c.sp.ppc, cy[2];
-    eta_put16(g, c.sp.gen); eta_put32(r, c.sp.rate); eta_put16(mp, (uint16_t)c.max_packet); eta_put16(cy, ETA_CYCLE_US);
+    eta_put16(g, c.sp.gen); eta_put32(r, c.sp.rate); eta_put16(mp, (uint16_t)c.max_packet); eta_put16(cy, (uint16_t)c.sp.cycle_us);
     eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_OPEN, c.epoch);
     ADD(ETA_TAG_GENERATION, g, 2);
     ADD(ETA_TAG_FORMAT, &f, 1);
@@ -378,7 +382,7 @@ static bool plugin_io_running(void)
 
 static bool wants_stream(void)
 {
-    if (play_active()) return true;
+    if (play_active()) return !play_paused();   /* eta play paused: close the stream, reopen on resume */
     return plugin_io_running() && !atomic_load_explicit(&W.shm->source_override, memory_order_acquire);
 }
 
@@ -446,7 +450,8 @@ static bool start_open(uint64_t now)
     p.wire = w;
     p.bpf_phys = (uint16_t)bpf;
     p.bpf_wire = eta_bytes_per_frame(w);
-    p.ppc = eta_packets_per_cycle(rate, p.bpf_wire, (uint16_t)payload);
+    p.cycle_us = c.cycle_fallback || !eta_cycle_ok(c.cycle_us) ? ETA_CYCLE_US : c.cycle_us;
+    p.ppc = eta_packets_per_cycle(rate, p.bpf_wire, (uint16_t)payload, p.cycle_us);
     p.cap_frames = payload / p.bpf_wire;
     if (p.ppc < 1 || p.ppc > 255) { fprintf(stderr, "etad: rate too high for max_packet %u\n", c.max_packet); return false; }
     c.sp = p;
@@ -596,6 +601,23 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
     bool restarted = new_epoch(eta_get16(b + 4));
     c.last_error[0] = 0;
     c.caps_max_packet = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
+    /* SPEC 1.5: the receiver's devices, for `rx output` and eta-tui's o */
+    uint8_t ob[1024];
+    int ol = eta_tlv_join(b, len, ETA_TAG_OUTPUTS, ob, sizeof ob);
+    c.n_rx_out = 0;
+    for (int i = 0; ol > 0 && i + 3 <= ol && c.n_rx_out < 8;) {
+        int il = ob[i + 1];
+        if (i + 2 + il + 1 > ol) break;
+        int nl = ob[i + 2 + il];
+        if (i + 3 + il + nl > ol || il > 64 || nl > 40) break;
+        c.rx_out[c.n_rx_out].cur = ob[i] & 1;
+        memcpy(c.rx_out[c.n_rx_out].id, ob + i + 2, (size_t)il);
+        c.rx_out[c.n_rx_out].id[il] = 0;
+        memcpy(c.rx_out[c.n_rx_out].name, ob + i + 3 + il, (size_t)nl);
+        c.rx_out[c.n_rx_out].name[nl] = 0;
+        c.n_rx_out++;
+        i += 3 + il + nl;
+    }
     /* SPEC 1.4: the level to aim for; the Core Audio device reports it as latency */
     uint32_t bm = t->v[ETA_TAG_BUFFER_MS] && t->n[ETA_TAG_BUFFER_MS] == 2 ? eta_get16(t->v[ETA_TAG_BUFFER_MS]) : ETA_TARGET_MS;
     if (bm != c.buffer_ms) {
@@ -700,6 +722,9 @@ static void on_error(const eta_tlv_index *t, const uint8_t src[6], uint64_t now)
         if (c.st == STREAMING) stop_stream(now, false);
         go(READY);
         break;
+    case ETA_ERR_BAD_SETTING:   /* SPEC 7.4: our SET was refused; nothing changed */
+        set_error("receiver %s refused the setting", src);
+        break;
     case ETA_ERR_BUSY:   /* another paired sender is playing: wait, then try again */
         if (c.st != OPENING) break;   /* only ever a reply to OPEN */
         set_error("receiver %s is playing from another sender; waiting", src);
@@ -713,6 +738,10 @@ static void on_error(const eta_tlv_index *t, const uint8_t src[6], uint64_t now)
         go(READY);
         break;
     case ETA_ERR_BAD_PACKET_SIZE:
+        if (c.sp.cycle_us != ETA_CYCLE_US && !c.cycle_fallback) {   /* SPEC 9.1: a receiver before 1.6 takes only 500 us */
+            c.cycle_fallback = true;
+            fprintf(stderr, "etad: the receiver refused a %u us cycle (older than revision 1.6?): using 500\n", c.sp.cycle_us);
+        }
         c.max_packet = 0;
         if (c.st == STREAMING) stop_stream(now, false);
         go(READY);
@@ -959,6 +988,11 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
     } else if (pn > 0) {
         fprintf(stderr, "etad: %s unreadable; unpaired\n", p);
     }
+    char cy[16] = { 0 };   /* SPEC 1.6: the send cycle, set with `eta cycle` */
+    path(p, sizeof p, "cycle_us");
+    c.cycle_us = eta_state_load(p, cy, sizeof cy - 1) > 0 ? (uint32_t)strtoul(cy, NULL, 10) : ETA_CYCLE_US;
+    if (!eta_cycle_ok(c.cycle_us)) c.cycle_us = ETA_CYCLE_US;
+    fprintf(stderr, "etad: send cycle %u us\n", c.cycle_us);
     char fo[8] = { 0 };
     path(p, sizeof p, "failover");
     c.failover = eta_state_load(p, fo, sizeof fo - 1) > 0 && !strncmp(fo, "on", 2);
@@ -1124,6 +1158,48 @@ int control_pair(const char *id, const char **err)
 /* ---- path selection (docs/status-socket.md: interfaces, interface, failover) ---- */
 
 /* SPEC 11.2: failover works within `interface auto`; a pinned interface is the only path. */
+int control_rx_set(uint32_t buffer_ms, const char *output_id, const char **err)
+{
+    __block int r = 0;
+    __block const char *e = NULL;
+    dispatch_sync(q, ^{
+        if (!c.pr.paired || atomic_load(&c.pinned) < 0) { e = "no receiver connected"; r = -1; return; }
+        if (buffer_ms && (buffer_ms < ETA_BUFFER_MIN_MS || buffer_ms > ETA_BUFFER_MAX_MS)) { e = "buffer must be 10..500 ms"; r = -1; return; }
+        if (output_id && (!*output_id || strlen(output_id) > 64)) { e = "bad output id"; r = -1; return; }
+        uint8_t bm[2];
+        eta_put16(bm, (uint16_t)buffer_ms);
+        eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, c.epoch);
+        if (buffer_ms) ADD(ETA_TAG_BUFFER_MS, bm, 2);
+        if (output_id) ADD(ETA_TAG_OUTPUT_ID, output_id, (uint8_t)strlen(output_id));
+        send_ctrl(c.pr.mac);   /* the reply is a CAPS with the new settings, or ERROR BAD_SETTING */
+        fprintf(stderr, "etad: asked the receiver for%s%s%s\n", buffer_ms ? " a new buffer level" : "",
+                buffer_ms && output_id ? " and" : "", output_id ? " another output" : "");
+    });
+    *err = e;
+    return r;
+}
+
+int control_set_cycle(uint32_t us, const char **err)
+{
+    if (!eta_cycle_ok(us)) { *err = "cycle must be 250..4000 us in steps of 250"; return -1; }
+    __block int r = 0;
+    dispatch_sync(q, ^{
+        char v[16], p[512];
+        int n = snprintf(v, sizeof v, "%u\n", us);
+        path(p, sizeof p, "cycle_us");
+        r = eta_state_save(p, v, (size_t)n);
+        bool changed = us != c.cycle_us || c.cycle_fallback;
+        c.cycle_us = us;
+        c.cycle_fallback = false;
+        fprintf(stderr, "etad: send cycle %u us\n", us);
+        if (changed && (c.st == STREAMING || c.st == OPENING)) {   /* fixed per stream (SPEC 8.2): reopen at the new cycle */
+            stop_stream(etad_now_ns(), true);
+        }
+    });
+    *err = r ? "could not save the cycle setting" : NULL;
+    return r;
+}
+
 int control_set_failover(bool on)
 {
     __block int r = 0;
@@ -1229,7 +1305,7 @@ char *control_status_json(void)
 {
     __block char *out = NULL;
     dispatch_sync(q, ^{
-        size_t cap = 6144;
+        size_t cap = 8192;
         char *o = malloc(cap), a[160], b[160];
         if (!o) return;
         /* SPEC 11.1, 11.2: identities, the failover setting and the paths to the receiver */
@@ -1253,21 +1329,40 @@ char *control_status_json(void)
         int pin = atomic_load(&c.pinned);
         bool live = c.st == STREAMING;
         double level = live ? eta_clock_level_ms(&c.clk) : 0;
+        char rxo[1400] = "[";   /* SPEC 1.5: the receiver's devices */
+        for (int i = 0; i < c.n_rx_out; i++) {
+            char ji[140], jn[100];
+            if (json_str(ji, sizeof ji, c.rx_out[i].id, true) < 0 || json_str(jn, sizeof jn, c.rx_out[i].name, true) < 0) continue;
+            size_t k = strlen(rxo);
+            snprintf(rxo + k, sizeof rxo - k, "%s{\"id\":%s,\"name\":%s,\"current\":%s}", k > 1 ? "," : "", ji, jn,
+                     c.rx_out[i].cur ? "true" : "false");
+        }
+        strlcat(rxo, "]", sizeof rxo);
+        char player[512] = "null", tn[300];   /* eta play: what is playing, and where */
+        play_status ps;
+        play_info(&ps);
+        if (ps.active) {
+            if (json_str(tn, sizeof tn, ps.name, true) < 0) strcpy(tn, "\"\"");
+            snprintf(player, sizeof player, "{\"state\":\"%s\",\"track\":%s,\"index\":%d,\"count\":%d,\"format\":\"%s\",\"rate\":%u,"
+                     "\"position_s\":%.1f,\"duration_s\":%.1f,\"bit_perfect\":true}",
+                     ps.paused ? "paused" : "playing", tn, ps.index + 1, ps.count, phys_name(ps.phys), ps.rate, ps.position_s, ps.duration_s);
+        }
         int n = snprintf(o, cap,
             "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
             "\"device_format\":\"%s\",\"rate\":%u,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
-            "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
-            "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"rx\":",
+            "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
+            "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx\":",
             stname[c.st], pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, c.pr.paired ? "true" : "false", c.pr.mac[0], c.pr.mac[1], c.pr.mac[2], c.pr.mac[3],
             c.pr.mac[4], c.pr.mac[5], pid, mine, c.failover ? "true" : "false", paths, b, a, phys_name(phys), rate,
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
             atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 ? "true" : "false",
             live ? wire_name(c.sp.wire) : "", live ? c.max_packet : 0, live ? c.sp.ppc : 0, live ? c.sp.gen : 0,
-            atomic_load(&s->rate_offset_ppb) / 1000.0, level, c.buffer_ms ? c.buffer_ms : ETA_TARGET_MS, (unsigned long long)atomic_load(&W.gaps),
+            atomic_load(&s->rate_offset_ppb) / 1000.0, level, c.buffer_ms ? c.buffer_ms : ETA_TARGET_MS,
+            live ? c.sp.cycle_us : (c.cycle_fallback ? ETA_CYCLE_US : c.cycle_us), c.cycle_us, (unsigned long long)atomic_load(&W.gaps),
             (unsigned long long)atomic_load(&W.late_cycles), (unsigned long long)atomic_load(&W.underruns),
             (unsigned long long)atomic_load(&W.packets), (unsigned long long)atomic_load(&s->overwrites),
-            (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped);
+            (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped, player, rxo);
         if (n < 0 || (size_t)n >= cap) { free(o); return; }
         if (c.rx.have)
             n += snprintf(o + n, cap - (size_t)n,

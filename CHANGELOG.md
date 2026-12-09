@@ -4,6 +4,14 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Linux sender device:** apps play to an **ETA** output (ALSA `eta`, and **ETA** in PipeWire desktops), and `eta-send --driver` sends it bit-perfect for integer formats, steering the kernel loopback card's clock to the DAC's. `eta-send.service` (off by default), module and ALSA/WirePlumber config ship in the receiver package. Test: `tests/aloop_test.sh` (verified on a Raspberry Pi 4).
+
+- **Adjustable send cycle (SPEC 1.6):** 250 µs to 4 ms (default 500), so 4,000 down to 250 cycles a second: shorter is steadier on a quiet wire, longer sends fewer, bigger packets (lighter load, Wi-Fi). `eta cycle <us>`, `eta-tui` → `c` on the Mac, `eta-send --cycle`. Receivers accept any cycle in range and judge timing against it; a receiver before 1.6 refuses and the sender falls back to 500. Timing histograms now cover 0–8 ms.
+
+- **Control the receiver from the Mac (SPEC 1.5):** the receiver lists its DACs in CAPS (OUTPUTS) and accepts SET from paired senders; `eta-tui` on the Mac has the same `b` (buffer level) and `o` (DAC) pickers as on the Pi (status socket `rx buffer <ms>`, `rx output <id>`). `remote_control = off` in eta-rx.conf turns it off.
+
+- **Bit-perfect player:** `eta play <files or folders>` plays FLAC, ALAC, WAV, AIFF and CAF without macOS's mixer, decoded by AudioToolbox to the files' own samples (tested bit-exact against afconvert's FLAC/ALAC/AIFF/CAF output), at each file's rate and depth. A queue of up to 200 tracks, gapless within a format; `eta pause | resume | next | prev | stop` (no sudo for administrators); the status socket's `play ...` commands and `player` object; a now-playing line and keys in `eta-tui`. Lossy files are refused.
+
 - **Adjustable buffer level (SPEC 1.4):** the receiver's `buffer_ms` (10–500 ms, default 50; below 40 ms it queues less to the DAC, in 1 ms ALSA periods) in `/etc/eta-rx.conf` or live with `eta-tui` (`b`) / the `buffer <ms>` command. It travels to senders in CAPS (new BUFFER_MS tag); the clock loop aims for it and the Mac's device reports it as latency, so A/V sync follows. A change restarts the stream at the new level. Senders without it, and receivers that don't send it, keep 50 ms.
 
 ## [0.1.1] - 2026-12-09

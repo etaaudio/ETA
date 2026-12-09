@@ -7,7 +7,7 @@ daemon: $(OUT)/etad
 
 $(OUT)/etad: $(ETAD_SRC) Daemon/etad.h Shared/eta_shm.h Shared/eta_xpc.h $(wildcard $(COMMON)/*.h)
 	@mkdir -p $(OUT)
-	$(CC) $(CFLAGS) -IDaemon $(ETAD_SRC) -framework CoreFoundation -framework SystemConfiguration -o $@
+	$(CC) $(CFLAGS) -IDaemon $(ETAD_SRC) -framework CoreFoundation -framework SystemConfiguration -framework AudioToolbox -o $@
 	codesign -s - -f $@
 
 # etad tests (tests/test_etad_*.c), under ASan/UBSan. No root needed.
@@ -30,5 +30,9 @@ test-etad:
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon \
 	    ../tests/test_etad_dnssd.c Daemon/dnssd.c -o $(OUT)/test_etad_dnssd
 	$(OUT)/test_etad_dnssd
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon \
+	    ../tests/test_etad_decode.c Daemon/decode.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_proto.c \
+	    -framework AudioToolbox -framework CoreFoundation -o $(OUT)/test_etad_decode
+	$(OUT)/test_etad_decode
 
 .PHONY: test-etad
