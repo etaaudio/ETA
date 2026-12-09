@@ -1,0 +1,23 @@
+#!/bin/sh
+# Build the Windows zip. Run on Windows in an MSYS2 UCRT64 shell from the repo root:
+#   sh packaging/windows-zip.sh
+# Needs MSYS2 gcc/make/rust and Visual Studio 2022 with the Driver Kit (for the driver).
+# Output: dist/eta-windows-<version>.zip with install.ps1 / uninstall.ps1.
+set -eu
+VERSION=$(cat VERSION)
+MSBUILD="/c/Program Files/Microsoft Visual Studio/2022/Community/MSBuild/Current/Bin/MSBuild.exe"
+OUT=dist/eta-windows-$VERSION
+
+make -C windows eta-send.exe drv-check.exe eta-driver.exe
+(cd tools/eta-tui && cargo build --release)
+(cd windows/driver && "$MSBUILD" SimpleAudioSample.sln -p:Configuration=Release -p:Platform=x64 -m -v:minimal -nologo)
+
+rm -rf "$OUT" "$OUT.zip"
+mkdir -p "$OUT/driver"
+cp windows/eta-send.exe windows/drv-check.exe windows/eta-driver.exe tools/eta-tui/target/release/eta-tui.exe "$OUT/"
+cp windows/driver/x64/Release/package/* "$OUT/driver/"
+cp windows/driver/x64/Release/package.cer windows/driver/LICENSE-MS-PL "$OUT/driver/"
+cp packaging/windows/install.ps1 packaging/windows/uninstall.ps1 LICENSE "$OUT/"
+cp windows/driver/README.md "$OUT/README-driver.md"
+powershell -NoProfile -Command "Compress-Archive -Path '$(cygpath -w "$OUT")\\*' -DestinationPath '$(cygpath -w "$OUT").zip'"
+echo "built $OUT.zip"

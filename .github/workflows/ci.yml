@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      # GitHub's free arm64 Linux runners are for public repositories only (a job-level `if` can't see
+      # the matrix, so the list itself depends on visibility). Private: build arm64 on a Pi instead.
+      matrix:
+        include: ${{ fromJSON(github.event.repository.private
+          && '[{"arch":"x86_64","runner":"ubuntu-latest"}]'
+          || '[{"arch":"x86_64","runner":"ubuntu-latest"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]') }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libavahi-compat-libdnssd-dev clang
+      - name: Build receiver, test sender and tools
+        run: make -C linux
+      - name: Unit tests (ASan, UBSan, TSan)
+        run: sh tests/run.sh
+      - name: Loopback test (every format, verified bit-perfect)
+        run: sudo env SECS=5 sh tests/ci_loopback.sh
+      - name: Build eta-tui
+        run: cargo build --release --locked
+        working-directory: tools/eta-tui
+
+  macos:
+    name: macOS (arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build plug-in, etad and eta
+        run: make -C mac
+      - name: Plug-in and etad tests
+        run: make -C mac test-driver test-etad
+      - name: Build the macOS test sender
+        run: make -C linux eta-send-mac
+      - name: Unit tests (ASan, UBSan, TSan)
+        run: sh tests/run.sh
+      - name: Build eta-tui
+        run: cargo build --release --locked
+        working-directory: tools/eta-tui
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc make
+      - name: Build the Windows sender
+        run: make -C windows
+      - name: Smoke test
+        run: windows/eta-send.exe --list-interfaces
+      - name: Shared-code unit tests (portable suites)
+        run: |
+          for t in proto:eta_proto timeline:eta_timeline clock:eta_clock format:eta_proto,eta_format \
+                   testsignal:eta_proto,eta_format,eta_testsignal histo:eta_histo; do
+            n=${t%%:*}; srcs=$(echo ${t#*:} | tr , '\n' | sed 's|^|common/|; s|$|.c|' | tr '\n' ' ')
+            gcc -std=c11 -Wall -Wextra -Werror -O2 -Icommon $srcs tests/test_$n.c -o test_$n.exe -lm
+            ./test_$n.exe
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eta-send-windows-x86_64
+          path: windows/eta-send.exe

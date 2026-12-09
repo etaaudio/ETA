@@ -1,0 +1,43 @@
+name: Bug report
+description: Something doesn't work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Security problems: please use Security → Report a vulnerability instead (see SECURITY.md)."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: "0.1.0 / git rev-parse --short HEAD"
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware and OS
+      description: Sender (Mac model, macOS version, Ethernet adapter or Wi-Fi), receiver (board, distribution, `uname -a`, network chip), DAC (model, `/proc/asound/card*/stream0` if relevant), cable or network between them.
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Status output
+      description: "`eta status` (Mac) and `eta-rx --status` (receiver)."
+      render: json
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "/Library/Logs/ETA/etad.log (last lines), `journalctl -u eta-rx -n 50`, Console.app messages for com.apple.audio if the device doesn't appear."
+      render: text

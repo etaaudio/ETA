@@ -1,0 +1,171 @@
+#!/bin/sh
+# Design item 60: eta-send -> eta-rx over a veth pair; every run must verify bit-perfect.
+# Runs both bindings: raw Ethernet (SPEC 2) and IPv6 link-local UDP (SPEC 2.5).
+# Not root? It re-runs itself in a user + network namespace (unshare -rn), so no sudo is needed.
+# Knobs: SECS (default 20), PPM (simulated DAC offset, default 0), PAIRS, SIZES, UDP_PAIRS,
+#        BINDINGS ("raw udp multi move" by default; "multi" = two paired senders taking turns,
+#        "move" = one sender changing interface, recognised by DEVICE_ID).
+set -u
+if [ "$(id -u)" != 0 ] && [ -z "${ETA_IN_NS:-}" ]; then
+    exec env ETA_IN_NS=1 unshare -rn sh "$0" "$@"
+fi
+cd "$(dirname "$0")/../linux" || exit 1
+SECS=${SECS:-20}
+PPM=${PPM:-0}
+D=$(mktemp -d)
+trap 'rm -rf "$D"' EXIT
+fail=0
+
+report() {   # report <binding> <format> <rate> <max_packet> <rc>
+    printf '%-3s %-8s %6s Hz  max_packet %4s  %s\n' "$1" "$2" "$3" "$4" "$(tr '\n' ' ' < "$D/rx.out")"
+    if [ "$5" -ne 0 ]; then
+        fail=1
+        tail -n 6 "$D/rx.err" "$D/tx.err"
+    fi
+}
+
+# Raw Ethernet: both ends in this namespace, on a veth pair.
+raw_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa mtu 9000 && ip link set wb mtu 9000 &&
+        ip link set wa up && ip link set wb up || exit 1
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\nsim_ppm = %s\n' "$D" "$PPM" > "$D/rx.conf"
+    for pair in ${PAIRS:-S16_LE:44100 S16_LE:48000 S32_LE:44100 S32_LE:96000 S32_LE:192000 S32_LE:384000 S32_LE:768000 S32_LE:1411200 S24_3LE:192000}; do
+        for mp in ${SIZES:-1500 8960}; do
+            f=${pair%:*}
+            r=${pair#*:}
+            ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds $((SECS + 10)) \
+                --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+            rxp=$!
+            sleep 0.3
+            ./eta-send/eta-send --device-id-file "$D/id.tx" --iface wa --format "$f" --rate "$r" --max-packet "$mp" --seconds "$SECS" > "$D/tx.err" 2>&1
+            wait "$rxp"
+            report raw "$f" "$r" "$mp" $?
+        done
+    done
+    ip link del wa
+}
+
+# Wait until $1 has a usable (non-tentative) IPv6 link-local address.
+wait_ll() {
+    i=0
+    while [ $i -lt 100 ]; do
+        ip -6 addr show dev "$1" scope link 2>/dev/null | grep -q inet6 &&
+            ! ip -6 addr show dev "$1" tentative 2>/dev/null | grep -q inet6 && return 0
+        sleep 0.1
+        i=$((i + 1))
+    done
+    echo "no IPv6 link-local address on $1"
+    return 1
+}
+
+# UDP: the receiver runs in its own nested network namespace, joined by a fresh veth pair
+# per run, so link-local traffic really crosses the link (two addresses of one host would
+# be delivered through loopback). Leaving the namespace deletes the pair.
+udp_pass() {
+    printf 'interface = ub\nmode = sleep\ndnssd = off\nstate_dir = %s\nsim_ppm = %s\n' "$D" "$PPM" > "$D/rx.conf"
+    for pair in ${UDP_PAIRS:-S16_LE:44100 S32_LE:192000}; do
+        for mp in ${SIZES:-1500 8960}; do
+            f=${pair%:*}
+            r=${pair#*:}
+            rm -f "$D/rx.pid" "$D/rx.ready" "$D/peer"   # a fresh veth pair is a new sender address: start unpaired
+            ip link add name ua type veth peer name ub && ip link set ua mtu 9000 && ip link set ub mtu 9000 || exit 1
+            # Receiver namespace: wait for ub to arrive, bring it up, then run eta-rx.
+            unshare -n sh -c '
+                echo $$ > "$1/rx.pid"
+                while ! ip link show ub >/dev/null 2>&1; do sleep 0.05; done
+                ip link set lo up && ip link set ub up
+                i=0; while [ $i -lt 100 ] && { ! ip -6 addr show dev ub scope link | grep -q inet6 || ip -6 addr show dev ub tentative | grep -q inet6; }; do sleep 0.1; i=$((i+1)); done
+                touch "$1/rx.ready"
+                exec ./eta-rx/eta-rx --config "$1/rx.conf" --no-alsa --verify --seconds "$2" --status-socket "$1/s.sock"
+            ' sh "$D" $((SECS + 10)) > "$D/rx.out" 2> "$D/rx.err" &
+            rxp=$!
+            while [ ! -s "$D/rx.pid" ]; do sleep 0.05; done
+            ip link set ub netns "$(cat "$D/rx.pid")" && ip link set ua up || exit 1
+            wait_ll ua || { fail=1; kill "$rxp"; continue; }
+            while [ ! -e "$D/rx.ready" ]; do sleep 0.05; done
+            sleep 0.3
+            ./eta-send/eta-send --device-id-file "$D/id.tx" --udp --iface ua --format "$f" --rate "$r" --max-packet "$mp" --seconds "$SECS" > "$D/tx.err" 2>&1
+            wait "$rxp"
+            report udp "$f" "$r" "$mp" $?
+            ip link del ua 2>/dev/null
+        done
+    done
+}
+
+# Two paired senders, one receiver (SPEC 9.1 BUSY): sender A plays; sender B, on a
+# macvlan with its own MAC, is told BUSY and waits; when A closes, B plays.
+multi_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up &&
+        ip link add link wa name wa2 type macvlan mode bridge && ip link set wa2 up || exit 1
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    mac() { ip -o link show "$1" | sed 's/.*link\/ether \([0-9a-f:]*\).*/\1/'; }   # /sys isn't this namespace's
+    printf 'mac %s\nmac %s\n' "$(mac wa)" "$(mac wa2)" > "$D/peer"
+    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 14 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    rxp=$!
+    sleep 0.3
+    ./eta-send/eta-send --device-id-file "$D/id.a" --iface wa --format S32_LE --rate 48000 --seconds 4 > "$D/txa.err" 2>&1 &
+    ap=$!
+    sleep 1
+    ./eta-send/eta-send --device-id-file "$D/id.b" --iface wa2 --format S32_LE --rate 48000 --seconds 3 > "$D/tx.err" 2>&1
+    brc=$?
+    wait "$ap"
+    arc=$?
+    wait "$rxp"
+    streams=$(grep -c ': stream ' "$D/rx.err")
+    if [ $arc -eq 0 ] && [ $brc -eq 0 ] && [ "$streams" -eq 2 ] && grep -q 'playing from another sender; waiting' "$D/tx.err" &&
+        grep -q 'streaming generation' "$D/tx.err"; then
+        echo "multi: PASS: A played, B waited (BUSY), then B played; 2 streams, both senders finished" > "$D/rx.out"
+        report mul S32_LE 48000 1500 0
+    else
+        echo "multi: FAIL: A rc $arc, B rc $brc, $streams streams" > "$D/rx.out"
+        cat "$D/txa.err" >> "$D/tx.err"; cat "$D/peer" >> "$D/rx.err"
+        report mul S32_LE 48000 1500 1
+    fi
+    rm -f "$D/peer"
+    ip link del wa
+}
+
+# One sender changes path (SPEC 11.1): it pairs and streams on wa, vanishes without CLOSE
+# (a pulled cable), and the same DEVICE_ID says HELLO from wa2, another MAC. The receiver
+# must move the pairing there, end the old stream, and play from the new path.
+move_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up &&
+        ip link add link wa name wa2 type macvlan mode bridge && ip link set wa2 up || exit 1
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    rm -f "$D/peer"
+    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 9 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    rxp=$!
+    sleep 0.3
+    ./eta-send/eta-send --device-id-file "$D/id.m" --iface wa --format S32_LE --rate 48000 --seconds 6 > "$D/txa.err" 2>&1 &
+    ap=$!
+    sleep 1.5
+    kill -9 "$ap"
+    ./eta-send/eta-send --device-id-file "$D/id.m" --iface wa2 --format S32_LE --rate 48000 --seconds 3 > "$D/tx.err" 2>&1
+    brc=$?
+    wait "$rxp"
+    mac2=$(ip -o link show wa2 | sed 's/.*link\/ether \([0-9a-f:]*\).*/\1/')
+    streams=$(grep -c ': stream ' "$D/rx.err")
+    if [ $brc -eq 0 ] && [ "$streams" -eq 2 ] && grep -q ' moved from ' "$D/rx.err" &&
+        grep -q 'ending the stream on the old path' "$D/rx.err" && [ "$(wc -l < "$D/peer")" -eq 1 ] &&
+        grep -q "^mac $mac2 id [0-9a-f]\{32\}\$" "$D/peer"; then
+        echo "move: PASS: streaming on wa, same DEVICE_ID on wa2: pairing moved, old stream ended, new one played" > "$D/rx.out"
+        report mov S32_LE 48000 1500 0
+    else
+        echo "move: FAIL: B rc $brc, $streams streams" > "$D/rx.out"
+        cat "$D/txa.err" >> "$D/tx.err"; cat "$D/peer" >> "$D/rx.err"
+        report mov S32_LE 48000 1500 1
+    fi
+    rm -f "$D/peer"
+    ip link del wa
+}
+
+for b in ${BINDINGS:-raw udp multi move}; do
+    case $b in
+        raw) raw_pass ;;
+        udp) udp_pass ;;
+        multi) multi_pass ;;
+        move) move_pass ;;
+    esac
+done
+[ "$fail" -eq 0 ] && echo "all runs bit-perfect" || echo "FAILED"
+exit "$fail"

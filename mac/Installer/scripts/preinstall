@@ -1,0 +1,5 @@
+#!/bin/sh
+# Before installing ETA (package, or mac/dev_install.sh): stop the daemon, the old name's too.
+launchctl bootout system/com.etaaudio.etad 2>/dev/null || true
+launchctl bootout system/com.wavefield.wftd 2>/dev/null || true
+exit 0

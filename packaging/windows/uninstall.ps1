@@ -1,0 +1,38 @@
+# ETA for Windows: remove everything install.ps1 added. SPDX-License-Identifier: MIT
+# Run in an administrator PowerShell:  powershell -ExecutionPolicy Bypass -File "C:\Program Files\ETA\uninstall.ps1"
+# Test signing is left as it is (bcdedit /set testsigning off, then restart, to turn it off).
+$ErrorActionPreference = 'Continue'
+$dest = Join-Path $env:ProgramFiles 'ETA'
+$task = 'ETA sender'
+
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run this from an administrator PowerShell.'
+}
+Write-Host 'stopping eta-send'
+Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+Get-Process eta-send, eta-tui -ErrorAction SilentlyContinue | Stop-Process -Force
+
+Write-Host 'removing Speakers (ETA) and its driver package'
+& (Join-Path $dest 'eta-driver.exe') remove
+# Driver store entries whose original name is ours
+$cur = $null
+foreach ($line in (pnputil /enum-drivers)) {
+    if ($line -match '^\s*Published Name\s*:\s*(\S+)') { $cur = $Matches[1] }
+    elseif ($line -match '^\s*Original Name\s*:\s*simpleaudiosample\.inf' -and $cur) { pnputil /delete-driver $cur /uninstall /force | Out-Null }
+}
+
+Write-Host 'removing the driver certificate'
+$cer = Join-Path $dest 'driver\package.cer'
+if (Test-Path $cer) {
+    $thumb = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 $cer).Thumbprint
+    foreach ($store in 'Root', 'TrustedPublisher') { Remove-Item "Cert:\LocalMachine\$store\$thumb" -ErrorAction SilentlyContinue }
+}
+
+Write-Host 'removing the folder from PATH and deleting it'
+$path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+[Environment]::SetEnvironmentVariable('Path', (($path -split ';') | Where-Object { $_ -and $_ -ne $dest }) -join ';', 'Machine')
+Set-Location $env:TEMP
+Remove-Item -Recurse -Force $dest
+Remove-Item -Force (Join-Path $env:LOCALAPPDATA 'ETA\eta-send.sock') -ErrorAction SilentlyContinue
+Write-Host 'ETA removed.'

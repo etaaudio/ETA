@@ -1,0 +1,120 @@
+# Installing ETA
+
+A **sender** (today: an Apple Silicon Mac) plays to a **receiver** (a Linux box with a USB DAC). Connect them with one Ethernet cable, or put both on the same network.
+
+## 0. The easy way: packages
+
+From the [Releases](https://github.com/etaaudio/ETA/releases) page:
+
+*   **Raspberry Pi (64-bit Raspberry Pi OS):** `sudo apt install ./eta-receiver_<version>_arm64.deb`. It writes `/etc/eta-rx.conf` with the wired port and the first USB DAC it finds, `mode = sleep`, and starts `eta-rx`. Remove with `sudo apt remove eta-receiver` (`purge` also removes the config and pairing).
+*   **Mac (Apple Silicon):** open `ETA-<version>-macOS.pkg`. It is not notarized yet: allow it under System Settings → Privacy & Security → Open Anyway. Remove with `sudo sh "/Library/Application Support/ETA/uninstall.sh"`.
+
+Both keep the pairing and settings of an install from before the rename (WaveField). The rest of this page builds from source.
+
+## 1. Receiver (Linux)
+
+Tested on a Raspberry Pi 4 with Raspberry Pi OS Lite 64-bit (Debian 13); any Linux with ALSA should work.
+
+```sh
+sudo apt install build-essential libasound2-dev libavahi-compat-libdnssd-dev git
+git clone https://github.com/etaaudio/ETA && cd eta/linux
+sudo sh setup-receiver.sh
+```
+
+`setup-receiver.sh` creates the `eta` user, builds, installs, and lists what real-time mode still needs. It changes no boot settings itself.
+
+Installed files: `/usr/bin/eta-rx`, `/usr/lib/eta/{eta-tune,eta-hwstamp}`, `/etc/eta-rx.conf`, `/etc/systemd/system/eta-rx.service`, `/var/lib/eta-rx/` (pairing), `/run/eta-rx/eta-rx.sock` (status).
+
+### Configure `/etc/eta-rx.conf`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `interface` | none (required) | Port wired to the sender, e.g. `eth0` (or `wlan0`, experimental) |
+| `alsa_device` | `hw:0` | The DAC; `aplay -l` lists cards (card 1 → `hw:1`) |
+| `mode` | `busy` | `busy`: real-time polling (needs `PREEMPT_RT` and an isolated core). `sleep`: runs on any kernel, for trying it out |
+| `name` | hostname | Shown on the sender if the DAC has no name |
+| `poll_cpu`, `irq_cpu` | 3, 2 | Busy mode: the core the polling thread owns, and the core network interrupts go to |
+| `fair_server_ns` | unset | Kernel 6.12+ busy mode: fair-server runtime on `poll_cpu` |
+| `sim_ppm` | 0 | Only with `--no-alsa`: simulated DAC clock offset |
+| `state_dir` | `/var/lib/eta-rx` | Where the pairing is kept |
+
+Start with `mode = sleep`:
+
+```sh
+sudo systemctl enable --now eta-rx
+eta-rx --status
+```
+
+**Busy mode** (the low-jitter target) additionally needs a `PREEMPT_RT` kernel and `isolcpus=<n> nohz_full=<n> rcu_nocbs=<n>` on the kernel command line; `setup-receiver.sh` prints the exact line and file. This mode is not yet tested.
+
+**After swapping DACs**, restart the receiver (`sudo systemctl restart eta-rx`); the Mac then renames its device and updates the formats by itself.
+
+## 2. Sender (Mac, Apple Silicon)
+
+Needs Xcode (or the Command Line Tools).
+
+```sh
+make -C mac
+sudo sh mac/dev_install.sh
+```
+
+This installs the plug-in (`/Library/Audio/Plug-Ins/HAL/ETA.driver`), the daemon (`/Library/Application Support/ETA/etad`, launchd job `com.etaaudio.etad`), the `eta` command, and `eta-tui` if built; it creates the `_eta` user and **restarts Core Audio** (audio cuts out for a moment). Builds are ad-hoc signed: fine on your own Mac, not for distributing to others.
+
+From a downloaded release zip, clear the download quarantine first: `xattr -dr com.apple.quarantine <unzipped folder>`, then run `sudo sh mac/dev_install.sh` inside it.
+
+```sh
+eta status          # READY once the receiver answers
+```
+
+Choose **ETA: <your DAC>** in **System Settings → Sound → Output** (or Option-click the menu-bar speaker), and play. Apps play the float system mix; for bit-perfect playback use a player with exclusive (hog) mode. Files can also be played directly: `eta play --file song.wav`, `eta play --stop`.
+
+**Remove everything:** `sudo sh mac/dev_install.sh --remove`.
+
+### `eta-tui`
+
+```sh
+cd tools/eta-tui && cargo build --release      # Rust 1.85 or newer
+./target/release/eta-tui                       # Mac: the sender; on the receiver: the receiver
+```
+
+Keys: `i` output path (sender), `p` pairing, `u` unpair, `q` quit. Any admin user can use it on the Mac; on the receiver, members of group `eta` (`sudo usermod -aG eta $USER`).
+
+## 3. Pairing
+
+The first sender a receiver hears pairs with it, and the first receiver a sender hears pairs with it, so a single cable needs no setup. To change it:
+
+*   **TUI:** press `p` on either end, pick the device, Enter. A device paired elsewhere must be unpaired on its own end too.
+*   **Mac:** `eta peers`, `eta pair <id>`, `eta pair --reset`.
+*   **Receiver:** `sudo eta-rx --unpair` (the next sender to say hello pairs).
+
+**Several senders (a Mac and a Windows PC, say):** a receiver keeps up to 8 paired senders. Pair the extra ones once from the receiver's TUI (`p`, pick the sender, Enter); after that there's nothing to switch. Whichever sender starts playing first has the DAC until it stops; the other waits and takes over within about a second of the first one stopping. In the receiver's pairing popup, Enter on a paired sender unpairs just that one, and `u` unpairs them all.
+
+Pairing currently follows **MAC addresses**: a different Ethernet adapter, or switching between cable and Wi-Fi, means pairing again. Key-based pairing that removes this is planned.
+
+## 4. Wi-Fi (experimental)
+
+ETA v1 was designed for a cable (2,000 packets/s, 50 ms buffer, no retransmission). Over Wi-Fi it plays, with occasional dropouts.
+
+1. Mac: `eta interfaces`, then `eta interface en0` (or `i` in `eta-tui`).
+2. Receiver: set `interface = wlan0` in `/etc/eta-rx.conf`, `sudo systemctl restart eta-rx`.
+3. Re-pair both ends (section 3).
+4. On the Mac, set **System Settings → Wi-Fi → (network) Details → Private Wi-Fi address** to **Fixed**, or the Mac's Wi-Fi MAC may rotate and break pairing.
+
+Back to the cable: `eta interface auto`, `interface = eth0`, re-pair.
+
+## 5. Troubleshooting
+
+| Look at | For |
+|---|---|
+| `eta status`, `eta-tui` | Sender state, `last_error`, the receiver's view |
+| `/Library/Logs/ETA/etad.log` | The Mac daemon |
+| Console.app, filter `com.apple.audio` | The plug-in (load or signing refusals) |
+| `eta-rx --status`, `journalctl -u eta-rx` | The receiver (state, gaps, underruns, `drops` by reason) |
+| `/proc/asound/card*/stream0` | What the DAC accepts |
+
+Common cases:
+
+*   **"paired with another sender"**: the receiver is paired with a different MAC (another adapter, Wi-Fi). Re-pair (section 3).
+*   **No "ETA" device**: it appears only once `etad` has heard the receiver at least once; check `eta status`.
+*   **Receiver shows no DAC**: it retries every second; check `alsa_device` and that nothing else holds the DAC.
+*   **Device name is an old DAC**: restart the receiver after swapping DACs.

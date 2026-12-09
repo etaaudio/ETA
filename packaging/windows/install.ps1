@@ -1,0 +1,56 @@
+# ETA for Windows: install or update. SPDX-License-Identifier: MIT
+# Run in an administrator PowerShell from the unzipped folder:
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -Interface "Ethernet 2"
+# -Interface: the network adapter facing the receiver (eta-send.exe --list-interfaces lists them).
+# Installs to C:\Program Files\ETA, adds Speakers (ETA), and starts eta-send at logon.
+param([Parameter(Mandatory = $true)][string]$Interface)
+$ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$dest = Join-Path $env:ProgramFiles 'ETA'
+$task = 'ETA sender'
+
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run this from an administrator PowerShell.'
+}
+# The driver is test-signed until it is attestation- or WHQL-signed.
+if (-not ((bcdedit /enum '{current}') -match 'testsigning\s+Yes')) {
+    Write-Host 'Test signing is off, so Windows will not load the test-signed ETA driver.'
+    Write-Host 'Make a restore point, then (Secure Boot must be off):  bcdedit /set testsigning on   and restart.'
+    throw 'test signing is off'
+}
+# The interface must exist (eta-send would exit straight away otherwise).
+$ifs = & (Join-Path $here 'eta-send.exe') --list-interfaces 2>&1 | Out-String
+if ($ifs -notmatch [regex]::Escape($Interface)) { Write-Host $ifs; throw "No interface named '$Interface'." }
+
+Write-Host '1/5 stopping an older copy'
+Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+Get-Process eta-send -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep 1
+
+Write-Host "2/5 copying to $dest"
+New-Item -ItemType Directory -Force -Path $dest | Out-Null
+Copy-Item -Recurse -Force (Join-Path $here '*') $dest
+
+Write-Host '3/5 trusting the driver certificate and adding Speakers (ETA)'
+$cer = Join-Path $dest 'driver\package.cer'
+Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+& (Join-Path $dest 'eta-driver.exe') install (Join-Path $dest 'driver\SimpleAudioSample.inf')
+if ($LASTEXITCODE) { throw 'driver install failed' }
+
+Write-Host "4/5 starting eta-send at logon (interface $Interface)"
+$action = New-ScheduledTaskAction -Execute (Join-Path $dest 'eta-send.exe') -Argument "--iface `"$Interface`" --driver" -WorkingDirectory $dest
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U   # runs hidden, no password stored
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+Start-ScheduledTask -TaskName $task
+
+Write-Host '5/5 adding the folder to PATH (eta-tui, eta-send)'
+$path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+if (($path -split ';') -notcontains $dest) { [Environment]::SetEnvironmentVariable('Path', "$path;$dest", 'Machine') }
+
+Write-Host ''
+Write-Host 'Done. Choose Speakers (ETA) as the output and play. Watch it with eta-tui (a new terminal picks up PATH).'
+Write-Host 'Pair this PC from the receiver if it is paired elsewhere (eta-tui on the receiver, key p).'
