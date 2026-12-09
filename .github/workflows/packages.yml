@@ -66,7 +66,7 @@ jobs:
           useradd -m builder
           mkdir /build && cp packaging/arch/PKGBUILD packaging/arch/eta-receiver.install /build/
           git archive --prefix="ETA-$ver/" HEAD -o "/build/eta-receiver-$ver.tar.gz"
-          sed -i "s/^pkgver=.*/pkgver=$ver/" /build/PKGBUILD
+          sed -i -e "s/^pkgver=.*/pkgver=$ver/" -e "s/^sha256sums=.*/sha256sums=('SKIP')/" /build/PKGBUILD   # this commit, not the release tarball
           chown -R builder /build
           su builder -c 'cd /build && makepkg -f --noconfirm'
           pacman -Qlp /build/*.pkg.tar.*
