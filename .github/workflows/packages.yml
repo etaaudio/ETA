@@ -16,6 +16,7 @@ jobs:
   tarball:
     name: Tarball (${{ matrix.arch }}), installed with systemd
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { arch: x86_64, runner: ubuntu-22.04 }        # glibc 2.35: runs on newer systems too
@@ -44,6 +45,7 @@ jobs:
   arch:
     name: Arch package (${{ matrix.arch }})
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { arch: x86_64, runner: ubuntu-latest, image: 'archlinux:latest' }
@@ -52,6 +54,8 @@ jobs:
     container: ${{ matrix.image }}
     steps:
       - run: |
+          # pacman 7's download sandbox (Landlock, alpm user) can't start in a CI container
+          grep -q '^DisableSandbox' /etc/pacman.conf || sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
           pacman-key --init && pacman-key --populate >/dev/null 2>&1 || true
           pacman -Syu --noconfirm --needed base-devel git rust alsa-lib
       - uses: actions/checkout@v5
@@ -85,12 +89,12 @@ jobs:
         run: |
           ver=$(cat VERSION)
           emerge-webrsync -q
-          git config --global --add safe.directory "$PWD" || true
           mkdir -p /var/db/repos/eta /var/cache/distfiles /etc/portage/repos.conf
           cp -r packaging/gentoo/. /var/db/repos/eta/
           printf '[eta]\nlocation = /var/db/repos/eta\n' > /etc/portage/repos.conf/eta.conf
           tar --transform "s,^,ETA-$ver/," -czf "/var/cache/distfiles/eta-receiver-$ver.tar.gz" --exclude=.git .
           ebuild "/var/db/repos/eta/media-sound/eta-receiver/eta-receiver-$ver.ebuild" manifest
-          USE="-dnssd" FEATURES="-sandbox -usersandbox" emerge --oneshot --quiet-build=y "=media-sound/eta-receiver-$ver"
+          echo "media-sound/eta-receiver ~amd64" > /etc/portage/package.accept_keywords   # a new overlay package is 'testing'
+          USE="-dnssd" FEATURES="-sandbox -usersandbox -ipc-sandbox -network-sandbox -pid-sandbox" emerge --oneshot --quiet-build=y "=media-sound/eta-receiver-$ver"
           test -x /usr/bin/eta-rx && test -x /etc/init.d/eta-rx && test -f /etc/eta-rx.conf
           cat /etc/init.d/eta-rx | head -5
