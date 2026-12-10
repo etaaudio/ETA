@@ -8,6 +8,7 @@
 *   **Revision 1.4 (2026-12-09):** the receiver chooses the buffer level (10–500 ms) and says so in CAPS with BUFFER_MS (tag `0x1A`); it starts playback at that level and the sender aims for it (Sections 8.1, 10.2). Without BUFFER_MS the level is 50 ms, as before.
 *   **Revision 1.5 (2026-12-09):** a receiver MAY list its playback devices in CAPS (OUTPUTS, tag `0x1B`), and a paired sender MAY change the receiver's buffer level or device with SET (type `0x17`; Section 7.4). A receiver that doesn't support SET ignores it.
 *   **Revision 1.6 (2026-12-09):** the cycle is the sender's choice, 250–4,000 µs in steps of 250 (OPEN CYCLE_US; Sections 4.2, 8.2). A receiver before 1.6 answers anything but 500 with ERROR `BAD_PACKET_SIZE`; the sender then uses 500 for that receiver.
+*   **Revision 1.7 (2026-12-09):** switching between paired senders. A sender whose audio has just started MAY mark its OPEN with TAKEOVER (tag `0x1D`); the receiver then ends the current stream, tells that sender with the new ERROR `TAKEN_OVER` (`0x0009`) and accepts the new one (Section 11). A sender that only sends digital silence SHOULD close its stream (Section 4.2). A receiver before 1.7 ignores the tag and answers BUSY as before; a sender before 1.7 treats TAKEN_OVER as an unknown error.
 *   **License:** CC BY 4.0 (see `docs/LICENSE-SPEC`)
 *   **Design document:** `docs/designs/eta_design.md` (revision 3). Where the two disagree on wire behavior, this document wins.
 
@@ -253,6 +254,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x1A` | BUFFER_MS | 2 bytes: the buffer level the receiver uses, in ms, 10–500 (Sections 8.1, 10.2) | single |
 | `0x1B` | OUTPUTS | the receiver's playback devices, repeated entries: flags (1 byte: bit 0 = in use), id length (1), id (UTF-8), name length (1), name (UTF-8); at most 8 entries, names cut to 40 bytes | list |
 | `0x1C` | OUTPUT_ID | UTF-8: a playback device id from OUTPUTS | single |
+| `0x1D` | TAKEOVER | empty: this OPEN may end another paired sender's stream (Section 11) | single |
 | `0x20` | ERROR_CODE | 2 bytes (Section 9) | single |
 | `0x21` | ERROR_TEXT | UTF-8, for logs only | single |
 
@@ -282,7 +284,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | HELLO | VERSIONS | NAME, DEVICE_ID |
 | CAPS | VERSIONS (the one chosen version), NAME, FORMATS, MAX_PACKET, STATE | DAC_NAME, DEVICE_ID, BUFFER_MS, OUTPUTS |
 | SET | at least one of BUFFER_MS, OUTPUT_ID | — |
-| OPEN | GENERATION, FORMAT, RATE, MAX_PACKET, PACKETS_PER_CYCLE, CYCLE_US | — |
+| OPEN | GENERATION, FORMAT, RATE, MAX_PACKET, PACKETS_PER_CYCLE, CYCLE_US | TAKEOVER |
 | OPEN_OK | GENERATION | ALSA_BUFFER, ALSA_PERIOD |
 | CLOSE | GENERATION | — |
 | PROBE | PROBE_SIZE, PAD (enough to reach PROBE_SIZE) | — |
@@ -382,8 +384,9 @@ packets_per_cycle = ceil(max_due × bytes_per_frame ÷ sample_payload)
 | `0x0007` | BUSY | receiver | OPEN from a paired sender while another paired sender's stream is open | The sender goes to READY and SHOULD send OPEN again no sooner than 1 s later; it MAY tell the user it is waiting. A sender acts on BUSY only while waiting for OPEN_OK. |
 
 | `0x0008` | BAD_SETTING | receiver | SET with a buffer level out of range or an unknown device id | The sender reports it to the user; nothing changed. |
+| `0x0009` | TAKEN_OVER | receiver | Another paired sender's OPEN with TAKEOVER ended this sender's stream | The sender stops sending audio and goes to READY. It MUST NOT send OPEN with TAKEOVER again until its own audio starts anew (Section 11); it MAY send OPEN without it, which gets BUSY while the other stream is open. |
 
-Codes `0x0009`–`0x7FFF` are reserved. Codes `0x8000`–`0xFFFF` are for experiments.
+Codes `0x000A`–`0x7FFF` are reserved. Codes `0x8000`–`0xFFFF` are for experiments.
 
 ### 9.2 Choosing a version
 
@@ -425,7 +428,9 @@ These are the minimum rules that let any sender follow any receiver's DAC clock.
 *   **Paired receiver:**
     *   Has 1 to 8 paired peers. It answers HELLO, PROBE and OPEN only from them; other senders get ERROR `NOT_PAIRED`.
     *   Further senders are paired by a local user action (there is no wire message for it), up to 8.
-    *   **One stream at a time.** While a paired peer's stream is open, an OPEN from another paired peer gets ERROR `BUSY`. The first sender to open keeps the DAC until it sends CLOSE or the stream times out (T_IDLE, Section 12.3).
+    *   **One stream at a time.** While a paired peer's stream is open, an OPEN from another paired peer gets ERROR `BUSY`, unless that OPEN carries TAKEOVER (revision 1.7): then the receiver sends ERROR `TAKEN_OVER` to the streaming peer, ends its stream as if it had sent CLOSE, and handles the OPEN. Otherwise the first sender to open keeps the DAC until it sends CLOSE or the stream times out (T_IDLE, Section 12.3).
+    *   **When a sender uses TAKEOVER.** Only on the first OPEN after its audio starts anew: the source device starting, or sound after at least 2 s of digital silence. Never on a retry after TAKEN_OVER or BUSY, so two senders can't take the receiver back and forth. While the receiver is STREAMING from another sender, a sender SHOULD wait for 1.5 s of sound first, so a short sound (a notification) doesn't cut off the other's music; an IDLE receiver it opens at once. Newest audio wins.
+    *   **Silence.** A sender SHOULD close its stream after 5 s of nothing but digital silence (all samples zero), so an idle computer doesn't hold the receiver, and open again (with TAKEOVER) when sound returns.
     *   STATUS goes to every paired peer, so waiting senders see the receiver return to IDLE.
 *   **Sender:**
     *   Pairs with the source address of the first CAPS it accepts, and stores it.

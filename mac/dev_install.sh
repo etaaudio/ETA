@@ -20,5 +20,6 @@ install -o root -g wheel -m 0644 Installer/com.etaaudio.etad.plist /Library/Laun
 install -o root -g wheel -m 0755 build/eta /usr/local/bin/eta
 TUI=../tools/eta-tui/target/release/eta-tui
 if [ -x "$TUI" ]; then install -o root -g wheel -m 0755 "$TUI" /usr/local/bin/eta-tui; echo "ok: eta-tui installed"; fi
+if [ -d "build/ETA Player.app" ]; then rm -rf "/Applications/ETA Player.app"; cp -R "build/ETA Player.app" /Applications/; echo "ok: ETA Player in Applications"; fi
 if [ -d build/ETA.driver ]; then rm -rf /Library/Audio/Plug-Ins/HAL/ETA.driver; cp -R build/ETA.driver /Library/Audio/Plug-Ins/HAL/; fi
 sh Installer/scripts/postinstall

@@ -21,6 +21,7 @@
 static struct {
     _Atomic bool active, stop, paused, want_pause, want_resume;
     _Atomic int skip;              /* +1 next, -1 previous; taken by the play thread */
+    _Atomic int64_t seek_ms;       /* -1, or where to go in the current track */
     play_req r;                    /* tracks (file) or the test signal */
     int idx;                       /* current track */
     dec *d;                        /* its decoder, or NULL */
@@ -31,9 +32,42 @@ static struct {
     eta_format fill_fmt;
     uint64_t total, limit;         /* frames written in all; --seconds (0 = none) */
     uint64_t seg_pos0;             /* stream position where the current track began (for its position) */
+    uint64_t pos_base;             /* the track frame at seg_pos0 (non-zero after a seek or a pause) */
     pthread_mutex_t mu;            /* name, index, lengths for status */
     char name[128];
-} P = { .mu = PTHREAD_MUTEX_INITIALIZER };
+} P = { .mu = PTHREAD_MUTEX_INITIALIZER, .seek_ms = -1 };
+
+/* The next track's file, read into RAM in the background while this one plays, so a gapless
+ * change never waits on the disk. */
+static struct { pthread_t t; bool running; int i; uint8_t *ram; size_t size; } pre;
+
+static void *pre_main(void *arg)
+{
+    (void)arg;
+    int fd = dup(P.r.fd[pre.i]);
+    pre.ram = ram_load(fd, &pre.size);
+    if (fd >= 0) close(fd);
+    return NULL;
+}
+
+/* Track i's preloaded bytes (yours to free), or NULL; any other preload is thrown away. */
+static uint8_t *pre_take(int i, size_t *size)
+{
+    if (!pre.running) return NULL;
+    pthread_join(pre.t, NULL);
+    pre.running = false;
+    if (pre.i == i && pre.ram) { *size = pre.size; return pre.ram; }
+    free(pre.ram);
+    return NULL;
+}
+
+static void pre_start(int i)
+{
+    if (i < 0 || i >= P.r.n) return;
+    pre.i = i;
+    pre.ram = NULL;
+    pre.running = !pthread_create(&pre.t, NULL, pre_main, NULL);
+}
 
 bool play_active(void) { return atomic_load(&P.active); }
 bool play_paused(void) { return atomic_load(&P.paused); }
@@ -41,6 +75,7 @@ void play_stop(void) { atomic_store(&P.stop, true); }
 void play_pause(void) { if (atomic_load(&P.active)) atomic_store(&P.want_pause, true); }
 void play_resume(void) { atomic_store(&P.want_resume, true); }
 void play_skip(int dir) { if (atomic_load(&P.active)) atomic_store(&P.skip, dir); }
+void play_seek(double s) { if (atomic_load(&P.active) && s >= 0) atomic_store(&P.seek_ms, (int64_t)(s * 1000)); }
 
 const char *play_name(void) { return P.name; }
 
@@ -58,7 +93,7 @@ void play_info(play_status *o)
     o->rate = P.rate;
     o->duration_s = P.rate && P.tframes ? (double)P.tframes / P.rate : 0;
     uint64_t rp = atomic_load_explicit(&s->read_pos, memory_order_acquire);   /* frames sent: what the DAC is about to play */
-    o->position_s = P.rate && rp > P.seg_pos0 ? (double)(rp - P.seg_pos0) / P.rate : 0;
+    o->position_s = P.rate ? (double)((rp > P.seg_pos0 ? rp - P.seg_pos0 : 0) + P.pos_base) / P.rate : 0;
     if (o->duration_s && o->position_s > o->duration_s) o->position_s = o->duration_s;
     pthread_mutex_unlock(&P.mu);
     o->paused = atomic_load(&P.paused);
@@ -70,14 +105,17 @@ static bool open_track(int i)
     if (P.d) dec_close(P.d);
     P.d = NULL;
     const char *err;
-    int fd = dup(P.r.fd[i]);   /* keep the original, so `previous` can reopen it */
+    size_t size = 0;
+    uint8_t *ram = pre_take(i, &size);
     uint32_t phys, rate;
     uint64_t frames;
-    dec *d = fd < 0 ? NULL : dec_open(fd, &phys, &rate, &frames, &err);
+    /* dup: keep the original, so `previous` can reopen it */
+    dec *d = ram ? dec_open_mem(ram, size, &phys, &rate, &frames, &err) : dec_open(dup(P.r.fd[i]), &phys, &rate, &frames, &err);
     if (!d) {
-        fprintf(stderr, "etad: play: skipping %s: %s\n", P.r.name[i], fd < 0 ? "no descriptor" : err);
+        fprintf(stderr, "etad: play: skipping %s: %s\n", P.r.name[i], err);
         return false;
     }
+    pre_start(i + 1);
     pthread_mutex_lock(&P.mu);
     P.d = d;
     P.idx = i;
@@ -85,6 +123,7 @@ static bool open_track(int i)
     P.trate = rate;
     P.tframes = frames;
     P.tpos = 0;
+    P.pos_base = 0;
     snprintf(P.name, sizeof P.name, "%s", P.r.name[i]);
     pthread_mutex_unlock(&P.mu);
     fprintf(stderr, "etad: play %d/%d: %s (format %u, %u Hz, %.1f s)\n", i + 1, P.r.n, P.r.name[i], phys, rate,
@@ -161,7 +200,7 @@ static void publish_format(void)
     control_wake();
 }
 
-enum { SEG_END, SEG_STOP, SEG_PAUSE, SEG_SKIP };
+enum { SEG_END, SEG_STOP, SEG_PAUSE, SEG_SKIP, SEG_SEEK };
 
 /* One stream: wait for it to open, then keep the ring 50 ms ahead of its timeline. */
 static int segment(bool reopen)
@@ -193,6 +232,7 @@ static int segment(bool reopen)
         if (atomic_load(&P.stop)) { why = SEG_STOP; break; }
         if (atomic_exchange(&P.want_pause, false)) { why = SEG_PAUSE; break; }
         if (atomic_load(&P.skip)) { why = SEG_SKIP; break; }
+        if (atomic_load(&P.seek_ms) >= 0) { why = SEG_SEEK; break; }
         uint64_t now = mach_absolute_time();
         while (now >= next.host) {   /* a new lap takes etad's current offset */
             cur = next;
@@ -222,7 +262,7 @@ static int segment(bool reopen)
     if (why == SEG_PAUSE && P.d) {   /* resume where the DAC stopped, not where decoding had got to */
         uint64_t rp = atomic_load_explicit(&s->read_pos, memory_order_acquire), unsent = wp > rp ? wp - rp : 0;
         uint64_t back = unsent <= P.tpos ? P.tpos - unsent : 0;
-        if (!dec_seek(P.d, back)) P.tpos = back;
+        if (!dec_seek(P.d, back)) { P.tpos = back; pthread_mutex_lock(&P.mu); P.pos_base = back; pthread_mutex_unlock(&P.mu); }
     }
     eta_lap none = { 0 };
     eta_anchor_publish(&s->anchor, &none, 0);
@@ -234,9 +274,15 @@ static void *thread_main(void *arg)
     (void)arg;
     eta_shm *s = W.shm;
     bool reopen = false;
-    if (P.r.file && !open_from(0, 1)) goto done;
+    if (P.r.file && !open_from(P.r.start, 1)) goto done;
     while (!atomic_load(&P.stop)) {
         if (P.r.file && !P.d) break;   /* past the last track */
+        int64_t ms = atomic_exchange(&P.seek_ms, -1);
+        if (ms >= 0 && P.d) {   /* go there in this track: a new stream starts at that frame */
+            uint64_t f = (uint64_t)ms * P.trate / 1000;
+            if (P.tframes && f >= P.tframes) f = P.tframes - 1;
+            if (!dec_seek(P.d, f)) { P.tpos = f; pthread_mutex_lock(&P.mu); P.pos_base = f; pthread_mutex_unlock(&P.mu); }
+        }
         P.phys = P.r.file ? P.tphys : P.r.phys;
         P.rate = P.r.file ? P.trate : P.r.rate;
         int why = segment(reopen);
@@ -246,7 +292,8 @@ static void *thread_main(void *arg)
             atomic_store(&P.paused, true);   /* control closes the stream (wants_stream is false) */
             control_wake();
             atomic_store(&P.want_resume, false);
-            while (!atomic_load(&P.stop) && !atomic_load(&P.skip) && !atomic_exchange(&P.want_resume, false)) nap();
+            while (!atomic_load(&P.stop) && !atomic_load(&P.skip) && atomic_load(&P.seek_ms) < 0 &&
+                   !atomic_exchange(&P.want_resume, false)) nap();
             atomic_store(&P.paused, false);
             control_wake();
             reopen = false;   /* the stream is already closed */
@@ -269,6 +316,8 @@ done:
     atomic_store_explicit(&s->source_override, 0, memory_order_release);
     if (P.d) dec_close(P.d);
     P.d = NULL;
+    size_t unused;
+    free(pre_take(-1, &unused));
     for (int i = 0; P.r.file && i < P.r.n; i++) close(P.r.fd[i]);
     atomic_store(&P.paused, false);
     atomic_store(&P.active, false);
@@ -300,12 +349,15 @@ int play_start(const play_req *r, const char **err)
     } else if (r->n <= 0) {
         *err = "no files";
         return -1;
+    } else if (r->start < 0 || r->start >= r->n) {
+        P.r.start = 0;
     } else if (r->seconds > 0) {
         P.limit = (uint64_t)(r->seconds * 44100);   /* approximate across formats; for tests */
     }
     atomic_store_explicit(&W.shm->source_override, 1, memory_order_release);   /* the plug-in's IO is ignored */
     atomic_store(&P.stop, false);
     atomic_store(&P.skip, 0);
+    atomic_store(&P.seek_ms, -1);
     atomic_store(&P.want_pause, false);
     atomic_store(&P.want_resume, false);
     atomic_store(&P.paused, false);
