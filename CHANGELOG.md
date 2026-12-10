@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Windows settings tab:** Speakers (ETA) → Properties (Settings → Sound → Speakers (ETA) → Additional device properties) has an **ETA** tab with the send cycle and the receiver's buffer level. `eta-send` on Windows now takes `cycle <us>` (saved across restarts) and `rx buffer <ms>` on its status socket, so `eta-tui`'s `c` and `b` work there too. Fixed: about 1 in 5 status-socket replies on Windows never signalled their end to a client reading to EOF.
+
 - **Linux sender device:** apps play to an **ETA** output (ALSA `eta`, and **ETA** in PipeWire desktops), and `eta-send --driver` sends it bit-perfect for integer formats, steering the kernel loopback card's clock to the DAC's. `eta-send.service` (off by default), module and ALSA/WirePlumber config ship in the receiver package. Test: `tests/aloop_test.sh` (verified on a Raspberry Pi 4).
 
 - **Adjustable send cycle (SPEC 1.6):** 250 µs to 4 ms (default 500), so 4,000 down to 250 cycles a second: shorter is steadier on a quiet wire, longer sends fewer, bigger packets (lighter load, Wi-Fi). `eta cycle <us>`, `eta-tui` → `c` on the Mac, `eta-send --cycle`. Receivers accept any cycle in range and judge timing against it; a receiver before 1.6 refuses and the sender falls back to 500. Timing histograms now cover 0–8 ms.

@@ -27,8 +27,8 @@ Every `status` reply carries `"role": "receiver"` or `"role": "sender"`.
 | `output <id>` | receiver | `{"ok": true}` once switched to that device (an `id` from `outputs`); stops any stream, re-reads the DAC's formats and sends the sender new CAPS; persisted, overriding the config's `alsa_device` |
 | `buffer <ms>` | receiver | `{"ok": true}` once the buffer level is set (10–500 ms, SPEC 1.4); saved across restarts, overriding the config's `buffer_ms`. Senders hear it in CAPS; a running stream restarts at the new level |
 | `play pause`, `play resume`, `play toggle`, `play next`, `play prev`, `play stop` | sender (Mac) | `{"ok": true}`; controls `eta play` (the bit-perfect player). `prev` restarts the track if more than 3 s of it has played. Error `nothing is playing` otherwise |
-| `cycle <us>` | sender (Mac) | `{"ok": true}`; the send cycle, 250–4,000 µs in steps of 250 (SPEC 1.6), saved; a running stream restarts at it |
-| `rx buffer <ms>`, `rx output <id>` | sender (Mac) | `{"ok": true}` once etad has sent SET (SPEC 7.4) to the paired receiver; the receiver answers with CAPS (new `buffer_ms` / `rx_outputs`) or ERROR `BAD_SETTING` (shown in `last_error`) |
+| `cycle <us>` | sender | `{"ok": true}`; the send cycle, 250–4,000 µs in steps of 250 (SPEC 1.6), saved; a running stream restarts at it |
+| `rx buffer <ms>`, `rx output <id>` | sender (Windows: `rx buffer` only) | `{"ok": true}` once etad has sent SET (SPEC 7.4) to the paired receiver; the receiver answers with CAPS (new `buffer_ms` / `rx_outputs`) or ERROR `BAD_SETTING` (shown in `last_error`) |
 | `peers` | both | the paired device and the devices heard recently (below) |
 | `pair <id>` | both | `{"ok": true}` once paired with that device (one listed by `peers`); persisted. The receiver **adds** it to its paired senders (up to 8; error when full); a sender replaces its one receiver |
 | `unpair` | both | `{"ok": true}`; forgets the paired device, on the receiver **every** paired sender (sender: as `eta pair --reset`; receiver: as `eta-rx --unpair`) |

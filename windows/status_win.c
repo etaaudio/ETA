@@ -72,6 +72,7 @@ static DWORD WINAPI serve(LPVOID arg)
             send(c, "\n", 1, 0);
             free(o);
         }
+        shutdown(c, SD_SEND);   /* without it a client reading to EOF sometimes never sees the close */
         closesocket(c);
     }
     return 0;
