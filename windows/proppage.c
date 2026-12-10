@@ -1,6 +1,5 @@
-/* eta-proppage.dll: the "ETA" tab in Speakers (ETA) > Properties (Win+R mmsys.cpl, or Settings > Sound > More sound settings; Speakers (ETA) > Properties)
- * was: (Settings > Sound >
- * Speakers (ETA) > Additional device properties). SPDX-License-Identifier: MIT
+/* eta-proppage.dll: the "ETA" tab in Speakers (ETA) > Properties (Win+R mmsys.cpl, or Settings >
+ * Sound > More sound settings). SPDX-License-Identifier: MIT
  *
  * The driver INF names this CLSID as the endpoint's PKEY_AudioEndpoint_ControlPanelPageProvider;
  * install.ps1 registers the DLL. The tab talks to eta-send's status socket, as eta-tui does
