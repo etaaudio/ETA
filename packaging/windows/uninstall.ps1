@@ -22,6 +22,7 @@ foreach ($line in (pnputil /enum-drivers)) {
     elseif ($line -match '^\s*Original Name\s*:\s*simpleaudiosample\.inf' -and $cur) { pnputil /delete-driver $cur /uninstall /force | Out-Null }
 }
 
+Remove-Item -Recurse -Force 'HKLM:\SOFTWARE\Classes\CLSID\{2E943831-5106-43A6-9038-58D7650886F2}' -ErrorAction SilentlyContinue   # the ETA tab
 Write-Host 'removing the driver certificate'
 $cer = Join-Path $dest 'driver\package.cer'
 if (Test-Path $cer) {

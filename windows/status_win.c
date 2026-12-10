@@ -9,7 +9,7 @@
 
 static CRITICAL_SECTION mu;
 static char *snap[3];   /* status, peers, interfaces */
-static volatile LONG unpair_req;
+static volatile LONG unpair_req, cycle_req, rxbuf_req;   /* 0 = none */
 static SOCKET lsock = INVALID_SOCKET;
 
 const char *status_win_path(void)
@@ -35,6 +35,18 @@ static char *reply_for(char *cmd)
         return o;
     }
     if (!strcmp(cmd, "unpair")) { InterlockedExchange(&unpair_req, 1); return _strdup("{\"ok\":true}"); }
+    if (!strncmp(cmd, "cycle ", 6)) {
+        long us = strtol(cmd + 6, NULL, 10);
+        if (us < 250 || us > 4000 || us % 250) return _strdup("{\"ok\":false,\"error\":\"cycle must be 250..4000 us in steps of 250\"}");
+        InterlockedExchange(&cycle_req, us);
+        return _strdup("{\"ok\":true}");
+    }
+    if (!strncmp(cmd, "rx buffer ", 10)) {
+        long ms = strtol(cmd + 10, NULL, 10);
+        if (ms < 10 || ms > 500) return _strdup("{\"ok\":false,\"error\":\"buffer must be 10..500 ms\"}");
+        InterlockedExchange(&rxbuf_req, ms);
+        return _strdup("{\"ok\":true}");
+    }
     if (!strncmp(cmd, "pair ", 5)) return _strdup("{\"ok\":false,\"error\":\"pair from the receiver: eta-tui there, key p\"}");
     if (!strncmp(cmd, "interface ", 10))
         return _strdup("{\"ok\":false,\"error\":\"the interface is set at install (install.ps1 -Interface) or with --iface\"}");
@@ -101,3 +113,5 @@ void status_win_publish(const char *status, const char *peers, const char *inter
 }
 
 bool status_win_take_unpair(void) { return InterlockedExchange(&unpair_req, 0) != 0; }
+uint32_t status_win_take_cycle(void) { return (uint32_t)InterlockedExchange(&cycle_req, 0); }
+uint32_t status_win_take_rx_buffer(void) { return (uint32_t)InterlockedExchange(&rxbuf_req, 0); }

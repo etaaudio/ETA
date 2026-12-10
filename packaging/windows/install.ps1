@@ -41,6 +41,11 @@ if ($old) { Write-Host '    removed an older WaveField device: restart Windows t
 $cer = Join-Path $dest 'driver\package.cer'
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+# The ETA tab in Speakers (ETA) > Properties: the INF names this CLSID as the endpoint's page provider.
+$clsid = 'HKLM:\SOFTWARE\Classes\CLSID\{2E943831-5106-43A6-9038-58D7650886F2}'
+New-Item -Force -Path "$clsid\InprocServer32" -Value (Join-Path $dest 'eta-proppage.dll') | Out-Null
+Set-ItemProperty -Path "$clsid\InprocServer32" -Name ThreadingModel -Value Apartment
+Set-ItemProperty -Path $clsid -Name '(default)' -Value 'ETA tab'
 & (Join-Path $dest 'eta-driver.exe') install (Join-Path $dest 'driver\SimpleAudioSample.inf')
 if ($LASTEXITCODE) { throw 'driver install failed' }
 
@@ -59,4 +64,5 @@ if (($path -split ';') -notcontains $dest) { [Environment]::SetEnvironmentVariab
 
 Write-Host ''
 Write-Host 'Done. Choose Speakers (ETA) as the output and play. Watch it with eta-tui (a new terminal picks up PATH).'
+Write-Host 'Settings: Sound > Speakers (ETA) > Additional device properties > ETA tab (send cycle, receiver buffer).'
 Write-Host 'Pair this PC from the receiver if it is paired elsewhere (eta-tui on the receiver, key p).'

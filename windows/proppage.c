@@ -1,0 +1,275 @@
+/* eta-proppage.dll: the "ETA" tab in Speakers (ETA) > Properties (Settings > Sound >
+ * Speakers (ETA) > Additional device properties). SPDX-License-Identifier: MIT
+ *
+ * The driver INF names this CLSID as the endpoint's PKEY_AudioEndpoint_ControlPanelPageProvider;
+ * install.ps1 registers the DLL. The tab talks to eta-send's status socket, as eta-tui does
+ * (`status`, `cycle <us>`, `rx buffer <ms>`), so it changes nothing eta-tui can't. */
+#define COBJMACROS
+#include <winsock2.h>
+#include <afunix.h>
+#include <windows.h>
+#include <commctrl.h>
+#include <prsht.h>
+#include <shlobj.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "proppage.h"
+
+/* {2E943831-5106-43A6-9038-58D7650886F2}: ETA_PropPage.CLSID in the driver INF */
+static const CLSID CLSID_EtaPage = { 0x2e943831, 0x5106, 0x43a6, { 0x90, 0x38, 0x58, 0xd7, 0x65, 0x08, 0x86, 0xf2 } };
+static HINSTANCE hinst;
+static volatile LONG locks;
+
+/* The same choices as eta-tui's pickers. */
+static const unsigned CYCLES[] = { 250, 500, 1000, 2000, 3000, 4000 };
+static const unsigned BUFFERS[] = { 10, 20, 30, 50, 100, 150, 200, 300, 500 };
+#define N(a) (sizeof a / sizeof a[0])
+
+/* ---- eta-send's status socket ---- */
+
+/* One command, one reply line, into out. Returns 0 or -1 (eta-send isn't running). */
+static int ask(const char *cmd, char *out, int cap)
+{
+    WSADATA w;
+    if (WSAStartup(MAKEWORD(2, 2), &w)) return -1;
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    const char *base = getenv("LOCALAPPDATA");
+    snprintf(a.sun_path, sizeof a.sun_path, "%s\\ETA\\eta-send.sock", base ? base : ".");
+    SOCKET s = socket(AF_UNIX, SOCK_STREAM, 0);
+    int n = 0, r = -1;
+    if (s != INVALID_SOCKET && !connect(s, (struct sockaddr *)&a, sizeof a)) {
+        DWORD to = 2000;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&to, sizeof to);
+        send(s, cmd, (int)strlen(cmd), 0);
+        send(s, "\n", 1, 0);
+        int k;
+        while (n < cap - 1 && (k = recv(s, out + n, cap - 1 - n, 0)) > 0) n += k;
+        r = n ? 0 : -1;
+    }
+    out[n] = 0;
+    if (s != INVALID_SOCKET) closesocket(s);
+    WSACleanup();
+    return r;
+}
+
+/* ponytail: strstr "JSON", fine for eta-send's flat replies; a parser if a nested key ever collides. */
+static unsigned jnum(const char *j, const char *key)
+{
+    char k[64];
+    snprintf(k, sizeof k, "\"%s\":", key);
+    const char *p = strstr(j, k);
+    return p ? (unsigned)strtoul(p + strlen(k), NULL, 10) : 0;
+}
+
+static void jstr(const char *j, const char *key, char *out, size_t cap)
+{
+    char k[64];
+    snprintf(k, sizeof k, "\"%s\":\"", key);
+    const char *p = strstr(j, k);
+    out[0] = 0;
+    if (!p) return;
+    p += strlen(k);
+    size_t i = 0;
+    while (*p && *p != '"' && i + 1 < cap) out[i++] = *p++;
+    out[i] = 0;
+}
+
+/* ---- the page ---- */
+
+static unsigned cur_cycle, cur_buffer;   /* what eta-send reported when the page opened */
+
+static int pick(HWND d, int id, const unsigned *v, size_t n)
+{
+    LRESULT i = SendDlgItemMessageA(d, id, CB_GETCURSEL, 0, 0);
+    return i >= 0 && (size_t)i < n ? (int)v[i] : 0;
+}
+
+static void fill(HWND d, int id, const unsigned *v, size_t n, unsigned cur, const char *unit)
+{
+    size_t sel = 0;
+    for (size_t i = 0; i < n; i++) {
+        char t[32];
+        snprintf(t, sizeof t, "%u %s%s", v[i], unit, (id == IDC_CYCLE ? v[i] == 500 : v[i] == 50) ? " (default)" : "");
+        SendDlgItemMessageA(d, id, CB_ADDSTRING, 0, (LPARAM)t);
+        if (v[i] <= cur) sel = i;
+    }
+    SendDlgItemMessageA(d, id, CB_SETCURSEL, sel, 0);
+}
+
+static void load(HWND d)
+{
+    char j[4096], t[256], rx[96], dac[96];
+    SendDlgItemMessageA(d, IDC_CYCLE, CB_RESETCONTENT, 0, 0);
+    SendDlgItemMessageA(d, IDC_BUFFER, CB_RESETCONTENT, 0, 0);
+    if (ask("status", j, sizeof j)) {
+        SetDlgItemTextA(d, IDC_STATE, "eta-send isn't running (it starts at logon: Task Scheduler, \"ETA sender\").");
+        EnableWindow(GetDlgItem(d, IDC_CYCLE), FALSE);
+        EnableWindow(GetDlgItem(d, IDC_BUFFER), FALSE);
+        return;
+    }
+    cur_cycle = jnum(j, "cycle_setting_us");
+    cur_buffer = jnum(j, "buffer_ms");
+    fill(d, IDC_CYCLE, CYCLES, N(CYCLES), cur_cycle ? cur_cycle : 500, "\xb5s");
+    fill(d, IDC_BUFFER, BUFFERS, N(BUFFERS), cur_buffer ? cur_buffer : 50, "ms");
+    bool paired = strstr(j, "\"paired\":true") != NULL;
+    jstr(j, "receiver", rx, sizeof rx);
+    jstr(j, "dac", dac, sizeof dac);
+    char state[32];
+    jstr(j, "state", state, sizeof state);
+    if (paired) snprintf(t, sizeof t, "Receiver: %s%s%s%s   (%s)", rx[0] ? rx : "connected", dac[0] ? " (" : "", dac, dac[0] ? ")" : "", state);
+    else snprintf(t, sizeof t, "No receiver yet: pair this PC on the receiver (eta-tui there, key p).");
+    SetDlgItemTextA(d, IDC_STATE, t);
+    EnableWindow(GetDlgItem(d, IDC_BUFFER), paired);
+}
+
+static bool apply(HWND d)
+{
+    char r[512], cmd[64];
+    unsigned c = (unsigned)pick(d, IDC_CYCLE, CYCLES, N(CYCLES)), b = (unsigned)pick(d, IDC_BUFFER, BUFFERS, N(BUFFERS));
+    struct { unsigned v, *cur; const char *fmt; } set[] = { { c, &cur_cycle, "cycle %u" }, { b, &cur_buffer, "rx buffer %u" } };
+    for (size_t i = 0; i < N(set); i++) {
+        if (!set[i].v || set[i].v == *set[i].cur) continue;
+        snprintf(cmd, sizeof cmd, set[i].fmt, set[i].v);
+        if (ask(cmd, r, sizeof r) || !strstr(r, "\"ok\":true")) {
+            char e[200], m[300];
+            jstr(r, "error", e, sizeof e);
+            snprintf(m, sizeof m, "%s: %s", cmd, e[0] ? e : "eta-send didn't answer");
+            MessageBoxA(d, m, "ETA", MB_ICONWARNING);
+            return false;
+        }
+        *set[i].cur = set[i].v;
+    }
+    return true;
+}
+
+static INT_PTR CALLBACK page_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_INITDIALOG: load(d); return TRUE;
+    case WM_COMMAND:
+        if (HIWORD(wp) == CBN_SELCHANGE) PropSheet_Changed(GetParent(d), d);
+        if (LOWORD(wp) == IDC_REFRESH) load(d);
+        return TRUE;
+    case WM_NOTIFY:
+        if (((NMHDR *)lp)->code == PSN_APPLY) {
+            SetWindowLongPtrA(d, DWLP_MSGRESULT, apply(d) ? PSNRET_NOERROR : PSNRET_INVALID_NOCHANGEPAGE);
+            return TRUE;
+        }
+        return FALSE;
+    }
+    return FALSE;
+}
+
+static UINT CALLBACK page_ref(HWND h, UINT msg, PROPSHEETPAGEW *p)
+{
+    (void)h; (void)p;
+    if (msg == PSPCB_ADDREF) InterlockedIncrement(&locks);
+    if (msg == PSPCB_RELEASE) InterlockedDecrement(&locks);
+    return 1;
+}
+
+/* ---- COM: one object with IShellExtInit and IShellPropSheetExt, and its factory ---- */
+
+typedef struct {
+    IShellExtInit init;
+    IShellPropSheetExt sheet;
+    LONG refs;
+} Ext;
+
+#define EXT_FROM_SHEET(p) ((Ext *)((char *)(p) - offsetof(Ext, sheet)))
+
+static HRESULT ext_qi(Ext *e, REFIID iid, void **out)
+{
+    if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IShellExtInit)) *out = &e->init;
+    else if (IsEqualIID(iid, &IID_IShellPropSheetExt)) *out = &e->sheet;
+    else { *out = NULL; return E_NOINTERFACE; }
+    InterlockedIncrement(&e->refs);
+    return S_OK;
+}
+
+static ULONG ext_release(Ext *e)
+{
+    LONG r = InterlockedDecrement(&e->refs);
+    if (!r) { free(e); InterlockedDecrement(&locks); }
+    return (ULONG)r;
+}
+
+static HRESULT STDMETHODCALLTYPE init_qi(IShellExtInit *t, REFIID i, void **o) { return ext_qi((Ext *)t, i, o); }
+static ULONG STDMETHODCALLTYPE init_addref(IShellExtInit *t) { return (ULONG)InterlockedIncrement(&((Ext *)t)->refs); }
+static ULONG STDMETHODCALLTYPE init_release(IShellExtInit *t) { return ext_release((Ext *)t); }
+static HRESULT STDMETHODCALLTYPE init_init(IShellExtInit *t, PCIDLIST_ABSOLUTE f, IDataObject *d, HKEY k)
+{
+    (void)t; (void)f; (void)d; (void)k;   /* one ETA endpoint: nothing to learn from the data object */
+    return S_OK;
+}
+static IShellExtInitVtbl init_vt = { init_qi, init_addref, init_release, init_init };
+
+static HRESULT STDMETHODCALLTYPE sheet_qi(IShellPropSheetExt *t, REFIID i, void **o) { return ext_qi(EXT_FROM_SHEET(t), i, o); }
+static ULONG STDMETHODCALLTYPE sheet_addref(IShellPropSheetExt *t) { return (ULONG)InterlockedIncrement(&EXT_FROM_SHEET(t)->refs); }
+static ULONG STDMETHODCALLTYPE sheet_release(IShellPropSheetExt *t) { return ext_release(EXT_FROM_SHEET(t)); }
+static HRESULT STDMETHODCALLTYPE sheet_add(IShellPropSheetExt *t, LPFNSVADDPROPSHEETPAGE add, LPARAM lp)
+{
+    (void)t;
+    PROPSHEETPAGEW p = { .dwSize = sizeof p, .dwFlags = PSP_USECALLBACK, .hInstance = hinst,
+                         .pszTemplate = MAKEINTRESOURCEW(IDD_ETA), .pfnDlgProc = page_proc, .pfnCallback = page_ref };
+    HPROPSHEETPAGE h = CreatePropertySheetPageW(&p);
+    if (!h) return E_OUTOFMEMORY;
+    if (!add(h, lp)) { DestroyPropertySheetPage(h); return E_FAIL; }
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE sheet_replace(IShellPropSheetExt *t, EXPPS id, LPFNSVADDPROPSHEETPAGE f, LPARAM lp)
+{
+    (void)t; (void)id; (void)f; (void)lp;
+    return E_NOTIMPL;
+}
+static IShellPropSheetExtVtbl sheet_vt = { sheet_qi, sheet_addref, sheet_release, sheet_add, sheet_replace };
+
+static HRESULT STDMETHODCALLTYPE cf_qi(IClassFactory *t, REFIID i, void **o)
+{
+    if (IsEqualIID(i, &IID_IUnknown) || IsEqualIID(i, &IID_IClassFactory)) { *o = t; return S_OK; }
+    *o = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE cf_addref(IClassFactory *t) { (void)t; return 2; }   /* static object */
+static ULONG STDMETHODCALLTYPE cf_release(IClassFactory *t) { (void)t; return 1; }
+static HRESULT STDMETHODCALLTYPE cf_create(IClassFactory *t, IUnknown *outer, REFIID i, void **o)
+{
+    (void)t;
+    *o = NULL;
+    if (outer) return CLASS_E_NOAGGREGATION;
+    Ext *e = calloc(1, sizeof *e);
+    if (!e) return E_OUTOFMEMORY;
+    e->init.lpVtbl = &init_vt;
+    e->sheet.lpVtbl = &sheet_vt;
+    e->refs = 1;
+    InterlockedIncrement(&locks);
+    HRESULT r = ext_qi(e, i, o);
+    ext_release(e);
+    return r;
+}
+static HRESULT STDMETHODCALLTYPE cf_lock(IClassFactory *t, BOOL l)
+{
+    (void)t;
+    if (l) InterlockedIncrement(&locks); else InterlockedDecrement(&locks);
+    return S_OK;
+}
+static IClassFactoryVtbl cf_vt = { cf_qi, cf_addref, cf_release, cf_create, cf_lock };
+static IClassFactory factory = { &cf_vt };
+
+STDAPI DllGetClassObject(REFCLSID c, REFIID i, void **o)
+{
+    if (!IsEqualCLSID(c, &CLSID_EtaPage)) { *o = NULL; return CLASS_E_CLASSNOTAVAILABLE; }
+    return cf_qi(&factory, i, o);
+}
+
+STDAPI DllCanUnloadNow(void) { return locks ? S_FALSE : S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
+{
+    (void)r;
+    if (why == DLL_PROCESS_ATTACH) { hinst = h; DisableThreadLibraryCalls(h); }
+    return TRUE;
+}
