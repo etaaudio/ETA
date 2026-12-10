@@ -46,7 +46,8 @@ static int ask(const char *cmd, char *out, int cap)
         send(s, cmd, (int)strlen(cmd), 0);
         send(s, "\n", 1, 0);
         int k;
-        while (n < cap - 1 && (k = recv(s, out + n, cap - 1 - n, 0)) > 0) n += k;
+        /* to the newline: Windows AF_UNIX doesn't always deliver the close */
+        while (n < cap - 1 && (k = recv(s, out + n, cap - 1 - n, 0)) > 0 && out[(n += k) - 1] != '\n') {}
         r = n ? 0 : -1;
     }
     out[n] = 0;
