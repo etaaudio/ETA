@@ -32,6 +32,12 @@ New-Item -ItemType Directory -Force -Path $dest | Out-Null
 Copy-Item -Recurse -Force (Join-Path $here '*') $dest
 
 Write-Host '3/5 trusting the driver certificate and adding Speakers (ETA)'
+# A pre-rename WaveField build uses the same driver: its device would keep ETA's from starting (code 10).
+Get-ScheduledTask -TaskName 'WaveField sender' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
+Get-Process wft-send -ErrorAction SilentlyContinue | Stop-Process -Force
+$old = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'ROOT\WaveField' }
+foreach ($d in $old) { pnputil /remove-device $d.InstanceId | Out-Null }
+if ($old) { Write-Host '    removed an older WaveField device: restart Windows to finish' }
 $cer = Join-Path $dest 'driver\package.cer'
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
