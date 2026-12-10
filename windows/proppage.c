@@ -1,4 +1,5 @@
-/* eta-proppage.dll: the "ETA" tab in Speakers (ETA) > Properties (Settings > Sound >
+/* eta-proppage.dll: the "ETA" tab in Speakers (ETA) > Properties (Win+R mmsys.cpl, or Settings > Sound > More sound settings; Speakers (ETA) > Properties)
+ * was: (Settings > Sound >
  * Speakers (ETA) > Additional device properties). SPDX-License-Identifier: MIT
  *
  * The driver INF names this CLSID as the endpoint's PKEY_AudioEndpoint_ControlPanelPageProvider;
@@ -211,14 +212,19 @@ static IShellExtInitVtbl init_vt = { init_qi, init_addref, init_release, init_in
 static HRESULT STDMETHODCALLTYPE sheet_qi(IShellPropSheetExt *t, REFIID i, void **o) { return ext_qi(EXT_FROM_SHEET(t), i, o); }
 static ULONG STDMETHODCALLTYPE sheet_addref(IShellPropSheetExt *t) { return (ULONG)InterlockedIncrement(&EXT_FROM_SHEET(t)->refs); }
 static ULONG STDMETHODCALLTYPE sheet_release(IShellPropSheetExt *t) { return ext_release(EXT_FROM_SHEET(t)); }
+/* The Sound control panel passes this as AddPages' lParam (mmdeviceapi docs, AudioFXExtensionParams):
+ * the add callback wants AddPageParam from it, not the pointer. */
+typedef struct { LPARAM AddPageParam; LPWSTR pwstrEndpointID; void *pFxProperties; } AudioFXExtensionParams;
+
 static HRESULT STDMETHODCALLTYPE sheet_add(IShellPropSheetExt *t, LPFNSVADDPROPSHEETPAGE add, LPARAM lp)
 {
     (void)t;
+    LPARAM addp = lp ? ((AudioFXExtensionParams *)lp)->AddPageParam : 0;
     PROPSHEETPAGEW p = { .dwSize = sizeof p, .dwFlags = PSP_USECALLBACK, .hInstance = hinst,
                          .pszTemplate = MAKEINTRESOURCEW(IDD_ETA), .pfnDlgProc = page_proc, .pfnCallback = page_ref };
     HPROPSHEETPAGE h = CreatePropertySheetPageW(&p);
     if (!h) return E_OUTOFMEMORY;
-    if (!add(h, lp)) { DestroyPropertySheetPage(h); return E_FAIL; }
+    if (!add(h, addp)) { DestroyPropertySheetPage(h); return E_FAIL; }
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE sheet_replace(IShellPropSheetExt *t, EXPPS id, LPFNSVADDPROPSHEETPAGE f, LPARAM lp)
