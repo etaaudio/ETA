@@ -1,4 +1,9 @@
-# ETA: aEther Transport Audio
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo/eta-lockup-dark.svg">
+    <img src="docs/images/logo/eta-lockup-light.svg" alt="ETA: aEther Transport Audio" width="480">
+  </picture>
+</h1>
 
 **Bit-perfect audio from a computer to a USB DAC across the room, over the network, with the DAC's own clock in charge.**
 
