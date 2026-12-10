@@ -22,6 +22,9 @@ if (-not ((bcdedit /enum '{current}') -match 'testsigning\s+Yes')) {
 $ifs = & (Join-Path $here 'eta-send.exe') --list-interfaces 2>&1 | Out-String
 if ($ifs -notmatch [regex]::Escape($Interface)) { Write-Host $ifs; throw "No interface named '$Interface'." }
 
+# Windows can't replace a running eta-tui.exe: stop before touching anything.
+if (Get-Process eta-tui -ErrorAction SilentlyContinue) { throw 'Close eta-tui first, then run this again.' }
+
 Write-Host '1/5 stopping an older copy'
 Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
 Get-Process eta-send -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -41,6 +44,11 @@ if ($old) { Write-Host '    removed an older WaveField device: restart Windows t
 $cer = Join-Path $dest 'driver\package.cer'
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+# The ETA tab in Speakers (ETA) > Properties: the INF names this CLSID as the endpoint's page provider.
+$clsid = 'HKLM:\SOFTWARE\Classes\CLSID\{2E943831-5106-43A6-9038-58D7650886F2}'
+New-Item -Force -Path "$clsid\InprocServer32" -Value (Join-Path $dest 'eta-proppage.dll') | Out-Null
+Set-ItemProperty -Path "$clsid\InprocServer32" -Name ThreadingModel -Value Apartment
+Set-ItemProperty -Path $clsid -Name '(default)' -Value 'ETA tab'
 & (Join-Path $dest 'eta-driver.exe') install (Join-Path $dest 'driver\SimpleAudioSample.inf')
 if ($LASTEXITCODE) { throw 'driver install failed' }
 
@@ -59,4 +67,5 @@ if (($path -split ';') -notcontains $dest) { [Environment]::SetEnvironmentVariab
 
 Write-Host ''
 Write-Host 'Done. Choose Speakers (ETA) as the output and play. Watch it with eta-tui (a new terminal picks up PATH).'
+Write-Host 'Settings: Win+R mmsys.cpl > Speakers (ETA) > Properties > ETA tab (send cycle, receiver buffer).'
 Write-Host 'Pair this PC from the receiver if it is paired elsewhere (eta-tui on the receiver, key p).'
