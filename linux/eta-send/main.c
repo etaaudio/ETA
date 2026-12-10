@@ -113,6 +113,7 @@ static struct {
     uint64_t drv_check_at, drv_idle_since;
     /* switching between senders (SPEC 1.7), driver sources: */
     uint64_t last_sound;         /* when the source last had a non-zero sample (0 = not since it started) */
+    uint64_t sound_since;        /* start of the current run of sound (gaps under 300 ms don't break it) */
     uint64_t peek_last;          /* between streams: the source read up to here, listening for sound */
     bool yielded;                /* TAKEN_OVER: no TAKEOVER until our audio starts anew */
     char rx_name[64], dac_name[64], last_error[96];   /* for the status socket */
@@ -318,6 +319,13 @@ static void stop_stream(uint64_t now, bool close)
 #if HAVE_DRV
 #define SILENCE_RELEASE_NS (5000 * MS)   /* SPEC 11: only digital silence this long: give the receiver back */
 #define QUIET_ANEW_NS      (2000 * MS)   /* sound after this much silence is new audio (TAKEOVER again) */
+#define TAKEOVER_SOUND_NS  (1500 * MS)   /* take a playing receiver only for this much sound: not a notification ping */
+
+static void heard(uint64_t now)
+{
+    if (!s.last_sound || now - s.last_sound > 300 * MS) s.sound_since = now;
+    s.last_sound = now;
+}
 
 static bool has_sound(const uint8_t *p, size_t n)
 {
@@ -337,7 +345,7 @@ static void listen_source(uint64_t now)
     while (f) {
         uint32_t k = f < 4096 ? f : 4096;
         drv_read(cfg.fmt, buf, k);
-        if (has_sound(buf, (size_t)k * s.bpf)) s.last_sound = now;
+        if (has_sound(buf, (size_t)k * s.bpf)) heard(now);
         f -= k;
     }
 }
@@ -377,7 +385,7 @@ static void send_cycle(uint64_t now)
 #if HAVE_DRV
         } else if (cfg.driver) {
             drv_read(cfg.fmt, abuf + ETA_AUDIO_HDR, f);
-            if (has_sound(abuf + ETA_AUDIO_HDR, (size_t)f * s.bpf)) s.last_sound = now;
+            if (has_sound(abuf + ETA_AUDIO_HDR, (size_t)f * s.bpf)) heard(now);
 #endif
         } else {
             eta_ts_fill(&s.ts, cfg.fmt, s.pos, f, abuf + ETA_AUDIO_HDR);
@@ -812,6 +820,8 @@ static void timers(uint64_t now)
             listen_source(now);
             if (s.yielded && (!s.last_sound || now - s.last_sound > QUIET_ANEW_NS)) s.yielded = false;   /* quiet, then new audio */
             if (!s.last_sound || now - s.last_sound > 200 * MS) break;
+            /* the receiver plays from another sender: a short sound (a notification) mustn't cut it off */
+            if (s.rstate == ETA_ST_STREAMING && now - s.sound_since < TAKEOVER_SOUND_NS) break;
         }
 #endif
         if (!s.pair_ok || now < s.retry_at) break;

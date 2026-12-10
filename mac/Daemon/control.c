@@ -41,6 +41,7 @@ static struct {
     uint64_t timer, next_hello, last_status, stream_start;
     uint64_t busy_until;   /* BUSY: another sender has the receiver; open again after this */
     uint64_t last_sound, sound_pos;   /* SPEC 1.7: when the ring last had a non-zero sample; scanned up to here */
+    uint64_t sound_since;             /* start of the current run of sound (gaps under 300 ms don't break it) */
     bool yielded;                     /* TAKEN_OVER: no TAKEOVER until our audio starts anew */
     bool status_armed, noted_unsupported;
     stream_params sp;
@@ -391,13 +392,20 @@ static bool wants_stream(void)
 
 #define SILENCE_RELEASE_NS (5000 * MS)   /* SPEC 11: only digital silence this long: give the receiver back */
 #define QUIET_ANEW_NS      (2000 * MS)   /* sound after this much silence is new audio (TAKEOVER again) */
+#define TAKEOVER_SOUND_NS  (1500 * MS)   /* take a playing receiver only for this much sound: not a notification ping */
+
+static void heard(uint64_t now)
+{
+    if (!c.last_sound || now - c.last_sound > 300 * MS) c.sound_since = now;
+    c.last_sound = now;
+}
 
 /* Note any sound written to the ring since the last look (every tick, 2 ms). The writer
  * publishes write_pos after the frames; we look at most half a ring back, which it can't
  * be overwriting yet. eta play counts as sound: it's someone pressing play. */
 static void listen_ring(uint64_t now)
 {
-    if (play_active()) { c.last_sound = now; return; }
+    if (play_active()) { heard(now); return; }
     eta_shm *m = W.shm;
     uint64_t wp = atomic_load_explicit(&m->write_pos, memory_order_acquire);
     uint32_t rf = m->ring_frames, bpf = m->bytes_per_frame;
@@ -406,7 +414,7 @@ static void listen_ring(uint64_t now)
     if (from > wp || wp - from > rf / 2) from = wp - (wp < rf / 2 ? wp : rf / 2);
     for (uint64_t f = from; f < wp; f++) {
         const uint8_t *p = m->ring + (size_t)(f % rf) * bpf;
-        for (uint32_t i = 0; i < bpf; i++) if (p[i]) { c.last_sound = now; c.sound_pos = wp; return; }
+        for (uint32_t i = 0; i < bpf; i++) if (p[i]) { heard(now); c.sound_pos = wp; return; }
     }
     c.sound_pos = wp;
 }
@@ -944,6 +952,8 @@ static void tick(void)
             c.next_hello = now + 2000 * MS;
         }
         if (!want || !sound || !c.caps.n || now < c.busy_until) break;   /* open only for sound (SPEC 11) */
+        /* the receiver plays from another sender: a short sound (a notification) mustn't cut it off */
+        if (c.rx.have && c.rx.state == ETA_ST_STREAMING && now - c.sound_since < TAKEOVER_SOUND_NS) break;
         if (!c.max_packet) start_probe(now);
         else start_open(now);
         break;
