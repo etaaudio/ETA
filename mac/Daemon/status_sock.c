@@ -81,6 +81,9 @@ static char *reply_for(char *cmd)
             else play_stop();
             return strdup("{\"ok\":true}\n");
         }
+    } else if (!strncmp(cmd, "play seek ", 10)) {   /* seconds into the current track */
+        if (!play_active()) err = "nothing is playing (eta play <files>)";
+        else { play_seek(strtod(cmd + 10, NULL)); return strdup("{\"ok\":true}\n"); }
     } else if (!strncmp(cmd, "rx buffer ", 10) || !strncmp(cmd, "rx output ", 10)) {   /* SPEC 7.4: the receiver's settings */
         bool buf = cmd[3] == 'b';
         if (control_rx_set(buf ? (uint32_t)strtoul(cmd + 10, NULL, 10) : 0, buf ? NULL : cmd + 10, &err) == 0)

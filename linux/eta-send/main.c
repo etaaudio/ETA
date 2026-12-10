@@ -111,6 +111,11 @@ static struct {
     uint64_t retry_at;           /* BUSY: another sender has the receiver; open again after this */
     bool busy_said, drv_playing, fmt_wait;   /* fmt_wait: driver plays a rate the DAC doesn't take */
     uint64_t drv_check_at, drv_idle_since;
+    /* switching between senders (SPEC 1.7), driver sources: */
+    uint64_t last_sound;         /* when the source last had a non-zero sample (0 = not since it started) */
+    uint64_t sound_since;        /* start of the current run of sound (gaps under 300 ms don't break it) */
+    uint64_t peek_last;          /* between streams: the source read up to here, listening for sound */
+    bool yielded;                /* TAKEN_OVER: no TAKEOVER until our audio starts anew */
     char rx_name[64], dac_name[64], last_error[96];   /* for the status socket */
     bool rx_running;
     uint64_t next_publish;
@@ -241,6 +246,7 @@ static void send_open(uint64_t now)
     ADD(ETA_TAG_MAX_PACKET, mp, 2);
     ADD(ETA_TAG_PACKETS_PER_CYCLE, &ppc, 1);
     ADD(ETA_TAG_CYCLE_US, cy, 2);
+    if (!s.yielded) ADD(ETA_TAG_TAKEOVER, NULL, 0);   /* new audio wins the receiver (SPEC 1.7) */
     send_ctrl(&s.peer);
     s.timer = now + 200 * MS;
 }
@@ -293,6 +299,7 @@ static void start_stream(uint64_t now)
     eta_lap_next(&s.next, s.cur_ppb);
     s.underruns_seen = 0;
     s.busy_said = false;
+    s.yielded = false;   /* we hold the receiver again */
     s.next_report = now + 1000 * MS;
     fprintf(stderr, "eta-send: streaming generation %u: %u packets/cycle, max_packet %u\n", s.gen, s.ppc, s.max_packet);
     go(STREAMING);
@@ -308,6 +315,41 @@ static void stop_stream(uint64_t now, bool close)
         send_close(now);
     }
 }
+
+#if HAVE_DRV
+#define SILENCE_RELEASE_NS (5000 * MS)   /* SPEC 11: only digital silence this long: give the receiver back */
+#define QUIET_ANEW_NS      (2000 * MS)   /* sound after this much silence is new audio (TAKEOVER again) */
+#define TAKEOVER_SOUND_NS  (1500 * MS)   /* take a playing receiver only for this much sound: not a notification ping */
+
+static void heard(uint64_t now)
+{
+    if (!s.last_sound || now - s.last_sound > 300 * MS) s.sound_since = now;
+    s.last_sound = now;
+}
+
+static bool has_sound(const uint8_t *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++) if (p[i]) return true;
+    return false;
+}
+
+/* Between streams: read what the source played since the last call and note any sound.
+ * ponytail: reads (and so drops) it; the stream that opens starts at the source's present anyway. */
+static void listen_source(uint64_t now)
+{
+    static uint8_t buf[4096 * 8];
+    if (!s.peek_last || now - s.peek_last > 200 * MS) { s.peek_last = now; return; }
+    uint32_t f = (uint32_t)((now - s.peek_last) * cfg.rate / 1000000000ull);
+    if (!f) return;
+    s.peek_last += (uint64_t)f * 1000000000ull / cfg.rate;
+    while (f) {
+        uint32_t k = f < 4096 ? f : 4096;
+        drv_read(cfg.fmt, buf, k);
+        if (has_sound(buf, (size_t)k * s.bpf)) heard(now);
+        f -= k;
+    }
+}
+#endif
 
 /* One cycle: frames due by the timeline, split over exactly ppc packets. */
 static void send_cycle(uint64_t now)
@@ -343,6 +385,7 @@ static void send_cycle(uint64_t now)
 #if HAVE_DRV
         } else if (cfg.driver) {
             drv_read(cfg.fmt, abuf + ETA_AUDIO_HDR, f);
+            if (has_sound(abuf + ETA_AUDIO_HDR, (size_t)f * s.bpf)) heard(now);
 #endif
         } else {
             eta_ts_fill(&s.ts, cfg.fmt, s.pos, f, abuf + ETA_AUDIO_HDR);
@@ -541,6 +584,15 @@ static void on_error(const tlvs *t, uint64_t now)
         s.busy_said = true;
         s.retry_at = now + 1000 * MS;
         if (s.st == STREAMING) stop_stream(now, false);
+        go(READY);
+        break;
+    case ETA_ERR_TAKEN_OVER:   /* SPEC 1.7: another sender's new audio has the receiver */
+        if (s.st != STREAMING && s.st != OPENING) break;
+        fprintf(stderr, "eta-send: another sender started playing; we resume when it stops\n");
+        snprintf(s.last_error, sizeof s.last_error, "another sender took over the receiver");
+        if (s.st == STREAMING) stop_stream(now, false);
+        s.yielded = true;
+        s.retry_at = now + 1000 * MS;
         go(READY);
         break;
     case ETA_ERR_BAD_PACKET_SIZE:     /* SPEC 9.1: re-probe; a receiver before 1.6 only takes the 500 us cycle */
@@ -763,7 +815,14 @@ static void timers(uint64_t now)
     case READY:
         if (s.finished) exit(0);
 #if HAVE_DRV
-        if (cfg.driver && !driver_playing(now)) break;   /* open only while Windows plays: an idle PC leaves the receiver free */
+        if (cfg.driver) {   /* open only for sound: an idle or silent computer leaves the receiver free */
+            if (!driver_playing(now)) { s.last_sound = 0; s.peek_last = 0; s.yielded = false; break; }
+            listen_source(now);
+            if (s.yielded && (!s.last_sound || now - s.last_sound > QUIET_ANEW_NS)) s.yielded = false;   /* quiet, then new audio */
+            if (!s.last_sound || now - s.last_sound > 200 * MS) break;
+            /* the receiver plays from another sender: a short sound (a notification) mustn't cut it off */
+            if (s.rstate == ETA_ST_STREAMING && now - s.sound_since < TAKEOVER_SOUND_NS) break;
+        }
 #endif
         if (!s.pair_ok || now < s.retry_at) break;
         if (!s.max_packet) start_probe(now);
@@ -813,6 +872,11 @@ static void timers(uint64_t now)
         }
 #if HAVE_DRV
         if (s.reformat) driver_reformat(now);
+        if (cfg.driver && s.st == STREAMING && s.last_sound && now - s.last_sound > SILENCE_RELEASE_NS) {
+            fprintf(stderr, "eta-send: only silence for 5 s; giving the receiver back until sound returns\n");
+            s.pair_ok = true;
+            stop_stream(now, true);
+        }
         if (cfg.driver && !driver_playing(now) && s.st == STREAMING) {
             if (!s.drv_idle_since) s.drv_idle_since = now;
             if (now - s.drv_idle_since > 3000 * MS) {   /* Windows stopped: give the receiver back */
