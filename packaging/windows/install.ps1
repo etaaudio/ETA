@@ -67,5 +67,5 @@ if (($path -split ';') -notcontains $dest) { [Environment]::SetEnvironmentVariab
 
 Write-Host ''
 Write-Host 'Done. Choose Speakers (ETA) as the output and play. Watch it with eta-tui (a new terminal picks up PATH).'
-Write-Host 'Settings: Sound > Speakers (ETA) > Additional device properties > ETA tab (send cycle, receiver buffer).'
+Write-Host 'Settings: Win+R mmsys.cpl > Speakers (ETA) > Properties > ETA tab (send cycle, receiver buffer).'
 Write-Host 'Pair this PC from the receiver if it is paired elsewhere (eta-tui on the receiver, key p).'

@@ -4,7 +4,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-- **Windows settings tab:** Speakers (ETA) → Properties (Settings → Sound → Speakers (ETA) → Additional device properties) has an **ETA** tab with the send cycle and the receiver's buffer level. `eta-send` on Windows now takes `cycle <us>` (saved across restarts) and `rx buffer <ms>` on its status socket, so `eta-tui`'s `c` and `b` work there too. Fixed: about 1 in 5 status-socket replies on Windows never signalled their end to a client reading to EOF.
+- **Windows settings tab:** Speakers (ETA) → Properties (Win+R `mmsys.cpl`, or Settings → Sound → More sound settings; Speakers (ETA) → Properties) has an **ETA** tab with the send cycle and the receiver's buffer level. `eta-send` on Windows now takes `cycle <us>` (saved across restarts) and `rx buffer <ms>` on its status socket, so `eta-tui`'s `c` and `b` work there too. Fixed: about 1 in 5 status-socket replies on Windows never signalled their end to a client reading to EOF.
 
 - **Linux sender device:** apps play to an **ETA** output (ALSA `eta`, and **ETA** in PipeWire desktops), and `eta-send --driver` sends it bit-perfect for integer formats, steering the kernel loopback card's clock to the DAC's. `eta-send.service` (off by default), module and ALSA/WirePlumber config ship in the receiver package. Test: `tests/aloop_test.sh` (verified on a Raspberry Pi 4).
 
