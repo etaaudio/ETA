@@ -92,15 +92,16 @@ udp_pass() {
     done
 }
 
-# Two paired senders, one receiver (SPEC 9.1 BUSY): sender A plays; sender B, on a
-# macvlan with its own MAC, is told BUSY and waits; when A closes, B plays.
+# Two paired senders, one receiver (SPEC 1.7 TAKEOVER, 9.1 BUSY): sender A plays; sender B, on a
+# macvlan with its own MAC, starts and takes over; A is told TAKEN_OVER, gets BUSY while B
+# plays, and resumes when B closes.
 multi_pass() {
     ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up &&
         ip link add link wa name wa2 type macvlan mode bridge && ip link set wa2 up || exit 1
     printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
     mac() { ip -o link show "$1" | sed 's/.*link\/ether \([0-9a-f:]*\).*/\1/'; }   # /sys isn't this namespace's
     printf 'mac %s\nmac %s\n' "$(mac wa)" "$(mac wa2)" > "$D/peer"
-    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 14 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 16 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
     rxp=$!
     sleep 0.3
     ./eta-send/eta-send --device-id-file "$D/id.a" --iface wa --format S32_LE --rate 48000 --seconds 4 > "$D/txa.err" 2>&1 &
@@ -112,9 +113,10 @@ multi_pass() {
     arc=$?
     wait "$rxp"
     streams=$(grep -c ': stream ' "$D/rx.err")
-    if [ $arc -eq 0 ] && [ $brc -eq 0 ] && [ "$streams" -eq 2 ] && grep -q 'playing from another sender; waiting' "$D/tx.err" &&
+    if [ $arc -eq 0 ] && [ $brc -eq 0 ] && [ "$streams" -eq 3 ] && grep -q 'took over from' "$D/rx.err" &&
+        grep -q 'another sender started playing' "$D/txa.err" && grep -q 'playing from another sender; waiting' "$D/txa.err" &&
         grep -q 'streaming generation' "$D/tx.err"; then
-        echo "multi: PASS: A played, B waited (BUSY), then B played; 2 streams, both senders finished" > "$D/rx.out"
+        echo "multi: PASS: A played, B took over, A waited (BUSY) and resumed; 3 streams, both senders finished" > "$D/rx.out"
         report mul S32_LE 48000 1500 0
     else
         echo "multi: FAIL: A rc $arc, B rc $brc, $streams streams" > "$D/rx.out"

@@ -70,6 +70,7 @@ enum {
     ETA_TAG_BUFFER_MS         = 0x1A,   /* revision 1.4: the receiver's buffer level, ms (SPEC 8.1, 10.2) */
     ETA_TAG_OUTPUTS           = 0x1B,   /* revision 1.5: the receiver's playback devices (list) */
     ETA_TAG_OUTPUT_ID         = 0x1C,   /* revision 1.5: a device id, in SET */
+    ETA_TAG_TAKEOVER          = 0x1D,   /* revision 1.7: empty; this OPEN may end another sender's stream (SPEC 11) */
     ETA_TAG_ERROR_CODE        = 0x20,
     ETA_TAG_ERROR_TEXT        = 0x21,
 };
@@ -97,6 +98,7 @@ enum {
     ETA_ERR_INTERNAL            = 0x0006,
     ETA_ERR_BUSY                = 0x0007,   /* another paired sender is streaming: retry later (SPEC 9.1) */
     ETA_ERR_BAD_SETTING         = 0x0008,   /* SET out of range or an unknown device (SPEC 7.4) */
+    ETA_ERR_TAKEN_OVER          = 0x0009,   /* revision 1.7: another sender's OPEN with TAKEOVER ended our stream */
 };
 
 /* Local return codes. Functions return 0 (or a length) on success, or one of

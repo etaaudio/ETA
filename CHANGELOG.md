@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Switching between senders (SPEC 1.7):** the newest audio wins the receiver. A sender whose sound starts (its device starting, or sound after 2 s of silence) takes over a receiver playing from another paired sender (OPEN TAKEOVER); that sender is told (ERROR TAKEN_OVER) and resumes when the receiver is free. A sender that has sent only digital silence for 5 s gives the receiver back, so an idle computer with an app holding its audio device no longer blocks the others; senders open only for sound. Receivers and senders before 1.7 keep the old first-come rule with BUSY.
+
 - **Windows settings tab:** Speakers (ETA) → Properties (Win+R `mmsys.cpl`, or Settings → Sound → More sound settings; Speakers (ETA) → Properties) has an **ETA** tab with the send cycle and the receiver's buffer level. `eta-send` on Windows now takes `cycle <us>` (saved across restarts) and `rx buffer <ms>` on its status socket, so `eta-tui`'s `c` and `b` work there too. Fixed: about 1 in 5 status-socket replies on Windows never signalled their end to a client reading to EOF.
 
 - **Linux sender device:** apps play to an **ETA** output (ALSA `eta`, and **ETA** in PipeWire desktops), and `eta-send --driver` sends it bit-perfect for integer formats, steering the kernel loopback card's clock to the DAC's. `eta-send.service` (off by default), module and ALSA/WirePlumber config ship in the receiver package. Test: `tests/aloop_test.sh` (verified on a Raspberry Pi 4).

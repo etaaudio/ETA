@@ -40,6 +40,8 @@ static struct {
     int tries;
     uint64_t timer, next_hello, last_status, stream_start;
     uint64_t busy_until;   /* BUSY: another sender has the receiver; open again after this */
+    uint64_t last_sound, sound_pos;   /* SPEC 1.7: when the ring last had a non-zero sample; scanned up to here */
+    bool yielded;                     /* TAKEN_OVER: no TAKEOVER until our audio starts anew */
     bool status_armed, noted_unsupported;
     stream_params sp;
     uint32_t stream_fmt_epoch;
@@ -350,6 +352,7 @@ static void send_open(uint64_t now)
     ADD(ETA_TAG_MAX_PACKET, mp, 2);
     ADD(ETA_TAG_PACKETS_PER_CYCLE, &ppc, 1);
     ADD(ETA_TAG_CYCLE_US, cy, 2);
+    if (!c.yielded) ADD(ETA_TAG_TAKEOVER, NULL, 0);   /* new audio wins the receiver (SPEC 1.7) */
     send_ctrl(c.pr.mac);
     c.timer = now + 200 * MS;
 }
@@ -384,6 +387,28 @@ static bool wants_stream(void)
 {
     if (play_active()) return !play_paused();   /* eta play paused: close the stream, reopen on resume */
     return plugin_io_running() && !atomic_load_explicit(&W.shm->source_override, memory_order_acquire);
+}
+
+#define SILENCE_RELEASE_NS (5000 * MS)   /* SPEC 11: only digital silence this long: give the receiver back */
+#define QUIET_ANEW_NS      (2000 * MS)   /* sound after this much silence is new audio (TAKEOVER again) */
+
+/* Note any sound written to the ring since the last look (every tick, 2 ms). The writer
+ * publishes write_pos after the frames; we look at most half a ring back, which it can't
+ * be overwriting yet. eta play counts as sound: it's someone pressing play. */
+static void listen_ring(uint64_t now)
+{
+    if (play_active()) { c.last_sound = now; return; }
+    eta_shm *m = W.shm;
+    uint64_t wp = atomic_load_explicit(&m->write_pos, memory_order_acquire);
+    uint32_t rf = m->ring_frames, bpf = m->bytes_per_frame;
+    if (!rf || !bpf || (uint64_t)rf * bpf > ETA_SHM_RING_BYTES) return;
+    uint64_t from = c.sound_pos;
+    if (from > wp || wp - from > rf / 2) from = wp - (wp < rf / 2 ? wp : rf / 2);
+    for (uint64_t f = from; f < wp; f++) {
+        const uint8_t *p = m->ring + (size_t)(f % rf) * bpf;
+        for (uint32_t i = 0; i < bpf; i++) if (p[i]) { c.last_sound = now; c.sound_pos = wp; return; }
+    }
+    c.sound_pos = wp;
 }
 
 /* The plug-in's (or eta play's) current format, read consistently. */
@@ -466,6 +491,7 @@ static void begin_streaming(uint64_t now)
 {
     eta_clock_init(&c.clk, c.sp.rate, c.saved_ppb, c.saved_integral);
     eta_clock_set_target(&c.clk, c.buffer_ms ? c.buffer_ms : ETA_TARGET_MS);   /* SPEC 10.2: the receiver's level */
+    c.yielded = false;   /* we hold the receiver again */
     c.sp.live = true;
     c.sp.epoch++;
     stream_publish(&c.sp);
@@ -732,6 +758,14 @@ static void on_error(const eta_tlv_index *t, const uint8_t src[6], uint64_t now)
         if (c.st == STREAMING) stop_stream(now, false);
         go(READY);
         break;
+    case ETA_ERR_TAKEN_OVER:   /* SPEC 1.7: another sender's new audio has the receiver */
+        if (c.st != STREAMING && c.st != OPENING) break;
+        set_error("another sender took over receiver %s; this Mac resumes when it stops", src);
+        if (c.st == STREAMING) stop_stream(now, false);
+        c.yielded = true;
+        c.busy_until = now + 1000 * MS;
+        go(READY);
+        break;
     case ETA_ERR_NO_DAC:
         c.caps.n = 0;
         if (c.st == STREAMING) stop_stream(now, false);
@@ -882,6 +916,10 @@ static void tick(void)
     uint64_t now = etad_now_ns();
     adapters_changed(now);
     bool want = wants_stream();
+    if (want) listen_ring(now);
+    else { c.last_sound = 0; c.yielded = false; }   /* IO stopped: the next start is new audio */
+    if (c.yielded && (!c.last_sound || now - c.last_sound > QUIET_ANEW_NS)) c.yielded = false;
+    bool sound = c.last_sound && now - c.last_sound < 200 * MS;
     switch (c.st) {
     case DISCOVERING:
     case FAULT:
@@ -905,7 +943,7 @@ static void tick(void)
             send_upgrade_hello();
             c.next_hello = now + 2000 * MS;
         }
-        if (!want || !c.caps.n || now < c.busy_until) break;
+        if (!want || !sound || !c.caps.n || now < c.busy_until) break;   /* open only for sound (SPEC 11) */
         if (!c.max_packet) start_probe(now);
         else start_open(now);
         break;
@@ -929,6 +967,9 @@ static void tick(void)
             c.next_hello = now + 2000 * MS;
         }
         if (!want) {   /* IO stopped: CLOSE */
+            stop_stream(now, true);
+        } else if (!c.last_sound || now - c.last_sound > SILENCE_RELEASE_NS) {   /* SPEC 11: an idle Mac lets go */
+            fprintf(stderr, "etad: only silence for 5 s; giving the receiver back until sound returns\n");
             stop_stream(now, true);
         } else if (shm_format(&phys, &rate, &bpf) != c.stream_fmt_epoch) {   /* format change: new generation */
             stop_stream(now, true);
