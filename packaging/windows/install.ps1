@@ -22,6 +22,9 @@ if (-not ((bcdedit /enum '{current}') -match 'testsigning\s+Yes')) {
 $ifs = & (Join-Path $here 'eta-send.exe') --list-interfaces 2>&1 | Out-String
 if ($ifs -notmatch [regex]::Escape($Interface)) { Write-Host $ifs; throw "No interface named '$Interface'." }
 
+# Windows can't replace a running eta-tui.exe: stop before touching anything.
+if (Get-Process eta-tui -ErrorAction SilentlyContinue) { throw 'Close eta-tui first, then run this again.' }
+
 Write-Host '1/5 stopping an older copy'
 Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
 Get-Process eta-send -ErrorAction SilentlyContinue | Stop-Process -Force
