@@ -1,0 +1,462 @@
+// ETA Player: a drag-and-drop music player for the Mac, bit-perfect. SPDX-License-Identifier: MIT
+//
+// It plays through etad's own player (the `eta play` path), which feeds the network stream
+// directly: macOS's mixer and volume are never in the way, the same result as hog mode on the
+// "ETA" device. Each track is read into RAM before it plays, and the next one while it plays.
+// The settings eta-tui offers (send cycle, receiver buffer and DAC, network path, pairing) sit
+// beside the playlist. Talks to etad over XPC (play: it hands over the files, opened here as the
+// user) and its status socket (everything else, docs/status-socket.md).
+import AudioToolbox
+import SwiftUI
+import UniformTypeIdentifiers
+import XPC
+
+// MARK: - etad
+
+enum Etad {
+    static let socketPath = "/var/run/eta/etad.sock"
+
+    /// One command on the status socket: the JSON reply, or {"ok": false, "error": ...}.
+    static func ask(_ cmd: String) -> [String: Any] {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return fail("no socket") }
+        defer { close(fd) }
+        var tv = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var a = sockaddr_un()
+        a.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &a.sun_path) { p in
+            _ = socketPath.withCString { strlcpy(p.baseAddress!.assumingMemoryBound(to: CChar.self), $0, p.count) }
+        }
+        let ok = withUnsafePointer(to: &a) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        guard ok == 0 else { return fail("etad isn't running, or this account isn't an administrator") }
+        _ = (cmd + "\n").withCString { write(fd, $0, strlen($0)) }
+        var data = Data()
+        var buf = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let n = read(fd, &buf, buf.count)
+            if n <= 0 { break }
+            data.append(buf, count: n)
+            if buf[n - 1] == 10 { break }
+        }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? fail("no reply from etad")
+    }
+
+    static func fail(_ e: String) -> [String: Any] { ["ok": false, "error": e] }
+
+    /// Starts etad's player on these files, from queue index `start`. Nil, or the error.
+    static func play(_ urls: [URL], start: Int) -> String? {
+        let m = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_string(m, "type", "play_start")
+        xpc_dictionary_set_string(m, "source", "file")
+        xpc_dictionary_set_uint64(m, "start", UInt64(start))
+        let files = xpc_array_create(nil, 0)
+        for u in urls {
+            let fd = open(u.path, O_RDONLY)   // etad runs as _eta and can't open the user's files by path
+            let f = xpc_dictionary_create(nil, nil, 0)
+            if fd >= 0 { xpc_dictionary_set_fd(f, "fd", fd); close(fd) }   // XPC keeps its own copy
+            xpc_dictionary_set_string(f, "name", u.lastPathComponent)
+            xpc_array_append_value(files, f)   // one entry per track even if it failed, so indexes match
+        }
+        xpc_dictionary_set_value(m, "files", files)
+        let c = xpc_connection_create_mach_service("com.etaaudio.etad.cli", nil, 0)
+        xpc_connection_set_event_handler(c) { _ in }
+        xpc_connection_resume(c)
+        defer { xpc_connection_cancel(c) }
+        let r = xpc_connection_send_message_with_reply_sync(c, m)
+        guard xpc_get_type(r) == XPC_TYPE_DICTIONARY else { return "etad isn't running" }
+        if let e = xpc_dictionary_get_string(r, "error") { return String(cString: e) }
+        return nil
+    }
+}
+
+// MARK: - Tracks
+
+struct Track: Identifiable, Hashable {
+    let id = UUID()
+    let url: URL
+    var title = "", artist = "", album = "", format = ""
+    var seconds = 0.0
+    var playable = false
+
+    static let extensions: Set<String> = ["flac", "m4a", "alac", "wav", "wave", "aif", "aiff", "aifc", "caf"]
+
+    /// Title, length and format from the file (macOS's AudioToolbox, as etad decodes it).
+    init(_ url: URL) {
+        self.url = url
+        title = url.deletingPathExtension().lastPathComponent
+        var af: AudioFileID?
+        guard AudioFileOpenURL(url as CFURL, .readPermission, 0, &af) == noErr, let af else { format = "unreadable"; return }
+        defer { AudioFileClose(af) }
+        var d = AudioStreamBasicDescription()
+        var sz = UInt32(MemoryLayout.size(ofValue: d))
+        AudioFileGetProperty(af, kAudioFilePropertyDataFormat, &sz, &d)
+        sz = UInt32(MemoryLayout<Double>.size)
+        AudioFileGetProperty(af, kAudioFilePropertyEstimatedDuration, &sz, &seconds)
+        var info: Unmanaged<CFDictionary>?
+        sz = UInt32(MemoryLayout<Unmanaged<CFDictionary>?>.size)
+        if AudioFileGetProperty(af, kAudioFilePropertyInfoDictionary, &sz, &info) == noErr,
+           let i = info?.takeRetainedValue() as? [String: Any] {
+            if let t = i[kAFInfoDictionary_Title] as? String, !t.isEmpty { title = t }
+            artist = i[kAFInfoDictionary_Artist] as? String ?? ""
+            album = i[kAFInfoDictionary_Album] as? String ?? ""
+        }
+        // The source bit depth, as etad's decoder sees it (decode.c source_bits); 0 = lossy or float.
+        var bits: UInt32 = 0, name = url.pathExtension.uppercased()
+        switch d.mFormatID {
+        case kAudioFormatLinearPCM: bits = d.mFormatFlags & kAudioFormatFlagIsFloat != 0 ? 0 : d.mBitsPerChannel
+        case kAudioFormatFLAC, kAudioFormatAppleLossless:
+            name = d.mFormatID == kAudioFormatFLAC ? "FLAC" : "ALAC"
+            switch d.mFormatFlags {
+            case kAppleLosslessFormatFlag_16BitSourceData: bits = 16
+            case kAppleLosslessFormatFlag_20BitSourceData, kAppleLosslessFormatFlag_24BitSourceData: bits = 24
+            case kAppleLosslessFormatFlag_32BitSourceData: bits = 32
+            default: bits = 0
+            }
+        default: name = "lossy"
+        }
+        let khz = d.mSampleRate.truncatingRemainder(dividingBy: 1000) == 0 ? "\(Int(d.mSampleRate / 1000))" : String(format: "%.1f", d.mSampleRate / 1000)
+        playable = [16, 24, 32].contains(bits) && d.mChannelsPerFrame == 2
+        format = bits == 0 ? "\(name): can't be bit-perfect" : d.mChannelsPerFrame != 2 ? "\(name) not stereo" : "\(name) \(bits)/\(khz)"
+    }
+}
+
+/// Files and folders (recursively, in name order) to the audio files among them.
+func audioFiles(_ urls: [URL]) -> [URL] {
+    urls.flatMap { u -> [URL] in
+        var dir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: u.path, isDirectory: &dir) else { return [] }
+        if !dir.boolValue { return Track.extensions.contains(u.pathExtension.lowercased()) ? [u] : [] }
+        let all = FileManager.default.enumerator(at: u, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        return all.filter { Track.extensions.contains($0.pathExtension.lowercased()) }
+            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+}
+
+func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) : "0:00" }
+
+// MARK: - Model
+
+@MainActor final class Player: ObservableObject {
+    @Published var tracks: [Track] = []
+    @Published var status: [String: Any] = [:]
+    @Published var peers: [String: Any] = [:]
+    @Published var interfaces: [String: Any] = [:]
+    @Published var message: String?
+    @Published var loading = 0
+    private var queueRows: [Int] = []   // etad's queue index -> row in tracks
+    private var timer: Timer?
+    private var ticks = 0
+
+    init() {
+        add(urls: (UserDefaults.standard.stringArray(forKey: "playlist") ?? []).map { URL(fileURLWithPath: $0) }, save: false)
+        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.poll() }
+        }
+    }
+
+    var player: [String: Any]? { status["player"] as? [String: Any] }
+    var paused: Bool { player?["state"] as? String == "paused" }
+    var currentRow: Int? {
+        guard let i = player?["index"] as? Int, i >= 1, i <= queueRows.count else { return nil }
+        return queueRows[i - 1]
+    }
+
+    func poll() {
+        ticks += 1
+        let slow = ticks % 8 == 1   // pairing and network lists: every 2 s
+        Task.detached {
+            let s = Etad.ask("status")
+            let p = slow ? Etad.ask("peers") : nil, i = slow ? Etad.ask("interfaces") : nil
+            await MainActor.run {
+                self.status = s
+                if let p { self.peers = p }
+                if let i { self.interfaces = i }
+            }
+        }
+    }
+
+    /// A socket command; shows the error if it fails.
+    func run(_ cmd: String) {
+        Task.detached {
+            let r = Etad.ask(cmd)
+            await MainActor.run {
+                if r["ok"] as? Bool != true { self.message = "\(cmd): \(r["error"] as? String ?? "failed")" }
+                self.ticks = 0
+                self.poll()
+            }
+        }
+    }
+
+    func add(urls: [URL], save: Bool = true) {
+        loading += 1
+        Task.detached {
+            let new = audioFiles(urls).map(Track.init)
+            await MainActor.run {
+                self.tracks += new
+                self.loading -= 1
+                if save { self.save() }
+            }
+        }
+    }
+
+    func remove(_ ids: Set<Track.ID>) {
+        tracks.removeAll { ids.contains($0.id) }
+        queueRows = []   // the playing queue no longer maps to rows
+        save()
+    }
+
+    func save() { UserDefaults.standard.set(tracks.map(\.url.path), forKey: "playlist") }
+
+    /// Play from this row. etad takes up to 200 tracks: a window around it.
+    func play(row: Int) {
+        guard tracks.indices.contains(row) else { return }
+        let lo = max(0, row - 50)
+        let rows = Array(lo..<min(tracks.count, lo + 200)).filter { tracks[$0].playable || $0 == row }
+        guard tracks[row].playable else { message = "\(tracks[row].title): \(tracks[row].format)"; return }
+        let urls = rows.map { tracks[$0].url }, start = rows.firstIndex(of: row) ?? 0
+        queueRows = rows
+        Task.detached {
+            let e = Etad.play(urls, start: start)
+            await MainActor.run { if let e { self.message = e }; self.poll() }
+        }
+    }
+
+    func playPause(selected: Int?) {
+        if player != nil { run("play toggle") } else { play(row: selected ?? tracks.firstIndex { $0.playable } ?? 0) }
+    }
+}
+
+// MARK: - Views
+
+@main struct ETAPlayerApp: App {
+    var body: some Scene {
+        WindowGroup("ETA Player") { ContentView() }.defaultSize(width: 1240, height: 760)
+    }
+}
+
+struct ContentView: View {
+    @StateObject private var p = Player()
+    @State private var sel = Set<Track.ID>()
+    @State private var dropping = false
+
+    var selectedRow: Int? { p.tracks.firstIndex { sel.contains($0.id) } }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            NowPlaying(p: p, selectedRow: selectedRow)
+            Divider()
+            HStack(spacing: 0) {
+                playlist
+                Divider()
+                EtaPanel(p: p).frame(width: 330)
+            }
+        }
+        .alert("ETA", isPresented: Binding(get: { p.message != nil }, set: { if !$0 { p.message = nil } })) {
+            Button("OK") { p.message = nil }
+        } message: { Text(p.message ?? "") }
+    }
+
+    var playlist: some View {
+        Table(p.tracks, selection: $sel) {
+            TableColumn("") { t in
+                let cur = p.currentRow.map { p.tracks.indices.contains($0) && p.tracks[$0].id == t.id } ?? false
+                Image(systemName: p.paused ? "pause.fill" : "speaker.wave.2.fill").opacity(cur ? 1 : 0).foregroundStyle(.tint)
+            }.width(18)
+            TableColumn("Title") { t in Text(t.title).foregroundStyle(t.playable ? .primary : .secondary) }
+            TableColumn("Artist") { t in Text(t.artist) }
+            TableColumn("Album") { t in Text(t.album) }
+            TableColumn("Time") { t in Text(mmss(t.seconds)).monospacedDigit() }.width(48)
+            TableColumn("Format") { t in Text(t.format).foregroundStyle(t.playable ? .secondary : .tertiary) }.width(min: 80, ideal: 100)
+        }
+        .contextMenu(forSelectionType: Track.ID.self) { ids in
+            Button("Play") { if let r = p.tracks.firstIndex(where: { ids.contains($0.id) }) { p.play(row: r) } }
+            Button("Remove from Playlist") { p.remove(ids) }
+        } primaryAction: { ids in   // double-click
+            if let r = p.tracks.firstIndex(where: { ids.contains($0.id) }) { p.play(row: r) }
+        }
+        .onDeleteCommand { p.remove(sel) }
+        .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
+            for pr in providers {
+                _ = pr.loadObject(ofClass: URL.self) { u, _ in
+                    if let u { Task { @MainActor in p.add(urls: [u]) } }
+                }
+            }
+            return true
+        }
+        .overlay {
+            if p.tracks.isEmpty && p.loading == 0 {
+                ContentUnavailableView("Drop music here", systemImage: "music.note.list",
+                                       description: Text("FLAC, ALAC, WAV, AIFF or CAF: files or whole folders.\nEach track plays bit-perfect from RAM."))
+            }
+        }
+        .overlay { if dropping { RoundedRectangle(cornerRadius: 8).stroke(.tint, lineWidth: 3).padding(4) } }
+        .toolbar {
+            ToolbarItem { if p.loading > 0 { ProgressView().controlSize(.small) } }
+            ToolbarItem {
+                Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders")
+            }
+        }
+    }
+
+    func addWithPanel() {
+        let o = NSOpenPanel()
+        o.allowsMultipleSelection = true
+        o.canChooseDirectories = true
+        if o.runModal() == .OK { p.add(urls: o.urls) }
+    }
+}
+
+struct NowPlaying: View {
+    @ObservedObject var p: Player
+    let selectedRow: Int?
+    @State private var scrub: Double?
+
+    var body: some View {
+        let pl = p.player
+        let pos = pl?["position_s"] as? Double ?? 0, dur = pl?["duration_s"] as? Double ?? 0
+        let t = p.currentRow.flatMap { p.tracks.indices.contains($0) ? p.tracks[$0] : nil }
+        HStack(spacing: 18) {
+            HStack(spacing: 14) {
+                Button { p.run("play prev") } label: { Image(systemName: "backward.fill") }
+                Button { p.playPause(selected: selectedRow) } label: {
+                    Image(systemName: pl != nil && !p.paused ? "pause.fill" : "play.fill").font(.title)
+                }.keyboardShortcut(.space, modifiers: [])
+                Button { p.run("play stop") } label: { Image(systemName: "stop.fill") }
+                Button { p.run("play next") } label: { Image(systemName: "forward.fill") }
+            }
+            .buttonStyle(.borderless).font(.title2)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(t?.title ?? pl?["track"] as? String ?? "Not playing").font(.headline).lineLimit(1)
+                    if pl != nil, let f = pl?["format"] as? String, let r = pl?["rate"] as? Int {
+                        Text("Bit-perfect · \(f.prefix { $0.isNumber })-bit / \(String(format: "%g", Double(r) / 1000)) kHz · in RAM")
+                            .font(.caption.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 2)
+                            .background(.green.opacity(0.2), in: Capsule()).foregroundStyle(.green)
+                    }
+                }
+                Text([t?.artist, t?.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")).font(.subheadline)
+                    .foregroundStyle(.secondary).lineLimit(1)
+                HStack {
+                    Text(mmss(scrub ?? pos)).monospacedDigit().font(.caption)
+                    Slider(value: Binding(get: { scrub ?? pos }, set: { scrub = $0 }), in: 0...max(dur, 1)) { editing in
+                        if !editing, let s = scrub {
+                            p.run("play seek \(s)")
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { scrub = nil }   // until the new position arrives
+                        }
+                    }
+                    .controlSize(.small).disabled(pl == nil)
+                    Text(mmss(dur)).monospacedDigit().font(.caption)
+                }
+            }
+        }
+        .padding(.horizontal, 20).padding(.vertical, 12)
+    }
+}
+
+/// eta-tui's sender view and settings.
+struct EtaPanel: View {
+    @ObservedObject var p: Player
+    @State private var confirmUnpair = false
+
+    static let cycles: [(Int, String)] = [(250, "250 µs: steadiest wired"), (500, "500 µs: default"), (1000, "1 ms"),
+                                          (2000, "2 ms: lighter load"), (3000, "3 ms"), (4000, "4 ms: Wi-Fi")]
+    static let buffers: [(Int, String)] = [(10, "10 ms: real-time kernel"), (20, "20 ms"), (30, "30 ms: quiet wired"),
+                                           (50, "50 ms: default"), (100, "100 ms: busy network"), (150, "150 ms"),
+                                           (200, "200 ms: Wi-Fi"), (300, "300 ms: weak Wi-Fi"), (500, "500 ms: most robust")]
+
+    func s(_ k: String) -> String { p.status[k].map { "\($0)" } ?? "—" }
+    func n(_ k: String) -> Double? { p.status[k] as? Double ?? (p.status[k] as? Int).map(Double.init) }
+    var rx: [String: Any] { p.status["rx"] as? [String: Any] ?? [:] }
+
+    var verdict: (String, Color) {
+        if p.status["ok"] as? Bool == false { return (p.status["error"] as? String ?? "etad isn't answering", .red) }
+        let problems = ["gaps", "underruns"].compactMap { rx[$0] as? Int }.reduce(0, +)
+        switch s("state") {
+        case "STREAMING" where rx["output_running"] as? Bool == true:
+            return problems == 0 ? ("Playing, no dropouts", .green) : ("Playing, \(problems) glitch(es) this stream", .orange)
+        case "STREAMING": return ("Starting: the receiver is filling its buffer", .orange)
+        case "READY": return ("Connected, nothing playing", .green)
+        case "PROBING", "OPENING": return ("Opening a stream", .orange)
+        case "CLOSING": return ("Stopping", .orange)
+        case "DISCOVERING": return ("Looking for the receiver", .orange)
+        case "FAULT": return ("Lost the receiver; retrying", .red)
+        default: return (s("state"), .secondary)
+        }
+    }
+
+    var body: some View {
+        let paired = p.status["paired"] as? Bool == true
+        let target = n("buffer_ms") ?? 50
+        Form {
+            Section("Receiver") {
+                Label(verdict.0, systemImage: "circle.fill").foregroundStyle(verdict.1)
+                if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
+                LabeledContent("Receiver", value: paired ? s("receiver") : "not paired")
+                LabeledContent("DAC", value: s("dac"))
+                LabeledContent("Network", value: s("interface"))
+                LabeledContent("Buffer") {
+                    Text(n("level_ms").map { String(format: "%.1f / %.0f ms", $0, target) } ?? "—").monospacedDigit()
+                }
+                ProgressView(value: min(n("level_ms") ?? 0, target * 2), total: target * 2)
+                LabeledContent("Clock") { Text(n("ppm").map { String(format: "%+.1f ppm vs the DAC", $0) } ?? "—").monospacedDigit() }
+                LabeledContent("Glitches", value: "gaps \(rx["gaps"] ?? 0) · underruns \(rx["underruns"] ?? 0) · late \(p.status["late_cycles"] ?? 0)")
+            }
+            Section("Settings") {
+                Picker("Send cycle", selection: Binding(get: { p.status["cycle_setting_us"] as? Int ?? 500 }, set: { p.run("cycle \($0)") })) {
+                    ForEach(Self.cycles, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                Picker("Receiver buffer", selection: Binding(get: { p.status["buffer_ms"] as? Int ?? 50 }, set: { p.run("rx buffer \($0)") })) {
+                    ForEach(Self.buffers, id: \.0) { Text($0.1).tag($0.0) }
+                }.disabled(!paired)
+                let outs = p.status["rx_outputs"] as? [[String: Any]] ?? []
+                Picker("Receiver DAC", selection: Binding(
+                    get: { outs.first { $0["current"] as? Bool == true }?["id"] as? String ?? "" },
+                    set: { p.run("rx output \($0)") })) {
+                    if outs.isEmpty { Text("—").tag("") }
+                    ForEach(outs.indices, id: \.self) { i in
+                        Text(outs[i]["name"] as? String ?? "?").tag(outs[i]["id"] as? String ?? "")
+                    }
+                }.disabled(outs.isEmpty)
+                let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
+                Picker("Network path", selection: Binding(get: { p.interfaces["mode"] as? String ?? "auto" }, set: { p.run("interface \($0)") })) {
+                    Text("Automatic (cable first)").tag("auto")
+                    ForEach(ifs.indices, id: \.self) { i in
+                        let f = ifs[i], name = f["name"] as? String ?? "?"
+                        Text("\(f["label"] as? String ?? name) (\(name))\(f["link"] as? Bool == true ? "" : ", no link")").tag(name)
+                    }
+                }
+            }
+            Section("Pairing") {
+                let seen = p.peers["seen"] as? [[String: Any]] ?? []
+                if let pd = p.peers["paired"] as? [String: Any] {
+                    LabeledContent("Paired with") {
+                        HStack {
+                            Text(pd["name"] as? String ?? pd["id"] as? String ?? "?")
+                            Button("Unpair") { confirmUnpair = true }
+                        }
+                    }
+                }
+                ForEach(seen.indices, id: \.self) { i in
+                    let d = seen[i], id = d["id"] as? String ?? "", st = d["status"] as? String ?? ""
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text((d["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id)
+                            Text([d["detail"] as? String ?? "", st].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if st != "paired" { Button("Pair") { p.run("pair \(id)") }.disabled(st == "refused") }
+                    }
+                }
+                if seen.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
+            }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog("Unpair this Mac from the receiver?", isPresented: $confirmUnpair) {
+            Button("Unpair", role: .destructive) { p.run("unpair") }
+        } message: { Text("Pair again from the list here once the receiver shows as available.") }
+    }
+}
