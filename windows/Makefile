@@ -8,7 +8,7 @@ SRC     := ../linux/eta-send/main.c net_tx_win.c source_wasapi.c source_drv.c st
            $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c $(COMMON)/eta_clock.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_format.c
 LIBS    := -lws2_32 -liphlpapi -lole32 -luuid -lavrt -lwinmm -lbcrypt -lsetupapi -static
 
-all: eta-send.exe drv-check.exe eta-driver.exe
+all: eta-send.exe drv-check.exe eta-driver.exe eta-proppage.dll
 
 eta-send.exe: $(SRC) $(wildcard *.h) driver/Source/Inc/eta_drv.h ../linux/eta-send/net_tx.h $(wildcard $(COMMON)/*.h)
 	$(CC) $(CFLAGS) $(SRC) -o $@ $(LIBS)
@@ -21,7 +21,13 @@ drv-check.exe: drv_check.c source_drv.c source_drv.h driver/Source/Inc/eta_drv.h
 eta-driver.exe: eta_driver.c
 	$(CC) $(CFLAGS) -municode eta_driver.c -o $@ -lsetupapi -lnewdev -static
 
+# The ETA tab in Speakers (ETA) > Properties; install.ps1 registers it.
+eta-proppage.dll: proppage.c proppage.h proppage.rc
+	windres proppage.rc -o proppage.res.o
+	$(CC) $(CFLAGS) -shared proppage.c proppage.res.o -o $@ -Wl,--kill-at -lws2_32 -lcomctl32 -luuid -lole32 -static
+	rm -f proppage.res.o
+
 clean:
-	rm -f eta-send.exe drv-check.exe eta-driver.exe
+	rm -f eta-send.exe drv-check.exe eta-driver.exe eta-proppage.dll
 
 .PHONY: all clean

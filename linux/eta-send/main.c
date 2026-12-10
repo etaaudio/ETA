@@ -67,13 +67,14 @@ static struct {
     eta_format fmt;
     uint32_t rate, max_packet;   /* max_packet 0 = interface MTU */
     uint32_t cycle_us;           /* --cycle (SPEC 1.6): 250..4000 us, default 500 */
+    uint32_t cycle_set;          /* the chosen cycle; cycle_us falls back to 500 for an older receiver */
     double seconds;
     uint64_t seed;
     int binding;                 /* NET_RAW, or NET_UDP with --udp */
     const char *loopback;        /* Windows: capture this output (WASAPI loopback); format/rate from the device and DAC */
     bool driver;                 /* Windows: the ETA speaker driver; format/rate from the device and DAC */
     const char *device_id_file;  /* where our DEVICE_ID lives (SPEC 11.1); NULL = the per-user default */
-} cfg = { .seed = 1, .cycle_us = ETA_CYCLE_US };
+} cfg = { .seed = 1, .cycle_us = ETA_CYCLE_US, .cycle_set = 0 };
 
 static struct {
     net_tx net;
@@ -671,9 +672,9 @@ static void publish_status(uint64_t now)
         cfg.driver && df.running ? "true" : "false", cfg.driver && df.known && df.phys != ETA_PHYS_F32 ? "true" : "false",
         cfg.driver ? (df.running ? "Windows (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
     n += snprintf(st + n, sizeof st - (size_t)n,
-        "\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,"
+        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,"
         "\"gaps\":%u,\"late_cycles\":%llu,\"underruns\":%u,\"packets\":%llu,\"overwrites\":0,\"late_io\":0,\"dropped\":%llu,",
-        streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", s.max_packet, streaming ? s.ppc : 0, s.gen,
+        cfg.cycle_us, cfg.cycle_set, streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", s.max_packet, streaming ? s.ppc : 0, s.gen,
         s.clk.ppb / 1000.0, streaming ? eta_clock_level_ms(&s.clk) : 0.0, s.buffer_ms ? s.buffer_ms : ETA_TARGET_MS, s.counters[0], (unsigned long long)s.late_cycles,
         s.counters[3], (unsigned long long)s.packets, (unsigned long long)s.dropped);
     if (s.last_error[0]) n += snprintf(st + n, sizeof st - (size_t)n, "\"last_error\":%s,", jstr(s.last_error, a, sizeof a));
@@ -712,6 +713,39 @@ static void driver_reformat(uint64_t now)
     s.bpf = eta_bytes_per_frame(w);
     s.pair_ok = true;
     stop_stream(now, true);
+}
+#endif
+
+#ifdef _WIN32
+static const char *cycle_path(void)
+{
+    static char p[MAX_PATH];
+    const char *base = getenv("LOCALAPPDATA");
+    if (!p[0]) snprintf(p, sizeof p, "%s\\ETA\\cycle_us", base ? base : ".");
+    return p;
+}
+
+/* `cycle <us>` from eta-tui or the ETA tab: saved; a stream reopens at it (fixed per stream, SPEC 8.2). */
+static void set_cycle(uint64_t now, uint32_t us)
+{
+    FILE *f = fopen(cycle_path(), "w");
+    if (f) { fprintf(f, "%u\n", us); fclose(f); }
+    bool changed = us != cfg.cycle_us;
+    cfg.cycle_us = cfg.cycle_set = us;
+    fprintf(stderr, "eta-send: send cycle %u us\n", us);
+    if (changed && s.st == STREAMING) { s.pair_ok = true; stop_stream(now, true); }
+}
+
+/* `rx buffer <ms>`: SET to the paired receiver (SPEC 7.4); it answers with CAPS or ERROR BAD_SETTING. */
+static void rx_set_buffer(uint32_t ms)
+{
+    if (!s.paired) { snprintf(s.last_error, sizeof s.last_error, "rx buffer: no receiver connected"); return; }
+    uint8_t bm[2];
+    eta_put16(bm, (uint16_t)ms);
+    eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, s.epoch);
+    ADD(ETA_TAG_BUFFER_MS, bm, 2);
+    send_ctrl(&s.peer);
+    fprintf(stderr, "eta-send: asked the receiver for a %u ms buffer\n", ms);
 }
 #endif
 
@@ -800,6 +834,9 @@ static void timers(uint64_t now)
         fprintf(stderr, "eta-send: unpaired from the status socket\n");
         go(DISCOVERING);
     }
+    uint32_t us = status_win_take_cycle(), ms = status_win_take_rx_buffer();
+    if (us) set_cycle(now, us);
+    if (ms) rx_set_buffer(ms);
 #endif
     bool live = s.st == READY || s.st == PROBING || s.st == OPENING || s.st == STREAMING || s.st == CLOSING;
     if (live && s.status_armed && now - s.last_status > ETA_STATUS_TIMEOUT_NS) {
@@ -857,6 +894,7 @@ static void parse_args(int argc, char **argv)
         case 'c':
             cfg.cycle_us = (uint32_t)strtoul(optarg, NULL, 10);
             if (!eta_cycle_ok(cfg.cycle_us)) { fprintf(stderr, "eta-send: --cycle must be 250..4000 us in steps of 250\n"); exit(2); }
+            cfg.cycle_set = cfg.cycle_us;
             break;
         case 's': cfg.seconds = strtod(optarg, NULL); break;
         case 't': cfg.seed = strtoull(optarg, NULL, 0); break;
@@ -987,6 +1025,13 @@ int main(int argc, char **argv)
     if (net_tx_open(&s.net, cfg.iface, cfg.binding)) return 1;
 #ifdef _WIN32
     status_win_start(status_win_path());   /* eta-tui on this PC; works without it */
+    if (!cfg.cycle_set) {   /* the cycle eta-tui or the ETA tab chose last time; --cycle overrides it */
+        FILE *f = fopen(cycle_path(), "r");
+        unsigned us = 0;
+        if (f && fscanf(f, "%u", &us) == 1 && eta_cycle_ok(us)) cfg.cycle_us = us;
+        if (f) fclose(f);
+    }
+    cfg.cycle_set = cfg.cycle_us;
 #endif
     if (s.have_my_id) {
         char hex[2 * ETA_DEVID_LEN + 1];

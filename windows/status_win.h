@@ -8,6 +8,7 @@
 #define STATUS_WIN_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /* The default socket path (also what eta-tui uses on Windows). */
 const char *status_win_path(void);
@@ -20,5 +21,9 @@ void status_win_publish(const char *status, const char *peers, const char *inter
 
 /* Main loop: true once after a client sent `unpair`. */
 bool status_win_take_unpair(void);
+
+/* Main loop: a `cycle <us>` / `rx buffer <ms>` a client asked for (validated), once; 0 if none. */
+uint32_t status_win_take_cycle(void);
+uint32_t status_win_take_rx_buffer(void);
 
 #endif
