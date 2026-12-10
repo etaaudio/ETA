@@ -6,11 +6,12 @@ COMMON  := ../common
 CFLAGS  := -O2 -g -std=c11 -Wall -Wextra -Werror -arch arm64 -mmacosx-version-min=13.0 -I$(COMMON) -IShared
 OUT     := build
 
-all: driver daemon cli
+all: driver daemon cli app
 
 include Driver/build.mk
 include Daemon/build.mk
 include CLI/build.mk
+include App/build.mk
 
 clean:
 	rm -rf $(OUT)
