@@ -198,6 +198,7 @@ void control_wake(void);
 typedef struct {
     bool file;
     int n;                                 /* file: tracks, played in order */
+    int start;                             /* file: the track to begin with */
     int fd[PLAY_MAX_TRACKS];               /* opened by `eta` as the user (etad can't see their files) */
     char name[PLAY_MAX_TRACKS][128];
     uint64_t seed;
@@ -216,6 +217,7 @@ void play_stop(void);
 void play_pause(void);
 void play_resume(void);
 void play_skip(int dir);                   /* +1 next, -1 previous (or restart after 3 s) */
+void play_seek(double s);                  /* to s seconds into the current track */
 bool play_active(void);
 bool play_paused(void);
 const char *play_name(void);
@@ -224,7 +226,9 @@ void play_info(play_status *o);
 /* ---- decode.c: lossless files (WAV, AIFF, CAF, FLAC, ALAC) as integer PCM, exactly ---- */
 typedef struct dec dec;
 /* Takes ownership of fd. Sets ETA_SHM_PHYS_S16/S24_3/S32, the rate and the length; NULL with *err. */
-dec     *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err);
+uint8_t *ram_load(int fd, size_t *size);   /* the whole file in memory (malloc'd), or NULL */
+dec     *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err);   /* closes fd */
+dec     *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err);   /* owns ram */
 uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames);   /* frames read; fewer at the end */
 int      dec_seek(dec *d, uint64_t frame);
 void     dec_close(dec *d);

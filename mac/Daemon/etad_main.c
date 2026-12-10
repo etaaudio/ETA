@@ -104,6 +104,7 @@ static void on_cli(xpc_connection_t p, xpc_object_t msg)
                 snprintf(q.name[0], sizeof q.name[0], "%s", name ? name : "file");
                 q.n = q.fd[0] >= 0;
             }
+            q.start = (int)xpc_dictionary_get_uint64(msg, ETA_XPC_P_START);
             if (!q.n) err = "no file descriptor";
         } else {
             const char *f = xpc_dictionary_get_string(msg, ETA_XPC_P_FORMAT);

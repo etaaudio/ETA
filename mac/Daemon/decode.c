@@ -5,7 +5,10 @@
  * the file's own bit depth and rate: the original samples, exactly. Lossy files
  * (MP3, AAC) and float files are refused, since nothing about them can be bit-perfect
  * to an integer DAC. The file is read through the descriptor `eta` handed over:
- * etad runs as _eta and can't open the user's files by path. */
+ * etad runs as _eta and can't open the user's files by path. The whole file is read
+ * into RAM first (ram_load), so playback never waits on the disk.
+ * ponytail: the file's own bytes in RAM, not decoded PCM: a third of the memory, and
+ * decoding from RAM costs ~1% of a core. */
 #include "etad.h"
 #include <AudioToolbox/AudioToolbox.h>
 #include <stdio.h>
@@ -15,8 +18,8 @@
 #include <unistd.h>
 
 struct dec {
-    int fd;
-    off_t size;
+    uint8_t *ram;
+    size_t size;
     AudioFileID af;
     ExtAudioFileRef ext;
     uint32_t bpf;
@@ -25,12 +28,26 @@ struct dec {
 static OSStatus cb_read(void *ctx, SInt64 pos, UInt32 n, void *buf, UInt32 *got)
 {
     dec *d = ctx;
-    ssize_t r = pread(d->fd, buf, n, pos);
-    *got = r > 0 ? (UInt32)r : 0;
-    return r < 0 ? kAudioFileUnspecifiedError : noErr;
+    size_t k = pos < 0 || (size_t)pos >= d->size ? 0 : d->size - (size_t)pos < n ? d->size - (size_t)pos : n;
+    if (k) memcpy(buf, d->ram + pos, k);
+    *got = (UInt32)k;
+    return noErr;
 }
 
-static SInt64 cb_size(void *ctx) { return ((dec *)ctx)->size; }
+static SInt64 cb_size(void *ctx) { return (SInt64)((dec *)ctx)->size; }
+
+uint8_t *ram_load(int fd, size_t *size)
+{
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) || st.st_size <= 0) return NULL;
+    uint8_t *b = malloc((size_t)st.st_size);
+    size_t got = 0;
+    ssize_t r = 1;
+    while (b && got < (size_t)st.st_size && (r = pread(fd, b + got, (size_t)st.st_size - got, (off_t)got)) > 0) got += (size_t)r;
+    if (!b || got < (size_t)st.st_size) { free(b); return NULL; }
+    *size = got;
+    return b;
+}
 
 /* The bit depth of the source samples, or 0 for lossy or float. */
 static uint32_t source_bits(const AudioStreamBasicDescription *f)
@@ -55,12 +72,19 @@ static uint32_t source_bits(const AudioStreamBasicDescription *f)
 
 dec *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err)
 {
-    struct stat st;
-    if (fstat(fd, &st) || st.st_size <= 0) { *err = "can't read the file"; return NULL; }
+    size_t size = 0;
+    uint8_t *ram = ram_load(fd, &size);
+    if (fd >= 0) close(fd);
+    return dec_open_mem(ram, size, phys, rate, frames, err);
+}
+
+dec *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err)
+{
+    if (!ram) { *err = "can't read the file into memory"; return NULL; }
     dec *d = calloc(1, sizeof *d);
-    if (!d) { *err = "out of memory"; return NULL; }
-    d->fd = fd;
-    d->size = st.st_size;
+    if (!d) { free(ram); *err = "out of memory"; return NULL; }
+    d->ram = ram;
+    d->size = size;
     AudioStreamBasicDescription f = { 0 };
     UInt32 sz = sizeof f;
     SInt64 n = 0;
@@ -112,6 +136,6 @@ void dec_close(dec *d)
     if (!d) return;
     if (d->ext) ExtAudioFileDispose(d->ext);
     if (d->af) AudioFileClose(d->af);
-    close(d->fd);
+    free(d->ram);
     free(d);
 }
