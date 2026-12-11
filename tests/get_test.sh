@@ -59,6 +59,10 @@ mk gp gentoo ""
 run gp aarch64 "" 0
 expect "Gentoo: tarball" "eta-receiver-9.9.9-linux-aarch64.tar.gz"
 
+OUT=$(ETA_INSTALLED=10.0.0 ETA_PROCFS=$T/desk/proc ETA_DT=$T/desk/dt ETA_OS_RELEASE=$T/desk/os ETA_UNAME_M=x86_64 ETA_DPKG_ARCH=amd64 ETA_DESKTOP=1 ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run 2>&1)
+expect "never downgrades without --version" "ETA 10.0.0 is installed, newer than the latest release \(9.9.9\)"
+OUT=$(ETA_INSTALLED=0.1.0 ETA_PROCFS=$T/desk/proc ETA_DT=$T/desk/dt ETA_OS_RELEASE=$T/desk/os ETA_UNAME_M=x86_64 ETA_DPKG_ARCH=amd64 ETA_DESKTOP=1 ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run 2>&1)
+expect "says it's an update" "updating ETA 0.1.0 to 9.9.9"
 OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=arm64 ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run 2>&1)
 expect "Mac: sender, .pkg" "ETA-9.9.9-macOS.pkg"
 OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=arm64 sh packaging/get-eta.sh --dry-run --receiver 2>&1)

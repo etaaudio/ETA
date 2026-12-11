@@ -16,7 +16,7 @@
 #                                         --yes         ask nothing, take the suggestions
 #                                         --dry-run     say what it would do, change nothing
 # Tests fake the machine with ETA_UNAME_S, ETA_UNAME_M, ETA_DPKG_ARCH, ETA_OS_RELEASE, ETA_PROCFS,
-# ETA_DT, ETA_DESKTOP (1/0) and ETA_VERSION_LATEST. SPDX-License-Identifier: MIT
+# ETA_DT, ETA_DESKTOP (1/0), ETA_VERSION_LATEST and ETA_INSTALLED. SPDX-License-Identifier: MIT
 set -u
 
 REPO=etaaudio/ETA
@@ -26,13 +26,13 @@ DT=${ETA_DT:-/proc/device-tree}
 OS_RELEASE=${ETA_OS_RELEASE:-/etc/os-release}
 FAKE=0
 [ -n "${ETA_PROCFS:-}${ETA_UNAME_S:-}" ] && FAKE=1
-ROLE="" VERSION="" YES=0 DRY=0
+ROLE="" VERSION="" YES=0 DRY=0 PINNED=0
 while [ $# -gt 0 ]; do
     case $1 in
         --receiver|receiver) ROLE=receiver ;;
         --sender|sender) ROLE=sender ;;
-        --version) VERSION=${2:-}; shift ;;
-        --version=*) VERSION=${1#*=} ;;
+        --version) VERSION=${2:-}; PINNED=1; shift ;;
+        --version=*) VERSION=${1#*=}; PINNED=1 ;;
         --yes|-y) YES=1 ;;
         --dry-run) DRY=1 ;;
         -h|--help) echo "Install ETA as a receiver or sender. Options: --receiver --sender --version X --yes --dry-run"; echo "Details: $URL"; exit 0 ;;
@@ -222,6 +222,29 @@ case $KIND in
     *) what="the Linux package ($KIND; it holds the receiver and the sender)" ;;
 esac
 ok "ETA $VERSION: $what"
+
+# What's installed now, so an older release never replaces a newer one by accident.
+installed_version() {
+    [ "$FAKE" = 0 ] || { echo "${ETA_INSTALLED:-}"; return; }
+    case $KIND in
+        pkg) pkgutil --pkg-info com.etaaudio.pkg 2>/dev/null | sed -n 's/^version: //p' ;;
+        deb) dpkg-query -W -f '${Version}' eta-receiver 2>/dev/null ;;
+        arch) pacman -Q eta-receiver 2>/dev/null | awk '{ sub(/-[0-9]+$/, "", $2); print $2 }' ;;
+        tarball) [ -x /usr/bin/eta-rx ] && echo unknown ;;
+    esac
+}
+older() {   # older <a> <b>: true when version a is lower than b
+    [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]
+}
+HAVE=$(installed_version)
+if [ -n "$HAVE" ] && [ "$HAVE" != unknown ]; then
+    if [ "$HAVE" = "$VERSION" ]; then ok "ETA $HAVE is installed already: installing it again"
+    elif older "$VERSION" "$HAVE"; then
+        if [ "$PINNED" = 1 ]; then say "note  going from ETA $HAVE back to $VERSION, as asked"
+        else stop "ETA $HAVE is installed, newer than the latest release ($VERSION). Nothing changed.
+  To go back to $VERSION anyway: add --version $VERSION"; fi
+    else ok "updating ETA $HAVE to $VERSION"; fi
+fi
 
 BEFORE=0
 [ "$FAKE" = 0 ] && [ -e /etc/eta-rx.conf ] && BEFORE=1
