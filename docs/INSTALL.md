@@ -1,6 +1,6 @@
 # Installing ETA
 
-A **sender** (today: an Apple Silicon Mac) plays to a **receiver** (a Linux box with a USB DAC). Connect them with one Ethernet cable, or put both on the same network.
+A **sender** (today: an Apple Silicon Mac) plays to a **receiver** (a Linux box with a DAC: USB, a Raspberry Pi DAC HAT, HDMI or S/PDIF). Connect them with one Ethernet cable, or put both on the same network.
 
 ## 0. The easy way: packages
 

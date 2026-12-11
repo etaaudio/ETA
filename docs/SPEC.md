@@ -14,7 +14,7 @@
 
 ## 1. Introduction
 
-ETA (ETA) carries stereo audio from one sender (an Apple Silicon Mac) to one receiver (a Linux computer driving a USB DAC) over one direct Ethernet cable.
+ETA (ETA) carries stereo audio from one sender (an Apple Silicon Mac) to one receiver (a Linux computer driving a DAC) over one direct Ethernet cable.
 
 *   **What travels:** audio packets go out on a fixed cycle, 500 µs by default (250 µs to 4 ms, the sender's choice).
 *   **Who sets the speed:** the receiver reports how far the DAC has played, and the sender adjusts its rate so the DAC's clock sets the speed.
