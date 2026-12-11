@@ -17,6 +17,7 @@ typedef enum {
     ETA_PHYS_S24_4,    /* 24-bit low-aligned in 4 bytes */
     ETA_PHYS_S32,      /* 32-bit */
     ETA_PHYS_F32,      /* float, mixable: not bit-perfect */
+    ETA_PHYS_DSD32,    /* native DSD: per channel a 32-bit word, oldest bit in the MSB, stored big-endian (= DSD_U32_BE) */
 } eta_phys;
 
 #define ETA_CAPS_MAX 64
