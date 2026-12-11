@@ -157,7 +157,7 @@ extension Track {
             }
         } else { return nil }
         let name = fs > 0 && fs % 2822400 == 0 ? "DSD\(fs / 44100)" : fs > 0 ? "DSD \(String(format: "%.3f", Double(fs) / 1e6)) MHz" : "DSD"
-        return (ch == 2 ? name : "\(name) not stereo", seconds, ch == 2 && fs > 0)
+        return (ch == 2 ? "\(name) (beta)" : "\(name) not stereo", seconds, ch == 2 && fs > 0)
     }
 }
 
@@ -427,7 +427,7 @@ struct ContentView: View {
         .overlay {
             if p.tracks.isEmpty && p.loading == 0 {
                 ContentUnavailableView("Drop music here", systemImage: "music.note.list",
-                                       description: Text("FLAC, ALAC, WAV, AIFF, CAF, DSF or DFF: files or whole folders.\nEach track plays bit-perfect from RAM."))
+                                       description: Text("FLAC, ALAC, WAV, AIFF or CAF (DSF and DFF in beta): files or whole folders.\nEach track plays bit-perfect from RAM."))
             }
         }
         .overlay { if dropping { RoundedRectangle(cornerRadius: 8).stroke(.tint, lineWidth: 3).padding(4) } }
