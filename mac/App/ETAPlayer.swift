@@ -156,7 +156,7 @@ extension Track {
                 i += 12 + len + (len & 1)
             }
         } else { return nil }
-        let name = fs > 0 && fs % 2822400 == 0 ? "DSD\(fs / 44100)" : fs > 0 ? "DSD \(String(format: "%.3f", Double(fs) / 1e6)) MHz" : "DSD"
+        let name = fs > 0 ? dsdName(Int(fs)) : "DSD"
         return (ch == 2 ? "\(name) (beta)" : "\(name) not stereo", seconds, ch == 2 && fs > 0)
     }
 }
@@ -260,6 +260,9 @@ enum DSDTags {
         return t
     }
 }
+
+/// "DSD256" for multiples of 2.8224 MHz, else the rate in MHz ("DSD 3.072 MHz").
+func dsdName(_ fs: Int) -> String { fs % 2822400 == 0 ? "DSD\(fs / 44100)" : "DSD \(String(format: "%.3f", Double(fs) / 1e6)) MHz" }
 
 /// Files and folders (recursively, in name order) to the audio files among them.
 func audioFiles(_ urls: [URL]) -> [URL] {
@@ -470,7 +473,10 @@ struct NowPlaying: View {
                 HStack {
                     Text(t?.title ?? pl?["track"] as? String ?? "Not playing").font(.headline).lineLimit(1)
                     if pl != nil, let f = pl?["format"] as? String, let r = pl?["rate"] as? Int {
-                        Text("Bit-perfect · \(f.prefix { $0.isNumber })-bit / \(String(format: "%g", Double(r) / 1000)) kHz · in RAM")
+                        // A DSD track: its own rate and how it travels, not the DoP carrier's 24-bit PCM rate
+                        let dsd = pl?["dsd_rate"] as? Int ?? 0, dop = pl?["dop"] as? Bool ?? false
+                        Text(dsd > 0 ? "Bit-perfect · \(dsdName(dsd)) · \(dop ? "DoP" : "native DSD") · in RAM"
+                                     : "Bit-perfect · \(f.prefix { $0.isNumber })-bit / \(String(format: "%g", Double(r) / 1000)) kHz · in RAM")
                             .font(.caption.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 2)
                             .background(.green.opacity(0.2), in: Capsule()).foregroundStyle(.green)
                     }
