@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-**Bit-perfect audio from a computer to a USB DAC across the room, over the network, with the DAC's own clock in charge.**
+**Bit-perfect audio from a computer to any DAC across the room, over the network, with the DAC's own clock in charge.**
 
 ETA is an open protocol and a set of small programs. A **sender** (a Mac, a Linux box, or Windows in beta) shows up as an ordinary audio output: pick **ETA** and play anything. It sends the samples unchanged on a steady cycle. A **receiver** (any Linux box with a DAC: a Raspberry Pi, a mini PC, AudioLinux or GentooPlayer) plays them and reports how far it has got, and the sender adjusts its pace so the **DAC's clock** sets the speed. Nothing is resampled, and nothing is dropped or repeated to keep up.
 
@@ -25,7 +25,7 @@ Sender and receiver talk over wired Ethernet (Wi-Fi works, experimentally). The 
 
 ## Install
 
-You need a sender, a receiver with a USB DAC, and an Ethernet cable between them, or both on the same wired network.
+You need a sender, a receiver with a DAC, and an Ethernet cable between them, or both on the same wired network. Any output the receiver's Linux can play to works: a USB DAC, a DAC HAT on a Raspberry Pi (I2S), HDMI, or S/PDIF out to an external DAC; the DAC's clock sets the pace either way. Tested so far with USB DACs.
 
 ### Receiver (Linux)
 
@@ -35,7 +35,7 @@ Raspberry Pi OS, Debian or Ubuntu (from [Releases](https://github.com/etaaudio/E
 sudo apt install ./eta-receiver_0.1.0_arm64.deb
 ```
 
-It finds the wired port and the USB DAC, and starts the receiver. Run `eta-tui` to watch it. Arch Linux / AudioLinux, Gentoo / GentooPlayer and other distributions: [docs/INSTALL.md](docs/INSTALL.md).
+It finds the wired port and the first USB DAC, and starts the receiver (for a DAC HAT or another output, pick it in `eta-tui` with `o`). Run `eta-tui` to watch it. Arch Linux / AudioLinux, Gentoo / GentooPlayer and other distributions: [docs/INSTALL.md](docs/INSTALL.md).
 
 ### Sender: macOS
 
@@ -54,7 +54,7 @@ Details, PipeWire and the known limits: [docs/INSTALL.md](docs/INSTALL.md#2b-sen
 
 ### Sender: Windows (beta)
 
-`eta-send.exe` with the **Speakers (ETA)** driver: bit-perfect for players in exclusive mode. The driver isn't signed by Microsoft yet, so it only installs on PCs with test signing turned on: try it on a development machine, not your everyday PC. Build and install: [windows/driver/README.md](windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
+`eta-send.exe` with the **Speakers (ETA)** driver: bit-perfect for players in exclusive mode. The driver isn't signed by Microsoft yet, so it only installs on PCs with test signing turned on: try it on a development machine, not your everyday PC. **ETA Direct** (`eta-direct.dll`, installed alongside) is for DAWs and players that bypass the Windows mixer: choose the ASIO driver type in their audio settings, then **ETA Direct**. Same clocking, bit-perfect for 16/24/32-bit integer audio. Build and install: [windows/driver/README.md](windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
 
 Settings live where Windows keeps audio settings: **Win+R → `mmsys.cpl` → Speakers (ETA) → Properties → ETA** (or Settings → Sound → More sound settings) has the send cycle and the receiver's buffer level ([Settings](#settings-send-cycle-and-buffer-level)).
 
@@ -167,7 +167,7 @@ Keys: `b` buffer level (10–500 ms; smaller is lower latency, bigger rides out 
 | `common/` | Protocol, timeline, clock loop, format conversion, test signal, histograms, config (plain C11, no dependencies) |
 | `linux/` | Receiver `eta-rx`, sender `eta-send` (and its ETA device), `eta-tune`, `eta-hwstamp`, `setup-receiver.sh` |
 | `mac/` | Core Audio plug-in, `etad`, `eta`, `dev_install.sh`, `eta-play.sh` |
-| `windows/` | `eta-send.exe` (MSYS2), `drv-check.exe`, and `driver/`: the ETA speaker driver (MS-PL, from Microsoft's SimpleAudioSample) |
+| `windows/` | `eta-send.exe` (MSYS2), `drv-check.exe`, `eta-direct.dll` (ETA Direct) and `direct-check.exe`, and `driver/`: the ETA speaker driver (MS-PL, from Microsoft's SimpleAudioSample) |
 | `tools/` | `eta-mkfile` (test-signal WAVs), `eta-tui` (status TUI, Rust) |
 | `tests/` | Unit tests (`run.sh`) and the loopback test (`ci_loopback.sh`) |
 | `packaging/` | Release packaging scripts |
