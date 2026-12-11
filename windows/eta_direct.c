@@ -1,22 +1,22 @@
-/* eta-asio.dll: "ETA" as an ASIO device. SPDX-License-Identifier: MIT
+/* eta-direct.dll: "ETA Direct": ETA as an ASIO-compatible device. SPDX-License-Identifier: MIT
  *
  * For DAWs and players that output to ASIO, bypassing the Windows mixer. The
- * DLL plays into a ring shared with eta-send (eta_asio.h), which reads it as
+ * DLL plays into a ring shared with eta-send (eta_direct.h), which reads it as
  * it reads Speakers (ETA): the DLL's clock runs at nominal * (1 + ppb / 1e9),
  * with ppb the DAC's offset from eta-send, so nothing is dropped, repeated or
  * resampled. Stereo out, 32-bit integer samples: 16- and 24-bit audio passes
  * bit-perfect (high-aligned), as with an exclusive-mode WASAPI player.
  *
  * The ASIO ABI is declared here from its published interface (no SDK
- * headers). install.ps1 registers it under HKLM\SOFTWARE\ASIO\ETA. */
+ * headers). install.ps1 registers it under HKLM\SOFTWARE\ASIO\ETA Direct. */
 #include "win_plat.h"   /* winsock2.h before windows.h */
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
-#include "eta_asio.h"
+#include "eta_direct.h"
 
 /* {23B1984D-9BF0-4401-B781-B99047AD125D}: install.ps1 registers it; hosts pass it as the IID too */
-static const CLSID CLSID_EtaAsio = { 0x23b1984d, 0x9bf0, 0x4401, { 0xb7, 0x81, 0xb9, 0x90, 0x47, 0xad, 0x12, 0x5d } };
+static const CLSID CLSID_EtaDirect = { 0x23b1984d, 0x9bf0, 0x4401, { 0xb7, 0x81, 0xb9, 0x90, 0x47, 0xad, 0x12, 0x5d } };
 
 /* ---- the ASIO ABI (x64: long is 32 bits) ---- */
 typedef long ASIOBool, ASIOError;
@@ -72,7 +72,7 @@ struct Eta {
     const EtaVtbl *vt;
     volatile LONG refs;
     char err[124];
-    eta_asio_shm *shm;
+    eta_direct_shm *shm;
     HANDLE map;
     double rate;
     long frames;
@@ -144,7 +144,7 @@ static DWORD WINAPI clock_thread(void *arg)
 
 static HRESULT STDMETHODCALLTYPE qi(Eta *e, REFIID iid, void **out)
 {
-    if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &CLSID_EtaAsio)) { *out = e; e->vt->AddRef(e); return S_OK; }
+    if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &CLSID_EtaDirect)) { *out = e; e->vt->AddRef(e); return S_OK; }
     *out = NULL;
     return E_NOINTERFACE;
 }
@@ -174,18 +174,18 @@ static ASIOBool a_init(Eta *e, void *sys)
     if (!n || n >= MAX_PATH) { snprintf(e->err, sizeof e->err, "LOCALAPPDATA is not set"); return 0; }
     snprintf(path, sizeof path, "%s\\ETA", base);
     CreateDirectoryA(path, NULL);   /* eta-send makes it too; whichever runs first */
-    snprintf(path, sizeof path, "%s" ETA_ASIO_FILE, base);
+    snprintf(path, sizeof path, "%s" ETA_DIRECT_FILE, base);
     HANDLE f = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f == INVALID_HANDLE_VALUE) { snprintf(e->err, sizeof e->err, "can't open %%LOCALAPPDATA%%" ETA_ASIO_FILE " (%lu)", GetLastError()); return 0; }
-    e->map = CreateFileMappingA(f, NULL, PAGE_READWRITE, 0, sizeof(eta_asio_shm), NULL);
+    if (f == INVALID_HANDLE_VALUE) { snprintf(e->err, sizeof e->err, "can't open %%LOCALAPPDATA%%" ETA_DIRECT_FILE " (%lu)", GetLastError()); return 0; }
+    e->map = CreateFileMappingA(f, NULL, PAGE_READWRITE, 0, sizeof(eta_direct_shm), NULL);
     CloseHandle(f);
-    e->shm = e->map ? MapViewOfFile(e->map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(eta_asio_shm)) : NULL;
-    if (!e->shm) { snprintf(e->err, sizeof e->err, "can't map %%LOCALAPPDATA%%" ETA_ASIO_FILE " (%lu)", GetLastError()); return 0; }
+    e->shm = e->map ? MapViewOfFile(e->map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(eta_direct_shm)) : NULL;
+    if (!e->shm) { snprintf(e->err, sizeof e->err, "can't map %%LOCALAPPDATA%%" ETA_DIRECT_FILE " (%lu)", GetLastError()); return 0; }
     e->shm->hdr.running = 0;   /* a DAW that crashed while playing left it set */
     return 1;
 }
 
-static void a_name(Eta *e, char *s) { (void)e; strcpy(s, "ETA"); }
+static void a_name(Eta *e, char *s) { (void)e; strcpy(s, "ETA Direct"); }
 static long a_version(Eta *e) { (void)e; return 1; }
 static void a_errmsg(Eta *e, char *s) { strcpy(s, e->err[0] ? e->err : "no error"); }
 
@@ -363,7 +363,7 @@ static IClassFactory factory = { &cf_vtbl };
 
 __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void **out)
 {
-    if (!IsEqualCLSID(clsid, &CLSID_EtaAsio)) { *out = NULL; return CLASS_E_CLASSNOTAVAILABLE; }
+    if (!IsEqualCLSID(clsid, &CLSID_EtaDirect)) { *out = NULL; return CLASS_E_CLASSNOTAVAILABLE; }
     return cf_qi(&factory, iid, out);
 }
 

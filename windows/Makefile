@@ -8,7 +8,7 @@ SRC     := ../linux/eta-send/main.c net_tx_win.c source_wasapi.c source_drv.c st
            $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c $(COMMON)/eta_clock.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_format.c
 LIBS    := -lws2_32 -liphlpapi -lole32 -luuid -lavrt -lwinmm -lbcrypt -lsetupapi -static
 
-all: eta-send.exe drv-check.exe eta-driver.exe eta-proppage.dll eta-asio.dll asio-check.exe
+all: eta-send.exe drv-check.exe eta-driver.exe eta-proppage.dll eta-direct.dll direct-check.exe
 
 eta-send.exe: $(SRC) $(wildcard *.h) driver/Source/Inc/eta_drv.h ../linux/eta-send/net_tx.h $(wildcard $(COMMON)/*.h)
 	$(CC) $(CFLAGS) $(SRC) -o $@ $(LIBS)
@@ -27,15 +27,15 @@ eta-proppage.dll: proppage.c proppage.h proppage.rc
 	$(CC) $(CFLAGS) -shared proppage.c proppage.res.o -o $@ -Wl,--kill-at -lws2_32 -lcomctl32 -luuid -lole32 -static
 	rm -f proppage.res.o
 
-# The ETA ASIO device (eta_asio.c); install.ps1 registers it. ASIO hosts load only 64-bit DLLs into 64-bit hosts.
-eta-asio.dll: eta_asio.c eta_asio.h win_plat.h driver/Source/Inc/eta_drv.h
-	$(CC) $(CFLAGS) -shared eta_asio.c -o $@ -Wl,--kill-at -lole32 -luuid -lavrt -lwinmm -lbcrypt -static
+# ETA Direct (eta_direct.c): for DAWs and players that use ASIO drivers; install.ps1 registers it. 64-bit hosts only.
+eta-direct.dll: eta_direct.c eta_direct.h win_plat.h driver/Source/Inc/eta_drv.h
+	$(CC) $(CFLAGS) -shared eta_direct.c -o $@ -Wl,--kill-at -lole32 -luuid -lavrt -lwinmm -lbcrypt -static
 
-# Bit-perfect check of eta-asio.dll: an ASIO host writing a counter, read back as eta-send reads it.
-asio-check.exe: asio_check.c eta_asio.c eta_asio.h source_drv.c source_drv.h win_plat.h $(COMMON)/eta_format.c $(COMMON)/eta_proto.c
-	$(CC) $(CFLAGS) asio_check.c source_drv.c $(COMMON)/eta_format.c $(COMMON)/eta_proto.c -o $@ -lole32 -luuid -lavrt -lwinmm -lbcrypt -lsetupapi -static
+# Bit-perfect check of eta-direct.dll: a host writing a counter, read back as eta-send reads it.
+direct-check.exe: direct_check.c eta_direct.c eta_direct.h source_drv.c source_drv.h win_plat.h $(COMMON)/eta_format.c $(COMMON)/eta_proto.c
+	$(CC) $(CFLAGS) direct_check.c source_drv.c $(COMMON)/eta_format.c $(COMMON)/eta_proto.c -o $@ -lole32 -luuid -lavrt -lwinmm -lbcrypt -lsetupapi -static
 
 clean:
-	rm -f eta-send.exe drv-check.exe eta-driver.exe eta-proppage.dll eta-asio.dll asio-check.exe
+	rm -f eta-send.exe drv-check.exe eta-driver.exe eta-proppage.dll eta-direct.dll direct-check.exe
 
 .PHONY: all clean

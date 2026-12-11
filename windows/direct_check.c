@@ -1,11 +1,11 @@
-/* asio-check: bit-perfect check of the ETA ASIO driver. SPDX-License-Identifier: MIT
+/* direct-check: bit-perfect check of ETA Direct. SPDX-License-Identifier: MIT
  *
- * Acts as an ASIO host (eta_asio.c compiled in, no registry or DAW needed),
+ * Acts as an ASIO host (eta_direct.c compiled in, no registry or DAW needed),
  * plays a counter for a few seconds and reads it back through the ring as
  * eta-send does (source_drv.c), checking every frame. Touches neither audio
  * devices nor the network. Run eta-send elsewhere or not at all: it would set
- * the clock offset, which is fine. Usage: asio-check [rate] [buffer frames] */
-#include "eta_asio.c"
+ * the clock offset, which is fine. Usage: direct-check [rate] [buffer frames] */
+#include "eta_direct.c"
 #include <stdlib.h>
 #include "source_drv.h"
 
@@ -30,11 +30,11 @@ int main(int argc, char **argv)
     static ASIOCallbacks cb = { on_switch, on_rate, on_msg, NULL };
     ASIOBufferInfo bi[2] = { { 0, 0, { 0 } }, { 0, 1, { 0 } } };
     IClassFactory *f;
-    if (DllGetClassObject(&CLSID_EtaAsio, &IID_IClassFactory, (void **)&f) ||
-        f->lpVtbl->CreateInstance(f, NULL, &CLSID_EtaAsio, (void **)&eta)) { fprintf(stderr, "asio-check: no driver object\n"); return 1; }
-    if (!eta->vt->init(eta, NULL)) { char m[128]; eta->vt->getErrorMessage(eta, m); fprintf(stderr, "asio-check: init: %s\n", m); return 1; }
+    if (DllGetClassObject(&CLSID_EtaDirect, &IID_IClassFactory, (void **)&f) ||
+        f->lpVtbl->CreateInstance(f, NULL, &CLSID_EtaDirect, (void **)&eta)) { fprintf(stderr, "direct-check: no driver object\n"); return 1; }
+    if (!eta->vt->init(eta, NULL)) { char m[128]; eta->vt->getErrorMessage(eta, m); fprintf(stderr, "direct-check: init: %s\n", m); return 1; }
     if (eta->vt->setSampleRate(eta, rate) || eta->vt->createBuffers(eta, bi, 2, frames, &cb) || eta->vt->start(eta)) {
-        fprintf(stderr, "asio-check: can't start at %.0f Hz, %ld frames\n", rate, frames);
+        fprintf(stderr, "direct-check: can't start at %.0f Hz, %ld frames\n", rate, frames);
         return 1;
     }
     if (drv_open()) return 1;
@@ -54,7 +54,7 @@ int main(int argc, char **argv)
             memcpy(&l, out + i * 8, 4);
             memcpy(&r, out + i * 8 + 4, 4);
             if (!synced) { want = l; synced = true; }
-            if (l != want || r != ~want) { if (bad++ < 5) fprintf(stderr, "asio-check: frame %u: %08x %08x, want %08x\n", checked, l, r, want); want = l; }
+            if (l != want || r != ~want) { if (bad++ < 5) fprintf(stderr, "direct-check: frame %u: %08x %08x, want %08x\n", checked, l, r, want); want = l; }
             want++;
             checked++;
         }
@@ -62,7 +62,7 @@ int main(int argc, char **argv)
     eta->vt->disposeBuffers(eta);
     eta->vt->Release(eta);
     drv_stats after = drv_get_stats();
-    printf("asio-check: %u frames checked, %u wrong; %llu resyncs, %llu silent (start-up and Sleep jitter)\n",
+    printf("direct-check: %u frames checked, %u wrong; %llu resyncs, %llu silent (start-up and Sleep jitter)\n",
            checked, bad, (unsigned long long)(after.resyncs - before.resyncs), (unsigned long long)(after.silent - before.silent));
     return bad || checked < chunk * 100 ? 1 : 0;
 }
