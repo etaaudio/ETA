@@ -1,12 +1,42 @@
 # Installing ETA
 
-A **sender** (today: an Apple Silicon Mac) plays to a **receiver** (a Linux box with a DAC: USB, a Raspberry Pi DAC HAT, HDMI or S/PDIF). Connect them with one Ethernet cable, or put both on the same network.
+A **sender** (a Mac, a Linux machine, or a Windows PC in beta) plays to a **receiver** (a Linux box with a DAC: USB, a Raspberry Pi DAC HAT, HDMI or S/PDIF). Connect them with one Ethernet cable, or put both on the same network.
 
-## 0. The easy way: packages
+## 0. The easy way: one command
+
+On each machine (receiver and sender), on Linux or a Mac:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh
+```
+
+**Receiver or sender?** The script suggests one and says why; you confirm or change it.
+
+| It suggests **receiver** when | It suggests **sender** when |
+|---|---|
+| a USB DAC, a DAC HAT or an S/PDIF HAT is connected | there is a desktop (where apps play) |
+| it's a Raspberry Pi | there's music software (MPD, squeezelite, Roon Bridge) but no DAC |
+| it runs headless | there's no DAC (only built-in or HDMI sound) |
+| the receiver is already set up | the sender is already set up, or it's a Mac (Macs only send) |
+
+Skip the question with `sh -s -- --receiver` or `sh -s -- --sender` after `sudo`. Other options: `--yes` (take every suggestion), `--version <x.y.z>`, `--dry-run`.
+
+**What it installs:**
+
+| System | Package | Then |
+|---|---|---|
+| Mac (Apple Silicon) | `ETA-<version>-macOS.pkg` with `installer` (Core Audio restarts) | `eta status` |
+| Raspberry Pi OS, Debian, Ubuntu (64-bit) | `eta-receiver_<version>_<arch>.deb` with apt (pulls in ALSA and Avahi) | `eta-setup receiver` or `eta-setup sender` |
+| AudioLinux, Arch Linux (ARM) | `eta-receiver-<version>-1-<arch>.pkg.tar.*` with pacman | same |
+| Gentoo, GentooPlayer, other glibc Linux | the tarball and its `install.sh` (systemd or OpenRC) | same |
+
+The Linux package holds both roles: `eta-setup sender` turns the receiver off and the sender on. Downloads are checked against the release's `SHA256SUMS`. It stops, with the reason, on 32-bit systems (a Pi 3, 4, 5 or Zero 2 W needs 64-bit Raspberry Pi OS), Intel Macs, Linux on a Chromebook and WSL. Windows (beta) has no one-line install yet: see [windows/driver/README.md](../windows/driver/README.md).
+
+### Packages by hand
 
 From the [Releases](https://github.com/etaaudio/ETA/releases) page:
 
-*   **Raspberry Pi (64-bit Raspberry Pi OS):** `sudo apt install ./eta-receiver_<version>_arm64.deb`. It writes `/etc/eta-rx.conf` with the wired port and the first USB DAC it finds, `mode = sleep`, and starts `eta-rx`. Remove with `sudo apt remove eta-receiver` (`purge` also removes the config and pairing).
+*   **Raspberry Pi (64-bit Raspberry Pi OS):** `sudo apt install ./eta-receiver_<version>_arm64.deb`. It writes `/etc/eta-rx.conf` from the detected port and DAC, `mode = sleep`, and starts `eta-rx`; `sudo eta-setup` goes through the choices and checks it. For a sender, `sudo eta-setup sender`. Remove with `sudo apt remove eta-receiver` (`purge` also removes the config and pairing).
 *   **Mac (Apple Silicon):** open `ETA-<version>-macOS.pkg`. It is not notarized yet: allow it under System Settings → Privacy & Security → Open Anyway. Remove with `sudo sh "/Library/Application Support/ETA/uninstall.sh"`.
 
 *   **AudioLinux, Arch Linux ARM (Arch):** `sudo pacman -U eta-receiver-<version>-<arch>.pkg.tar.*` (`aarch64` for a Raspberry Pi), or build it with `makepkg -si` in `packaging/arch`. AudioLinux in RAM mode: install in normal mode, as with any package.
@@ -20,7 +50,7 @@ From the [Releases](https://github.com/etaaudio/ETA/releases) page:
     sudo rc-update add eta-rx default && sudo rc-service eta-rx start
     ```
     Compiling on a Pi is slow; the tarball below needs no compiler.
-*   **Any other Linux (glibc, systemd or OpenRC):** the prebuilt `eta-receiver-<version>-linux-<arch>.tar.gz`: unpack it and run `sudo sh install.sh`.
+*   **Any other Linux (glibc, systemd or OpenRC):** the prebuilt `eta-receiver-<version>-linux-<arch>.tar.gz`: unpack it and run `sudo sh install.sh`, which runs `eta-setup`.
 
 All of them keep the pairing and settings of an install from before the rename (WaveField). The rest of this page builds from source.
 

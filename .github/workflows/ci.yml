@@ -28,8 +28,8 @@ jobs:
         run: make -C linux
       - name: Unit tests (ASan, UBSan, TSan)
         run: sh tests/run.sh
-      - name: eta-setup detection (fake machines)
-        run: sudo apt-get install -y shellcheck && shellcheck -s sh linux/eta-setup && sh tests/setup_test.sh
+      - name: eta-setup and get-eta.sh (fake machines)
+        run: sudo apt-get install -y shellcheck && shellcheck -s sh linux/eta-setup packaging/get-eta.sh packaging/release-sums.sh && sh tests/setup_test.sh && sh tests/get_test.sh
       - name: Loopback test (every format, verified bit-perfect)
         run: sudo env SECS=5 sh tests/ci_loopback.sh
       - name: Build eta-tui
