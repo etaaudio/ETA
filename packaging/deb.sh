@@ -32,7 +32,7 @@ Section: sound
 Priority: optional
 Homepage: https://github.com/etaaudio/ETA
 Description: ETA (aEther Transport Audio) receiver
- Plays bit-perfect stereo from an ETA sender (Mac or Windows) to a USB DAC,
+ Plays bit-perfect stereo from an ETA sender (Mac or Windows) to a DAC,
  over Ethernet, with the DAC's own clock setting the pace.
 CTRL
 install -m 0755 packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm "$r/DEBIAN/"

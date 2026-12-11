@@ -6,7 +6,7 @@ EAPI=8
 
 inherit systemd toolchain-funcs
 
-DESCRIPTION="ETA (aEther Transport Audio) receiver: bit-perfect audio from an ETA sender to a USB DAC"
+DESCRIPTION="ETA (aEther Transport Audio) receiver: bit-perfect audio from an ETA sender to a DAC"
 HOMEPAGE="https://github.com/etaaudio/ETA"
 SRC_URI="https://github.com/etaaudio/ETA/archive/refs/tags/v${PV}.tar.gz -> ${P}.tar.gz"
 S="${WORKDIR}/ETA-${PV}"
