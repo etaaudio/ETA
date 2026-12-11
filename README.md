@@ -151,7 +151,7 @@ Keys: `b` buffer level (10–500 ms; smaller is lower latency, bigger rides out 
 | **Linux sender**: an `eta` ALSA device (snd-aloop) sent by `eta-send.service`, clocked by the DAC | Working, verified bit-exact on a Raspberry Pi 4; the PipeWire output is untested |
 | **Windows sender** `eta-send.exe`: the **Speakers (ETA)** driver (bit-perfect in exclusive mode), with an ETA settings tab in Sound properties | **Beta**: test-signed, development machines only; Microsoft signing in progress ([windows/driver](windows/driver/README.md)) |
 | **Real-time `busy` mode** (`PREEMPT_RT`, isolated core) | Written, not yet tested |
-| **DSD** | Mac: DSF and DFF files in ETA Player and `eta play`, as native DSD or DoP (`eta dsd auto\|native\|dop`; auto picks native when the DAC lists it). Use `dop` for DACs or bridges that play only DoP. Not yet from Windows, or through the ETA output device |
+| **DSD** | 🧪 **Beta**, Mac: DSF and DFF files in ETA Player and `eta play`, as native DSD or DoP (`eta dsd auto\|native\|dop`; auto picks native when the DAC lists it). Use `dop` for DACs or bridges that play only DoP. Bit-perfect checks pass for native DSD64–DSD1024; tested on one DAC so far (plays as DoP). Not yet from Windows, or through the ETA output device |
 
 ## How it works
 
