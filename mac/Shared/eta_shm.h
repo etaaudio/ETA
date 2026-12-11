@@ -25,7 +25,8 @@
 
 /* Physical formats the device offers, stereo interleaved, little-endian.
  * Values match eta_phys in common/eta_format.h. */
-enum { ETA_SHM_PHYS_S16 = 0, ETA_SHM_PHYS_S24_3 = 1, ETA_SHM_PHYS_S24_4 = 2, ETA_SHM_PHYS_S32 = 3, ETA_SHM_PHYS_F32 = 4 };
+enum { ETA_SHM_PHYS_S16 = 0, ETA_SHM_PHYS_S24_3 = 1, ETA_SHM_PHYS_S24_4 = 2, ETA_SHM_PHYS_S32 = 3, ETA_SHM_PHYS_F32 = 4,
+       ETA_SHM_PHYS_DSD32 = 5 /* eta play only (DSF/DFF): native DSD words; rate = DSD rate / 32 */ };
 
 /* link_state mirrors the sender state, coarsely. */
 enum { ETA_LINK_DISCOVERING = 0, ETA_LINK_READY = 1, ETA_LINK_STREAMING = 2, ETA_LINK_FAULT = 3 };

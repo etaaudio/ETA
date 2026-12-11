@@ -81,12 +81,21 @@ struct Track: Identifiable, Hashable {
     var seconds = 0.0
     var playable = false
 
-    static let extensions: Set<String> = ["flac", "m4a", "alac", "wav", "wave", "aif", "aiff", "aifc", "caf"]
+    static let extensions: Set<String> = ["flac", "m4a", "alac", "wav", "wave", "aif", "aiff", "aifc", "caf", "dsf", "dff"]
 
     /// Title, length and format from the file (macOS's AudioToolbox, as etad decodes it).
     init(_ url: URL) {
         self.url = url
         title = url.deletingPathExtension().lastPathComponent
+        if let dsd = Track.dsdInfo(url) {   // DSF/DFF: etad reads these itself (decode.c), AudioToolbox can't
+            (format, seconds, playable) = (dsd.format, dsd.seconds, dsd.playable)
+            let tags = DSDTags.read(url)
+            let named = DSDTags.fromName(url)
+            title = tags.title.map(DSDTags.clean) ?? named.title ?? title
+            artist = tags.artist ?? named.artist ?? ""
+            album = tags.album ?? named.album ?? ""
+            return
+        }
         var af: AudioFileID?
         guard AudioFileOpenURL(url as CFURL, .readPermission, 0, &af) == noErr, let af else { format = "unreadable"; return }
         defer { AudioFileClose(af) }
@@ -120,6 +129,135 @@ struct Track: Identifiable, Hashable {
         let khz = d.mSampleRate.truncatingRemainder(dividingBy: 1000) == 0 ? "\(Int(d.mSampleRate / 1000))" : String(format: "%.1f", d.mSampleRate / 1000)
         playable = [16, 24, 32].contains(bits) && d.mChannelsPerFrame == 2
         format = bits == 0 ? "\(name): can't be bit-perfect" : d.mChannelsPerFrame != 2 ? "\(name) not stereo" : "\(name) \(bits)/\(khz)"
+    }
+}
+
+extension Track {
+    /// "DSD64" etc., length and stereo-ness from a DSF or DFF header (the fields decode.c checks); nil if not DSD.
+    static func dsdInfo(_ url: URL) -> (format: String, seconds: Double, playable: Bool)? {
+        guard ["dsf", "dff"].contains(url.pathExtension.lowercased()),
+              let h = try? FileHandle(forReadingFrom: url), let b = try? h.read(upToCount: 4096), b.count >= 92 else { return nil }
+        let u = [UInt8](b)
+        func le(_ i: Int, _ n: Int) -> UInt64 { (0..<n).reduce(0) { $0 | UInt64(u[i + $1]) << (8 * $1) } }
+        func be(_ i: Int, _ n: Int) -> UInt64 { (0..<n).reduce(0) { $0 << 8 | UInt64(u[i + $1]) } }
+        var fs: UInt64 = 0, ch: UInt64 = 0, seconds = 0.0
+        if u.starts(with: Array("DSD ".utf8)) {   // DSF: fmt chunk at 28
+            ch = le(52, 4); fs = le(56, 4)
+            if fs > 0 { seconds = Double(le(64, 8)) / Double(fs) }
+        } else if u.starts(with: Array("FRM8".utf8)) {   // DFF: look for FS and CHNL in the first 4 KB
+            var i = 16
+            while i + 16 <= u.count {
+                let id = String(bytes: u[i..<i + 4], encoding: .ascii) ?? ""
+                if id == "FS  " { fs = be(i + 12, 4) }
+                if id == "CHNL" { ch = be(i + 12, 2) }
+                if id == "PROP" { i += 16; continue }   // step into PROP: "SND " then its sub-chunks
+                if id == "DSD ", fs > 0 { seconds = Double(be(i + 4, 8)) / 2 / (Double(fs) / 8) }
+                let len = Int(min(be(i + 4, 8), UInt64(u.count)))
+                i += 12 + len + (len & 1)
+            }
+        } else { return nil }
+        let name = fs > 0 && fs % 2822400 == 0 ? "DSD\(fs / 44100)" : fs > 0 ? "DSD \(String(format: "%.3f", Double(fs) / 1e6)) MHz" : "DSD"
+        return (ch == 2 ? "\(name) (beta)" : "\(name) not stereo", seconds, ch == 2 && fs > 0)
+    }
+}
+
+/// Title, artist and album for DSD files: the ID3v2 tag (DSF keeps one at its metadata pointer, DFF may have an
+/// "ID3 " chunk), then DFF's own DIIN titles, then the file and folder names, which is often all a DSD file has.
+enum DSDTags {
+    struct Tags { var title: String?, artist: String?, album: String? }
+
+    static func read(_ url: URL) -> Tags {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return Tags() }
+        defer { try? h.close() }
+        func bytes(_ at: UInt64, _ n: Int) -> [UInt8] {
+            guard (try? h.seek(toOffset: at)) != nil, let d = try? h.read(upToCount: n) else { return [] }
+            return [UInt8](d)
+        }
+        func le(_ b: [UInt8], _ i: Int, _ n: Int) -> UInt64 { (0..<n).reduce(0) { $0 | UInt64(b[i + $1]) << (8 * $1) } }
+        func be(_ b: [UInt8], _ i: Int, _ n: Int) -> UInt64 { (0..<n).reduce(0) { $0 << 8 | UInt64(b[i + $1]) } }
+        let head = bytes(0, 28)
+        guard head.count == 28 else { return Tags() }
+        if head.starts(with: Array("DSD ".utf8)) {   // DSF: metadata pointer at 20, 0 when there is none
+            let at = le(head, 20, 8)
+            return at > 0 ? id3(at, bytes) : Tags()
+        }
+        guard head.starts(with: Array("FRM8".utf8)) else { return Tags() }
+        var t = Tags(), at: UInt64 = 16
+        let end = 12 + be(head, 4, 8)
+        while at + 12 <= end {   // top-level chunks; the sound data is skipped by seeking past it
+            let c = bytes(at, 12)
+            guard c.count == 12 else { break }
+            let id = String(bytes: c[0..<4], encoding: .ascii) ?? "", len = be(c, 4, 8)
+            if id == "ID3 " { let i = id3(at + 12, bytes); t = Tags(title: i.title ?? t.title, artist: i.artist ?? t.artist, album: i.album ?? t.album) }
+            if id == "DIIN", len < 1 << 20 {   // DITI title, DIAR artist: 4-byte count, then text
+                let b = bytes(at + 12, Int(len))
+                var i = 0
+                while i + 16 <= b.count {
+                    let sid = String(bytes: b[i..<i + 4], encoding: .ascii) ?? "", sl = Int(be(b, i + 4, 8))
+                    if (sid == "DITI" || sid == "DIAR"), i + 12 + sl <= b.count, sl >= 4 {
+                        let n = min(Int(be(b, i + 12, 4)), sl - 4)
+                        let v = String(bytes: b[(i + 16)..<(i + 16 + n)], encoding: .isoLatin1)?.trimmingCharacters(in: .whitespaces)
+                        if sid == "DITI", t.title == nil, let v, !v.isEmpty { t.title = v }
+                        if sid == "DIAR", t.artist == nil, let v, !v.isEmpty { t.artist = v }
+                    }
+                    i += 12 + sl + (sl & 1)
+                }
+            }
+            at += 12 + len + (len & 1)
+        }
+        return t
+    }
+
+    /// TIT2, TPE1 (else TPE2), TALB from an ID3v2.3/2.4 tag. ponytail: unsynchronised tags (rare) are skipped.
+    private static func id3(_ at: UInt64, _ bytes: (UInt64, Int) -> [UInt8]) -> Tags {
+        let h = bytes(at, 10)
+        guard h.count == 10, h.starts(with: Array("ID3".utf8)), h[3] == 3 || h[3] == 4, h[5] & 0x80 == 0 else { return Tags() }
+        let size = Int(h[6]) << 21 | Int(h[7]) << 14 | Int(h[8]) << 7 | Int(h[9])
+        let b = bytes(at + 10, min(size, 4 << 20))
+        var f: [String: String] = [:], i = 0
+        while i + 10 <= b.count, b[i] != 0 {
+            let id = String(bytes: b[i..<i + 4], encoding: .ascii) ?? ""
+            let n = h[3] == 4 ? Int(b[i + 4]) << 21 | Int(b[i + 5]) << 14 | Int(b[i + 6]) << 7 | Int(b[i + 7])
+                              : Int(b[i + 4]) << 24 | Int(b[i + 5]) << 16 | Int(b[i + 6]) << 8 | Int(b[i + 7])
+            guard n > 0, i + 10 + n <= b.count else { break }
+            if id.hasPrefix("T") {
+                let v = Array(b[(i + 11)..<(i + 10 + n)])
+                let enc: String.Encoding = [.isoLatin1, .utf16, .utf16BigEndian, .utf8][min(Int(b[i + 10]), 3)]
+                if let s = String(bytes: v, encoding: enc)?.trimmingCharacters(in: CharacterSet(charactersIn: "\u{0}").union(.whitespaces)), !s.isEmpty { f[id] = s }
+            }
+            i += 10 + n
+        }
+        return Tags(title: f["TIT2"], artist: f["TPE1"] ?? f["TPE2"], album: f["TALB"])
+    }
+
+    /// "05 - Artist - Title (DSD256).dsf" in "Artist - Album [DSD64]/": track numbers, rate tags and underscores go,
+    /// "A - B" is artist and title, "A - B - C" artist, album and title; the folder gives the album otherwise.
+    /// Without rate labels ("(DSD256)", "[DSD64]", "_DSD128"), underscores and doubled spaces.
+    static func clean(_ s: String) -> String {
+        var s = s.replacingOccurrences(of: "_", with: " ")
+        s = s.replacingOccurrences(of: #"\s*[\(\[][^\)\]]*(DSD|DSF|DFF|SACD|DoP)[^\)\]]*[\)\]]"#, with: "", options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: #"\s*\b(DSD|DSF|DFF)\s?\d{2,4}\b"#, with: "", options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        return s.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-_")))
+    }
+
+    static func fromName(_ url: URL) -> Tags {
+        var name = clean(url.deletingPathExtension().lastPathComponent)
+        name = name.replacingOccurrences(of: #"^(\d{1,2}[-.]?)?\d{1,3}\s*[-.)_]?\s+"#, with: "", options: .regularExpression)   // "05 - ", "1-05 ", "05. "
+        let parts = name.components(separatedBy: " - ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        var folder = clean(url.deletingLastPathComponent().lastPathComponent)
+        if ["downloads", "desktop", "documents", "music", "dsd", "sacd"].contains(folder.lowercased()) { folder = "" }   // not an album
+        let fparts = folder.components(separatedBy: " - ")
+        var t = Tags()
+        switch parts.count {
+        case 0: break
+        case 1: t.title = parts[0]
+        case 2: t.artist = parts[0]; t.title = parts[1]
+        default: t.artist = parts[0]; t.album = parts[1]; t.title = parts[2...].joined(separator: " - ")
+        }
+        if t.album == nil, !folder.isEmpty { t.album = fparts.count >= 2 ? fparts[1...].joined(separator: " - ") : folder }
+        if t.artist == nil, fparts.count >= 2 { t.artist = fparts[0] }
+        return t
     }
 }
 
@@ -289,7 +427,7 @@ struct ContentView: View {
         .overlay {
             if p.tracks.isEmpty && p.loading == 0 {
                 ContentUnavailableView("Drop music here", systemImage: "music.note.list",
-                                       description: Text("FLAC, ALAC, WAV, AIFF or CAF: files or whole folders.\nEach track plays bit-perfect from RAM."))
+                                       description: Text("FLAC, ALAC, WAV, AIFF or CAF (DSF and DFF in beta): files or whole folders.\nEach track plays bit-perfect from RAM."))
             }
         }
         .overlay { if dropping { RoundedRectangle(cornerRadius: 8).stroke(.tint, lineWidth: 3).padding(4) } }

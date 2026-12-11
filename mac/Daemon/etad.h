@@ -182,6 +182,11 @@ char *control_histo_csv(void);
 int  control_pair_reset(void);
 char *control_peers_json(void);                /* malloc'd */
 int  control_set_failover(bool on);            /* SPEC 11.2; persisted; 0 or -errno (saving) */
+enum { DSD_AUTO, DSD_NATIVE, DSD_DOP };
+extern const char *const dsd_names[3];          /* "auto", "native", "dop" */
+int  dsd_parse(const char *s);                  /* DSD_* or -1 */
+int  control_set_dsd(int mode);                 /* DSD files: native, DoP or auto; persisted; 0 or -errno */
+bool control_dsd_use_dop(uint32_t word_rate);   /* for a DSD file at this word rate (any thread but control's) */
 int  control_set_cycle(uint32_t us, const char **err);   /* SPEC 1.6; persisted; restarts a running stream */
 /* SPEC 7.4: ask the paired receiver for a buffer level (0 = leave it) and/or a device (NULL = leave it). */
 int  control_rx_set(uint32_t buffer_ms, const char *output_id, const char **err);
@@ -219,17 +224,19 @@ void play_resume(void);
 void play_skip(int dir);                   /* +1 next, -1 previous (or restart after 3 s) */
 void play_seek(double s);                  /* to s seconds into the current track */
 bool play_active(void);
+bool play_ready(void);    /* eta play has published its format (control may open a stream) */
 bool play_paused(void);
 const char *play_name(void);
 void play_info(play_status *o);
 
-/* ---- decode.c: lossless files (WAV, AIFF, CAF, FLAC, ALAC) as integer PCM, exactly ---- */
+/* ---- decode.c: lossless files (WAV, AIFF, CAF, FLAC, ALAC) as integer PCM, DSD files (DSF, DFF) as native DSD, exactly ---- */
 typedef struct dec dec;
 /* Takes ownership of fd. Sets ETA_SHM_PHYS_S16/S24_3/S32, the rate and the length; NULL with *err. */
 uint8_t *ram_load(int fd, size_t *size);   /* the whole file in memory (malloc'd), or NULL */
 dec     *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err);   /* closes fd */
 dec     *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err);   /* owns ram */
 uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames);   /* frames read; fewer at the end */
+void     dec_set_dop(dec *d);   /* a DSD file as DoP from now: ETA_SHM_PHYS_S24_3 at 2x the rate, 2x the frames */
 int      dec_seek(dec *d, uint64_t frame);
 void     dec_close(dec *d);
 
