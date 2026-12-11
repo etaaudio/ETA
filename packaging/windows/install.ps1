@@ -49,6 +49,14 @@ $clsid = 'HKLM:\SOFTWARE\Classes\CLSID\{2E943831-5106-43A6-9038-58D7650886F2}'
 New-Item -Force -Path "$clsid\InprocServer32" -Value (Join-Path $dest 'eta-proppage.dll') | Out-Null
 Set-ItemProperty -Path "$clsid\InprocServer32" -Name ThreadingModel -Value Apartment
 Set-ItemProperty -Path $clsid -Name '(default)' -Value 'ETA tab'
+# The ETA ASIO device: hosts find it under SOFTWARE\ASIO and load the CLSID's DLL.
+$asio = '{23B1984D-9BF0-4401-B781-B99047AD125D}'
+New-Item -Force -Path "HKLM:\SOFTWARE\Classes\CLSID\$asio\InprocServer32" -Value (Join-Path $dest 'eta-asio.dll') | Out-Null
+Set-ItemProperty -Path "HKLM:\SOFTWARE\Classes\CLSID\$asio\InprocServer32" -Name ThreadingModel -Value Apartment
+Set-ItemProperty -Path "HKLM:\SOFTWARE\Classes\CLSID\$asio" -Name '(default)' -Value 'ETA ASIO'
+New-Item -Force -Path 'HKLM:\SOFTWARE\ASIO\ETA' | Out-Null
+Set-ItemProperty -Path 'HKLM:\SOFTWARE\ASIO\ETA' -Name CLSID -Value $asio
+Set-ItemProperty -Path 'HKLM:\SOFTWARE\ASIO\ETA' -Name Description -Value 'ETA'
 & (Join-Path $dest 'eta-driver.exe') install (Join-Path $dest 'driver\SimpleAudioSample.inf')
 if ($LASTEXITCODE) { throw 'driver install failed' }
 
@@ -66,6 +74,6 @@ $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 if (($path -split ';') -notcontains $dest) { [Environment]::SetEnvironmentVariable('Path', "$path;$dest", 'Machine') }
 
 Write-Host ''
-Write-Host 'Done. Choose Speakers (ETA) as the output and play. Watch it with eta-tui (a new terminal picks up PATH).'
+Write-Host 'Done. Choose Speakers (ETA) as the output, or ETA in an ASIO host, and play. Watch it with eta-tui (a new terminal picks up PATH).'
 Write-Host 'Settings: Win+R mmsys.cpl > Speakers (ETA) > Properties > ETA tab (send cycle, receiver buffer).'
 Write-Host 'Pair this PC from the receiver if it is paired elsewhere (eta-tui on the receiver, key p).'
