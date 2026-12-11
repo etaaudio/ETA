@@ -4,17 +4,49 @@
  * plays a counter for a few seconds and reads it back through the ring as
  * eta-send does (source_drv.c), checking every frame. Touches neither audio
  * devices nor the network. Run eta-send elsewhere or not at all: it would set
- * the clock offset, which is fine. Usage: direct-check [rate] [buffer frames] */
+ * the clock offset, which is fine. Usage: direct-check [rate] [buffer frames]
+ *
+ * direct-check --testsignal <rate> <buffer frames> <seconds> plays ETA's test
+ * signal (32-bit, seed 1, after 1 s of silence) the same way and reads nothing back: run eta-send and
+ * `eta-rx --verify` on the receiver for an end-to-end check over the network.
+ * direct-check --tone <rate> <buffer frames> <seconds> plays a quiet 440 Hz
+ * tone (-40 dBFS) instead: safe on a real DAC, for checking each rate plays. */
 #include "eta_direct.c"
 #include <stdlib.h>
 #include "source_drv.h"
+#include "eta_testsignal.h"
+#include <math.h>
 
 static Eta *eta;
 static uint32_t next_out;   /* the counter the host writes next */
+static bool testsignal, tone;
+static uint64_t ts_pos;
+static uint8_t ts_buf[MAX_FRAMES * 8];
 
 static void on_switch(long half, ASIOBool direct)
 {
     (void)direct;
+    if (tone) {
+        for (long i = 0; i < eta->frames; i++, ts_pos++)
+            eta->bufs[0][half][i] = eta->bufs[1][half][i] = (int32_t)(0.01 * 2147483647.0 * sin(6.283185307179586 * 440.0 * (double)ts_pos / eta->rate));
+        return;
+    }
+    if (testsignal) {   /* interleaved S32_LE from eta_ts_fill, split into the host's two channel buffers */
+        static const eta_ts ts = { 1, 0, 32 };
+        static uint64_t lead;   /* 1 s of silence first: eta-send opens the stream on sound, and the preamble must not be cut */
+        if (lead < (uint64_t)eta->rate) {
+            for (long i = 0; i < eta->frames; i++) eta->bufs[0][half][i] = eta->bufs[1][half][i] = 0;
+            lead += (uint64_t)eta->frames;
+            return;
+        }
+        eta_ts_fill(&ts, ETA_FMT_S32_LE, ts_pos, (uint32_t)eta->frames, ts_buf);
+        for (long i = 0; i < eta->frames; i++) {
+            memcpy(&eta->bufs[0][half][i], ts_buf + i * 8, 4);
+            memcpy(&eta->bufs[1][half][i], ts_buf + i * 8 + 4, 4);
+        }
+        ts_pos += (uint64_t)eta->frames;
+        return;
+    }
     for (long i = 0; i < eta->frames; i++, next_out++) {
         eta->bufs[0][half][i] = (int32_t)next_out;
         eta->bufs[1][half][i] = (int32_t)~next_out;
@@ -25,6 +57,8 @@ static long on_msg(long sel, long v, void *m, double *o) { (void)sel; (void)v; (
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--testsignal")) { testsignal = true; argv++; argc--; }
+    else if (argc > 1 && !strcmp(argv[1], "--tone")) { tone = testsignal = true; argv++; argc--; }   /* testsignal: play only, no read-back */
     double rate = argc > 1 ? atof(argv[1]) : 48000;
     long frames = argc > 2 ? atol(argv[2]) : 256;
     static ASIOCallbacks cb = { on_switch, on_rate, on_msg, NULL };
@@ -36,6 +70,12 @@ int main(int argc, char **argv)
     if (eta->vt->setSampleRate(eta, rate) || eta->vt->createBuffers(eta, bi, 2, frames, &cb) || eta->vt->start(eta)) {
         fprintf(stderr, "direct-check: can't start at %.0f Hz, %ld frames\n", rate, frames);
         return 1;
+    }
+    if (testsignal) {
+        Sleep((DWORD)((argc > 3 ? atof(argv[3]) : 10) * 1000));
+        eta->vt->disposeBuffers(eta);
+        printf(tone ? "direct-check: played %llu tone frames at %.0f Hz\n" : "direct-check: played %llu test-signal frames at %.0f Hz\n", (unsigned long long)ts_pos, rate);
+        return 0;
     }
     if (drv_open()) return 1;
 
