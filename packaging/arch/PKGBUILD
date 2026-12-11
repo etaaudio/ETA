@@ -5,7 +5,7 @@
 pkgname=eta-receiver
 pkgver=0.1.1
 pkgrel=1
-pkgdesc="ETA (aEther Transport Audio) receiver: bit-perfect audio from an ETA sender to a USB DAC"
+pkgdesc="ETA (aEther Transport Audio) receiver: bit-perfect audio from an ETA sender to a DAC"
 arch=('aarch64' 'x86_64' 'armv7h')
 url="https://github.com/etaaudio/ETA"
 license=('MIT')
