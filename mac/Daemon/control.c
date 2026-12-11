@@ -1438,8 +1438,9 @@ char *control_status_json(void)
         if (ps.active) {
             if (json_str(tn, sizeof tn, ps.name, true) < 0) strcpy(tn, "\"\"");
             snprintf(player, sizeof player, "{\"state\":\"%s\",\"track\":%s,\"index\":%d,\"count\":%d,\"format\":\"%s\",\"rate\":%u,"
-                     "\"position_s\":%.1f,\"duration_s\":%.1f,\"bit_perfect\":true}",
-                     ps.paused ? "paused" : "playing", tn, ps.index + 1, ps.count, phys_name(ps.phys), ps.rate, ps.position_s, ps.duration_s);
+                     "\"dsd_rate\":%u,\"dop\":%s,\"position_s\":%.1f,\"duration_s\":%.1f,\"bit_perfect\":true}",
+                     ps.paused ? "paused" : "playing", tn, ps.index + 1, ps.count, phys_name(ps.phys), ps.rate,
+                     ps.dsd_rate, ps.dop ? "true" : "false", ps.position_s, ps.duration_s);
         }
         int n = snprintf(o, cap,
             "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"paths\":%s,\"receiver\":%s,\"dac\":%s,"

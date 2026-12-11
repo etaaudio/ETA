@@ -215,6 +215,8 @@ typedef struct {
     char name[128];
     int index, count;
     uint32_t phys, rate;
+    uint32_t dsd_rate;                     /* a DSD file: its DSD rate (e.g. 11289600), sent as DoP or native; else 0 */
+    bool dop;
     double position_s, duration_s;
 } play_status;
 int  play_start(const play_req *r, const char **err);   /* takes the descriptors */
