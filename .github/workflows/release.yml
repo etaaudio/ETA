@@ -57,10 +57,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Checksums (get-eta.sh checks downloads against them; packaging/release-sums.sh redoes them after files are added)
+        run: cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
       - name: Create a draft release with the packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
             --title "ETA ${GITHUB_REF_NAME#v}" \
-            --notes "Pre-release. Raspberry Pi: sudo apt install ./eta-receiver_*_arm64.deb. Mac: open the .pkg (not notarized yet: System Settings > Privacy & Security > Open Anyway). See CHANGELOG.md, and SECURITY.md: no authentication yet."
+            --notes "Pre-release. Install on each machine, receiver or sender (Linux or Mac): curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh   By hand: Raspberry Pi: sudo apt install ./eta-receiver_*_arm64.deb, then sudo eta-setup. Mac: open the .pkg (not notarized yet: System Settings > Privacy & Security > Open Anyway). See CHANGELOG.md, and SECURITY.md: no authentication yet. After attaching more files: sh packaging/release-sums.sh $GITHUB_REF_NAME"
