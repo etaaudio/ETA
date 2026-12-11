@@ -12,7 +12,8 @@
  * Every 16 consecutive preamble frames carry the whole payload, so sync locks
  * even if the start of the stream was lost.
  *
- * PCM only. ponytail: DoP and native DSD variants come with M6 (item 12). */
+ * PCM, and native DSD (DSD_U32_BE/LE): each DSD word carries a 32-bit signal sample.
+ * That isn't music, it only checks every bit arrives. ponytail: a DoP variant with DoP sending. */
 #ifndef ETA_TESTSIGNAL_H
 #define ETA_TESTSIGNAL_H
 

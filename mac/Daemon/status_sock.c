@@ -68,6 +68,11 @@ static char *reply_for(char *cmd)
     } else if (!strcmp(cmd, "failover on") || !strcmp(cmd, "failover off")) {
         if (control_set_failover(cmd[10] == 'n') == 0) return strdup("{\"ok\":true}\n");
         err = "could not save the failover setting";
+    } else if (!strncmp(cmd, "dsd ", 4)) {
+        int m = dsd_parse(cmd + 4);
+        if (m < 0 || strlen(cmd + 4) != strlen(dsd_names[m])) err = "dsd takes auto, native or dop";
+        else if (control_set_dsd(m) == 0) return strdup("{\"ok\":true}\n");
+        else err = "could not save the dsd setting";
     } else if (!strcmp(cmd, "play pause") || !strcmp(cmd, "play resume") || !strcmp(cmd, "play next") ||
                !strcmp(cmd, "play prev") || !strcmp(cmd, "play stop") || !strcmp(cmd, "play toggle")) {
         const char *w = cmd + 5;   /* eta play's controls (the socket is for administrators only) */

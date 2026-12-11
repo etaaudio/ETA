@@ -12,11 +12,13 @@ static unsigned width(eta_format f)
     case ETA_FMT_S24_3LE: return 3;
     case ETA_FMT_S24_LE:  return 4;
     case ETA_FMT_S32_LE:  return 4;
+    case ETA_FMT_DSD_U32_BE:
+    case ETA_FMT_DSD_U32_LE: return 4;   /* the signal's 32 bits as DSD words: not music, only for checking */
     default:              return 0;
     }
 }
 
-static unsigned depth(eta_format f) { return f == ETA_FMT_S16_LE ? 16 : f == ETA_FMT_S32_LE ? 32 : 24; }
+static unsigned depth(eta_format f) { return f == ETA_FMT_S16_LE ? 16 : f == ETA_FMT_S24_3LE || f == ETA_FMT_S24_LE ? 24 : 32; }
 
 /* Store a left-aligned 32-bit value the way the converter would. */
 static void put(eta_format f, uint8_t *p, uint32_t v)
@@ -25,6 +27,7 @@ static void put(eta_format f, uint8_t *p, uint32_t v)
     case ETA_FMT_S16_LE:  p[0] = v >> 16; p[1] = v >> 24; break;
     case ETA_FMT_S24_3LE: p[0] = v >> 8; p[1] = v >> 16; p[2] = v >> 24; break;
     case ETA_FMT_S24_LE:  p[0] = v >> 8; p[1] = v >> 16; p[2] = v >> 24; p[3] = (v >> 31) ? 0xff : 0; break;
+    case ETA_FMT_DSD_U32_BE: p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; break;
     default:              p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; break;
     }
 }
@@ -35,6 +38,7 @@ static uint32_t get(eta_format f, const uint8_t *p)
     case ETA_FMT_S16_LE:  return (uint32_t)p[0] << 16 | (uint32_t)p[1] << 24;
     case ETA_FMT_S24_3LE:
     case ETA_FMT_S24_LE:  return (uint32_t)p[0] << 8 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 24;
+    case ETA_FMT_DSD_U32_BE: return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
     default:              return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
     }
 }

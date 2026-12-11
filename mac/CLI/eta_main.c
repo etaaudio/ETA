@@ -20,12 +20,13 @@ static void usage(void)
         "       eta interfaces\n"
         "       eta interface <name|auto>        (choose the path to the receiver; Wi-Fi is experimental)\n"
         "       eta failover on|off               (with interface auto: switch to another wired path if this one dies)\n"
+        "       eta dsd auto|native|dop           (DSD files: native DSD, DoP, or auto: native if the DAC takes it, else DoP)\n"
         "       eta cycle <us>                    (send cycle 250..4000 us, default 500: longer = fewer, bigger packets)\n"
         "       eta histo --dump <file.csv>\n"
         "       eta peers                         (receivers heard recently)\n"
         "       eta pair <id>                     (pair with one of them)\n"
         "       sudo eta pair --reset\n"
-        "       eta play <files or folders>...   (bit-perfect: FLAC, ALAC, WAV, AIFF, CAF; skips macOS's mixer)\n"
+        "       eta play <files or folders>...   (bit-perfect: FLAC, ALAC, WAV, AIFF, CAF, DSF, DFF; skips macOS's mixer)\n"
         "       eta pause | resume | next | prev | stop\n"
         "       eta play --testsignal <seed> --format S16|S24|S32 --rate <Hz> [--seconds n]\n"
         "  (play and its controls: administrators; folders play in name order, up to 200 tracks)\n");
@@ -53,7 +54,7 @@ static xpc_object_t request(xpc_object_t msg)
 /* ---- eta play: gather the queue ---- */
 static bool lossless_ext(const char *name)
 {
-    static const char *const ok[] = { ".flac", ".m4a", ".alac", ".wav", ".wave", ".aif", ".aiff", ".aifc", ".caf" };
+    static const char *const ok[] = { ".flac", ".m4a", ".alac", ".wav", ".wave", ".aif", ".aiff", ".aifc", ".caf", ".dsf", ".dff" };
     const char *dot = strrchr(name, '.');
     for (size_t i = 0; dot && i < sizeof ok / sizeof ok[0]; i++)
         if (!strcasecmp(dot, ok[i])) return true;
@@ -213,6 +214,15 @@ int main(int argc, char **argv)
         free(j);
         return 0;
     }
+    if (!strcmp(cmd, "dsd") && argc == 3 && (!strcmp(argv[2], "auto") || !strcmp(argv[2], "native") || !strcmp(argv[2], "dop"))) {
+        char c[32];
+        snprintf(c, sizeof c, "dsd %s", argv[2]);
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        printf("dsd %s (from the next track)\n", argv[2]);
+        free(j);
+        return 0;
+    }
     if (!strcmp(cmd, "failover") && argc == 3 && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off"))) {
         char c[32];
         snprintf(c, sizeof c, "failover %s", argv[2]);
@@ -297,7 +307,7 @@ int main(int argc, char **argv)
         static char *paths[200];
         int n = 0;
         for (int i = 2; i < argc; i++) gather(argv[i], paths, &n, 200);
-        if (!n) { fprintf(stderr, "eta: no audio files (FLAC, ALAC, WAV, AIFF, CAF) in %s\n", argv[2]); return 1; }
+        if (!n) { fprintf(stderr, "eta: no audio files (FLAC, ALAC, WAV, AIFF, CAF, DSF, DFF) in %s\n", argv[2]); return 1; }
         xpc_object_t m = msg(ETA_XPC_PLAY_START), files = xpc_array_create(NULL, 0);
         xpc_dictionary_set_string(m, ETA_XPC_P_SOURCE, "file");
         int ok = 0;

@@ -20,6 +20,7 @@
 
 static struct {
     _Atomic bool active, stop, paused, want_pause, want_resume;
+    _Atomic bool published;        /* the current segment's format is in the shm: control may open a stream for it */
     _Atomic int skip;              /* +1 next, -1 previous; taken by the play thread */
     _Atomic int64_t seek_ms;       /* -1, or where to go in the current track */
     play_req r;                    /* tracks (file) or the test signal */
@@ -70,6 +71,7 @@ static void pre_start(int i)
 }
 
 bool play_active(void) { return atomic_load(&P.active); }
+bool play_ready(void) { return atomic_load(&P.published); }
 bool play_paused(void) { return atomic_load(&P.paused); }
 void play_stop(void) { atomic_store(&P.stop, true); }
 void play_pause(void) { if (atomic_load(&P.active)) atomic_store(&P.want_pause, true); }
@@ -115,6 +117,12 @@ static bool open_track(int i)
         fprintf(stderr, "etad: play: skipping %s: %s\n", P.r.name[i], err);
         return false;
     }
+    if (phys == ETA_SHM_PHYS_DSD32 && control_dsd_use_dop(rate)) {   /* setting dsd, or a receiver without native DSD here */
+        dec_set_dop(d);
+        phys = ETA_SHM_PHYS_S24_3;
+        rate *= 2;
+        frames *= 2;
+    }
     pre_start(i + 1);
     pthread_mutex_lock(&P.mu);
     P.d = d;
@@ -141,8 +149,8 @@ static bool open_from(int i, int dir)
 
 static uint32_t bpf_of(uint32_t phys)
 {
-    static const uint32_t b[] = { 4, 6, 8, 8, 8 };
-    return phys < 5 ? b[phys] : 0;
+    static const uint32_t b[] = { 4, 6, 8, 8, 8, 8 };
+    return phys < 6 ? b[phys] : 0;
 }
 
 /* Write stream frames [pos, pos + n) into the ring. Crosses into the next track when it has the same
@@ -197,6 +205,7 @@ static void publish_format(void)
     atomic_store_explicit(&s->bit_perfect, 1, memory_order_relaxed);
     atomic_store_explicit(&s->write_pos, 0, memory_order_relaxed);
     atomic_fetch_add_explicit(&s->format_epoch, 1, memory_order_release);
+    atomic_store(&P.published, true);
     control_wake();
 }
 
@@ -361,6 +370,7 @@ int play_start(const play_req *r, const char **err)
     atomic_store(&P.want_pause, false);
     atomic_store(&P.want_resume, false);
     atomic_store(&P.paused, false);
+    atomic_store(&P.published, false);   /* until the first file is loaded and its format published */
     atomic_store(&P.active, true);
     pthread_t t;
     pthread_create(&t, NULL, thread_main, NULL);
