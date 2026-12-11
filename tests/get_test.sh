@@ -1,0 +1,70 @@
+#!/bin/sh
+# get-eta.sh on fake machines, --dry-run: the suggested role, the package picked, and the stops.
+# No root, no network. SPDX-License-Identifier: MIT
+set -u
+cd "$(dirname "$0")/.." || exit 1
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+fails=0
+mk() {   # mk <machine> <ID> <ID_LIKE>
+    mkdir -p "$T/$1/proc/asound" "$T/$1/dt"
+    : > "$T/$1/proc/asound/cards"
+    printf 'ID=%s\nID_LIKE=%s\nPRETTY_NAME="%s test"\n' "$2" "$3" "$2" > "$T/$1/os"
+}
+card() {   # card <machine> <n> <id> <"driver - name"> [usb]
+    c=$T/$1/proc/asound/card$2
+    mkdir -p "$c/pcm0p"
+    echo "$3" > "$c/id"
+    [ "${5:-}" = usb ] && echo "20b1:3008" > "$c/usbid"
+    printf '%2d [%-15s]: %s\n' "$2" "$3" "$4" >> "$T/$1/proc/asound/cards"
+}
+run() {   # run <machine> <uname -m> <dpkg arch> <desktop 0|1> [args]: output in $OUT
+    m=$1 cpu=$2 deb=$3 dsk=$4
+    shift 4
+    OUT=$(ETA_PROCFS=$T/$m/proc ETA_DT=$T/$m/dt ETA_OS_RELEASE=$T/$m/os ETA_UNAME_M=$cpu ETA_DPKG_ARCH=$deb \
+          ETA_DESKTOP=$dsk ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run "$@" < /dev/null 2>&1)
+}
+expect() {
+    if echo "$OUT" | grep -Eq "$2"; then echo "ok: $1"
+    else echo "FAIL: $1 (wanted /$2/)"; echo "$OUT" | sed 's/^/    /'; fails=$((fails + 1)); fi
+}
+
+mk pi debian ""
+printf 'Raspberry Pi 3 Model B Rev 1.2\000' > "$T/pi/dt/model"
+card pi 0 Headphones "bcm2835_headpho - bcm2835 Headphones"
+card pi 1 sndrpihifiberry "RPi-simple - snd_rpi_hifiberry_digi"
+run pi aarch64 arm64 0
+expect "Pi with a Digi: receiver suggested" "receiver: .*<- suggested"
+expect "names the S/PDIF HAT as the reason" "a DAC is connected: snd_rpi_hifiberry_digi \(S/PDIF HAT\)"
+expect "arm64 .deb" "eta-receiver_9.9.9_arm64.deb"
+expect "then eta-setup receiver" "then: eta-setup receiver"
+run pi aarch64 armhf 0
+expect "32-bit Pi OS stopped, with the fix" "32-bit Raspberry Pi OS. ETA needs the 64-bit one"
+run pi aarch64 arm64 0 --sender
+expect "--sender overrides the suggestion" "then: eta-setup sender"
+
+mk desk ubuntu debian
+card desk 0 PCH "HDA-Intel - HDA Intel PCH"
+run desk x86_64 amd64 1
+expect "desktop without a DAC: sender suggested" "sender: .*<- suggested"
+expect "amd64 .deb" "eta-receiver_9.9.9_amd64.deb"
+
+mk al arch ""
+card al 0 Modi "USB-Audio - Schiit Modi Multibit" usb
+run al x86_64 "" 0
+expect "USB DAC: receiver" "a DAC is connected: Schiit Modi Multibit \(USB\)"
+expect "Arch package" "eta-receiver-9.9.9-1-x86_64.pkg.tar.zst"
+
+mk gp gentoo ""
+run gp aarch64 "" 0
+expect "Gentoo: tarball" "eta-receiver-9.9.9-linux-aarch64.tar.gz"
+
+OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=arm64 ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run 2>&1)
+expect "Mac: sender, .pkg" "ETA-9.9.9-macOS.pkg"
+OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=arm64 sh packaging/get-eta.sh --dry-run --receiver 2>&1)
+expect "Mac as receiver refused" "a Mac is a sender only"
+OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=x86_64 sh packaging/get-eta.sh --dry-run 2>&1)
+expect "Intel Mac refused" "needs Apple Silicon"
+
+echo
+if [ "$fails" = 0 ]; then echo "get_test: all passed"; else echo "get_test: $fails failed"; exit 1; fi
