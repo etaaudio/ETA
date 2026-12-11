@@ -1,6 +1,6 @@
-/* The ETA speaker driver, and the ETA ASIO driver (eta_asio.h), as eta-send's
+/* The ETA speaker driver, and ETA Direct (eta_direct.h), as eta-send's
  * source. SPDX-License-Identifier: MIT
- * Both are rings of what was played; the ASIO one is read while an ASIO host
+ * Both are rings of what was played; the Direct one is read while a DAW or player
  * plays, the speaker otherwise. Its gen has bit 31 set, so a switch resyncs. */
 #include <windows.h>
 #include <setupapi.h>
@@ -9,7 +9,7 @@
 #include <wchar.h>
 #include "source_drv.h"
 #include "driver/Source/Inc/eta_drv.h"
-#include "eta_asio.h"
+#include "eta_direct.h"
 
 /* From ks.h / ksmedia.h, which MinGW's user-mode headers don't fully carry. */
 static const GUID KSCATEGORY_AUDIO_ = { 0x6994ad04, 0x93ef, 0x11d0, { 0xa3, 0xcc, 0x00, 0xa0, 0xc9, 0x22, 0x31, 0x96 } };
@@ -31,10 +31,10 @@ static uint32_t gen;
 static int64_t ppb_set = INT64_MIN;
 static drv_stats st;
 static drv_format cur;
-static eta_asio_shm *shm;
+static eta_direct_shm *shm;
 static uint64_t kernel_retry;   /* GetTickCount64 ms of the next try at the speaker */
 
-/* The ASIO ring, served like an ETA_PROP_READ reply. */
+/* The Direct ring, served like an ETA_PROP_READ reply. */
 static const eta_drv_read *read_shm(uint64_t from, uint32_t want_bytes)
 {
     eta_drv_read *r = (eta_drv_read *)buf;
@@ -64,13 +64,13 @@ static void open_shm(void)
     if (!base) return;
     snprintf(path, sizeof path, "%s\\ETA", base);
     CreateDirectoryA(path, NULL);
-    snprintf(path, sizeof path, "%s" ETA_ASIO_FILE, base);
+    snprintf(path, sizeof path, "%s" ETA_DIRECT_FILE, base);
     /* ponytail: always made (8 MB), so the DLL and eta-send can start in either order */
     HANDLE f = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) return;
-    HANDLE m = CreateFileMappingA(f, NULL, PAGE_READWRITE, 0, sizeof(eta_asio_shm), NULL);
+    HANDLE m = CreateFileMappingA(f, NULL, PAGE_READWRITE, 0, sizeof(eta_direct_shm), NULL);
     CloseHandle(f);
-    if (m) shm = MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(eta_asio_shm));   /* kept for the process's life */
+    if (m) shm = MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(eta_direct_shm));   /* kept for the process's life */
 }
 
 /* One READ: header, and up to `want_bytes` from `from`. */
@@ -136,7 +136,7 @@ int drv_open(void)
     if (h == INVALID_HANDLE_VALUE) open_kernel();
     if (h == INVALID_HANDLE_VALUE && !shm) {
         static bool said;
-        if (!said) fprintf(stderr, "eta-send: no ETA speaker or ASIO ring yet (is the driver installed? install.ps1); waiting\n");
+        if (!said) fprintf(stderr, "eta-send: no ETA speaker or Direct ring yet (is the driver installed? install.ps1); waiting\n");
         said = true;
         return -1;
     }
