@@ -27,6 +27,8 @@ static struct {
     int idx;                       /* current track */
     dec *d;                        /* its decoder, or NULL */
     uint32_t tphys, trate;         /* its format */
+    uint32_t tdsd;                 /* a DSD track: its DSD rate; 0 for PCM */
+    bool tdop;                     /* that DSD track goes as DoP */
     uint64_t tframes, tpos;        /* its length; frames read from it so far */
     uint32_t phys, rate;           /* the stream's format (a segment: tracks in one format, gapless) */
     eta_ts ts;
@@ -93,6 +95,8 @@ void play_info(play_status *o)
     o->count = P.r.file ? P.r.n : 1;
     o->phys = P.phys;
     o->rate = P.rate;
+    o->dsd_rate = P.r.file ? P.tdsd : 0;
+    o->dop = o->dsd_rate && P.tdop;
     o->duration_s = P.rate && P.tframes ? (double)P.tframes / P.rate : 0;
     uint64_t rp = atomic_load_explicit(&s->read_pos, memory_order_acquire);   /* frames sent: what the DAC is about to play */
     o->position_s = P.rate ? (double)((rp > P.seg_pos0 ? rp - P.seg_pos0 : 0) + P.pos_base) / P.rate : 0;
@@ -117,7 +121,9 @@ static bool open_track(int i)
         fprintf(stderr, "etad: play: skipping %s: %s\n", P.r.name[i], err);
         return false;
     }
-    if (phys == ETA_SHM_PHYS_DSD32 && control_dsd_use_dop(rate)) {   /* setting dsd, or a receiver without native DSD here */
+    uint32_t dsd = phys == ETA_SHM_PHYS_DSD32 ? rate * 32 : 0;
+    bool dop = dsd && control_dsd_use_dop(rate);
+    if (dop) {   /* setting dsd, or a receiver without native DSD here */
         dec_set_dop(d);
         phys = ETA_SHM_PHYS_S24_3;
         rate *= 2;
@@ -129,6 +135,8 @@ static bool open_track(int i)
     P.idx = i;
     P.tphys = phys;
     P.trate = rate;
+    P.tdsd = dsd;
+    P.tdop = dop;
     P.tframes = frames;
     P.tpos = 0;
     P.pos_base = 0;
