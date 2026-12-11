@@ -91,8 +91,17 @@ static void mismatch(void)
     /* a corrupted preamble word never locks, all 64 copies broken */
     for (uint32_t k = 3; k < ETA_TS_PREAMBLE; k += 16) stream[k * 8 + 4 + 2] ^= 0x10;
     assert(lock(ETA_FMT_S32_LE, stream, 0, TOTAL, &got) == -1);
-    /* DSD is not a test-signal format yet */
-    assert(eta_ts_fill(&t, ETA_FMT_DSD_U32_BE, 0, 1, stream) == -ETA_EFORMAT);
+    /* native DSD: the 32-bit signal in DSD words, both byte orders, locks and checks clean; the converter's
+     * DSD32 -> DSD_U32_LE byte swap gives exactly the LE signal */
+    eta_ts d = { 9, 0, 32 };
+    assert(eta_ts_fill(&d, ETA_FMT_DSD_U32_BE, 0, TOTAL, phys) == 0);
+    for (int k = 0; k < 2; k++) {
+        eta_format f = k ? ETA_FMT_DSD_U32_LE : ETA_FMT_DSD_U32_BE;
+        assert(eta_convert(ETA_PHYS_DSD32, f, phys, stream, TOTAL) == 0);
+        assert(lock(f, stream, 0, TOTAL, &got) == ETA_TS_PREAMBLE && got.seed == 9 && got.bits == 32);
+        assert(eta_ts_check(&d, f, 0, stream + ETA_TS_PREAMBLE * 8, SIG, NULL) == 0);
+    }
+    assert(eta_convert(ETA_PHYS_DSD32, ETA_FMT_S32_LE, phys, stream, 1) == -ETA_EFORMAT);   /* never DSD as PCM */
 }
 
 int main(void)

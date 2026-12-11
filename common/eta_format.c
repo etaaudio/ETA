@@ -10,6 +10,8 @@ static const uint8_t pref[][5] = {
     [ETA_PHYS_S32]   = { ETA_FMT_S32_LE, 0 },
     /* float: the DAC's widest integer format */
     [ETA_PHYS_F32]   = { ETA_FMT_S32_LE, ETA_FMT_S24_3LE, ETA_FMT_S24_LE, ETA_FMT_S16_LE, 0 },
+    /* DSD only ever goes out as native DSD (DoP comes later): either byte order is the same bits */
+    [ETA_PHYS_DSD32] = { ETA_FMT_DSD_U32_BE, ETA_FMT_DSD_U32_LE, 0 },
 };
 
 eta_format eta_choose_wire(eta_phys p, uint32_t rate, const eta_caps *caps)
@@ -42,6 +44,11 @@ static int32_t f32_to_s24(float x)
 int eta_convert(eta_phys p, eta_format w, const uint8_t *in, uint8_t *out, uint32_t frames)
 {
     if (!allowed(p, w)) return -ETA_EFORMAT;
+    if (p == ETA_PHYS_DSD32) {   /* the same words; DSD_U32_LE has each word's bytes reversed */
+        if (w == ETA_FMT_DSD_U32_BE) { memcpy(out, in, (size_t)frames * 8); return 0; }
+        for (uint32_t i = 0; i < frames * 2; i++) eta_put32(out + 4 * i, (uint32_t)in[4 * i] << 24 | (uint32_t)in[4 * i + 1] << 16 | (uint32_t)in[4 * i + 2] << 8 | in[4 * i + 3]);
+        return 0;
+    }
     if ((p == ETA_PHYS_S16 && w == ETA_FMT_S16_LE) || (p == ETA_PHYS_S32 && w == ETA_FMT_S32_LE) ||
         (p == ETA_PHYS_S24_3 && w == ETA_FMT_S24_3LE)) {
         memcpy(out, in, (size_t)frames * eta_bytes_per_frame(w));

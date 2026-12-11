@@ -33,6 +33,7 @@ test-etad:
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon \
 	    ../tests/test_etad_decode.c Daemon/decode.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_proto.c \
 	    -framework AudioToolbox -framework CoreFoundation -o $(OUT)/test_etad_decode
-	$(OUT)/test_etad_decode
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -I$(COMMON) ../tools/eta-mkfile.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_proto.c -o $(OUT)/eta-mkfile
+	ETA_MKFILE=$(OUT)/eta-mkfile $(OUT)/test_etad_decode
 
 .PHONY: test-etad
