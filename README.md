@@ -25,32 +25,48 @@ Sender and receiver talk over wired Ethernet (Wi-Fi works, experimentally). The 
 
 ## Install
 
-You need a sender, a receiver with a DAC, and an Ethernet cable between them, or both on the same wired network. Any output the receiver's Linux can play to works: a USB DAC, a DAC HAT on a Raspberry Pi (I2S), HDMI, or S/PDIF out to an external DAC; the DAC's clock sets the pace either way. Tested so far with USB DACs.
+You need two machines: a **receiver** with the DAC and a **sender** where the music plays, joined by an Ethernet cable or the same wired network.
 
-### Receiver (Linux)
+| | Receiver (rx) | Sender (tx) |
+|---|---|---|
+| **What it does** | Plays what a sender sends to its DAC; the DAC's clock sets the pace | Shows up as an audio output (**ETA**); sends what apps play to the receiver |
+| **Typical machine** | A Raspberry Pi 3/4/5 or a small PC, usually headless, with a USB DAC, a DAC or S/PDIF HAT, or HDMI | A Mac, a Linux desktop or music server, or (beta) a Windows PC |
+| **Runs** | `eta-rx` (Linux only) | Mac: plug-in + `etad`. Linux: `eta-send`. Windows: `eta-send.exe` + driver |
 
-Raspberry Pi OS, Debian or Ubuntu (from [Releases](https://github.com/etaaudio/ETA/releases)):
+### One command (Linux and Mac)
 
-```sh
-sudo apt install ./eta-receiver_0.1.0_arm64.deb
-```
-
-It finds the wired port and the first USB DAC, and starts the receiver (for a DAC HAT or another output, pick it in `eta-tui` with `o`). Run `eta-tui` to watch it. Arch Linux / AudioLinux, Gentoo / GentooPlayer and other distributions: [docs/INSTALL.md](docs/INSTALL.md).
-
-### Sender: macOS
-
-Download `ETA-0.1.0-macOS.pkg` from [Releases](https://github.com/etaaudio/ETA/releases) and open it. It isn't notarized yet, so macOS asks first: choose **Open Anyway** in System Settings → Privacy & Security. Then choose **ETA: <your DAC>** in System Settings → Sound → Output.
-
-### Sender: Linux
-
-Included in the receiver package, switched off. Set the port toward the receiver, then start it, and play to the `eta` ALSA device (MPD, squeezelite, `aplay -D eta`):
+On **each** machine, receiver or sender:
 
 ```sh
-sudo cp /usr/share/eta/eta-send.default /etc/default/eta-send   # edit ETA_IFACE
-sudo systemctl enable --now eta-send
+curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh
 ```
 
-Details, PipeWire and the known limits: [docs/INSTALL.md](docs/INSTALL.md#2b-sender-linux).
+It looks at the machine and suggests a role with its reasons (a DAC or a Pi points to receiver; a desktop with no DAC points to sender), which you confirm or change. It installs the right package from [Releases](https://github.com/etaaudio/ETA/releases) (Mac `.pkg`; `.deb` on Raspberry Pi OS, Debian and Ubuntu; the Arch package on AudioLinux and Arch; a tarball elsewhere) after checking its SHA-256. On Linux, **`eta-setup`** then picks the network port and DAC, writes the config, starts it and checks it. To choose the role yourself:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh -s -- --receiver
+curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh -s -- --sender
+```
+
+Add `--yes` to accept every suggestion without questions, or `--dry-run` to see what it would do. Running it again updates ETA and keeps the settings and pairing. A **Raspberry Pi** needs **64-bit** Raspberry Pi OS (Pi 3, 4, 5 or Zero 2 W); the script says so if the card has the 32-bit one. Linux on a Chromebook and WSL can't take part ([why](docs/HARDWARE.md)).
+
+After installing:
+
+*   **Receiver:** `eta-setup check` says what is set up and whether it's working; `eta-tui` shows it live. Change the port or DAC with `sudo eta-setup --reconfigure`.
+*   **Mac sender:** choose **ETA: <your DAC>** in System Settings → Sound → Output (it appears once the receiver answers), then play. `eta status` and `eta-tui` show the link.
+*   **Linux sender:** play to **ETA** (PipeWire / sound settings) or the `eta` ALSA device (MPD, squeezelite, `aplay -D eta`).
+
+### By hand
+
+| | Receiver | Sender |
+|---|---|---|
+| **Raspberry Pi OS, Debian, Ubuntu** | `sudo apt install ./eta-receiver_<version>_arm64.deb`, then `sudo eta-setup` | Same package, then `sudo eta-setup sender` |
+| **AudioLinux, Arch** | `sudo pacman -U eta-receiver-<version>-<arch>.pkg.tar.*`, then `sudo eta-setup` | Same, then `sudo eta-setup sender` |
+| **Gentoo, GentooPlayer, others** | [docs/INSTALL.md](docs/INSTALL.md) (ebuild, or the tarball's `install.sh`) | Same package, then `sudo eta-setup sender` |
+| **Mac** (Apple Silicon) | — | Open `ETA-<version>-macOS.pkg` (not notarized yet: System Settings → Privacy & Security → **Open Anyway**) |
+| **From source** | `cd linux && sudo sh setup-receiver.sh` | `make -C mac && sudo sh mac/dev_install.sh` |
+
+Details, Wi-Fi and troubleshooting: [docs/INSTALL.md](docs/INSTALL.md).
 
 ### Sender: Windows (beta)
 
