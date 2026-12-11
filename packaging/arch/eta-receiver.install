@@ -1,10 +1,11 @@
 # pacman install hooks for eta-receiver. SPDX-License-Identifier: MIT
 post_install() {
     sh /usr/lib/eta/migrate.sh        # the eta user and group; moves a pre-rename install over
-    sh /usr/lib/eta/first-config.sh   # /etc/eta-rx.conf from the wired port and first USB DAC
+    sh /usr/lib/eta/first-config.sh   # /etc/eta-rx.conf: eta-setup's port and DAC
     systemctl daemon-reload
     systemctl enable --now eta-rx
     echo "eta-receiver: running. To watch it without sudo: usermod -aG eta <you>, log in again, then eta-tui"
+    echo "eta-receiver: to choose the network port and DAC, or set up a sender: sudo eta-setup. To check it: eta-setup check"
 }
 post_upgrade() {
     sh /usr/lib/eta/migrate.sh
