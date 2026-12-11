@@ -12,3 +12,4 @@ systemctl daemon-reload
 systemctl enable eta-rx >/dev/null 2>&1
 systemctl restart eta-rx
 echo "eta-receiver: running. Watch it with eta-tui, or: eta-rx --status"
+echo "eta-receiver: to choose the network port and DAC, or set up a sender: sudo eta-setup. To check it: eta-setup check"

@@ -209,7 +209,11 @@ ms = int(sys.argv[1])
 tlv = bytes([0x1A, 2]) + struct.pack("<H", ms)
 pkt = b"WF" + bytes([1, 0x17]) + struct.pack("<HH", 0x1234, len(tlv)) + tlv
 s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
-s.sendto(pkt, ("ff02::1%ua", 47111))
+ifi = socket.if_nametoindex("ua")
+s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, ifi)
+# The scope as the 4th element: Python ignores a "%ua" suffix in a 2-tuple (sets scope 0),
+# and with scope 0 the packet leaves by the default multicast route, not ua.
+s.sendto(pkt, ("ff02::1", 47111, 0, ifi))
 ' 120
     sleep 2
     wait "$txp"; wait "$rxp"

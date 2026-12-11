@@ -1,12 +1,42 @@
 # Installing ETA
 
-A **sender** (today: an Apple Silicon Mac) plays to a **receiver** (a Linux box with a DAC: USB, a Raspberry Pi DAC HAT, HDMI or S/PDIF). Connect them with one Ethernet cable, or put both on the same network.
+A **sender** (a Mac, a Linux machine, or a Windows PC in beta) plays to a **receiver** (a Linux box with a DAC: USB, a Raspberry Pi DAC HAT, HDMI or S/PDIF). Connect them with one Ethernet cable, or put both on the same network.
 
-## 0. The easy way: packages
+## 0. The easy way: one command
+
+On each machine (receiver and sender), on Linux or a Mac:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh
+```
+
+**Receiver or sender?** The script suggests one and says why; you confirm or change it.
+
+| It suggests **receiver** when | It suggests **sender** when |
+|---|---|
+| a USB DAC, a DAC HAT or an S/PDIF HAT is connected | there is a desktop (where apps play) |
+| it's a Raspberry Pi | there's music software (MPD, squeezelite, Roon Bridge) but no DAC |
+| it runs headless | there's no DAC (only built-in or HDMI sound) |
+| the receiver is already set up | the sender is already set up, or it's a Mac (Macs only send) |
+
+Skip the question with `sh -s -- --receiver` or `sh -s -- --sender` after `sudo`. Other options: `--yes` (take every suggestion), `--version <x.y.z>`, `--dry-run`.
+
+**What it installs:**
+
+| System | Package | Then |
+|---|---|---|
+| Mac (Apple Silicon) | `ETA-<version>-macOS.pkg` with `installer` (Core Audio restarts) | `eta status` |
+| Raspberry Pi OS, Debian, Ubuntu (64-bit) | `eta-receiver_<version>_<arch>.deb` with apt (pulls in ALSA and Avahi) | `eta-setup receiver` or `eta-setup sender` |
+| AudioLinux, Arch Linux (ARM) | `eta-receiver-<version>-1-<arch>.pkg.tar.*` with pacman | same |
+| Gentoo, GentooPlayer, other glibc Linux | the tarball and its `install.sh` (systemd or OpenRC) | same |
+
+The Linux package holds both roles: `eta-setup sender` turns the receiver off and the sender on. Downloads are checked against the release's `SHA256SUMS`. It stops, with the reason, on 32-bit systems (a Pi 3, 4, 5 or Zero 2 W needs 64-bit Raspberry Pi OS), Intel Macs, Linux on a Chromebook and WSL. Windows (beta) has no one-line install yet: see [windows/driver/README.md](../windows/driver/README.md).
+
+### Packages by hand
 
 From the [Releases](https://github.com/etaaudio/ETA/releases) page:
 
-*   **Raspberry Pi (64-bit Raspberry Pi OS):** `sudo apt install ./eta-receiver_<version>_arm64.deb`. It writes `/etc/eta-rx.conf` with the wired port and the first USB DAC it finds, `mode = sleep`, and starts `eta-rx`. Remove with `sudo apt remove eta-receiver` (`purge` also removes the config and pairing).
+*   **Raspberry Pi (64-bit Raspberry Pi OS):** `sudo apt install ./eta-receiver_<version>_arm64.deb`. It writes `/etc/eta-rx.conf` from the detected port and DAC, `mode = sleep`, and starts `eta-rx`; `sudo eta-setup` goes through the choices and checks it. For a sender, `sudo eta-setup sender`. Remove with `sudo apt remove eta-receiver` (`purge` also removes the config and pairing).
 *   **Mac (Apple Silicon):** open `ETA-<version>-macOS.pkg`. It is not notarized yet: allow it under System Settings → Privacy & Security → Open Anyway. Remove with `sudo sh "/Library/Application Support/ETA/uninstall.sh"`.
 
 *   **AudioLinux, Arch Linux ARM (Arch):** `sudo pacman -U eta-receiver-<version>-<arch>.pkg.tar.*` (`aarch64` for a Raspberry Pi), or build it with `makepkg -si` in `packaging/arch`. AudioLinux in RAM mode: install in normal mode, as with any package.
@@ -20,7 +50,7 @@ From the [Releases](https://github.com/etaaudio/ETA/releases) page:
     sudo rc-update add eta-rx default && sudo rc-service eta-rx start
     ```
     Compiling on a Pi is slow; the tarball below needs no compiler.
-*   **Any other Linux (glibc, systemd or OpenRC):** the prebuilt `eta-receiver-<version>-linux-<arch>.tar.gz`: unpack it and run `sudo sh install.sh`.
+*   **Any other Linux (glibc, systemd or OpenRC):** the prebuilt `eta-receiver-<version>-linux-<arch>.tar.gz`: unpack it and run `sudo sh install.sh`, which runs `eta-setup`.
 
 All of them keep the pairing and settings of an install from before the rename (WaveField). The rest of this page builds from source.
 
@@ -34,9 +64,18 @@ git clone https://github.com/etaaudio/ETA && cd eta/linux
 sudo sh setup-receiver.sh
 ```
 
-`setup-receiver.sh` creates the `eta` user, builds, installs, and lists what real-time mode still needs. It changes no boot settings itself.
+`setup-receiver.sh` creates the `eta` user, builds and installs, then runs **`eta-setup`**, which does the rest:
 
-Installed files: `/usr/bin/eta-rx`, `/usr/lib/eta/{eta-tune,eta-hwstamp}`, `/etc/eta-rx.conf`, `/etc/systemd/system/eta-rx.service`, `/var/lib/eta-rx/` (pairing), `/run/eta-rx/eta-rx.sock` (status).
+*   **Network port:** Ethernet with a link first, then Wi-Fi (with a 200 ms buffer).
+*   **DAC:** a USB DAC first, then a DAC or S/PDIF HAT, then HDMI; never the Pi's headphone jack or ETA's own loopback card. For an S/PDIF output (HiFiBerry Digi, for example) it asks the name of the DAC on the other end, which Linux can't see.
+*   **Raspberry Pi HATs:** if a HAT is fitted but has no sound card, it says which `dtoverlay=` line is missing and offers to add it.
+*   **Machines that can't take part** (a Chromebook's Linux, WSL, a VM on NAT): it stops and says why.
+
+It shows each choice and lets you change it (`--yes` takes them all), writes `/etc/eta-rx.conf`, starts the receiver and checks that it came up and opened the DAC. Run `sudo eta-setup --reconfigure` after changing the network or DAC, and **`eta-setup check`** any time: it changes nothing and says what is set up, what is running and what is wrong.
+
+Installed files: `/usr/bin/{eta-rx,eta-setup}`, `/usr/lib/eta/{eta-tune,eta-hwstamp}`, `/etc/eta-rx.conf`, `/etc/systemd/system/eta-rx.service`, `/var/lib/eta-rx/` (pairing). While `eta-rx` runs it also has `/run/eta-rx/eta-rx.sock` (status); that file is made when the receiver starts and gone when it stops, so its absence means the receiver isn't running.
+
+This section is for the machine with the DAC. For a Linux machine that **sends**, see 2b.
 
 ### Configure `/etc/eta-rx.conf`
 
@@ -45,6 +84,7 @@ Installed files: `/usr/bin/eta-rx`, `/usr/lib/eta/{eta-tune,eta-hwstamp}`, `/etc
 | `interface` | none (required) | Port wired to the sender, e.g. `eth0` (or `wlan0`, experimental) |
 | `alsa_device` | `hw:0` | The DAC; `aplay -l` lists cards (card 1 → `hw:1`) |
 | `mode` | `busy` | `busy`: real-time polling (needs `PREEMPT_RT` and an isolated core). `sleep`: runs on any kernel, for trying it out |
+| `dac_label` | unset | The name senders show for the DAC, for one Linux can't see (behind an S/PDIF output). Applies while `alsa_device` is in use |
 | `remote_control` | `on` | `off` stops paired senders changing `buffer_ms` and the DAC over the network (SPEC 7.4) |
 | `buffer_ms` | `50` | Buffer level, 10–500 ms. Larger rides out network stalls (Wi-Fi: 200), smaller lowers latency; below about 30 needs `mode = busy` on a `PREEMPT_RT` kernel. `eta-tui` → `b` changes it live |
 | `name` | hostname | Shown on the sender if the DAC has no name |
@@ -103,9 +143,12 @@ The device is the kernel's loopback card (`snd-aloop`), named ETA. Apps play to 
 The receiver package (`.deb`) and `sudo make -C linux install` include it, switched off. To turn it on:
 
 ```sh
-sudo cp /usr/share/eta/eta-send.default /etc/default/eta-send   # set ETA_IFACE to the port toward the receiver
-sudo systemctl enable --now eta-send
+sudo eta-setup sender
 ```
+
+It checks that the kernel has the loopback driver, picks the port toward the receiver, writes `/etc/default/eta-send` (`ETA_IFACE`), starts `eta-send` and checks it. If the receiver was also turned on here, it offers to turn it off. By hand instead: copy `/usr/share/eta/eta-send.default` to `/etc/default/eta-send`, set `ETA_IFACE`, then `sudo systemctl enable --now eta-send`.
+
+A Linux sender has to be on the same local network as the receiver, with its own kernel: **not** Linux on a Chromebook (Crostini), WSL, or a VM or container on a NAT network (`eta-setup` explains, and see docs/HARDWARE.md).
 
 Then play to it:
 
@@ -143,8 +186,11 @@ Back to the cable: `eta interface auto`, `interface = eth0`, re-pair.
 
 ## 5. Troubleshooting
 
+Start with **`eta-setup check`** on the receiver (and on a Linux sender): it lists the ports and sound cards it sees, checks the config against them, and says whether the service is running and why not.
+
 | Look at | For |
 |---|---|
+| `eta-setup check` | Linux: config, ports, DACs, services, in plain words |
 | `eta status`, `eta-tui` | Sender state, `last_error`, the receiver's view |
 | `/Library/Logs/ETA/etad.log` | The Mac daemon |
 | Console.app, filter `com.apple.audio` | The plug-in (load or signing refusals) |
@@ -156,4 +202,6 @@ Common cases:
 *   **"paired with another sender"**: the receiver is paired with a different MAC (another adapter, Wi-Fi). Re-pair (section 3).
 *   **No "ETA" device**: it appears only once `etad` has heard the receiver at least once; check `eta status`.
 *   **Receiver shows no DAC**: it retries every second; check `alsa_device` and that nothing else holds the DAC.
+*   **No `/run/eta-rx/eta-rx.sock`**: the receiver isn't running (the file exists only while it runs). `eta-setup check` shows its last messages.
+*   **The DAC shows as the HAT's name** (`snd_rpi_hifiberry_digi`): normal for S/PDIF outputs; set `dac_label` (or `sudo eta-setup --reconfigure`).
 *   **Device name is an old DAC**: restart the receiver after swapping DACs.

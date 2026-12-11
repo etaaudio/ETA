@@ -17,7 +17,7 @@ if [ "${1:-}" = "--remove" ]; then
         systemd) systemctl disable --now eta-rx 2>/dev/null || true; rm -f /etc/systemd/system/eta-rx.service; systemctl daemon-reload ;;
         openrc) rc-service eta-rx stop 2>/dev/null || true; rc-update del eta-rx default 2>/dev/null || true; rm -f /etc/init.d/eta-rx ;;
     esac
-    rm -f /usr/bin/eta-rx /usr/bin/eta-tui
+    rm -f /usr/bin/eta-rx /usr/bin/eta-tui /usr/bin/eta-setup
     rm -rf /usr/lib/eta /usr/share/eta
     echo "removed eta-rx (kept /etc/eta-rx.conf and /var/lib/eta-rx)"
     exit 0
@@ -29,26 +29,26 @@ case $init in
     openrc) rc-service eta-rx stop 2>/dev/null || true ;;
 esac
 install -D -m 0755 root/usr/bin/eta-rx /usr/bin/eta-rx
+install -D -m 0755 root/usr/bin/eta-setup /usr/bin/eta-setup
 [ ! -e root/usr/bin/eta-tui ] || install -D -m 0755 root/usr/bin/eta-tui /usr/bin/eta-tui
 for f in eta-tune eta-hwstamp migrate.sh first-config.sh; do install -D -m 0755 root/usr/lib/eta/$f /usr/lib/eta/$f; done
 install -D -m 0644 root/usr/share/eta/eta-rx.conf /usr/share/eta/eta-rx.conf
 install -D -m 0755 root/usr/share/eta/eta-rx.openrc /usr/share/eta/eta-rx.openrc
 sh /usr/lib/eta/migrate.sh        # the eta user and group; moves a pre-rename install over
-sh /usr/lib/eta/first-config.sh   # /etc/eta-rx.conf, if there is none
 U=${SUDO_USER:-}
 if [ -n "$U" ] && [ "$U" != root ]; then usermod -aG eta "$U" && echo "added $U to group eta (log in again for eta-tui)"; fi
 
 case $init in
-    systemd)
-        install -D -m 0644 root/etc/systemd/system/eta-rx.service /etc/systemd/system/eta-rx.service
-        systemctl daemon-reload
-        systemctl enable eta-rx >/dev/null 2>&1
-        systemctl restart eta-rx ;;
-    openrc)
-        install -D -m 0755 /usr/share/eta/eta-rx.openrc /etc/init.d/eta-rx
-        rc-update add eta-rx default >/dev/null
-        rc-service eta-rx restart ;;
-    none)
-        echo "no systemd or OpenRC found: start it yourself with: eta-rx --foreground (as root, or with CAP_NET_RAW)" ;;
+    systemd) install -D -m 0644 root/etc/systemd/system/eta-rx.service /etc/systemd/system/eta-rx.service; systemctl daemon-reload ;;
+    openrc) install -D -m 0755 /usr/share/eta/eta-rx.openrc /etc/init.d/eta-rx ;;
 esac
-echo "eta-receiver installed ($init). Watch it with eta-tui, or: eta-rx --status"
+echo "eta-receiver installed ($init)."
+echo
+if [ "$init" = none ]; then
+    /usr/bin/eta-setup --config-only
+    echo "no systemd or OpenRC found: start it yourself with: eta-rx --foreground (as root, or with CAP_NET_RAW)"
+elif [ -t 0 ]; then
+    /usr/bin/eta-setup receiver || true      # asks about the port and DAC, starts it, checks it
+else
+    /usr/bin/eta-setup receiver --yes || true
+fi
