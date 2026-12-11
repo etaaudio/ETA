@@ -54,7 +54,7 @@ Details, PipeWire and the known limits: [docs/INSTALL.md](docs/INSTALL.md#2b-sen
 
 ### Sender: Windows (beta)
 
-`eta-send.exe` with the **Speakers (ETA)** driver: bit-perfect for players in exclusive mode. The driver isn't signed by Microsoft yet, so it only installs on PCs with test signing turned on: try it on a development machine, not your everyday PC. Build and install: [windows/driver/README.md](windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
+`eta-send.exe` with the **Speakers (ETA)** driver: bit-perfect for players in exclusive mode. The driver isn't signed by Microsoft yet, so it only installs on PCs with test signing turned on: try it on a development machine, not your everyday PC. DAWs and players with ASIO output can pick **ETA** as their ASIO device instead (`eta-asio.dll`, installed alongside; same clocking, bit-perfect for 16/24/32-bit integer audio). Build and install: [windows/driver/README.md](windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
 
 Settings live where Windows keeps audio settings: **Win+R → `mmsys.cpl` → Speakers (ETA) → Properties → ETA** (or Settings → Sound → More sound settings) has the send cycle and the receiver's buffer level ([Settings](#settings-send-cycle-and-buffer-level)).
 
@@ -167,7 +167,7 @@ Keys: `b` buffer level (10–500 ms; smaller is lower latency, bigger rides out 
 | `common/` | Protocol, timeline, clock loop, format conversion, test signal, histograms, config (plain C11, no dependencies) |
 | `linux/` | Receiver `eta-rx`, sender `eta-send` (and its ETA device), `eta-tune`, `eta-hwstamp`, `setup-receiver.sh` |
 | `mac/` | Core Audio plug-in, `etad`, `eta`, `dev_install.sh`, `eta-play.sh` |
-| `windows/` | `eta-send.exe` (MSYS2), `drv-check.exe`, and `driver/`: the ETA speaker driver (MS-PL, from Microsoft's SimpleAudioSample) |
+| `windows/` | `eta-send.exe` (MSYS2), `drv-check.exe`, `eta-asio.dll` (the ETA ASIO device) and `asio-check.exe`, and `driver/`: the ETA speaker driver (MS-PL, from Microsoft's SimpleAudioSample) |
 | `tools/` | `eta-mkfile` (test-signal WAVs), `eta-tui` (status TUI, Rust) |
 | `tests/` | Unit tests (`run.sh`) and the loopback test (`ci_loopback.sh`) |
 | `packaging/` | Release packaging scripts |

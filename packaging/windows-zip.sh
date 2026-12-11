@@ -8,13 +8,13 @@ VERSION=$(cat VERSION)
 MSBUILD="/c/Program Files/Microsoft Visual Studio/2022/Community/MSBuild/Current/Bin/MSBuild.exe"
 OUT=dist/eta-windows-$VERSION
 
-make -C windows eta-send.exe drv-check.exe eta-driver.exe eta-proppage.dll
+make -C windows eta-send.exe drv-check.exe asio-check.exe eta-driver.exe eta-proppage.dll eta-asio.dll
 (cd tools/eta-tui && cargo build --release)
 (cd windows/driver && "$MSBUILD" SimpleAudioSample.sln -p:Configuration=Release -p:Platform=x64 -m -v:minimal -nologo)
 
 rm -rf "$OUT" "$OUT.zip"
 mkdir -p "$OUT/driver"
-cp windows/eta-send.exe windows/drv-check.exe windows/eta-driver.exe windows/eta-proppage.dll tools/eta-tui/target/release/eta-tui.exe "$OUT/"
+cp windows/eta-send.exe windows/drv-check.exe windows/asio-check.exe windows/eta-driver.exe windows/eta-proppage.dll windows/eta-asio.dll tools/eta-tui/target/release/eta-tui.exe "$OUT/"
 cp windows/driver/x64/Release/package/* "$OUT/driver/"
 cp windows/driver/x64/Release/package.cer windows/driver/LICENSE-MS-PL "$OUT/driver/"
 cp packaging/windows/install.ps1 packaging/windows/uninstall.ps1 LICENSE "$OUT/"

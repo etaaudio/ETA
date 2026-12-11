@@ -1,4 +1,7 @@
-/* The ETA speaker driver as eta-send's source. SPDX-License-Identifier: MIT */
+/* The ETA speaker driver, and the ETA ASIO driver (eta_asio.h), as eta-send's
+ * source. SPDX-License-Identifier: MIT
+ * Both are rings of what was played; the ASIO one is read while an ASIO host
+ * plays, the speaker otherwise. Its gen has bit 31 set, so a switch resyncs. */
 #include <windows.h>
 #include <setupapi.h>
 #include <stdio.h>
@@ -6,6 +9,7 @@
 #include <wchar.h>
 #include "source_drv.h"
 #include "driver/Source/Inc/eta_drv.h"
+#include "eta_asio.h"
 
 /* From ks.h / ksmedia.h, which MinGW's user-mode headers don't fully carry. */
 static const GUID KSCATEGORY_AUDIO_ = { 0x6994ad04, 0x93ef, 0x11d0, { 0xa3, 0xcc, 0x00, 0xa0, 0xc9, 0x22, 0x31, 0x96 } };
@@ -27,13 +31,56 @@ static uint32_t gen;
 static int64_t ppb_set = INT64_MIN;
 static drv_stats st;
 static drv_format cur;
+static eta_asio_shm *shm;
+static uint64_t kernel_retry;   /* GetTickCount64 ms of the next try at the speaker */
+
+/* The ASIO ring, served like an ETA_PROP_READ reply. */
+static const eta_drv_read *read_shm(uint64_t from, uint32_t want_bytes)
+{
+    eta_drv_read *r = (eta_drv_read *)buf;
+    *r = shm->hdr;
+    MemoryBarrier();
+    uint64_t wp = r->write_pos;
+    r->start = wp;
+    r->bytes = 0;
+    if (from == UINT64_MAX || from > wp || wp - from > ETA_DRV_RING_BYTES / 2) return r;
+    uint32_t n = (uint32_t)(wp - from);
+    if (n > want_bytes) n = want_bytes;
+    uint32_t off = (uint32_t)(from & (ETA_DRV_RING_BYTES - 1)), first = ETA_DRV_RING_BYTES - off;
+    if (first > n) first = n;
+    memcpy(r + 1, shm->ring + off, first);
+    memcpy((uint8_t *)(r + 1) + first, shm->ring, n - first);
+    MemoryBarrier();
+    if (shm->hdr.gen != r->gen || shm->hdr.write_pos - from > ETA_DRV_RING_BYTES / 2) return r;   /* overwritten while we copied */
+    r->start = from;
+    r->bytes = n;
+    return r;
+}
+
+static void open_shm(void)
+{
+    char path[MAX_PATH + 32];
+    const char *base = getenv("LOCALAPPDATA");
+    if (!base) return;
+    snprintf(path, sizeof path, "%s\\ETA", base);
+    CreateDirectoryA(path, NULL);
+    snprintf(path, sizeof path, "%s" ETA_ASIO_FILE, base);
+    /* ponytail: always made (8 MB), so the DLL and eta-send can start in either order */
+    HANDLE f = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    HANDLE m = CreateFileMappingA(f, NULL, PAGE_READWRITE, 0, sizeof(eta_asio_shm), NULL);
+    CloseHandle(f);
+    if (m) shm = MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(eta_asio_shm));   /* kept for the process's life */
+}
 
 /* One READ: header, and up to `want_bytes` from `from`. */
 static const eta_drv_read *read_prop(uint64_t from, uint32_t want_bytes)
 {
+    if (want_bytes > MAX_READ) want_bytes = MAX_READ;
+    if (shm && (shm->hdr.running || h == INVALID_HANDLE_VALUE)) return read_shm(from, want_bytes);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
     struct { ksprop p; uint64_t from; } in = { { ETA_SET, ETA_PROP_READ, KSPROPERTY_TYPE_GET_ }, from };
     DWORD got = 0;
-    if (want_bytes > MAX_READ) want_bytes = MAX_READ;
     if (!DeviceIoControl(h, IOCTL_KS_PROPERTY_, &in, sizeof in, buf, (DWORD)(sizeof(eta_drv_read) + want_bytes), &got, NULL) ||
         got < sizeof(eta_drv_read))
         return NULL;
@@ -58,10 +105,12 @@ static void note_format(const eta_drv_read *r)
     if (r->rate && phys_of(r, &p)) { cur.rate = r->rate; cur.phys = p; cur.known = true; }
 }
 
-int drv_open(void)
+/* The speaker driver's wave filter, if installed. */
+static void open_kernel(void)
 {
+    kernel_retry = GetTickCount64() + 5000;
     HDEVINFO set = SetupDiGetClassDevsW(&KSCATEGORY_AUDIO_, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
-    if (set == INVALID_HANDLE_VALUE) { fprintf(stderr, "eta-send: can't list audio devices\n"); return -1; }
+    if (set == INVALID_HANDLE_VALUE) return;
     SP_DEVICE_INTERFACE_DATA d = { .cbSize = sizeof d };
     for (DWORD i = 0; h == INVALID_HANDLE_VALUE && SetupDiEnumDeviceInterfaces(set, NULL, &KSCATEGORY_AUDIO_, i, &d); i++) {
         union { SP_DEVICE_INTERFACE_DETAIL_DATA_W det; uint8_t raw[1024]; } u;
@@ -72,12 +121,22 @@ int drv_open(void)
         HANDLE c = CreateFileW(u.det.DevicePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
         if (c == INVALID_HANDLE_VALUE) continue;
         h = c;
-        if (!read_prop(UINT64_MAX, 0)) { CloseHandle(c); h = INVALID_HANDLE_VALUE; }   /* another driver's speaker */
+        struct { ksprop p; uint64_t from; } in = { { ETA_SET, ETA_PROP_READ, KSPROPERTY_TYPE_GET_ }, UINT64_MAX };
+        eta_drv_read r;
+        DWORD got = 0;
+        if (DeviceIoControl(c, IOCTL_KS_PROPERTY_, &in, sizeof in, &r, sizeof r, &got, NULL) && got >= sizeof r) h = c;
+        else CloseHandle(c);   /* another driver's speaker */
     }
     SetupDiDestroyDeviceInfoList(set);
-    if (h == INVALID_HANDLE_VALUE) {
+}
+
+int drv_open(void)
+{
+    if (!shm) open_shm();
+    if (h == INVALID_HANDLE_VALUE) open_kernel();
+    if (h == INVALID_HANDLE_VALUE && !shm) {
         static bool said;
-        if (!said) fprintf(stderr, "eta-send: no ETA speaker yet (is the driver installed? install.ps1); waiting\n");
+        if (!said) fprintf(stderr, "eta-send: no ETA speaker or ASIO ring yet (is the driver installed? install.ps1); waiting\n");
         said = true;
         return -1;
     }
@@ -88,6 +147,7 @@ int drv_open(void)
 
 drv_format drv_get_format(void)
 {
+    if (h == INVALID_HANDLE_VALUE && GetTickCount64() >= kernel_retry) open_kernel();   /* installed or updated after we started */
     const eta_drv_read *r = read_prop(UINT64_MAX, 0);
     if (r) note_format(r);
     return cur;
@@ -126,9 +186,10 @@ void drv_read(eta_format w, uint8_t *out, uint32_t frames)
 
 void drv_set_ppb(int64_t ppb)
 {
-    if (ppb == ppb_set || h == INVALID_HANDLE_VALUE) return;
     if (ppb > ETA_DRV_PPB_CAP) ppb = ETA_DRV_PPB_CAP;
     if (ppb < -ETA_DRV_PPB_CAP) ppb = -ETA_DRV_PPB_CAP;
+    if (shm) shm->ppb = ppb;
+    if (ppb == ppb_set || h == INVALID_HANDLE_VALUE) return;
     ksprop in = { ETA_SET, ETA_PROP_PPB, KSPROPERTY_TYPE_SET_ };
     LONG v = (LONG)ppb;
     DWORD got;
