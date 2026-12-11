@@ -66,7 +66,7 @@ typedef struct {
 #define MIN_FRAMES  32
 #define MAX_FRAMES  8192
 #define PREF_FRAMES 512
-static const double RATES[] = { 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000 };   /* the receiver's CAPS decides what plays */
+static const double RATES[] = { 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200 };   /* as eta-rx offers; the receiver's CAPS decides what plays */
 
 struct Eta {
     const EtaVtbl *vt;
