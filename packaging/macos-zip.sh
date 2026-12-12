@@ -25,6 +25,7 @@ make -C mac ARCH="$arch" OUT="$b" >/dev/null
 mkdir -p "$d/mac/build" "$d/mac/Installer" "$d/mac/Daemon"
 cp -R "mac/$b/ETA.driver" "$d/mac/build/"
 cp "mac/$b/etad" "mac/$b/eta" "$d/mac/build/"
+cp -R "mac/$b/ETA Player.app" "$d/mac/build/"   # dev_install.sh puts it in Applications
 cp mac/Installer/com.etaaudio.etad.plist "$d/mac/Installer/"
 cp mac/Daemon/etad.conf "$d/mac/Daemon/"
 cp mac/dev_install.sh "$d/mac/"
