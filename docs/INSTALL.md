@@ -25,7 +25,7 @@ Skip the question with `sh -s -- --receiver` or `sh -s -- --sender` after `sudo`
 
 | System | Package | Then |
 |---|---|---|
-| Mac | `ETA-<version>-macOS.pkg` (Apple Silicon) or `ETA-<version>-macOS-x86_64.pkg` (Intel) with `installer` (Core Audio restarts) | `eta status` |
+| Mac | `ETA-<version>-macOS.pkg` (Apple Silicon) or `ETA-<version>-macOS-x86_64.pkg` (Intel, beta) with `installer` (Core Audio restarts) | `eta status` |
 | Raspberry Pi OS, Debian, Ubuntu (64-bit) | `eta-receiver_<version>_<arch>.deb` with apt (pulls in ALSA and Avahi) | `eta-setup receiver` or `eta-setup sender` |
 | AudioLinux, Arch Linux (ARM) | `eta-receiver-<version>-1-<arch>.pkg.tar.*` with pacman | same |
 | Gentoo, GentooPlayer, other glibc Linux | the tarball and its `install.sh` (systemd or OpenRC) | same |
@@ -37,7 +37,7 @@ The Linux package holds both roles: `eta-setup sender` turns the receiver off an
 From the [Releases](https://github.com/etaaudio/ETA/releases) page:
 
 *   **Raspberry Pi (64-bit Raspberry Pi OS):** `sudo apt install ./eta-receiver_<version>_arm64.deb`. It writes `/etc/eta-rx.conf` from the detected port and DAC, `mode = sleep`, and starts `eta-rx`; `sudo eta-setup` goes through the choices and checks it. For a sender, `sudo eta-setup sender`. Remove with `sudo apt remove eta-receiver` (`purge` also removes the config and pairing).
-*   **Mac:** open `ETA-<version>-macOS.pkg` (Apple Silicon) or `ETA-<version>-macOS-x86_64.pkg` (Intel; *About This Mac* says which). It is not notarized yet: allow it under System Settings → Privacy & Security → Open Anyway. Remove with `sudo sh "/Library/Application Support/ETA/uninstall.sh"`.
+*   **Mac:** open `ETA-<version>-macOS.pkg` (Apple Silicon) or `ETA-<version>-macOS-x86_64.pkg` (Intel, beta: not yet tried on Intel Mac hardware; *About This Mac* says which). It is not notarized yet: allow it under System Settings → Privacy & Security → Open Anyway. Remove with `sudo sh "/Library/Application Support/ETA/uninstall.sh"`.
 
 *   **AudioLinux, Arch Linux ARM (Arch):** `sudo pacman -U eta-receiver-<version>-<arch>.pkg.tar.*` (`aarch64` for a Raspberry Pi), or build it with `makepkg -si` in `packaging/arch`. AudioLinux in RAM mode: install in normal mode, as with any package.
 *   **GentooPlayer, Gentoo:** the ebuild compiles on the machine. Add the overlay once, then emerge:
@@ -104,7 +104,7 @@ eta-rx --status
 
 **After swapping DACs**, restart the receiver (`sudo systemctl restart eta-rx`); the Mac then renames its device and updates the formats by itself.
 
-## 2. Sender (Mac, Apple Silicon or Intel)
+## 2. Sender (Mac, Apple Silicon; Intel in beta)
 
 Needs Xcode (or the Command Line Tools). `make -C mac` builds for the Mac it runs on; `ARCH=x86_64` or `ARCH=arm64` builds for the other one.
 

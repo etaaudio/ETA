@@ -76,7 +76,7 @@ case $OS in
         ok "Mac, macOS $v ($CPU)"
         case $CPU in
             arm64) MACPKG="" ;;
-            x86_64) MACPKG=-x86_64 ;;
+            x86_64) MACPKG=-x86_64; say "note  Intel Macs are in beta: tell us how it goes (github.com/$REPO/issues)" ;;
             *) stop "no ETA package for a $CPU Mac (there are Apple Silicon and Intel ones)." ;;
         esac ;;
     Linux) PLATFORM=linux ;;
