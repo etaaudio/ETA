@@ -4,7 +4,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-- **Intel Macs:** the Mac sender (plug-in, `etad`, `eta`, `eta-tui`) now runs on Intel Macs as well as Apple Silicon, from its own package, `ETA-<version>-macOS-x86_64.pkg`. `get-eta.sh` installs it on an Intel Mac (and still picks the Apple Silicon one from a Rosetta Terminal). `make -C mac` builds for the Mac it runs on, `ARCH=x86_64|arm64` for the other; `packaging/macos-pkg.sh` and `macos-zip.sh` take the same `ARCH`. CI builds and tests both on their own hardware, and releases include both packages.
+- **Intel Macs (beta):** the Mac sender (plug-in, `etad`, `eta`, `eta-tui`) now runs on Intel Macs as well as Apple Silicon, from its own package, `ETA-<version>-macOS-x86_64.pkg`. `get-eta.sh` installs it on an Intel Mac (and still picks the Apple Silicon one from a Rosetta Terminal). `make -C mac` builds for the Mac it runs on, `ARCH=x86_64|arm64` for the other; `packaging/macos-pkg.sh` and `macos-zip.sh` take the same `ARCH`. CI builds and tests both on their own hardware, and releases include both packages. Beta: built and tested under Rosetta, not yet tried on Intel Mac hardware.
 
 ## [0.2.0] - 2026-12-11
 
