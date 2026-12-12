@@ -22,17 +22,22 @@ tui=tools/eta-tui/target/$rt/release/eta-tui
 [ -x "$tui" ] || (cd tools/eta-tui && cargo build --release --locked --target "$rt" >/dev/null) \
     || { echo "eta-tui didn't build for $arch: rustup target add $rt" >&2; exit 1; }
 S="$r/Library/Application Support/ETA"
-mkdir -p "$S" "$r/Library/LaunchDaemons" "$r/Library/Audio/Plug-Ins/HAL" "$r/usr/local/bin"
+mkdir -p "$S" "$r/Library/LaunchDaemons" "$r/Library/Audio/Plug-Ins/HAL" "$r/usr/local/bin" "$r/Applications"
 cp "$b/etad" "$S/"
 cp mac/Daemon/etad.conf "$S/etad.conf.default"
 cp mac/Installer/uninstall.sh "$S/"
 cp mac/Installer/com.etaaudio.etad.plist "$r/Library/LaunchDaemons/"
 cp -R "$b/ETA.driver" "$r/Library/Audio/Plug-Ins/HAL/"
 cp "$b/eta" "$tui" "$r/usr/local/bin/"
+cp -R "$b/ETA Player.app" "$r/Applications/"
 
-# The driver bundle must land where it is, not wherever an older copy was moved to.
+# The bundles (plug-in, ETA Player) must land where they are, not wherever an older copy was
+# moved to, so uninstall.sh finds them.
 pkgbuild --analyze --root "$r" "$stage/comp.plist" >/dev/null
-plutil -replace 0.BundleIsRelocatable -bool NO "$stage/comp.plist"
+i=0
+while plutil -extract "$i" raw "$stage/comp.plist" >/dev/null 2>&1; do
+    plutil -replace "$i.BundleIsRelocatable" -bool NO "$stage/comp.plist"; i=$((i + 1))
+done
 pkgbuild --root "$r" --component-plist "$stage/comp.plist" --scripts mac/Installer/scripts \
     --identifier com.etaaudio.pkg --version "$ver" --ownership recommended --install-location / \
     "$out/$name.pkg" >/dev/null
