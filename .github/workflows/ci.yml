@@ -50,6 +50,10 @@ jobs:
         run: make -C mac ARCH=${{ matrix.arch }}
       - name: Plug-in and etad tests
         run: make -C mac ARCH=${{ matrix.arch }} test-driver test-etad
+      - name: Install the .pkg, check it runs, uninstall
+        run: sh packaging/macos-pkg.sh dist && sudo sh tests/mac_install_test.sh dist/ETA-*.pkg
+        env:
+          ARCH: ${{ matrix.arch }}
       - name: Build the macOS test sender
         run: make -C linux eta-send-mac
       - name: Unit tests (ASan, UBSan, TSan)
