@@ -71,8 +71,14 @@ case $OS in
     Darwin)
         PLATFORM=mac
         if [ "$FAKE" = 1 ]; then v="test"; else v=$(sw_vers -productVersion); fi
+        # A shell under Rosetta says x86_64 on Apple Silicon: ask the kernel.
+        [ "$FAKE" = 1 ] || [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" != 1 ] || CPU=arm64
         ok "Mac, macOS $v ($CPU)"
-        [ "$CPU" = arm64 ] || stop "ETA on the Mac needs Apple Silicon (M1 or later); this Mac is $CPU." ;;
+        case $CPU in
+            arm64) MACPKG="" ;;
+            x86_64) MACPKG=-x86_64 ;;
+            *) stop "no ETA package for a $CPU Mac (there are Apple Silicon and Intel ones)." ;;
+        esac ;;
     Linux) PLATFORM=linux ;;
     *) stop "this installer is for Linux and Macs. Windows: see docs/INSTALL.md (a PowerShell one-liner)." ;;
 esac
@@ -211,7 +217,7 @@ if [ -z "$VERSION" ]; then
     fi
 fi
 case $KIND in
-    pkg) ASSET="ETA-$VERSION-macOS.pkg" ;;
+    pkg) ASSET="ETA-$VERSION-macOS$MACPKG.pkg" ;;
     deb) ASSET="eta-receiver_${VERSION}_$DEBARCH.deb" ;;
     arch) ASSET="eta-receiver-${VERSION}-1-$ARCH.pkg.tar.$( [ "$ARCH" = aarch64 ] && echo xz || echo zst )" ;;
     tarball) ASSET="eta-receiver-${VERSION}-linux-$ARCH.tar.gz" ;;
