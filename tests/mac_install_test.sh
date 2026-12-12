@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the Mac .pkg for real, check it runs, remove it:  sudo sh tests/mac_install_test.sh <pkg>
 # For CI runners (Apple Silicon and Intel): it restarts Core Audio and removes any ETA install.
-# Checks: every binary is this Mac's chip, etad answers `eta status`, Core Audio loads the
+# Checks: every binary (ETA Player too) is this Mac's chip, etad answers `eta status`, Core Audio loads the
 # plug-in (its "Core Audio Driver (ETA.driver)" helper), eta-tui reads etad, uninstall leaves nothing.
 # SPDX-License-Identifier: MIT
 set -u
@@ -22,7 +22,8 @@ CHIP=$(uname -m)
 installer -pkg "$PKG" -target / || { echo "FAIL: installer"; exit 1; }
 ok "installed $(basename "$PKG")"
 
-for f in "$SUPPORT/etad" /usr/local/bin/eta /usr/local/bin/eta-tui "$DRIVER/Contents/MacOS/ETA"; do
+APP="/Applications/ETA Player.app"
+for f in "$SUPPORT/etad" /usr/local/bin/eta /usr/local/bin/eta-tui "$DRIVER/Contents/MacOS/ETA" "$APP/Contents/MacOS/ETA Player"; do
     a=$(lipo -archs "$f" 2>/dev/null)
     if [ "$a" = "$CHIP" ]; then ok "$f is $CHIP"; else fail "$f is '$a', this Mac is $CHIP"; fi
 done
@@ -38,11 +39,12 @@ else
     log show --last 2m --predicate 'process == "coreaudiod"' 2>/dev/null | grep -i "ETA" | tail -20
 fi
 
+if codesign --verify "$APP" 2>/dev/null; then ok "ETA Player is signed intact"; else fail "ETA Player signature broken"; fi
 if /usr/local/bin/eta-tui --once >/dev/null 2>&1; then ok "eta-tui reads etad"; else fail "eta-tui --once failed"; fi
 
 sh "$SUPPORT/uninstall.sh" >/dev/null
 left=""
-for f in "$SUPPORT" "$DRIVER" /usr/local/bin/eta /usr/local/bin/eta-tui /Library/LaunchDaemons/com.etaaudio.etad.plist; do
+for f in "$SUPPORT" "$DRIVER" "$APP" /usr/local/bin/eta /usr/local/bin/eta-tui /Library/LaunchDaemons/com.etaaudio.etad.plist; do
     [ ! -e "$f" ] || left="$left $f"
 done
 if [ -z "$left" ]; then ok "uninstall removed everything"; else fail "uninstall left:$left"; fi
