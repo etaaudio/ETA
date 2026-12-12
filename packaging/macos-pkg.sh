@@ -1,5 +1,6 @@
 #!/bin/sh
-# Build the macOS installer package (Apple Silicon):  sh packaging/macos-pkg.sh [outdir]
+# Build the macOS installer package:  sh packaging/macos-pkg.sh [outdir]
+# For this Mac's chip; for the other one: ARCH=x86_64 (Intel) or ARCH=arm64 (Apple Silicon).
 # Double-click to install. It is ad-hoc signed, not notarized: macOS asks you to allow it
 # (System Settings > Privacy & Security > Open Anyway). Same steps as mac/dev_install.sh.
 # TODO(release): with an Apple Developer ID, sign with productsign/--sign and notarize (design item 53).
@@ -11,21 +12,28 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 r="$stage/root"
 
-make -C mac >/dev/null
-[ -x tools/eta-tui/target/release/eta-tui ] || (cd tools/eta-tui && cargo build --release --locked >/dev/null)
+arch=${ARCH:-$( [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && echo arm64 || echo x86_64 )}
+case $arch in arm64) rt=aarch64-apple-darwin ;; x86_64) rt=x86_64-apple-darwin ;; *) echo "ARCH must be arm64 or x86_64"; exit 1 ;; esac
+b=build/$arch
+name=ETA-$ver-macOS; [ "$arch" = arm64 ] || name=$name-$arch   # get-eta.sh fetches the arm64 name as is
+make -C mac ARCH="$arch" OUT="$b" >/dev/null
+b=mac/$b
+tui=tools/eta-tui/target/$rt/release/eta-tui
+[ -x "$tui" ] || (cd tools/eta-tui && cargo build --release --locked --target "$rt" >/dev/null) \
+    || { echo "eta-tui didn't build for $arch: rustup target add $rt" >&2; exit 1; }
 S="$r/Library/Application Support/ETA"
 mkdir -p "$S" "$r/Library/LaunchDaemons" "$r/Library/Audio/Plug-Ins/HAL" "$r/usr/local/bin"
-cp mac/build/etad "$S/"
+cp "$b/etad" "$S/"
 cp mac/Daemon/etad.conf "$S/etad.conf.default"
 cp mac/Installer/uninstall.sh "$S/"
 cp mac/Installer/com.etaaudio.etad.plist "$r/Library/LaunchDaemons/"
-cp -R mac/build/ETA.driver "$r/Library/Audio/Plug-Ins/HAL/"
-cp mac/build/eta tools/eta-tui/target/release/eta-tui "$r/usr/local/bin/"
+cp -R "$b/ETA.driver" "$r/Library/Audio/Plug-Ins/HAL/"
+cp "$b/eta" "$tui" "$r/usr/local/bin/"
 
 # The driver bundle must land where it is, not wherever an older copy was moved to.
 pkgbuild --analyze --root "$r" "$stage/comp.plist" >/dev/null
 plutil -replace 0.BundleIsRelocatable -bool NO "$stage/comp.plist"
 pkgbuild --root "$r" --component-plist "$stage/comp.plist" --scripts mac/Installer/scripts \
     --identifier com.etaaudio.pkg --version "$ver" --ownership recommended --install-location / \
-    "$out/ETA-$ver-macOS.pkg" >/dev/null
-echo "$out/ETA-$ver-macOS.pkg"
+    "$out/$name.pkg" >/dev/null
+echo "$out/$name.pkg"
