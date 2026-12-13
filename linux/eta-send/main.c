@@ -76,6 +76,7 @@ static struct {
     bool driver;                 /* Windows: the ETA speaker driver; format/rate from the device and DAC */
     const char *device_id_file;  /* where our DEVICE_ID lives (SPEC 11.1); NULL = the per-user default */
     const char *status_socket;   /* --status-socket; NULL = status_default_path() */
+    bool player_only;            /* --player: no other source; streams only what eta-tui plays */
 } cfg = { .seed = 1, .cycle_us = ETA_CYCLE_US, .cycle_set = 0 };
 
 static struct {
@@ -528,7 +529,7 @@ static void on_caps(const tlvs *t, const net_addr *src, uint16_t epoch, uint64_t
     s.pair_ok = false;
     for (size_t i = 0; i + 5 <= t->nlist[1] && !s.fmt_wait; i += 5)
         if (t->list[1][i] == cfg.fmt && eta_get32(t->list[1] + i + 1) == cfg.rate) s.pair_ok = true;
-    if (!s.pair_ok && t->nlist[1] && !s.fmt_wait && !s.playing) {
+    if (!s.pair_ok && t->nlist[1] && !s.fmt_wait && !s.playing && !cfg.player_only) {
         fprintf(stderr, "eta-send: receiver doesn't list %s at %u Hz. It lists:", fmt_name((uint8_t)cfg.fmt), cfg.rate);
         for (size_t i = 0; i + 5 <= t->nlist[1]; i += 5)
             fprintf(stderr, " %s@%u", fmt_name(t->list[1][i]), eta_get32(t->list[1] + i + 1));
@@ -870,6 +871,7 @@ static void timers(uint64_t now)
             else start_open(now);
             break;
         }
+        if (cfg.player_only) break;
         if (cfg.driver) {   /* open only for sound: an idle or silent computer leaves the receiver free */
             if (!driver_playing(now)) { s.last_sound = 0; s.peek_last = 0; s.yielded = false; break; }
             listen_source(now);
@@ -1007,6 +1009,7 @@ static void usage(void)
         "  --status-socket <path>: where eta-tui finds this sender (default: the service's\n"
         "          /run/eta-send/eta-send.sock, %%LOCALAPPDATA%%\\ETA\\eta-send.sock on Windows).\n"
         "          eta-tui plays files through it: eta-tui play <files or folders>.\n"
+        "  --player: no other source: send only what eta-tui plays (no --format or --rate).\n"
 #endif
         );
     exit(2);
@@ -1018,7 +1021,7 @@ static void parse_args(int argc, char **argv)
         { "iface", 1, 0, 'i' }, { "format", 1, 0, 'f' }, { "rate", 1, 0, 'r' }, { "max-packet", 1, 0, 'm' }, { "cycle", 1, 0, 'c' },
         { "seconds", 1, 0, 's' }, { "testsignal", 1, 0, 't' }, { "file", 1, 0, 'F' }, { "udp", 0, 0, 'u' },
         { "loopback", 1, 0, 'L' }, { "list-outputs", 0, 0, 'O' }, { "list-interfaces", 0, 0, 'I' },
-        { "driver", 0, 0, 'D' }, { "device-id-file", 1, 0, 'E' }, { "status-socket", 1, 0, 'S' }, { 0, 0, 0, 0 },
+        { "driver", 0, 0, 'D' }, { "device-id-file", 1, 0, 'E' }, { "status-socket", 1, 0, 'S' }, { "player", 0, 0, 'P' }, { 0, 0, 0, 0 },
     };
     static const struct { const char *n; eta_format f; } fm[] = {
         { "S16_LE", ETA_FMT_S16_LE }, { "S24_3LE", ETA_FMT_S24_3LE }, { "S24_LE", ETA_FMT_S24_LE }, { "S32_LE", ETA_FMT_S32_LE },
@@ -1044,6 +1047,7 @@ static void parse_args(int argc, char **argv)
 #if HAVE_DRV
         case 'D': cfg.driver = true; break;
         case 'S': cfg.status_socket = optarg; break;
+        case 'P': cfg.player_only = true; break;
 #endif
 #ifdef _WIN32
         case 'L': cfg.loopback = optarg; break;
@@ -1064,7 +1068,8 @@ static void parse_args(int argc, char **argv)
 #ifdef _WIN32
     cfg.binding = NET_UDP;   /* no raw Ethernet without a capture driver */
 #endif
-    if (!cfg.iface || ((!cfg.fmt || !cfg.rate) && !cfg.file && !cfg.loopback && !cfg.driver) || optind != argc) usage();
+    if (!cfg.iface || ((!cfg.fmt || !cfg.rate) && !cfg.file && !cfg.loopback && !cfg.driver && !cfg.player_only) || optind != argc) usage();
+    if (cfg.player_only && !cfg.fmt) { cfg.fmt = ETA_FMT_S16_LE; cfg.rate = 44100; }   /* until a track sets them */
     if (cfg.max_packet && (cfg.max_packet < 64 || cfg.max_packet > ETA_MAX_PACKET)) {
         fprintf(stderr, "eta-send: --max-packet must be 64..%u\n", ETA_MAX_PACKET);
         exit(2);
