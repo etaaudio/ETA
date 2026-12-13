@@ -27,7 +27,6 @@
 #include "win_plat.h"
 #include "source_wasapi.h"
 #include "source_drv.h"
-#include "status_win.h"
 void net_win_list_interfaces(void);
 #else
 #include "eta_conf.h"
@@ -49,6 +48,8 @@ void net_win_list_interfaces(void);
 #endif
 #if defined(_WIN32) || defined(__linux__)
 #define HAVE_DRV 1
+#include "player.h"   /* the file player and the status socket: Linux and Windows */
+#include "status.h"
 #else
 #define HAVE_DRV 0
 #endif
@@ -74,6 +75,7 @@ static struct {
     const char *loopback;        /* Windows: capture this output (WASAPI loopback); format/rate from the device and DAC */
     bool driver;                 /* Windows: the ETA speaker driver; format/rate from the device and DAC */
     const char *device_id_file;  /* where our DEVICE_ID lives (SPEC 11.1); NULL = the per-user default */
+    const char *status_socket;   /* --status-socket; NULL = status_default_path() */
 } cfg = { .seed = 1, .cycle_us = ETA_CYCLE_US, .cycle_set = 0 };
 
 static struct {
@@ -119,6 +121,9 @@ static struct {
     char rx_name[64], dac_name[64], last_error[96];   /* for the status socket */
     bool rx_running;
     uint64_t next_publish;
+    /* the file player (player.c): the stream carries its audio, in this decoded format */
+    bool playing;
+    eta_phys pfmt;
 } s;
 
 static volatile sig_atomic_t stop;
@@ -375,6 +380,13 @@ static void send_cycle(uint64_t now)
     for (uint32_t i = 0; i < s.ppc; i++) {
         uint32_t f = eof ? 0 : n[i];
         if (!f) {
+#if HAVE_DRV
+        } else if (s.playing) {   /* decoded samples in their own format; the wire's is at least as wide */
+            static uint8_t pbuf[ETA_MAX_PACKET];
+            uint32_t got = player_read(pbuf, f);
+            if (got < f) { f = got; eof = true; }   /* the queue's end or a format change: timers() re-opens or closes */
+            if (f && eta_convert(s.pfmt, cfg.fmt, pbuf, abuf + ETA_AUDIO_HDR, f)) f = 0;
+#endif
         } else if (s.src) {
             size_t got = fread(abuf + ETA_AUDIO_HDR, s.bpf, f, s.src);
             if (got < f) { f = (uint32_t)got; eof = true; }
@@ -397,7 +409,7 @@ static void send_cycle(uint64_t now)
         s.pos += f;
         s.packets++;
     }
-    if (eof || (s.limit && s.pos >= s.limit) || stop) {
+    if ((eof && !s.playing) || (s.limit && s.pos >= s.limit) || stop) {
         s.finished = true;
         stop_stream(now, true);
     }
@@ -486,7 +498,7 @@ static void on_caps(const tlvs *t, const net_addr *src, uint16_t epoch, uint64_t
     s.caps.n = 0;
     for (size_t i = 0; i + 5 <= t->nlist[1] && s.caps.n < ETA_CAPS_MAX; i += 5)
         s.caps.e[s.caps.n++] = (eta_cap_entry){ t->list[1][i], eta_get32(t->list[1] + i + 1) };
-    if ((cfg.loopback || cfg.driver) && t->nlist[1]) {   /* the DAC's best format for the device's */
+    if ((cfg.loopback || cfg.driver) && t->nlist[1] && !s.playing) {   /* the DAC's best format for the device's */
         eta_caps c = s.caps;
 #if HAVE_DRV
         eta_phys ph = cfg.driver ? drv_get_format().phys : ETA_PHYS_F32;   /* loopback: a float mix */
@@ -516,13 +528,13 @@ static void on_caps(const tlvs *t, const net_addr *src, uint16_t epoch, uint64_t
     s.pair_ok = false;
     for (size_t i = 0; i + 5 <= t->nlist[1] && !s.fmt_wait; i += 5)
         if (t->list[1][i] == cfg.fmt && eta_get32(t->list[1] + i + 1) == cfg.rate) s.pair_ok = true;
-    if (!s.pair_ok && t->nlist[1] && !s.fmt_wait) {
+    if (!s.pair_ok && t->nlist[1] && !s.fmt_wait && !s.playing) {
         fprintf(stderr, "eta-send: receiver doesn't list %s at %u Hz. It lists:", fmt_name((uint8_t)cfg.fmt), cfg.rate);
         for (size_t i = 0; i + 5 <= t->nlist[1]; i += 5)
             fprintf(stderr, " %s@%u", fmt_name(t->list[1][i]), eta_get32(t->list[1] + i + 1));
         quit(1, "");
     }
-    if (!s.pair_ok && !s.fmt_wait) fprintf(stderr, "eta-send: receiver has no DAC; waiting\n");
+    if (!s.pair_ok && !s.fmt_wait && !s.playing) fprintf(stderr, "eta-send: receiver has no DAC; waiting\n");
     s.last_status = now;   /* CAPS re-arms T_STATUS like STATUS (SPEC 12.1 FAULT row) */
     bool lost = s.st == STREAMING && !s.pair_ok;
     if (restarted || lost) {
@@ -687,7 +699,6 @@ static bool driver_playing(uint64_t now)
     }
     return s.drv_playing;
 }
-#ifdef _WIN32
 
 /* JSON string: printable ASCII kept, quotes and backslashes escaped, the rest '?'. */
 static const char *jstr(const char *in, char *out, size_t cap)
@@ -708,8 +719,8 @@ static const char *jstr(const char *in, char *out, size_t cap)
 static void publish_status(uint64_t now)
 {
     (void)now;
-    static const char *const physname[] = { "S16", "S24_3", "S24_4", "S32", "float" };
-    char st[2048], pe[512], in[512], peer[80] = "", a[160], b[160], c[160], d[200], e[160];
+    static const char *const physname[] = { "S16", "S24_3", "S24_4", "S32", "float", "DSD" };
+    char st[4096], pe[512], in[512], peer[80] = "", a[160], b[160], c[160], d[200], e[160], pl[1200];
     if (s.paired) net_addr_str(&s.peer, peer, sizeof peer);
     drv_format df = cfg.driver ? drv_get_format() : (drv_format){ 0 };
     drv_stats ds = cfg.driver ? drv_get_stats() : (drv_stats){ 0 };
@@ -717,12 +728,13 @@ static void publish_status(uint64_t now)
     int n = snprintf(st, sizeof st,
         "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":%s,\"interface_mode\":%s,"
         "\"paired\":%s,\"peer\":%s,\"receiver\":%s,\"dac\":%s,\"device_format\":\"%s\",\"rate\":%u,"
-        "\"io_running\":%s,\"playing\":false,\"bit_perfect\":%s,\"source\":\"%s\",",
+        "\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,\"source\":\"%s\",",
         stname[s.st], jstr(cfg.iface, a, sizeof a), jstr(cfg.iface, b, sizeof b), s.paired ? "true" : "false",
         jstr(peer, c, sizeof c), jstr(s.rx_name, d, sizeof d), jstr(s.dac_name, e, sizeof e),
-        cfg.driver && df.known ? physname[df.phys] : "?", cfg.rate,
-        cfg.driver && df.running ? "true" : "false", cfg.driver && df.known && df.phys != ETA_PHYS_F32 ? "true" : "false",
-        cfg.driver ? (df.running ? "Windows (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
+        s.playing ? physname[s.pfmt] : cfg.driver && df.known ? physname[df.phys] : "?", cfg.rate,
+        s.playing || (cfg.driver && df.running) ? "true" : "false", s.playing && streaming ? "true" : "false",
+        s.playing || (cfg.driver && df.known && df.phys != ETA_PHYS_F32) ? "true" : "false",
+        s.playing ? "ETA player" : cfg.driver ? (df.running ? HOST " (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
     n += snprintf(st + n, sizeof st - (size_t)n,
         "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,"
         "\"gaps\":%u,\"late_cycles\":%llu,\"underruns\":%u,\"packets\":%llu,\"overwrites\":0,\"late_io\":0,\"dropped\":%llu,",
@@ -733,6 +745,8 @@ static void publish_status(uint64_t now)
     if (cfg.driver)
         n += snprintf(st + n, sizeof st - (size_t)n, "\"driver\":{\"level_ms\":%.2f,\"silent\":%llu,\"resyncs\":%llu},",
                       ds.level_ms, (unsigned long long)ds.silent, (unsigned long long)ds.resyncs);
+    player_json(pl, sizeof pl);
+    n += snprintf(st + n, sizeof st - (size_t)n, "\"player\":%s,", pl);
     snprintf(st + n, sizeof st - (size_t)n,
         "\"rx\":{\"state\":%u,\"output_running\":%s,\"gaps\":%u,\"late\":%u,\"too_far\":%u,\"underruns\":%u}}",
         s.rstate, s.rx_running ? "true" : "false", s.counters[0], s.counters[1], s.counters[2], s.counters[3]);
@@ -744,9 +758,8 @@ static void publish_status(uint64_t now)
     snprintf(in, sizeof in, "{\"ok\":true,\"mode\":%s,\"interfaces\":[{\"name\":%s,\"kind\":\"ethernet\",\"label\":%s,"
              "\"mtu\":%u,\"link\":true,\"selected\":true}]}", jstr(cfg.iface, a, sizeof a), jstr(cfg.iface, b, sizeof b),
              jstr(cfg.iface, c, sizeof c), s.net.mtu);
-    status_win_publish(st, pe, in);
+    status_publish(st, pe, in);
 }
-#endif
 
 /* Windows switched the ETA speaker to another rate or format: close
  * the stream and open it again in the DAC's matching format. */
@@ -768,12 +781,18 @@ static void driver_reformat(uint64_t now)
 }
 #endif
 
-#ifdef _WIN32
+#if HAVE_DRV
 static const char *cycle_path(void)
 {
-    static char p[MAX_PATH];
+    static char p[1024];
+#ifdef _WIN32
     const char *base = getenv("LOCALAPPDATA");
     if (!p[0]) snprintf(p, sizeof p, "%s\\ETA\\cycle_us", base ? base : ".");
+#else   /* next to the DEVICE_ID: the service's state directory, or ~/.local/state/eta */
+    const char *xdg = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
+    if (!p[0] && xdg && *xdg) snprintf(p, sizeof p, "%s/eta/cycle_us", xdg);
+    else if (!p[0]) snprintf(p, sizeof p, "%s/.local/state/eta/cycle_us", home ? home : ".");
+#endif
     return p;
 }
 
@@ -801,6 +820,34 @@ static void rx_set_buffer(uint32_t ms)
 }
 #endif
 
+#if HAVE_DRV
+/* The player's track that is due, in a format the DAC takes: cfg.fmt, cfg.rate and s.pfmt set.
+ * Native DSD if the DAC lists it, else DoP; a track the DAC takes in no form is skipped. */
+static bool player_pick(void)
+{
+    eta_phys ph;
+    uint32_t r;
+    for (int tries = 0; tries < 400 && s.caps.n && player_want(&ph, &r); tries++) {
+        eta_format w = eta_choose_wire(ph, r, &s.caps);
+        if (!w && ph == ETA_PHYS_DSD32) { player_dop(); continue; }
+        if (!w) {
+            char why[96];
+            snprintf(why, sizeof why, "the DAC doesn't take this track's format at %u Hz", r);
+            player_unplayable(why);
+            continue;
+        }
+        if (w != cfg.fmt || r != cfg.rate || !s.playing) fprintf(stderr, "eta-send: player: sending as %s at %u Hz\n", fmt_name((uint8_t)w), r);
+        cfg.fmt = w;
+        cfg.rate = r;
+        s.bpf = eta_bytes_per_frame(w);
+        s.pfmt = ph;
+        s.pair_ok = true;
+        return true;
+    }
+    return false;
+}
+#endif
+
 static void timers(uint64_t now)
 {
     switch (s.st) {
@@ -815,6 +862,14 @@ static void timers(uint64_t now)
     case READY:
         if (s.finished) exit(0);
 #if HAVE_DRV
+        if (player_take_started()) s.yielded = false;   /* pressing play is new audio: it takes the receiver */
+        s.playing = player_pick();
+        if (s.playing) {
+            if (now < s.retry_at) break;
+            if (!s.max_packet) start_probe(now);
+            else start_open(now);
+            break;
+        }
         if (cfg.driver) {   /* open only for sound: an idle or silent computer leaves the receiver free */
             if (!driver_playing(now)) { s.last_sound = 0; s.peek_last = 0; s.yielded = false; break; }
             listen_source(now);
@@ -860,7 +915,7 @@ static void timers(uint64_t now)
                         (unsigned long long)ls.dropped, (unsigned long long)ls.repeated, (unsigned long long)ls.silent);
             }
 #endif
-            if (cfg.driver) {
+            if (cfg.driver && !s.playing) {
                 drv_stats ds = drv_get_stats();
                 fprintf(stderr, "          driver: level %.1f ms, silent %llu frames, resyncs %llu\n", ds.level_ms,
                         (unsigned long long)ds.silent, (unsigned long long)ds.resyncs);
@@ -871,6 +926,20 @@ static void timers(uint64_t now)
 #endif
         }
 #if HAVE_DRV
+        {
+            eta_phys ph;
+            uint32_t r;
+            bool want = player_want(&ph, &r);
+            if (player_take_started()) { s.yielded = false; if (s.playing) want = false; }   /* a new queue: open anew */
+            if (s.playing ? !want || ph != s.pfmt || r != cfg.rate : want) {
+                /* paused, stopped, the end, a new format, or the player taking over from the device: close;
+                 * READY opens again for whatever is due */
+                s.pair_ok = true;
+                stop_stream(now, true);
+                break;
+            }
+            if (s.playing) break;
+        }
         if (s.reformat) driver_reformat(now);
         if (cfg.driver && s.st == STREAMING && s.last_sound && now - s.last_sound > SILENCE_RELEASE_NS) {
             fprintf(stderr, "eta-send: only silence for 5 s; giving the receiver back until sound returns\n");
@@ -889,16 +958,16 @@ static void timers(uint64_t now)
 #endif
         break;
     }
-#ifdef _WIN32
+#if HAVE_DRV
     if (now >= s.next_publish) { publish_status(now); s.next_publish = now + 200 * MS; }
-    if (status_win_take_unpair()) {
+    if (status_take_unpair()) {
         if (s.st == STREAMING) stop_stream(now, true);
         s.paired = false;
         s.have_peer_id = false;
         fprintf(stderr, "eta-send: unpaired from the status socket\n");
         go(DISCOVERING);
     }
-    uint32_t us = status_win_take_cycle(), ms = status_win_take_rx_buffer();
+    uint32_t us = status_take_cycle(), ms = status_take_rx_buffer();
     if (us) set_cycle(now, us);
     if (ms) rx_set_buffer(ms);
 #endif
@@ -934,6 +1003,11 @@ static void usage(void)
         "  --driver: send what apps play to the \"eta\" ALSA device (the ETA loopback card,\n"
         "          snd-aloop id=ETA), bit-perfect for integer formats.\n"
 #endif
+#if HAVE_DRV
+        "  --status-socket <path>: where eta-tui finds this sender (default: the service's\n"
+        "          /run/eta-send/eta-send.sock, %%LOCALAPPDATA%%\\ETA\\eta-send.sock on Windows).\n"
+        "          eta-tui plays files through it: eta-tui play <files or folders>.\n"
+#endif
         );
     exit(2);
 }
@@ -944,7 +1018,7 @@ static void parse_args(int argc, char **argv)
         { "iface", 1, 0, 'i' }, { "format", 1, 0, 'f' }, { "rate", 1, 0, 'r' }, { "max-packet", 1, 0, 'm' }, { "cycle", 1, 0, 'c' },
         { "seconds", 1, 0, 's' }, { "testsignal", 1, 0, 't' }, { "file", 1, 0, 'F' }, { "udp", 0, 0, 'u' },
         { "loopback", 1, 0, 'L' }, { "list-outputs", 0, 0, 'O' }, { "list-interfaces", 0, 0, 'I' },
-        { "driver", 0, 0, 'D' }, { "device-id-file", 1, 0, 'E' }, { 0, 0, 0, 0 },
+        { "driver", 0, 0, 'D' }, { "device-id-file", 1, 0, 'E' }, { "status-socket", 1, 0, 'S' }, { 0, 0, 0, 0 },
     };
     static const struct { const char *n; eta_format f; } fm[] = {
         { "S16_LE", ETA_FMT_S16_LE }, { "S24_3LE", ETA_FMT_S24_3LE }, { "S24_LE", ETA_FMT_S24_LE }, { "S32_LE", ETA_FMT_S32_LE },
@@ -969,6 +1043,7 @@ static void parse_args(int argc, char **argv)
 #endif
 #if HAVE_DRV
         case 'D': cfg.driver = true; break;
+        case 'S': cfg.status_socket = optarg; break;
 #endif
 #ifdef _WIN32
         case 'L': cfg.loopback = optarg; break;
@@ -1087,8 +1162,9 @@ int main(int argc, char **argv)
     s.bpf = eta_bytes_per_frame(cfg.fmt);
     s.ts = (eta_ts){ cfg.seed, 0, cfg.fmt == ETA_FMT_S16_LE ? 16 : cfg.fmt == ETA_FMT_S32_LE ? 32 : 24 };
     if (net_tx_open(&s.net, cfg.iface, cfg.binding)) return 1;
-#ifdef _WIN32
-    status_win_start(status_win_path());   /* eta-tui on this PC; works without it */
+#if HAVE_DRV
+    player_init();
+    status_start(cfg.status_socket ? cfg.status_socket : status_default_path());   /* eta-tui on this machine; works without it */
     if (!cfg.cycle_set) {   /* the cycle eta-tui or the ETA tab chose last time; --cycle overrides it */
         FILE *f = fopen(cycle_path(), "r");
         unsigned us = 0;
