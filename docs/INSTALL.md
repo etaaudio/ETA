@@ -130,9 +130,10 @@ Choose **ETA: <your DAC>** in **System Settings → Sound → Output** (or Optio
 ```sh
 cd tools/eta-tui && cargo build --release      # Rust 1.85 or newer
 ./target/release/eta-tui                       # Mac: the sender; on the receiver: the receiver
+./target/release/eta-tui play ~/Music/Album    # a sender: play files (Linux and Windows: through eta-send)
 ```
 
-Keys: `i` output path (sender), `p` pairing, `u` unpair, `q` quit. Any admin user can use it on the Mac; on the receiver, members of group `eta` (`sudo usermod -aG eta $USER`).
+Keys: `i` output path (sender), `p` pairing, `u` unpair, `f` play files (sender), `q` quit. Any admin user can use it on the Mac; on a Linux receiver or sender, members of group `eta` (`sudo usermod -aG eta $USER`; `eta-setup` does it). On a Linux machine running both, `eta-tui` shows the sender; `--socket /run/eta-rx/eta-rx.sock` shows the receiver.
 
 ## 2b. Sender (Linux)
 
@@ -156,6 +157,8 @@ Then play to it:
 |---|---|
 | ALSA apps (`aplay`, MPD, squeezelite, Roon Bridge, HQPlayer NAA hosts) | `eta`, or `hw:CARD=ETA,DEV=0` |
 | PipeWire desktops (GNOME, KDE) | **ETA** in sound settings (WirePlumber 0.5 rule, `/usr/share/wireplumber/wireplumber.conf.d/50-eta.conf`). For bit-perfect output, let PipeWire follow the music's rate (`default.clock.allowed-rates`) and keep the volume at 100%. |
+
+Or play files with ETA's own player (beta): `eta-tui play <files or folders>`, or `f` in `eta-tui` to browse. FLAC, WAV, AIFF, DSF and DFF, bit-perfect, decoded by `eta-send` itself; while a file plays it comes before the ETA device. `eta-send` opens each file as the user who asked (`eta-tui` reaches it through `/run/eta-send/eta-send.sock`, group `eta`). On a machine without the loopback driver, `eta-send --iface <port> --player` sends only what you play this way.
 
 The stream opens when an app starts playing and closes 3 s after it stops, so the receiver is free for other senders in between. Pair it on the receiver like any sender. Known limit: when a player closes the device, the last ~12 ms still queued may come out as silence (gapless players that keep the device open between tracks aren't affected).
 
