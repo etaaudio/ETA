@@ -97,6 +97,18 @@ eta pause      eta resume      eta next      eta prev      eta stop
 
 Tracks in the same format play gaplessly. Lossy files (MP3, AAC) are skipped: they can't be bit-perfect. `eta-tui` on the Mac shows the track and position, with `space` to pause and `<` `>` to change tracks. Players with an exclusive (hog) mode, such as Audirvana or Roon, are bit-perfect through the "ETA" device too.
 
+## Playing files on Linux and Windows (beta)
+
+The Linux and Windows senders have the same bit-perfect player, driven from `eta-tui`:
+
+```sh
+eta-tui play ~/Music/Album        # a folder (in name order), or files: FLAC, WAV, AIFF, DSF, DFF
+```
+
+or press `f` in `eta-tui` to browse: `Enter` plays the folder from the file you choose, `a` plays a whole folder. The playlist shows in place of the buffer graph; `space` pauses, `<` `>` change tracks, `←` `→` seek 10 s, `x` stops. While a file plays, it is the sender's source, ahead of the ETA output device; when it stops, apps play through ETA again.
+
+ETA decodes the files itself (its own FLAC decoder, checked bit-exact against the reference `flac` in CI), with nothing extra to install. Tracks in the same format play gaplessly; DSD goes as native DSD when the DAC lists it, otherwise as DoP. On Linux the sender runs as root, so it opens each file as the user who asked for it: it plays only what you can read. ALAC isn't supported yet on Linux and Windows (it is on the Mac).
+
 ## Settings: send cycle and buffer level
 
 Two settings shape how audio crosses the network. Neither touches the samples: playback is bit-perfect at every setting. They trade **latency, robustness and load**.
@@ -166,6 +178,7 @@ Keys: `b` buffer level (10–500 ms; smaller is lower latency, bigger rides out 
 | **Wi-Fi** | Experimental: plays, with occasional dropouts |
 | **Linux sender**: an `eta` ALSA device (snd-aloop) sent by `eta-send.service`, clocked by the DAC | Working, verified bit-exact on a Raspberry Pi 4; the PipeWire output is untested |
 | **Windows sender** `eta-send.exe`: the **Speakers (ETA)** driver (bit-perfect in exclusive mode), with an ETA settings tab in Sound properties | **Beta**: test-signed, development machines only; Microsoft signing in progress ([windows/driver](windows/driver/README.md)) |
+| **File player on Linux and Windows**: `eta-tui play`, or `f` in eta-tui; FLAC, WAV, AIFF, DSF, DFF | 🧪 **Beta**: verified bit-perfect end to end in loopback tests (FLAC, WAV, AIFF); not yet tried on real hardware |
 | **Real-time `busy` mode** (`PREEMPT_RT`, isolated core) | Written, not yet tested |
 | **DSD** | 🧪 **Beta**, Mac: DSF and DFF files in ETA Player and `eta play`, as native DSD or DoP (`eta dsd auto\|native\|dop`; auto picks native when the DAC lists it). Use `dop` for DACs or bridges that play only DoP. Bit-perfect checks pass for native DSD64–DSD1024; tested on one DAC so far (plays as DoP). Not yet from Windows, or through the ETA output device |
 

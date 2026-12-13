@@ -1,4 +1,4 @@
-# Status sockets (eta-rx and etad)
+# Status sockets (eta-rx, etad and eta-send)
 
 Both ends serve the same line protocol on a Unix stream socket, so one client (`eta-tui`) drives either:
 
@@ -6,6 +6,8 @@ Both ends serve the same line protocol on a Unix stream socket, so one client (`
 |---|---|---|
 | Receiver `eta-rx` | `/run/eta-rx/eta-rx.sock` (`--status-socket <path>` changes it) | group `eta`, mode 0660 |
 | Sender `etad` (Mac) | `/var/run/eta/etad.sock` | group `admin`, mode 0660 (created by root before etad drops privileges) |
+| Sender `eta-send` (Linux) | `/run/eta-send/eta-send.sock` for the service; `$XDG_RUNTIME_DIR/eta-send.sock` when run as a user (`--status-socket <path>` changes it) | group `eta`, mode 0660 (as a user: that user, 0600) |
+| Sender `eta-send.exe` (Windows) | `%LOCALAPPDATA%\ETA\eta-send.sock` | the user; the per-user folder's permissions keep others out |
 
 Every `status` reply carries `"role": "receiver"` or `"role": "sender"`.
 
@@ -26,10 +28,11 @@ Every `status` reply carries `"role": "receiver"` or `"role": "sender"`.
 | `outputs` | receiver | the playback devices (DACs) and which one is in use (below) |
 | `output <id>` | receiver | `{"ok": true}` once switched to that device (an `id` from `outputs`); stops any stream, re-reads the DAC's formats and sends the sender new CAPS; persisted, overriding the config's `alsa_device` |
 | `buffer <ms>` | receiver | `{"ok": true}` once the buffer level is set (10–500 ms, SPEC 1.4); saved across restarts, overriding the config's `buffer_ms`. Senders hear it in CAPS; a running stream restarts at the new level |
-| `play pause`, `play resume`, `play toggle`, `play next`, `play prev`, `play stop` | sender (Mac) | `{"ok": true}`; controls `eta play` (the bit-perfect player). `prev` restarts the track if more than 3 s of it has played. Error `nothing is playing` otherwise |
-| `play seek <seconds>` | sender (Mac) | `{"ok": true}`; jumps to that point in the current track (the stream restarts there; a paused player resumes) |
+| `play files <start>` then, each after a tab, the files | sender (Linux, Windows) | `{"ok": true, "count": <n>}`; plays the files (absolute paths, UTF-8; up to 200) from track `<start>` (0 = the first), replacing any queue. FLAC, WAV, AIFF, DSF and DFF, decoded by `common/eta_decode.c`. On Linux `eta-send` opens each file as the user who sent the command (the socket's peer credentials), so it can play only what that user can read. What `eta-tui play` and its file browser send. On the Mac, `eta play` starts the player instead (over XPC) |
+| `play pause`, `play resume`, `play toggle`, `play next`, `play prev`, `play stop` | sender | `{"ok": true}`; controls the bit-perfect player (`eta play` on the Mac, `play files` on Linux and Windows). `prev` restarts the track if more than 3 s of it has played. Error `nothing is playing` otherwise |
+| `play seek <seconds>` | sender | `{"ok": true}`; jumps to that point in the current track; a paused player resumes. On the Mac the stream restarts there; on Linux and Windows it carries on, so the jump is heard after the buffer level (50 ms by default) |
 | `cycle <us>` | sender | `{"ok": true}`; the send cycle, 250–4,000 µs in steps of 250 (SPEC 1.6), saved; a running stream restarts at it |
-| `rx buffer <ms>`, `rx output <id>` | sender (Windows: `rx buffer` only) | `{"ok": true}` once etad has sent SET (SPEC 7.4) to the paired receiver; the receiver answers with CAPS (new `buffer_ms` / `rx_outputs`) or ERROR `BAD_SETTING` (shown in `last_error`) |
+| `rx buffer <ms>`, `rx output <id>` | sender (Linux and Windows: `rx buffer` only) | `{"ok": true}` once etad has sent SET (SPEC 7.4) to the paired receiver; the receiver answers with CAPS (new `buffer_ms` / `rx_outputs`) or ERROR `BAD_SETTING` (shown in `last_error`) |
 | `peers` | both | the paired device and the devices heard recently (below) |
 | `pair <id>` | both | `{"ok": true}` once paired with that device (one listed by `peers`); persisted. The receiver **adds** it to its paired senders (up to 8; error when full); a sender replaces its one receiver |
 | `unpair` | both | `{"ok": true}`; forgets the paired device, on the receiver **every** paired sender (sender: as `eta pair --reset`; receiver: as `eta-rx --unpair`) |
@@ -121,7 +124,7 @@ The same keys `eta status` prints, plus `ok`, `version` and `role`:
 *   `cycle_us` / `cycle_setting_us` (Mac sender): the cycle in use, and the one chosen with `cycle` (they differ when an older receiver made it fall back to 500).
 *   `stream.cycle_us` (receiver): the cycle the sender opened the stream with; arrival spacing is judged against it.
 *   `rx_outputs` (Mac sender): the receiver's playback devices from its CAPS (SPEC 1.5): `[{"id": "hw:CARD=E2,DEV=0", "name": "Eitr 2", "current": true}, ...]`; empty for receivers before 1.5.
-*   `player` (Mac sender): `null`, or while `eta play` runs `{"state": "playing"|"paused", "track": "<file name>", "index": 2, "count": 12, "format": "S24_3", "rate": 96000, "dsd_rate": 0, "dop": false, "position_s": 61.2, "duration_s": 245.0, "bit_perfect": true}`. `position_s` follows what has been sent, so it leads the DAC by the buffer level. For a DSD file (beta), `dsd_rate` is its DSD rate (11289600 for DSD256) and `dop` says it goes as DoP; `format` and `rate` are then what travels (DoP: 24-bit PCM at the DSD rate / 16; native: `DSD` at the rate / 32).
+*   `player` (senders): `null`, or while the player has a queue (`eta play` on the Mac, `play files` on Linux and Windows) `{"state": "playing"|"paused", "track": "<file name>", "index": 2, "count": 12, "format": "S24_3", "rate": 96000, "dsd_rate": 0, "dop": false, "position_s": 61.2, "duration_s": 245.0, "bit_perfect": true}`. `position_s` follows what has been sent, so it leads the DAC by the buffer level. For a DSD file (beta), `dsd_rate` is its DSD rate (11289600 for DSD256) and `dop` says it goes as DoP; `format` and `rate` are then what travels (DoP: 24-bit PCM at the DSD rate / 16; native: `DSD` at the rate / 32). Linux and Windows also say `"state": "loading"` while the track due is read into memory, and add `"error"` once a track was skipped (`"skipped <file>: <why>"`, such as a file that isn't stereo or a format the DAC doesn't take).
 *   `last_error` (optional string): the last problem worth showing, such as a receiver's `NOT_PAIRED`. Absent when there is none; cleared by the next CAPS from the receiver.
 *   `rx`: the receiver's last STATUS. `state` is the numeric SPEC STATE (0 UNPAIRED, 1 IDLE, 2 STREAMING, 3 NO_DAC). `arrival_us` / `write_us` are `[p50, p99, p99.9, max]`.
 *   No `uptime_s` on the sender (yet).
