@@ -40,5 +40,20 @@ while plutil -extract "$i" raw "$stage/comp.plist" >/dev/null 2>&1; do
 done
 pkgbuild --root "$r" --component-plist "$stage/comp.plist" --scripts mac/Installer/scripts \
     --identifier com.etaaudio.pkg --version "$ver" --ownership recommended --install-location / \
-    "$out/$name.pkg" >/dev/null
+    "$stage/eta.pkg" >/dev/null
+
+# A product archive around it, so Installer (and installer(8)) refuse macOS before 13 with their own
+# message: everything is built for 13 and later, and on 12 it would install but never start.
+cat > "$stage/dist.xml" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>ETA $ver</title>
+    <allowed-os-versions><os-version min="13.0"/></allowed-os-versions>
+    <options customize="never"/>
+    <choices-outline><line choice="eta"/></choices-outline>
+    <choice id="eta" visible="false"><pkg-ref id="com.etaaudio.pkg"/></choice>
+    <pkg-ref id="com.etaaudio.pkg" version="$ver" onConclusion="none">eta.pkg</pkg-ref>
+</installer-gui-script>
+EOF
+productbuild --distribution "$stage/dist.xml" --package-path "$stage" "$out/$name.pkg" >/dev/null
 echo "$out/$name.pkg"
