@@ -70,10 +70,17 @@ CPU=${ETA_UNAME_M:-$(uname -m)}
 case $OS in
     Darwin)
         PLATFORM=mac
-        if [ "$FAKE" = 1 ]; then v="test"; else v=$(sw_vers -productVersion); fi
+        if [ "$FAKE" = 1 ]; then v=${ETA_MACOS:-13.0}; else v=$(sw_vers -productVersion); fi
         # A shell under Rosetta says x86_64 on Apple Silicon: ask the kernel.
         [ "$FAKE" = 1 ] || [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" != 1 ] || CPU=arm64
         ok "Mac, macOS $v ($CPU)"
+        # ETA is built for macOS 13 and later: older, it would install but never start
+        major=${v%%.*}
+        case $major in *[!0-9]*|'') ;; *)
+            [ "$major" -ge 13 ] || stop "ETA needs macOS 13 (Ventura) or later, and this Mac has macOS $v.
+  Update it in System Preferences > Software Update if it offers macOS 13 or later; Intel Macs from
+  before about 2017 can't go past macOS 12, and can't run ETA as a sender." ;;
+        esac
         case $CPU in
             arm64) MACPKG="" ;;
             x86_64) MACPKG=-x86_64; say "note  Intel Macs are in beta: tell us how it goes (github.com/$REPO/issues)" ;;
