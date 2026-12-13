@@ -18,6 +18,7 @@ ETA is an open protocol and a set of small programs. A **sender** (a Mac, a Linu
 | | Sender (plays to ETA) | Receiver (drives the DAC) |
 |---|---|---|
 | **macOS** (Apple Silicon) | ✅ Working | — |
+| **macOS** (Intel) | 🧪 **Beta**: built and tested, not yet tried on Intel Mac hardware | — |
 | **Linux** (Raspberry Pi, x86-64, ARM64) | ✅ Working: an **ETA** output for ALSA apps (PipeWire: untested) | ✅ Working: `.deb`, Arch, Gentoo, portable tarball |
 | **Windows** 10/11 | 🧪 **Beta**: test-signed driver, development machines only | — |
 
@@ -63,7 +64,7 @@ After installing:
 | **Raspberry Pi OS, Debian, Ubuntu** | `sudo apt install ./eta-receiver_<version>_arm64.deb`, then `sudo eta-setup` | Same package, then `sudo eta-setup sender` |
 | **AudioLinux, Arch** | `sudo pacman -U eta-receiver-<version>-<arch>.pkg.tar.*`, then `sudo eta-setup` | Same, then `sudo eta-setup sender` |
 | **Gentoo, GentooPlayer, others** | [docs/INSTALL.md](docs/INSTALL.md) (ebuild, or the tarball's `install.sh`) | Same package, then `sudo eta-setup sender` |
-| **Mac** (Apple Silicon) | — | Open `ETA-<version>-macOS.pkg` (not notarized yet: System Settings → Privacy & Security → **Open Anyway**) |
+| **Mac** | — | Open `ETA-<version>-macOS.pkg` (Apple Silicon) or `ETA-<version>-macOS-x86_64.pkg` (Intel, beta) (not notarized yet: System Settings → Privacy & Security → **Open Anyway**) |
 | **From source** | `cd linux && sudo sh setup-receiver.sh` | `make -C mac && sudo sh mac/dev_install.sh` |
 
 Details, Wi-Fi and troubleshooting: [docs/INSTALL.md](docs/INSTALL.md).
@@ -167,7 +168,7 @@ Keys: `b` buffer level (10–500 ms; smaller is lower latency, bigger rides out 
 
 | Part | State |
 |---|---|
-| **Mac sender** (Apple Silicon): an "ETA" output device for any app, `etad`, `eta` CLI | Working. Bit-perfect with players that use exclusive (hog) mode; the shared system mix is float |
+| **Mac sender** (Apple Silicon; Intel in beta): an "ETA" output device for any app, `etad`, `eta` CLI | Working; 🧪 **Beta** on Intel. Bit-perfect with players that use exclusive (hog) mode; the shared system mix is float |
 | **Linux receiver** `eta-rx` (any ALSA DAC; Raspberry Pi, x86-64), systemd or OpenRC | Working; verified bit-perfect in loopback tests up to 1,411.2 kHz |
 | **Pairing and discovery**: several senders per receiver, device IDs, Bonjour (DNS-SD) announcements | Working |
 | **Switching between senders**: the newest music takes over; silent senders let go | Working (protocol revision 1.7) |
