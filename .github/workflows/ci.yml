@@ -39,14 +39,23 @@ jobs:
         working-directory: tools/eta-tui
 
   macos:
-    name: macOS (arm64)
-    runs-on: macos-latest
+    name: macOS (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-latest }
+          - { arch: x86_64, runner: macos-15-intel }   # Intel Macs
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
       - name: Build plug-in, etad and eta
-        run: make -C mac
+        run: make -C mac ARCH=${{ matrix.arch }}
       - name: Plug-in and etad tests
-        run: make -C mac test-driver test-etad
+        run: make -C mac ARCH=${{ matrix.arch }} test-driver test-etad
+      - name: Install the .pkg, check it runs, uninstall
+        run: sh packaging/macos-pkg.sh dist && sudo sh tests/mac_install_test.sh dist/ETA-*.pkg
+        env:
+          ARCH: ${{ matrix.arch }}
       - name: Decoder (FLAC, WAV, AIFF, DSD) against the reference flac
         run: brew install flac && sh tests/decode_test.sh
       - name: Build the macOS test sender
