@@ -4,7 +4,8 @@
 # Not root? It re-runs itself in a user + network namespace (unshare -rn), so no sudo is needed.
 # Knobs: SECS (default 20), PPM (simulated DAC offset, default 0), PAIRS, SIZES, UDP_PAIRS,
 #        BINDINGS ("raw udp multi move buffer" by default; "multi" = two paired senders taking turns,
-#        "move" = one sender changing interface, recognised by DEVICE_ID; "buffer" = a 200 ms buffer level; "set" = a paired sender's SET changing it; "cycle" = 250 us and 4 ms send cycles).
+#        "move" = one sender changing interface, recognised by DEVICE_ID; "buffer" = a 200 ms buffer level; "set" = a paired sender's SET changing it; "cycle" = 250 us and 4 ms send cycles;
+#        "player" = eta-send --player playing test-signal FLAC, WAV and AIFF files sent over its status socket).
 set -u
 if [ "$(id -u)" != 0 ] && [ -z "${ETA_IN_NS:-}" ]; then
     exec env ETA_IN_NS=1 unshare -rn sh "$0" "$@"
@@ -248,7 +249,45 @@ cycle_pass() {
     ip link del wa
 }
 
-for b in ${BINDINGS:-raw udp multi move buffer set cycle}; do
+# The file player: eta-send --player, a test-signal file sent over its status socket as eta-tui
+# does (`play files`), decoded by common/eta_decode.c; the receiver checks every sample. The queue
+# ends, the stream closes, and the receiver reports. Needs the flac command for the FLAC runs.
+player_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa mtu 9000 && ip link set wb mtu 9000 &&
+        ip link set wa up && ip link set wb up || exit 1
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    for spec in S16:44100:flac S24:96000:flac S32:192000:flac S24:48000:wav S16:44100:aiff; do
+        f=${spec%%:*}; rest=${spec#*:}; r=${rest%%:*}; kind=${rest#*:}
+        ../tools/eta-mkfile --format "$f" --rate "$r" --seconds 3 --seed 1 --out "$D/t.wav" || exit 1
+        case $kind in
+            flac) command -v flac >/dev/null || { echo "player: skipped $spec (no flac command)"; continue; }
+                  flac -s -f -o "$D/t.$kind" "$D/t.wav" ;;
+            aiff) command -v flac >/dev/null || { echo "player: skipped $spec (no flac command)"; continue; }
+                  flac -s -f -o "$D/t.flac" "$D/t.wav" && flac -s -f -d --force-aiff-format -o "$D/t.aiff" "$D/t.flac" ;;
+        esac
+        ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds 20 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+        rxp=$!
+        ./eta-send/eta-send --device-id-file "$D/id.tx" --iface wa --player --status-socket "$D/tx.sock" > "$D/tx.err" 2>&1 &
+        txp=$!
+        i=0; while [ ! -S "$D/tx.sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+        sleep 1   # paired and READY
+        python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(("play files 0\t" + sys.argv[2] + "\n").encode())
+r = s.recv(4096).decode(); print(r.strip(), file=sys.stderr); sys.exit(0 if "\"ok\":true" in r else 1)' "$D/tx.sock" "$D/t.$kind" 2>> "$D/tx.err"
+        sent=$?
+        wait "$rxp"
+        rc=$?
+        kill "$txp" 2>/dev/null; wait "$txp" 2>/dev/null
+        [ "$sent" -eq 0 ] || rc=1
+        n=$(sed -n 's/^verify: PASS: \([0-9]*\) frames.*/\1/p' "$D/rx.out")
+        [ -n "$n" ] && [ "$n" -ge $((r * 5 / 2)) ] || rc=1   # the whole 3 s file (less the preamble), not just part of it
+        report "pl" "$kind$f" "$r" auto "$rc"
+        rm -f "$D/tx.sock" "$D/t.wav" "$D/t.flac" "$D/t.aiff"
+    done
+    ip link del wa
+}
+
+for b in ${BINDINGS:-raw udp multi move buffer set cycle player}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
@@ -257,6 +296,7 @@ for b in ${BINDINGS:-raw udp multi move buffer set cycle}; do
         buffer) buffer_pass ;;
         set) set_pass ;;
         cycle) cycle_pass ;;
+        player) player_pass ;;
     esac
 done
 [ "$fail" -eq 0 ] && echo "all runs bit-perfect" || echo "FAILED"
