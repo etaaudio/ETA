@@ -30,18 +30,22 @@ jobs:
           path: dist/*.deb
 
   macos:
-    name: macOS .pkg (ad-hoc signed)
-    runs-on: macos-latest
+    name: macOS .pkg (${{ matrix.arch }}, ad-hoc signed)
+    strategy:
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-latest }
+          - { arch: x86_64, runner: macos-15-intel }   # Intel Macs
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
-      - name: Build eta-tui (included in the package)
-        run: cargo build --release --locked
-        working-directory: tools/eta-tui
       # TODO(release): sign and notarize with an Apple Developer ID; see packaging/macos-pkg.sh.
-      - run: sh packaging/macos-pkg.sh dist
+      - run: sh packaging/macos-pkg.sh dist   # builds eta-tui too
+        env:
+          ARCH: ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
+          name: macos-${{ matrix.arch }}
           path: dist/*.pkg
 
   release:
@@ -65,4 +69,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
             --title "ETA ${GITHUB_REF_NAME#v}" \
-            --notes "Pre-release. Install on each machine, receiver or sender (Linux or Mac): curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh   By hand: Raspberry Pi: sudo apt install ./eta-receiver_*_arm64.deb, then sudo eta-setup. Mac: open the .pkg (not notarized yet: System Settings > Privacy & Security > Open Anyway). See CHANGELOG.md, and SECURITY.md: no authentication yet. After attaching more files: sh packaging/release-sums.sh $GITHUB_REF_NAME"
+            --notes "Pre-release. Install on each machine, receiver or sender (Linux or Mac): curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh   By hand: Raspberry Pi: sudo apt install ./eta-receiver_*_arm64.deb, then sudo eta-setup. Mac: open ETA-*-macOS.pkg (Apple Silicon) or ETA-*-macOS-x86_64.pkg (Intel, beta) (not notarized yet: System Settings > Privacy & Security > Open Anyway). See CHANGELOG.md, and SECURITY.md: no authentication yet. After attaching more files: sh packaging/release-sums.sh $GITHUB_REF_NAME"
