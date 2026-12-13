@@ -4,6 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **ETA Player in the Mac package:** the `.pkg` (both chips) and the development zip now include ETA Player, installed in Applications and removed by `uninstall.sh`; before, only `make -C mac` with `dev_install.sh` installed it. It needs macOS 14; the rest of ETA runs on 13.
+- **Intel Macs (beta):** the Mac sender (plug-in, `etad`, `eta`, `eta-tui`) now runs on Intel Macs as well as Apple Silicon, from its own package, `ETA-<version>-macOS-x86_64.pkg`. `get-eta.sh` installs it on an Intel Mac (and still picks the Apple Silicon one from a Rosetta Terminal). `make -C mac` builds for the Mac it runs on, `ARCH=x86_64|arm64` for the other; `packaging/macos-pkg.sh` and `macos-zip.sh` take the same `ARCH`. CI builds and tests both on their own hardware, installs each package for real and uninstalls it (`tests/mac_install_test.sh`), and releases include both packages. Beta: built and tested under Rosetta, not yet tried on Intel Mac hardware.
+
 ## [0.2.0] - 2026-12-11
 
 - **`eta-setup` (Linux):** one command sets a machine up as a receiver or a sender and checks it. It picks the network port (wired with a link, then Wi-Fi with a 200 ms buffer) and the DAC (USB, then a DAC or S/PDIF HAT, then HDMI; no longer `hw:0`, which on a Pi is often the headphone jack), shows each choice to change, writes the config, starts the service and confirms it came up with the DAC open. It finds a Pi HAT whose overlay is missing and offers the `dtoverlay=` line, and stops with the reason on machines that can't take part (Chromebook Linux, WSL, NAT'd VMs and containers). `eta-setup check` changes nothing and reports config, ports, sound cards and services. `setup-receiver.sh`, the tarball's `install.sh` and every package's first config use it. Test: `tests/setup_test.sh`.

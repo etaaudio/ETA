@@ -4,7 +4,7 @@ app: $(OUT)/eta-player
 
 $(OUT)/eta-player: App/ETAPlayer.swift App/Info.plist App/ETAPlayer.icns
 	@mkdir -p $(OUT)
-	swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macos14.0 App/ETAPlayer.swift -o $@
+	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/ETAPlayer.swift -o $@
 	rm -rf "$(OUT)/ETA Player.app" && mkdir -p "$(OUT)/ETA Player.app/Contents/MacOS"
 	mkdir -p "$(OUT)/ETA Player.app/Contents/Resources"
 	cp App/Info.plist "$(OUT)/ETA Player.app/Contents/Info.plist"

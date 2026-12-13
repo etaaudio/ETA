@@ -67,8 +67,8 @@ OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=arm64 ETA_VERSION_LATEST=9.9.9 sh packaging
 expect "Mac: sender, .pkg" "ETA-9.9.9-macOS.pkg"
 OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=arm64 sh packaging/get-eta.sh --dry-run --receiver 2>&1)
 expect "Mac as receiver refused" "a Mac is a sender only"
-OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=x86_64 sh packaging/get-eta.sh --dry-run 2>&1)
-expect "Intel Mac refused" "needs Apple Silicon"
+OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=x86_64 ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run 2>&1)
+expect "Intel Mac: sender, Intel .pkg" "ETA-9.9.9-macOS-x86_64.pkg"
 
 echo
 if [ "$fails" = 0 ]; then echo "get_test: all passed"; else echo "get_test: $fails failed"; exit 1; fi
