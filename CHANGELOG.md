@@ -4,6 +4,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **File player on Linux and Windows (beta):** `eta-tui play <files or folders>`, or `f` in eta-tui to browse, plays FLAC, WAV, AIFF, DSF and DFF bit-perfect through `eta-send`, with the Mac's `play` commands and `player` status. A playlist panel, `space` pause, `<` `>` tracks, `←` `→` seek. Tracks in one format are gapless; DSD goes native or as DoP. While a file plays it comes before the ETA output device. On Linux `eta-send` opens each file as the user who asked (the socket's peer credentials), so root can't be used to read what they can't. `eta-send --player` streams only what is played. Test: `ci_loopback.sh`'s player pass, verified bit-perfect.
+- **Our own FLAC decoder** (`common/eta_flac.c`) and one decoder for every lossless format the players read (`common/eta_decode.c`; the Mac's DSD reader moved there). No new dependency. Test: `tests/decode_test.sh`, against the reference `flac`: every bit depth from 8 to 32, every block size, LPC order 32, all stereo modes, seeks, damaged files.
+- **Linux sender status socket:** `/run/eta-send/eta-send.sock` (group eta): `eta-tui` now shows a Linux sender, and its `cycle` and `b` (receiver buffer) work there. `eta-setup sender` adds you to group eta.
+
 ## [0.2.0] - 2026-12-11
 
 - **`eta-setup` (Linux):** one command sets a machine up as a receiver or a sender and checks it. It picks the network port (wired with a link, then Wi-Fi with a 200 ms buffer) and the DAC (USB, then a DAC or S/PDIF HAT, then HDMI; no longer `hw:0`, which on a Pi is often the headphone jack), shows each choice to change, writes the config, starts the service and confirms it came up with the DAC open. It finds a Pi HAT whose overlay is missing and offers the `dtoverlay=` line, and stops with the reason on machines that can't take part (Chromebook Linux, WSL, NAT'd VMs and containers). `eta-setup check` changes nothing and reports config, ports, sound cards and services. `setup-receiver.sh`, the tarball's `install.sh` and every package's first config use it. Test: `tests/setup_test.sh`.

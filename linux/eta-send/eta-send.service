@@ -11,6 +11,8 @@ EnvironmentFile=-/etc/default/eta-send
 ExecStartPre=modprobe snd-aloop
 ExecStart=/usr/bin/eta-send --driver --iface ${ETA_IFACE} $ETA_ARGS
 StateDirectory=eta-send
+# The status socket (eta-tui, and its file player): /run/eta-send/eta-send.sock, group eta
+RuntimeDirectory=eta-send
 Environment=XDG_STATE_HOME=/var/lib/eta-send
 Restart=always
 RestartSec=2
