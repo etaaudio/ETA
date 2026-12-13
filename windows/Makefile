@@ -4,13 +4,14 @@ CC      ?= gcc
 CFLAGS  ?= -O2 -g
 CFLAGS  += -std=c11 -Wall -Wextra -Werror -DNET_UDP_ONLY -D_WIN32_WINNT=0x0A00 -I../common -I../linux/eta-send -I.
 COMMON  := ../common
-SRC     := ../linux/eta-send/main.c net_tx_win.c source_wasapi.c source_drv.c status_win.c \
-           $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c $(COMMON)/eta_clock.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_format.c
+SRC     := ../linux/eta-send/main.c net_tx_win.c source_wasapi.c source_drv.c ../linux/eta-send/status.c ../linux/eta-send/player.c \
+           $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c $(COMMON)/eta_clock.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_format.c \
+           $(COMMON)/eta_decode.c $(COMMON)/eta_flac.c
 LIBS    := -lws2_32 -liphlpapi -lole32 -luuid -lavrt -lwinmm -lbcrypt -lsetupapi -static
 
 all: eta-send.exe drv-check.exe eta-driver.exe eta-proppage.dll eta-direct.dll direct-check.exe
 
-eta-send.exe: $(SRC) $(wildcard *.h) driver/Source/Inc/eta_drv.h ../linux/eta-send/net_tx.h $(wildcard $(COMMON)/*.h)
+eta-send.exe: $(SRC) $(wildcard *.h) $(wildcard ../linux/eta-send/*.h) driver/Source/Inc/eta_drv.h $(wildcard $(COMMON)/*.h)
 	$(CC) $(CFLAGS) $(SRC) -o $@ $(LIBS)
 
 # Bit-perfect check of the ETA speaker driver (windows/driver): exclusive-mode test signal in, ring out.

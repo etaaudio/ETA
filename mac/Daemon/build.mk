@@ -1,7 +1,8 @@
 # etad (design items 38-46). Included by mac/Makefile.
 ETAD_SRC := $(wildcard Daemon/*.c) \
             $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c $(COMMON)/eta_clock.c $(COMMON)/eta_format.c \
-            $(COMMON)/eta_histo.c $(COMMON)/eta_conf.c $(COMMON)/eta_testsignal.c
+            $(COMMON)/eta_histo.c $(COMMON)/eta_conf.c $(COMMON)/eta_testsignal.c \
+            $(COMMON)/eta_decode.c $(COMMON)/eta_flac.c
 
 daemon: $(OUT)/etad
 
@@ -31,7 +32,7 @@ test-etad:
 	    ../tests/test_etad_dnssd.c Daemon/dnssd.c -o $(OUT)/test_etad_dnssd
 	$(OUT)/test_etad_dnssd
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon \
-	    ../tests/test_etad_decode.c Daemon/decode.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_proto.c \
+	    ../tests/test_etad_decode.c Daemon/decode.c $(COMMON)/eta_decode.c $(COMMON)/eta_flac.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_proto.c \
 	    -framework AudioToolbox -framework CoreFoundation -o $(OUT)/test_etad_decode
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -I$(COMMON) ../tools/eta-mkfile.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_proto.c -o $(OUT)/eta-mkfile
 	ETA_MKFILE=$(OUT)/eta-mkfile $(OUT)/test_etad_decode
