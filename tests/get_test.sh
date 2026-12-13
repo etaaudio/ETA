@@ -67,6 +67,10 @@ OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=arm64 ETA_VERSION_LATEST=9.9.9 sh packaging
 expect "Mac: sender, .pkg" "ETA-9.9.9-macOS.pkg"
 OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=arm64 sh packaging/get-eta.sh --dry-run --receiver 2>&1)
 expect "Mac as receiver refused" "a Mac is a sender only"
+OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=x86_64 ETA_MACOS=12.7.6 sh packaging/get-eta.sh --dry-run 2>&1)
+expect "macOS 12 refused" "needs macOS 13 \(Ventura\) or later, and this Mac has macOS 12.7.6"
+OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=x86_64 ETA_MACOS=13.0 ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run 2>&1)
+expect "macOS 13 accepted" "ETA-9.9.9-macOS-x86_64.pkg"
 OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=x86_64 ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run 2>&1)
 expect "Intel Mac: sender, Intel .pkg" "ETA-9.9.9-macOS-x86_64.pkg"
 
