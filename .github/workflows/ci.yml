@@ -23,14 +23,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libavahi-compat-libdnssd-dev clang
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libavahi-compat-libdnssd-dev clang flac
       - name: Build receiver, test sender and tools
         run: make -C linux
       - name: Unit tests (ASan, UBSan, TSan)
         run: sh tests/run.sh
+      - name: Decoder (FLAC, WAV, AIFF, DSD) against the reference flac
+        run: sh tests/decode_test.sh
       - name: eta-setup and get-eta.sh (fake machines)
         run: sudo apt-get install -y shellcheck && shellcheck -s sh linux/eta-setup packaging/get-eta.sh packaging/release-sums.sh && sh tests/setup_test.sh && sh tests/get_test.sh
-      - name: Loopback test (every format, verified bit-perfect)
+      - name: Loopback test (every format and the file player, verified bit-perfect)
         run: sudo env SECS=5 sh tests/ci_loopback.sh
       - name: Build eta-tui
         run: cargo build --release --locked
@@ -54,6 +56,8 @@ jobs:
         run: sh packaging/macos-pkg.sh dist && sudo sh tests/mac_install_test.sh dist/ETA-*.pkg
         env:
           ARCH: ${{ matrix.arch }}
+      - name: Decoder (FLAC, WAV, AIFF, DSD) against the reference flac
+        run: brew install flac && sh tests/decode_test.sh
       - name: Build the macOS test sender
         run: make -C linux eta-send-mac
       - name: Unit tests (ASan, UBSan, TSan)
