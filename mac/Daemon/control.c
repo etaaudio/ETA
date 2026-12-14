@@ -6,6 +6,7 @@
  * changes), and XPC requests hop onto the same queue. Based on the tested
  * state machine in linux/eta-send/main.c. */
 #include "etad.h"
+#include <SystemConfiguration/SystemConfiguration.h>
 #include "eta_clock.h"
 #include "eta_conf.h"
 #include "eta_timeline.h"
@@ -274,12 +275,28 @@ static bool is_path(int ifi)
     return false;
 }
 
+/* The name the receiver lists this Mac by (HELLO's NAME): "ETA on <Computer Name>", the Mac's own name
+ * from System Settings > General > Sharing rather than its network hostname, so a receiver's pairing
+ * list reads well and tells this sender from others on the same Mac (eta-bae's is "BAE on ...").
+ * Cut at a character boundary to the 63 bytes the receiver keeps. */
+static void sender_name(char *out, size_t cap)
+{
+    char host[256] = "";
+    CFStringRef cn = SCDynamicStoreCopyComputerName(NULL, NULL);
+    if (!cn || !CFStringGetCString(cn, host, sizeof host, kCFStringEncodingUTF8)) gethostname(host, sizeof host - 1);
+    if (cn) CFRelease(cn);
+    size_t n = (size_t)snprintf(out, cap, "ETA on %s", host[0] ? host : "Mac");
+    if (n >= cap) n = cap - 1;
+    while (n > 0 && ((unsigned char)out[n] & 0xC0) == 0x80) n--;   /* not inside a UTF-8 character */
+    out[n] = 0;
+}
+
 static void send_upgrade_hello(void);
 
 static void send_hello(void)
 {
-    char name[64] = { 0 };
-    if (gethostname(name, sizeof name - 1)) strcpy(name, "Mac");
+    char name[64];
+    sender_name(name, sizeof name);
     uint8_t v = ETA_VERSION;
     eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_HELLO, c.epoch);
     ADD(ETA_TAG_VERSIONS, &v, 1);
@@ -313,8 +330,8 @@ static void send_hello(void)
 /* HELLO on each wired interface with a link, unicast where the receiver's MAC there is known. */
 static void send_upgrade_hello(void)
 {
-    char name[64] = { 0 };
-    if (gethostname(name, sizeof name - 1)) strcpy(name, "Mac");
+    char name[64];
+    sender_name(name, sizeof name);
     uint8_t v = ETA_VERSION, m[6];
     eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_HELLO, c.epoch);
     ADD(ETA_TAG_VERSIONS, &v, 1);
