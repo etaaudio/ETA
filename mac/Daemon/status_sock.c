@@ -93,6 +93,8 @@ static char *reply_for(char *cmd)
         bool buf = cmd[3] == 'b';
         if (control_rx_set(buf ? (uint32_t)strtoul(cmd + 10, NULL, 10) : 0, buf ? NULL : cmd + 10, &err) == 0)
             return strdup("{\"ok\":true}\n");
+    } else if (!strncmp(cmd, "rx pair ", 8)) {   /* revision 1.8: let a waiting sender in */
+        if (control_rx_pair(cmd + 8, &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strncmp(cmd, "cycle ", 6)) {   /* SPEC 1.6: the send cycle */
         if (control_set_cycle((uint32_t)strtoul(cmd + 6, NULL, 10), &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strcmp(cmd, "unpair")) {
