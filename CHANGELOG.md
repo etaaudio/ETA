@@ -4,6 +4,13 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-14
+
+- **Windows installer (beta):** `ETA-<version>-windows-setup.exe`. It checks test signing first (the driver is test-signed: with it off, the installer explains the steps and changes nothing), asks which network adapter faces the receiver, then runs the zip's own `install.ps1`; its uninstaller in Apps & features runs `uninstall.ps1`. Unattended: `/VERYSILENT /IFACE="Ethernet 2"`. `packaging/windows-setup.sh` builds it (the zip, then Inno Setup); a Windows workflow builds the driver, sender and installer for pull requests touching Windows code, and releases attach the installer and the zip. Tested installing over an existing install on Windows 11.
+- **Fixed (Windows):** updating with Sound settings open (or a DAW using ETA Direct) failed partway, leaving eta-send stopped: `install.ps1` couldn't overwrite the DLL in use. It now moves an in-use DLL aside (`*.old`, cleared on the next install).
+- **Windows build:** `windows-zip.sh` finds Visual Studio 2022 with `vswhere` (any edition) and uses its 64-bit MSBuild: with WDK 10.0.26100 the 32-bit one failed (`Unable to load DLL x86\InfVerif.dll`).
+- **Releases:** the release workflow drafts with whatever platforms built, naming any that are missing, so one stuck or failed platform no longer holds back the others.
+
 ## [0.3.1] - 2026-12-14
 
 - **macOS disk image:** `ETA-<version>-macOS.dmg` (and `-x86_64.dmg`) holds the same installer package as the `.pkg`, as "Install ETA.pkg", with a read-me: install, Open Anyway, choose "ETA: <DAC>", check, remove. `packaging/macos-dmg.sh` builds it from `macos-pkg.sh`, so the two can't drift; the release workflow attaches both. `get-eta.sh` still installs the `.pkg`.
