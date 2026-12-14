@@ -7,7 +7,9 @@ set -eu
 VERSION=$(cat VERSION)
 # Any Visual Studio 2022 edition (Community here, Enterprise on GitHub's runners): vswhere finds it.
 VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
-MSBUILD=$(cygpath -u "$("$VSWHERE" -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | head -n 1 | tr -d '\r')")
+# The 64-bit MSBuild: the Driver Kit loads the InfVerif.dll matching MSBuild's own bitness, and WDK
+# 10.0.26100 ships only x64 and arm64 ones (the 32-bit MSBuild fails: "Unable to load DLL x86\InfVerif.dll").
+MSBUILD=$(cygpath -u "$("$VSWHERE" -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\amd64\MSBuild.exe' | head -n 1 | tr -d '\r')")
 OUT=dist/eta-windows-$VERSION
 
 make -C windows eta-send.exe drv-check.exe direct-check.exe eta-driver.exe eta-proppage.dll eta-direct.dll
