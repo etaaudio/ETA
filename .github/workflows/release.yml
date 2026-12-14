@@ -53,10 +53,18 @@ jobs:
             dist/*.pkg
             dist/*.dmg
 
+  windows:
+    name: Windows installer (beta)
+    uses: ./.github/workflows/windows-setup.yml
+
+  # Drafts the release with whatever platforms built, so one stuck or failed platform (GitHub's macOS
+  # runners can sit queued for hours) doesn't hold back the others. The draft's notes name what's
+  # missing; build it later, attach it, then: sh packaging/release-sums.sh <tag>. A job still queued
+  # keeps this waiting: cancel it (gh run cancel, or in the Actions tab) to release without it.
   release:
     name: Draft release
-    needs: [linux, macos]
-    if: ${{ needs.macos.result == 'success' && needs.linux.result == 'success' }}
+    needs: [linux, macos, windows]
+    if: ${{ always() && (needs.linux.result == 'success' || needs.macos.result == 'success' || needs.windows.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -71,7 +79,15 @@ jobs:
       - name: Create a draft release with the packages
         env:
           GH_TOKEN: ${{ github.token }}
+          LINUX: ${{ needs.linux.result }}
+          MACOS: ${{ needs.macos.result }}
+          WINDOWS: ${{ needs.windows.result }}
         run: |
+          missing=""
+          [ "$LINUX" = success ] || missing="$missing receiver .deb packages ($LINUX);"
+          [ "$MACOS" = success ] || missing="$missing macOS .pkg and .dmg ($MACOS);"
+          [ "$WINDOWS" = success ] || missing="$missing Windows installer and zip ($WINDOWS);"
+          [ -z "$missing" ] || missing="MISSING, build and attach before publishing, then sh packaging/release-sums.sh $GITHUB_REF_NAME:$missing   "
           gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
             --title "ETA ${GITHUB_REF_NAME#v}" \
-            --notes "Pre-release. Install on each machine, receiver or sender (Linux or Mac): curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh   By hand: Raspberry Pi: sudo apt install ./eta-receiver_*_arm64.deb, then sudo eta-setup. Mac: open ETA-*-macOS.pkg (Apple Silicon) or ETA-*-macOS-x86_64.pkg (Intel, beta), or the same in the .dmg (not notarized yet: System Settings > Privacy & Security > Open Anyway). See CHANGELOG.md, and SECURITY.md: no authentication yet. After attaching more files: sh packaging/release-sums.sh $GITHUB_REF_NAME"
+            --notes "${missing}Pre-release. Install on each machine, receiver or sender (Linux or Mac): curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh   By hand: Raspberry Pi: sudo apt install ./eta-receiver_*_arm64.deb, then sudo eta-setup. Mac: open ETA-*-macOS.pkg (Apple Silicon) or ETA-*-macOS-x86_64.pkg (Intel, beta), or the same in the .dmg (not notarized yet: System Settings > Privacy & Security > Open Anyway). Windows (beta): ETA-*-windows-setup.exe (the driver is test-signed: it needs test signing on). See CHANGELOG.md, and SECURITY.md: no authentication yet. After attaching more files: sh packaging/release-sums.sh $GITHUB_REF_NAME"
