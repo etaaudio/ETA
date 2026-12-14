@@ -4,6 +4,11 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-14
+
+- **macOS disk image:** `ETA-<version>-macOS.dmg` (and `-x86_64.dmg`) holds the same installer package as the `.pkg`, as "Install ETA.pkg", with a read-me: install, Open Anyway, choose "ETA: <DAC>", check, remove. `packaging/macos-dmg.sh` builds it from `macos-pkg.sh`, so the two can't drift; the release workflow attaches both. `get-eta.sh` still installs the `.pkg`.
+- **Fixed:** a Mac sender streaming native DSD reported its wire format as `?`, so eta-tui showed `DSD64 @ 2822400 Hz, native → ?`. It now says `DSD_U32_BE` / `DSD_U32_LE`.
+
 ## [0.3.0] - 2026-12-12
 
 - **File player on Linux and Windows (beta):** `eta-tui play <files or folders>`, or `f` in eta-tui to browse, plays FLAC, WAV, AIFF, DSF and DFF bit-perfect through `eta-send`, with the Mac's `play` commands and `player` status. A playlist panel, `space` pause, `<` `>` tracks, `←` `→` seek. Tracks in one format are gapless; DSD goes native or as DoP. While a file plays it comes before the ETA output device. On Linux `eta-send` opens each file as the user who asked (the socket's peer credentials), so root can't be used to read what they can't. `eta-send --player` streams only what is played. Test: `ci_loopback.sh`'s player pass, verified bit-perfect.
