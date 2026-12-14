@@ -53,5 +53,5 @@ fi
 #    new daemon and leave stale state when it dies; the new instance attaches within 1 s.
 killall coreaudiod 2>/dev/null || true
 launchctl bootstrap system "$PLIST"
-echo "ok: ETA installed. Choose \"ETA: <your DAC>\" in Sound settings; status: eta status or eta-tui"
+echo "ok: ETA installed. Choose \"ETA\" in Sound settings; status: eta status or eta-tui"
 exit 0

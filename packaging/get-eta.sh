@@ -301,7 +301,7 @@ case $KIND in
         sleep 3
         /usr/local/bin/eta status 2>&1 | sed 's/^/  /' || true
         echo
-        say "Next: System Settings > Sound > Output > \"ETA: <your DAC>\" (it appears once the receiver"
+        say "Next: System Settings > Sound > Output > \"ETA\" (it appears once the receiver"
         say "answers), and play. Watch it with: eta-tui. Remove: sudo sh \"/Library/Application Support/ETA/uninstall.sh\""
         exit 0 ;;
     deb)
