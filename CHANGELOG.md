@@ -4,6 +4,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Mac output's name:** the output in Sound settings and Audio MIDI Setup is now just "ETA", not "ETA: <DAC name>" (such as "ETA: Eitr 2"). The DAC and receiver show in `eta status` and eta-tui.
 - **Mac sender's name:** a receiver now lists the Mac as "ETA on <Computer Name>" (the name in System Settings > General > Sharing, such as "ETA on Tom's MacBook Air") instead of its network hostname (`Toms-Air.localdomain`). It reads better in the receiver's pairing list and tells ETA apart from another sender on the same Mac, such as eta-bae's "BAE on ...". The receiver takes the name from each HELLO, so a Mac already paired shows it at once.
 
 ## [0.3.2] - 2026-12-14
