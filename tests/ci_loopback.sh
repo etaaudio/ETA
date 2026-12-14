@@ -22,7 +22,7 @@ report() {   # report <binding> <format> <rate> <max_packet> <rc>
     printf '%-3s %-8s %6s Hz  max_packet %4s  %s\n' "$1" "$2" "$3" "$4" "$(tr '\n' ' ' < "$D/rx.out")"
     if [ "$5" -ne 0 ]; then
         fail=1
-        tail -n 6 "$D/rx.err" "$D/tx.err"
+        tail -n 40 "$D/rx.err" "$D/tx.err"
     fi
 }
 
@@ -206,7 +206,7 @@ move_pass() {
     streams=$(grep -c ': stream ' "$D/rx.err")
     if [ $brc -eq 0 ] && [ "$streams" -eq 2 ] && grep -q ' moved from ' "$D/rx.err" &&
         grep -q 'ending the stream on the old path' "$D/rx.err" && [ "$(wc -l < "$D/peer")" -eq 1 ] &&
-        grep -q "^mac $mac2 id [0-9a-f]\{32\}\$" "$D/peer"; then
+        grep -q "^mac $mac2 id [0-9a-f]\{32\}\( host [0-9a-f]\{32\}\)\?\$" "$D/peer"; then
         echo "move: PASS: streaming on wa, same DEVICE_ID on wa2: pairing moved, old stream ended, new one played" > "$D/rx.out"
         report mov S32_LE 48000 1500 0
     else
