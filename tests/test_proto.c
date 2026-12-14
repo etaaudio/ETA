@@ -241,8 +241,20 @@ static void tlv_index(void)
     printf("ok   TLV index and list join\n");
 }
 
+/* eta_utf8_len: the names status JSON keeps (UTF-8) and replaces (anything else). */
+static void utf8(void)
+{
+    const unsigned char *ok[] = { (const unsigned char *)"A", (const unsigned char *)"\xc3\xa9", (const unsigned char *)"\xe2\x80\x99",
+                                  (const unsigned char *)"\xf0\x9f\x8e\xb5" };   /* A, é, ’, 🎵 */
+    for (int i = 0; i < 4; i++) assert(eta_utf8_len(ok[i]) == i + 1);
+    const char *bad[] = { "\x80", "\xc0\xaf", "\xc3", "\xe2\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xff", "\xe0\x80\xaf" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(eta_utf8_len((const unsigned char *)bad[i]) == 0);
+    printf("ok   UTF-8 names: kept when valid (é ’ 🎵), refused when stray, truncated, overlong or a surrogate\n");
+}
+
 int main(void)
 {
+    utf8();
     spec_examples();
     round_trips();
     validation_rules();
