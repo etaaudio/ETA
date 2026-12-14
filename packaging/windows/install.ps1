@@ -32,6 +32,12 @@ Start-Sleep 1
 
 Write-Host "2/5 copying to $dest"
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
+# A DLL in use (the ETA tab while Sound settings are open, ETA Direct in a DAW) can't be overwritten
+# but can be renamed: move it aside so the copy goes through, and clear what's left from last time.
+Get-ChildItem $dest -Filter '*.old' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+foreach ($f in Get-ChildItem $dest -Filter '*.dll' -ErrorAction SilentlyContinue) {
+    try { Remove-Item $f.FullName -Force -ErrorAction Stop } catch { Rename-Item $f.FullName "$($f.Name).$([guid]::NewGuid().ToString('N')).old" }
+}
 Copy-Item -Recurse -Force (Join-Path $here '*') $dest
 
 Write-Host '3/5 trusting the driver certificate and adding Speakers (ETA)'
