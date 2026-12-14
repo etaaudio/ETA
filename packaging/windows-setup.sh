@@ -1,0 +1,15 @@
+#!/bin/sh
+# Build the Windows installer. Run on Windows in an MSYS2 UCRT64 shell from the repo root:
+#   sh packaging/windows-setup.sh
+# Builds the zip first (packaging/windows-zip.sh: needs MSYS2 gcc/make/rust and Visual Studio 2022
+# with the Driver Kit), then ETA-<version>-windows-setup.exe from it with Inno Setup 6
+# (packaging/windows/eta-setup.iss). The installer runs the zip's install.ps1 and uninstall.ps1.
+# Beta: the driver is test-signed, so the installer stops unless test signing is on.
+# SPDX-License-Identifier: MIT
+set -eu
+VERSION=$(cat VERSION)
+sh packaging/windows-zip.sh
+ISCC=${ISCC:-"/c/Program Files (x86)/Inno Setup 6/ISCC.exe"}
+"$ISCC" /Q "/DVersion=$VERSION" "/DPayload=$(cygpath -w "dist/eta-windows-$VERSION")" "/O$(cygpath -w dist)" \
+    "$(cygpath -w packaging/windows/eta-setup.iss)"
+echo "built dist/ETA-$VERSION-windows-setup.exe"

@@ -5,7 +5,9 @@
 # Output: dist/eta-windows-<version>.zip with install.ps1 / uninstall.ps1.
 set -eu
 VERSION=$(cat VERSION)
-MSBUILD="/c/Program Files/Microsoft Visual Studio/2022/Community/MSBuild/Current/Bin/MSBuild.exe"
+# Any Visual Studio 2022 edition (Community here, Enterprise on GitHub's runners): vswhere finds it.
+VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+MSBUILD=$(cygpath -u "$("$VSWHERE" -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | head -n 1 | tr -d '\r')")
 OUT=dist/eta-windows-$VERSION
 
 make -C windows eta-send.exe drv-check.exe direct-check.exe eta-driver.exe eta-proppage.dll eta-direct.dll
