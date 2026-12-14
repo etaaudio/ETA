@@ -1385,6 +1385,7 @@ static const char *wire_name(eta_format f)
     switch (f) {
     case ETA_FMT_S16_LE: return "S16_LE";  case ETA_FMT_S24_3LE: return "S24_3LE";
     case ETA_FMT_S24_LE: return "S24_LE";  case ETA_FMT_S32_LE: return "S32_LE";
+    case ETA_FMT_DSD_U32_BE: return "DSD_U32_BE";  case ETA_FMT_DSD_U32_LE: return "DSD_U32_LE";
     default: return "?";
     }
 }
