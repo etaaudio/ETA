@@ -4,6 +4,11 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Pairing without SSH (protocol revision 1.8):** a second sender no longer needs eta-tui on the receiver.
+  - **Same computer:** senders now send a HOST_ID, the same for every sender on one computer. A new sender on a computer that's already paired (BAE next to ETA on one Mac) pairs by itself.
+  - **Another computer:** the receiver tells paired senders who is waiting to pair, and ETA Player shows them under "Waiting to pair" with an **Allow** button (`rx pair <id>` on the status socket).
+  - Receivers keep each sender's HOST_ID in the pairing file (`host <hex>`; older files load as before). A sender that's already paired learns it from its next HELLO, so update the receiver and the senders, then let each sender say HELLO once.
+
 - **Mac output's name:** the output in Sound settings and Audio MIDI Setup is now just "ETA", not "ETA: <DAC name>" (such as "ETA: Eitr 2"). The DAC and receiver show in `eta status` and eta-tui.
 - **Mac sender's name:** a receiver now lists the Mac as "ETA on <Computer Name>" (the name in System Settings > General > Sharing, such as "ETA on Tom's MacBook Air") instead of its network hostname (`Toms-Air.localdomain`). It reads better in the receiver's pairing list and tells ETA apart from another sender on the same Mac, such as eta-bae's "BAE on ...". The receiver takes the name from each HELLO, so a Mac already paired shows it at once.
 
