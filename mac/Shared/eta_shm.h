@@ -46,7 +46,7 @@ typedef struct {
     _Alignas(ETA_SHM_LINE) _Atomic uint32_t caps_seq;
     _Atomic uint32_t caps_generation;
     uint32_t n_formats;
-    char device_name[64];                 /* UTF-8, NUL-terminated: "ETA: <DAC name>" */
+    char device_name[64];                 /* UTF-8, NUL-terminated: "ETA" */
     eta_shm_format formats[ETA_SHM_FORMATS];   /* physical format x rate the plug-in advertises */
 
     /* ---- etad: link and clock ---- */

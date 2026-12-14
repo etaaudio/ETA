@@ -565,8 +565,9 @@ static void publish_caps(void)
 {
     eta_shm_format f[ETA_SHM_FORMATS];
     uint32_t n = caps_advertise(&c.caps, f, ETA_SHM_FORMATS);
-    char name[64];
-    snprintf(name, sizeof name, "ETA: %s", c.dac_name[0] ? c.dac_name : c.rx_name[0] ? c.rx_name : "receiver");
+    /* The output's name in Sound settings: just "ETA". The DAC and receiver are in eta status and eta-tui;
+     * putting them in the name made it change with the DAC and crowd the menu. */
+    char name[64] = "ETA";
     caps_publish(W.shm, f, n, name);
     fprintf(stderr, "etad: device \"%s\": %u formats\n", name, n);
 }
