@@ -30,7 +30,7 @@ jobs:
           path: dist/*.deb
 
   macos:
-    name: macOS .pkg (${{ matrix.arch }}, ad-hoc signed)
+    name: macOS .pkg and .dmg (${{ matrix.arch }}, ad-hoc signed)
     strategy:
       matrix:
         include:
@@ -43,10 +43,15 @@ jobs:
       - run: sh packaging/macos-pkg.sh dist   # builds eta-tui too
         env:
           ARCH: ${{ matrix.arch }}
+      - run: sh packaging/macos-dmg.sh dist   # the same package in a disk image
+        env:
+          ARCH: ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}
-          path: dist/*.pkg
+          path: |
+            dist/*.pkg
+            dist/*.dmg
 
   release:
     name: Draft release
@@ -69,4 +74,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
             --title "ETA ${GITHUB_REF_NAME#v}" \
-            --notes "Pre-release. Install on each machine, receiver or sender (Linux or Mac): curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh   By hand: Raspberry Pi: sudo apt install ./eta-receiver_*_arm64.deb, then sudo eta-setup. Mac: open ETA-*-macOS.pkg (Apple Silicon) or ETA-*-macOS-x86_64.pkg (Intel, beta) (not notarized yet: System Settings > Privacy & Security > Open Anyway). See CHANGELOG.md, and SECURITY.md: no authentication yet. After attaching more files: sh packaging/release-sums.sh $GITHUB_REF_NAME"
+            --notes "Pre-release. Install on each machine, receiver or sender (Linux or Mac): curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh   By hand: Raspberry Pi: sudo apt install ./eta-receiver_*_arm64.deb, then sudo eta-setup. Mac: open ETA-*-macOS.pkg (Apple Silicon) or ETA-*-macOS-x86_64.pkg (Intel, beta), or the same in the .dmg (not notarized yet: System Settings > Privacy & Security > Open Anyway). See CHANGELOG.md, and SECURITY.md: no authentication yet. After attaching more files: sh packaging/release-sums.sh $GITHUB_REF_NAME"
