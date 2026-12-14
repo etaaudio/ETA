@@ -3,6 +3,7 @@
 ; It runs the zip's own install.ps1 and, to remove, uninstall.ps1: one way to install ETA, not two.
 ; Before anything is copied it checks test signing (the driver is test-signed until it is
 ; attestation-signed) and asks which network adapter faces the receiver.
+; Unattended:  ETA-<v>-windows-setup.exe /VERYSILENT /IFACE="Ethernet 2"   (/IFACE names the adapter)
 
 #ifndef Version
   #define Version "0.0.0"
@@ -64,12 +65,12 @@ function InitializeSetup(): Boolean;
 begin
   Result := TestSigningOn();
   if not Result then
-    MsgBox('ETA''s Windows driver is test-signed (beta), so Windows only loads it in test-signing mode.' + #13#10#13#10 +
+    SuppressibleMsgBox('ETA''s Windows driver is test-signed (beta), so Windows only loads it in test-signing mode.' + #13#10#13#10 +
            '1. Make a restore point.' + #13#10 +
            '2. Turn Secure Boot off in your PC''s firmware settings.' + #13#10 +
            '3. In an administrator Command Prompt:  bcdedit /set testsigning on' + #13#10 +
            '4. Restart, then run this installer again.' + #13#10#13#10 +
-           'Nothing has been changed.', mbInformation, MB_OK);
+           'Nothing has been changed.', mbInformation, MB_OK, IDOK);
 end;
 
 { The adapters eta-send can use: the name before " index " on each line of --list-interfaces. }
@@ -96,11 +97,17 @@ begin
 end;
 
 procedure InitializeWizard();
+var
+  Wanted: String;
+  I: Integer;
 begin
   IfacePage := CreateInputOptionPage(wpLicense, 'Network', 'Which network adapter faces the ETA receiver?',
     'ETA sends on this adapter. Wired Ethernet is best. To change it later, run this installer again.', True, False);
   ListInterfaces();
   if GetArrayLength(Ifaces) > 0 then IfacePage.SelectedValueIndex := 0;
+  Wanted := ExpandConstant('{param:IFACE|}');   { /IFACE="Ethernet 2": that adapter, for unattended installs }
+  for I := 0 to GetArrayLength(Ifaces) - 1 do
+    if CompareText(Ifaces[I], Wanted) = 0 then IfacePage.SelectedValueIndex := I;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -123,7 +130,7 @@ begin
   WizardForm.StatusLabel.Caption := 'Adding Speakers (ETA) and starting eta-send...';
   if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\eta\install.ps1') +
               '" -Interface "' + Iface + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-    MsgBox('install.ps1 stopped (exit ' + IntToStr(Code) + '). To see why, run it in an administrator PowerShell:' + #13#10 +
+    SuppressibleMsgBox('install.ps1 stopped (exit ' + IntToStr(Code) + '). To see why, run it in an administrator PowerShell:' + #13#10 +
            'powershell -ExecutionPolicy Bypass -File install.ps1 -Interface "' + Iface + '"' + #13#10 +
-           'from the zip of this release.', mbError, MB_OK);
+           'from the zip of this release.', mbError, MB_OK, IDOK);
 end;
