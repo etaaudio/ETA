@@ -64,7 +64,7 @@ After installing:
 | **Raspberry Pi OS, Debian, Ubuntu** | `sudo apt install ./eta-receiver_<version>_arm64.deb`, then `sudo eta-setup` | Same package, then `sudo eta-setup sender` |
 | **AudioLinux, Arch** | `sudo pacman -U eta-receiver-<version>-<arch>.pkg.tar.*`, then `sudo eta-setup` | Same, then `sudo eta-setup sender` |
 | **Gentoo, GentooPlayer, others** | [docs/INSTALL.md](docs/INSTALL.md) (ebuild, or the tarball's `install.sh`) | Same package, then `sudo eta-setup sender` |
-| **Mac** | — | Open `ETA-<version>-macOS.pkg` (Apple Silicon) or `ETA-<version>-macOS-x86_64.pkg` (Intel, beta) (not notarized yet: System Settings → Privacy & Security → **Open Anyway**) |
+| **Mac** | — | Open `ETA-<version>-macOS.pkg` (Apple Silicon) or `ETA-<version>-macOS-x86_64.pkg` (Intel, beta), or the same package in `ETA-<version>-macOS.dmg` (not notarized yet: System Settings → Privacy & Security → **Open Anyway**) |
 | **From source** | `cd linux && sudo sh setup-receiver.sh` | `make -C mac && sudo sh mac/dev_install.sh` |
 
 Details, Wi-Fi and troubleshooting: [docs/INSTALL.md](docs/INSTALL.md).
