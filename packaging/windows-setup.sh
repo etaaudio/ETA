@@ -10,6 +10,7 @@ set -eu
 VERSION=$(cat VERSION)
 sh packaging/windows-zip.sh
 ISCC=${ISCC:-"/c/Program Files (x86)/Inno Setup 6/ISCC.exe"}
-"$ISCC" /Q "/DVersion=$VERSION" "/DPayload=$(cygpath -w "dist/eta-windows-$VERSION")" "/O$(cygpath -w dist)" \
+# MSYS2 would rewrite /D... and /O... as Unix paths: pass ISCC its options as they are.
+MSYS2_ARG_CONV_EXCL="*" "$ISCC" /Q "/DVersion=$VERSION" "/DPayload=$(cygpath -w "dist/eta-windows-$VERSION")" "/O$(cygpath -w dist)" \
     "$(cygpath -w packaging/windows/eta-setup.iss)"
 echo "built dist/ETA-$VERSION-windows-setup.exe"
