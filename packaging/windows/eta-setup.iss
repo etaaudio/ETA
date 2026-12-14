@@ -1,0 +1,129 @@
+; ETA for Windows (beta): the installer. SPDX-License-Identifier: MIT
+; Built by packaging/windows-setup.sh (iscc /DVersion=<v> /DPayload=<the zip's folder>).
+; It runs the zip's own install.ps1 and, to remove, uninstall.ps1: one way to install ETA, not two.
+; Before anything is copied it checks test signing (the driver is test-signed until it is
+; attestation-signed) and asks which network adapter faces the receiver.
+
+#ifndef Version
+  #define Version "0.0.0"
+#endif
+#ifndef Payload
+  #error Pass /DPayload=<folder with eta-send.exe, install.ps1 and driver\>
+#endif
+
+[Setup]
+AppId={{09B5D621-EEBB-4389-A6E3-41645CB980A9}
+AppName=ETA
+AppVersion={#Version}
+AppPublisher=ETA Audio LLC
+AppPublisherURL=https://github.com/etaaudio/ETA
+; install.ps1 puts ETA in C:\Program Files\ETA; this is only where the uninstaller lives
+DefaultDirName={commonpf}\ETA
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+UninstallFilesDir={commonappdata}\ETA Setup
+UninstallDisplayName=ETA {#Version} (beta)
+UninstallDisplayIcon={sys}\mmsys.cpl
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+OutputBaseFilename=ETA-{#Version}-windows-setup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+LicenseFile={#Payload}\LICENSE
+
+[Files]
+Source: "{#Payload}\*"; DestDir: "{tmp}\eta"; Flags: recursesubdirs ignoreversion deleteafterinstall
+
+[UninstallRun]
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{commonpf}\ETA\uninstall.ps1"""; \
+  Flags: runhidden waituntilterminated; RunOnceId: "EtaUninstall"
+
+[Code]
+var
+  IfacePage: TInputOptionWizardPage;
+  Ifaces: TArrayOfString;
+
+function TestSigningOn(): Boolean;
+var
+  Out: String;
+  Lines: TArrayOfString;
+  I, Code: Integer;
+begin
+  Result := False;
+  Out := ExpandConstant('{tmp}\bcdedit.txt');
+  if Exec(ExpandConstant('{cmd}'), '/C bcdedit /enum {current} > "' + Out + '"', '', SW_HIDE, ewWaitUntilTerminated, Code)
+     and LoadStringsFromFile(Out, Lines) then
+    for I := 0 to GetArrayLength(Lines) - 1 do
+      if (Pos('testsigning', Lowercase(Lines[I])) > 0) and (Pos('yes', Lowercase(Lines[I])) > 0) then Result := True;
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := TestSigningOn();
+  if not Result then
+    MsgBox('ETA''s Windows driver is test-signed (beta), so Windows only loads it in test-signing mode.' + #13#10#13#10 +
+           '1. Make a restore point.' + #13#10 +
+           '2. Turn Secure Boot off in your PC''s firmware settings.' + #13#10 +
+           '3. In an administrator Command Prompt:  bcdedit /set testsigning on' + #13#10 +
+           '4. Restart, then run this installer again.' + #13#10#13#10 +
+           'Nothing has been changed.', mbInformation, MB_OK);
+end;
+
+{ The adapters eta-send can use: the name before " index " on each line of --list-interfaces. }
+procedure ListInterfaces();
+var
+  Out, Line: String;
+  Lines: TArrayOfString;
+  I, P, Code: Integer;
+begin
+  ExtractTemporaryFile('eta-send.exe');
+  Out := ExpandConstant('{tmp}\ifaces.txt');
+  SetArrayLength(Ifaces, 0);
+  if Exec(ExpandConstant('{cmd}'), '/C ""' + ExpandConstant('{tmp}\eta-send.exe') + '" --list-interfaces > "' + Out + '" 2>&1"',
+          '', SW_HIDE, ewWaitUntilTerminated, Code) and LoadStringsFromFile(Out, Lines) then
+    for I := 0 to GetArrayLength(Lines) - 1 do begin
+      Line := Lines[I];
+      P := Pos(' index ', Line);
+      if (P > 0) and (Copy(Line, 1, 2) = '  ') then begin
+        SetArrayLength(Ifaces, GetArrayLength(Ifaces) + 1);
+        Ifaces[GetArrayLength(Ifaces) - 1] := Trim(Copy(Line, 1, P - 1));
+        IfacePage.Add(Trim(Line));
+      end;
+    end;
+end;
+
+procedure InitializeWizard();
+begin
+  IfacePage := CreateInputOptionPage(wpLicense, 'Network', 'Which network adapter faces the ETA receiver?',
+    'ETA sends on this adapter. Wired Ethernet is best. To change it later, run this installer again.', True, False);
+  ListInterfaces();
+  if GetArrayLength(Ifaces) > 0 then IfacePage.SelectedValueIndex := 0;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (CurPageID = IfacePage.ID) and (GetArrayLength(Ifaces) = 0) then begin
+    MsgBox('eta-send found no network adapters. Check that IPv6 is on for the adapter facing the receiver.', mbError, MB_OK);
+    Result := False;
+  end;
+end;
+
+{ install.ps1 from the extracted zip: copies to C:\Program Files\ETA, adds Speakers (ETA), starts eta-send at logon. }
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
+  Iface: String;
+begin
+  if CurStep <> ssPostInstall then Exit;
+  Iface := Ifaces[IfacePage.SelectedValueIndex];
+  WizardForm.StatusLabel.Caption := 'Adding Speakers (ETA) and starting eta-send...';
+  if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\eta\install.ps1') +
+              '" -Interface "' + Iface + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    MsgBox('install.ps1 stopped (exit ' + IntToStr(Code) + '). To see why, run it in an administrator PowerShell:' + #13#10 +
+           'powershell -ExecutionPolicy Bypass -File install.ps1 -Interface "' + Iface + '"' + #13#10 +
+           'from the zip of this release.', mbError, MB_OK);
+end;
