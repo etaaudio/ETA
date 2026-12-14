@@ -49,14 +49,14 @@ var
 
 function TestSigningOn(): Boolean;
 var
-  Out: String;
+  OutFile: String;
   Lines: TArrayOfString;
   I, Code: Integer;
 begin
   Result := False;
-  Out := ExpandConstant('{tmp}\bcdedit.txt');
-  if Exec(ExpandConstant('{cmd}'), '/C bcdedit /enum {current} > "' + Out + '"', '', SW_HIDE, ewWaitUntilTerminated, Code)
-     and LoadStringsFromFile(Out, Lines) then
+  OutFile := ExpandConstant('{tmp}\bcdedit.txt');
+  if Exec(ExpandConstant('{cmd}'), '/C bcdedit /enum {current} > "' + OutFile + '"', '', SW_HIDE, ewWaitUntilTerminated, Code)
+     and LoadStringsFromFile(OutFile, Lines) then
     for I := 0 to GetArrayLength(Lines) - 1 do
       if (Pos('testsigning', Lowercase(Lines[I])) > 0) and (Pos('yes', Lowercase(Lines[I])) > 0) then Result := True;
 end;
@@ -76,15 +76,15 @@ end;
 { The adapters eta-send can use: the name before " index " on each line of --list-interfaces. }
 procedure ListInterfaces();
 var
-  Out, Line: String;
+  OutFile, Line: String;
   Lines: TArrayOfString;
   I, P, Code: Integer;
 begin
   ExtractTemporaryFile('eta-send.exe');
-  Out := ExpandConstant('{tmp}\ifaces.txt');
+  OutFile := ExpandConstant('{tmp}\ifaces.txt');
   SetArrayLength(Ifaces, 0);
-  if Exec(ExpandConstant('{cmd}'), '/C ""' + ExpandConstant('{tmp}\eta-send.exe') + '" --list-interfaces > "' + Out + '" 2>&1"',
-          '', SW_HIDE, ewWaitUntilTerminated, Code) and LoadStringsFromFile(Out, Lines) then
+  if Exec(ExpandConstant('{cmd}'), '/C ""' + ExpandConstant('{tmp}\eta-send.exe') + '" --list-interfaces > "' + OutFile + '" 2>&1"',
+          '', SW_HIDE, ewWaitUntilTerminated, Code) and LoadStringsFromFile(OutFile, Lines) then
     for I := 0 to GetArrayLength(Lines) - 1 do begin
       Line := Lines[I];
       P := Pos(' index ', Line);
@@ -126,6 +126,10 @@ var
   Iface: String;
 begin
   if CurStep <> ssPostInstall then Exit;
+  if GetArrayLength(Ifaces) = 0 then begin   { unattended: the wizard's own check never ran }
+    SuppressibleMsgBox('eta-send found no network adapters, so ETA was not set up.', mbError, MB_OK, IDOK);
+    Exit;
+  end;
   Iface := Ifaces[IfacePage.SelectedValueIndex];
   WizardForm.StatusLabel.Caption := 'Adding Speakers (ETA) and starting eta-send...';
   if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\eta\install.ps1') +
