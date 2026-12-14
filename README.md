@@ -54,7 +54,7 @@ Add `--yes` to accept every suggestion without questions, or `--dry-run` to see 
 After installing:
 
 *   **Receiver:** `eta-setup check` says what is set up and whether it's working; `eta-tui` shows it live. Change the port or DAC with `sudo eta-setup --reconfigure`.
-*   **Mac sender:** choose **ETA: <your DAC>** in System Settings → Sound → Output (it appears once the receiver answers), then play. `eta status` and `eta-tui` show the link.
+*   **Mac sender:** choose **ETA** in System Settings → Sound → Output (it appears once the receiver answers), then play. `eta status` and `eta-tui` show the link.
 *   **Linux sender:** play to **ETA** (PipeWire / sound settings) or the `eta` ALSA device (MPD, squeezelite, `aplay -D eta`).
 
 ### By hand

@@ -23,7 +23,7 @@ ETA $ver: bit-perfect network audio, the sender for $chip, macOS 13 or later
 1. Open "Install ETA.pkg". It isn't notarized yet: if macOS won't open it, go to
    System Settings > Privacy & Security and choose Open Anyway. It asks for your password once,
    and Core Audio restarts (sound stops for a moment).
-2. In Sound settings, choose "ETA: <your DAC>" as the output.
+2. In Sound settings, choose "ETA" as the output.
 3. Check it: eta status, or eta-tui, in Terminal. ETA Player is in Applications.
 
 The receiver (Raspberry Pi or Linux) installs separately: see README.md on GitHub.

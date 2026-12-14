@@ -41,7 +41,7 @@ ETA $ver for macOS ($( [ "$arch" = arm64 ] && echo "Apple Silicon" || echo Intel
   sudo sh "$name/mac/dev_install.sh"        (restarts Core Audio)
   eta status
 
-Then choose "ETA: <your DAC>" in System Settings > Sound > Output.
+Then choose "ETA" in System Settings > Sound > Output.
 Remove: sudo sh "$name/mac/dev_install.sh" --remove
 Ad-hoc signed: for your own Mac only. See INSTALL.md.
 EOF

@@ -4,6 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Mac output's name:** the output in Sound settings and Audio MIDI Setup is now just "ETA", not "ETA: <DAC name>" (such as "ETA: Eitr 2"). The DAC and receiver show in `eta status` and eta-tui.
+- **Mac sender's name:** a receiver now lists the Mac as "ETA on <Computer Name>" (the name in System Settings > General > Sharing, such as "ETA on Tom's MacBook Air") instead of its network hostname (`Toms-Air.localdomain`). It reads better in the receiver's pairing list and tells ETA apart from another sender on the same Mac, such as eta-bae's "BAE on ...". The receiver takes the name from each HELLO, so a Mac already paired shows it at once.
+
 ## [0.3.2] - 2026-12-14
 
 - **Windows installer (beta):** `ETA-<version>-windows-setup.exe`. It checks test signing first (the driver is test-signed: with it off, the installer explains the steps and changes nothing), asks which network adapter faces the receiver, then runs the zip's own `install.ps1`; its uninstaller in Apps & features runs `uninstall.ps1`. Unattended: `/VERYSILENT /IFACE="Ethernet 2"`. `packaging/windows-setup.sh` builds it (the zip, then Inno Setup); a Windows workflow builds the driver, sender and installer for pull requests touching Windows code, and releases attach the installer and the zip. Tested installing over an existing install on Windows 11.
