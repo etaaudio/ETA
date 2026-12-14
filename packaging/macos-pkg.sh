@@ -1,8 +1,8 @@
 #!/bin/sh
 # Build the macOS installer package:  sh packaging/macos-pkg.sh [outdir]
 # For this Mac's chip; for the other one: ARCH=x86_64 (Intel) or ARCH=arm64 (Apple Silicon).
-# Double-click to install. It is ad-hoc signed, not notarized: macOS asks you to allow it
-# (System Settings > Privacy & Security > Open Anyway). Same steps as mac/dev_install.sh.
+# Double-click to install: ETA Player in Applications, then the driver, etad and the commands.
+# Ad-hoc signed, not notarized: macOS asks you to allow it (System Settings > Privacy & Security > Open Anyway).
 # TODO(release): with an Apple Developer ID, sign with productsign/--sign and notarize (design item 53).
 set -eu
 cd "$(dirname "$0")/.."
@@ -13,26 +13,14 @@ trap 'rm -rf "$stage"' EXIT
 r="$stage/root"
 
 arch=${ARCH:-$( [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && echo arm64 || echo x86_64 )}
-case $arch in arm64) rt=aarch64-apple-darwin ;; x86_64) rt=x86_64-apple-darwin ;; *) echo "ARCH must be arm64 or x86_64"; exit 1 ;; esac
-b=build/$arch
 name=ETA-$ver-macOS; [ "$arch" = arm64 ] || name=$name-$arch   # get-eta.sh fetches the arm64 name as is
-make -C mac ARCH="$arch" OUT="$b" >/dev/null
-b=mac/$b
-tui=tools/eta-tui/target/$rt/release/eta-tui
-[ -x "$tui" ] || (cd tools/eta-tui && cargo build --release --locked --target "$rt" >/dev/null) \
-    || { echo "eta-tui didn't build for $arch: rustup target add $rt" >&2; exit 1; }
-S="$r/Library/Application Support/ETA"
-mkdir -p "$S" "$r/Library/LaunchDaemons" "$r/Library/Audio/Plug-Ins/HAL" "$r/usr/local/bin" "$r/Applications"
-cp "$b/etad" "$S/"
-cp mac/Daemon/etad.conf "$S/etad.conf.default"
-cp mac/Installer/uninstall.sh "$S/"
-cp mac/Installer/com.etaaudio.etad.plist "$r/Library/LaunchDaemons/"
-cp -R "$b/ETA.driver" "$r/Library/Audio/Plug-Ins/HAL/"
-cp "$b/eta" "$tui" "$r/usr/local/bin/"
-cp -R "$b/ETA Player.app" "$r/Applications/"
+app=$(ARCH=$arch sh packaging/macos-app.sh)
+# The payload is ETA Player alone; its postinstall installs the parts the app carries
+# (mac/Installer/install.sh), as the app's own Install button does.
+mkdir -p "$r/Applications"
+cp -R "$app" "$r/Applications/"
 
-# The bundles (plug-in, ETA Player) must land where they are, not wherever an older copy was
-# moved to, so uninstall.sh finds them.
+# ETA Player must land in Applications, not wherever an older copy was moved to: postinstall runs it from there.
 pkgbuild --analyze --root "$r" "$stage/comp.plist" >/dev/null
 i=0
 while plutil -extract "$i" raw "$stage/comp.plist" >/dev/null 2>&1; do
