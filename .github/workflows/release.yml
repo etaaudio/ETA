@@ -53,10 +53,14 @@ jobs:
             dist/*.pkg
             dist/*.dmg
 
+  windows:
+    name: Windows installer (beta)
+    uses: ./.github/workflows/windows-setup.yml
+
   release:
     name: Draft release
-    needs: [linux, macos]
-    if: ${{ needs.macos.result == 'success' && needs.linux.result == 'success' }}
+    needs: [linux, macos, windows]
+    if: ${{ needs.macos.result == 'success' && needs.linux.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
