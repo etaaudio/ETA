@@ -264,7 +264,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x20` | ERROR_CODE | 2 bytes (Section 9) | single |
 | `0x21` | ERROR_TEXT | UTF-8, for logs only | single |
 | `0x22` | WAITING | a sender waiting to pair: DEVICE_ID (16 bytes), name length (1), name (UTF-8, cut to 40 bytes); one TLV per sender, at most 4 (Section 11.3) | single, repeated |
-| `0x23` | SYNC_LAG | 8 bytes: the receiver's lag in ns (signed, 4 bytes), then frames slipped since OPEN (4 bytes) (Section 10.3) | single |
+| `0x23` | SYNC_LAG | 8 bytes: the receiver's lag in ns (signed, 4 bytes), then slips since OPEN (4 bytes) (Section 10.3) | single |
 | `0x24` | TARGET_LAG | 4 bytes: in SYNC, the lag in ns a follower holds (signed; 1 to 1,000,000,000) (Section 10.3) | single |
 
 ## 7. Messages
@@ -436,11 +436,12 @@ These are the minimum rules that let any sender follow any receiver's DAC clock.
 
 A group's receivers each follow their own DAC, and a sender's rate can follow only one of them (the leader, Section 11.4). The others stay in step with the leader by measuring the same quantity and holding it equal.
 
-*   **Lag:** for each cycle-start AUDIO packet of its stream, a receiver of revision 1.9 takes the packet's wire position minus the position its DAC plays at the packet's arrival time (PLAYED_POS, interpolated between output writes), in frames; converts it to ns at the nominal rate; and adds the DAC's own latency past its driver, a per-device setting (0 if unknown). It smooths the samples over no more than 0.5 s, tracking drift, and reports the result in every STATUS while it has one (SYNC_LAG), with the frames it has slipped since OPEN. Arrival time is the packet's receive timestamp where the receiver has one.
+*   **Lag:** for each cycle-start AUDIO packet of its stream, a receiver of revision 1.9 takes the packet's wire position minus the position its DAC plays at the packet's arrival time (PLAYED_POS, interpolated between output writes), in frames; converts it to ns at the nominal rate; and adds the DAC's own latency past its driver, a per-device setting (0 if unknown). It smooths the samples over no more than 0.5 s, tracking drift, and reports the result in every STATUS while it has one (SYNC_LAG), with the number of slips since OPEN. Arrival time is the packet's receive timestamp where the receiver has one.
 *   **Why it syncs:** the sender sends each member's cycle-start packet of a cycle together (Section 11.4), all carrying the same audio. Two receivers whose lags are equal play that audio at the same instant, to within the difference in the packets' network delay.
 *   **SYNC:** about every 100 ms, the sender sends each follower SYNC with the leader's latest SYNC_LAG as TARGET_LAG, if it has one from the last 500 ms. It sends none to the leader.
 *   **Follower:** a receiver that gets SYNC for its current stream, from the sender of that stream, holds its lag at TARGET_LAG:
     *   when its lag is more than ¾ of a frame above the target, it drops one frame from the audio it writes; when more than ¾ of a frame below, it plays one frame twice. At most one slip per cycle, none until it has 0.5 s of samples. This is the only time a receiver plays a frame other than once, and only followers do it; a slip MUST touch one frame and MUST NOT resample.
+    *   **DoP:** while the stream carries DoP (the top byte of each sample alternating `0x05` and `0xFA`), a slip MUST drop or repeat two consecutive frames instead, so the markers keep alternating, and the thresholds become 1¾ frames.
     *   when the error exceeds 2 ms (a start, or a step in the network), it stops output and starts again as Section 8.1 says, but at the level that gives TARGET_LAG instead of BUFFER_MS, dropping any extra audio.
     *   with no valid SYNC for 2 s, or a new stream, it stops following and plays as a leader.
 *   **Leader:** never slips. Its sender follows its DAC as Section 10.2 says.

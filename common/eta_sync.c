@@ -45,8 +45,9 @@ int eta_sync_slip(eta_sync *s, int32_t target_ns, int32_t dac_latency_ns)
         s->have = false;   /* start afresh once output restarts */
         return ETA_SLIP_REALIGN;
     }
-    if (err > ETA_SYNC_DEADBAND) { s->lag -= 1; s->slips++; return ETA_SLIP_DROP; }
-    if (err < -ETA_SYNC_DEADBAND) { s->lag += 1; s->slips++; return ETA_SLIP_REPEAT; }
+    double step = s->step > 1 ? s->step : 1, band = step - 1 + ETA_SYNC_DEADBAND;
+    if (err > band) { s->lag -= step; s->slips++; return ETA_SLIP_DROP; }
+    if (err < -band) { s->lag += step; s->slips++; return ETA_SLIP_REPEAT; }
     return ETA_SLIP_NONE;
 }
 

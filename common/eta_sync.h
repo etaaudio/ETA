@@ -22,6 +22,7 @@ typedef struct {
     uint64_t last_ns, first_ns;
     bool     have;
     uint32_t slips;
+    uint32_t step;         /* frames per slip: 1, or 2 for DoP so the 0x05/0xFA markers keep alternating */
 } eta_sync;
 
 enum { ETA_SLIP_NONE = 0, ETA_SLIP_DROP = 1, ETA_SLIP_REPEAT = -1, ETA_SLIP_REALIGN = 2 };
@@ -34,6 +35,7 @@ void eta_sync_sample(eta_sync *s, uint64_t arrived_pos, double played, uint64_t 
 int32_t eta_sync_lag_ns(const eta_sync *s, int32_t dac_latency_ns);
 /* Follower: what to do this cycle to hold target_ns (the leader's lag). On DROP or REPEAT the
  * estimate moves by the frame, so one error is corrected once. REALIGN: restart output by the start rule. */
+/* DROP and REPEAT then mean step frames; the deadband grows with it so a slip never overshoots. */
 int eta_sync_slip(eta_sync *s, int32_t target_ns, int32_t dac_latency_ns);   /* nothing until ETA_SYNC_TAU_NS of samples */
 /* Follower start rule: frames that must be ahead (ring + queued to the DAC) to start on target. */
 int64_t eta_sync_start_frames(uint32_t rate, int32_t target_ns, int32_t dac_latency_ns);
