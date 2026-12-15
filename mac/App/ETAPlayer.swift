@@ -3,7 +3,7 @@
 // It plays through etad's own player (the `eta play` path), which feeds the network stream
 // directly: macOS's mixer and volume are never in the way, the same result as hog mode on the
 // "ETA" device. Each track is read into RAM before it plays, and the next one while it plays.
-// The settings eta-tui offers (send cycle, receiver buffer and DAC, network path, pairing) sit
+// The settings eta-tui offers (send cycle, receiver buffer and DAC, DSD, network path, pairing) sit
 // beside the playlist. Talks to etad over XPC (play: it hands over the files, opened here as the
 // user) and its status socket (everything else, docs/status-socket.md).
 import AudioToolbox
@@ -613,6 +613,11 @@ struct EtaPanel: View {
                 Picker("Receiver buffer", selection: Binding(get: { p.status["buffer_ms"] as? Int ?? 50 }, set: { p.run("rx buffer \($0)") })) {
                     ForEach(Self.buffers, id: \.0) { Text($0.1).tag($0.0) }
                 }.disabled(!paired)
+                Picker("DSD", selection: Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") })) {
+                    Text("Auto: native if the DAC takes it").tag("auto")
+                    Text("Native DSD").tag("native")
+                    Text("DoP (DSD over PCM)").tag("dop")
+                }
                 let outs = p.status["rx_outputs"] as? [[String: Any]] ?? []
                 Picker("Receiver DAC", selection: Binding(
                     get: { outs.first { $0["current"] as? Bool == true }?["id"] as? String ?? "" },
