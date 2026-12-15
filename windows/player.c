@@ -7,13 +7,16 @@
  * computers waiting to pair with it (Allow: `rx pair <id>`), the send cycle and receiver buffer (as
  * the ETA tab), Unpair. All of it over eta-send's status socket, polled from a thread.
  * "Keep in notification area" starts it with Windows, in the tray, and says when a computer is waiting
- * to pair. Installing and updating stay with the installer; "Uninstall ETA..." runs its uninstaller. */
+ * to pair. Installing and updating stay with the installer; "Uninstall ETA..." runs its uninstaller.
+ * MP3, AAC, WMA and Apple Lossless, which eta-send doesn't read, are decoded here by Windows' Media
+ * Foundation into a 24-bit WAV that eta-send plays (see "decoded by Windows" below). */
 #ifndef UNICODE
 #define UNICODE
 #endif
 #ifndef _UNICODE
 #define _UNICODE
 #endif
+#define COBJMACROS
 #include <winsock2.h>
 #include <afunix.h>
 #include <windows.h>
@@ -22,9 +25,13 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +57,7 @@ static const wchar_t *const BUFFER_NAMES[] = { L"10 ms: real-time kernel", L"20 
                                                L"100 ms: busy network", L"150 ms", L"200 ms: Wi-Fi", L"300 ms: weak Wi-Fi",
                                                L"500 ms: most robust" };
 static const wchar_t *const EXTS[] = { L"flac", L"wav", L"wave", L"aif", L"aiff", L"aifc", L"dsf", L"dff" };   /* eta_decode.c */
+static const wchar_t *const MF_EXTS[] = { L"mp3", L"m4a", L"aac", L"wma" };   /* decoded here by Windows */
 
 static HWND win;
 static HFONT font, bold, glyphs;
@@ -264,13 +272,16 @@ static void append(const wchar_t *path)
     if ((tracks[ntracks] = _wcsdup(path))) ntracks++;
 }
 
-static bool is_audio(const wchar_t *path)
+static bool has_ext(const wchar_t *path, const wchar_t *const *exts, size_t n)
 {
     const wchar_t *e = PathFindExtensionW(path);
-    for (size_t i = 0; *e && i < N(EXTS); i++)
-        if (!_wcsicmp(e + 1, EXTS[i])) return true;
+    for (size_t i = 0; *e && i < n; i++)
+        if (!_wcsicmp(e + 1, exts[i])) return true;
     return false;
 }
+
+static bool is_mf(const wchar_t *path) { return has_ext(path, MF_EXTS, N(MF_EXTS)); }
+static bool is_audio(const wchar_t *path) { return has_ext(path, EXTS, N(EXTS)) || is_mf(path); }
 
 static int by_name(const void *a, const void *b) { return StrCmpLogicalW(*(wchar_t *const *)a, *(wchar_t *const *)b); }
 
@@ -338,25 +349,226 @@ static void remove_selected(void)
 
 static int selected_row(void) { return ListView_GetNextItem(item(ID_LIST), -1, LVNI_SELECTED); }
 
+/* ---- MP3, AAC, WMA and Apple Lossless: decoded by Windows ----
+ * eta-send's player reads FLAC, WAV, AIFF, DSF and DFF itself. For these, ETA Player decodes with Media
+ * Foundation to a 24-bit WAV in %LOCALAPPDATA%\ETA\decoded and queues that instead. eta-send reads the
+ * track due and the next into RAM as soon as they are queued, so only a few need to exist: the track
+ * before the playing one, it and the next three (the decoder thread keeps them, deleting the rest).
+ * ALAC comes out bit-exact (16- and 24-bit samples survive float); MP3, AAC and WMA are lossy, and the
+ * window says so. ponytail: skipping ahead faster than the decoder (about 1 s a track) skips a track. */
+static CRITICAL_SECTION dec_mu;
+static HANDLE dec_wake;
+static wchar_t *dec_want[8];   /* the sources to keep decoded (copies: the playlist may change meanwhile) */
+static int dec_nwant;
+static struct { uint64_t h; wchar_t codec[8]; } dec_codecs[32];
+static unsigned dec_ncodecs;
+
+static uint64_t fnv(const wchar_t *s)
+{
+    uint64_t h = 1469598103934665603ULL;
+    for (; *s; s++) { h ^= (uint64_t)towlower(*s); h *= 1099511628211ULL; }
+    return h;
+}
+
+static wchar_t *decoded_dir(wchar_t *out)
+{
+    app_dir_file(L"decoded", out);
+    CreateDirectoryW(out, NULL);
+    return out;
+}
+
+/* What eta-send is given for a track: the file itself, or its decoded WAV. */
+static void queued_path(const wchar_t *src, wchar_t *out)
+{
+    wchar_t d[MAX_PATH];
+    if (is_mf(src)) swprintf(out, MAX_PATH, L"%ls\\%016llx.wav", decoded_dir(d), (unsigned long long)fnv(src));
+    else swprintf(out, MAX_PATH, L"%ls", src);
+}
+
+/* "MP3", "AAC", "ALAC", "WMA"... for a decoded track; "" until it is decoded. */
+static void codec_of(const wchar_t *src, wchar_t *out)
+{
+    uint64_t h = fnv(src);
+    out[0] = 0;
+    EnterCriticalSection(&dec_mu);
+    for (size_t i = 0; i < N(dec_codecs); i++)
+        if (dec_codecs[i].h == h) wcscpy(out, dec_codecs[i].codec);
+    LeaveCriticalSection(&dec_mu);
+}
+
+/* src to dst, a 24-bit stereo WAV (mono doubled; ponytail: more channels keep the first two). */
+static bool mf_decode(const wchar_t *src, const wchar_t *dst, wchar_t *codec)
+{
+    const DWORD S = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM;
+    IMFSourceReader *r = NULL;
+    IMFMediaType *t = NULL;
+    FILE *f = NULL;
+    bool ok = false;
+    uint64_t frames = 0;
+    UINT32 rate = 0, ch = 0;
+    GUID sub = { 0 };
+    wcscpy(codec, L"lossy");
+    if (FAILED(MFCreateSourceReaderFromURL(src, NULL, &r))) return false;
+    if (SUCCEEDED(IMFSourceReader_GetNativeMediaType(r, S, 0, &t))) {
+        IMFMediaType_GetGUID(t, &MF_MT_SUBTYPE, &sub);
+        IMFMediaType_Release(t);
+        t = NULL;
+    }
+    wcscpy(codec, IsEqualGUID(&sub, &MFAudioFormat_MP3) ? L"MP3" : IsEqualGUID(&sub, &MFAudioFormat_AAC) ? L"AAC"
+                : IsEqualGUID(&sub, &MFAudioFormat_ALAC) ? L"ALAC" : IsEqualGUID(&sub, &MFAudioFormat_WMAudioV8)
+                  || IsEqualGUID(&sub, &MFAudioFormat_WMAudioV9) ? L"WMA" : L"lossy");
+    if (FAILED(MFCreateMediaType(&t))) goto out;
+    IMFMediaType_SetGUID(t, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
+    IMFMediaType_SetGUID(t, &MF_MT_SUBTYPE, &MFAudioFormat_Float);
+    if (FAILED(IMFSourceReader_SetCurrentMediaType(r, S, NULL, t))) goto out;
+    IMFMediaType_Release(t);
+    t = NULL;
+    if (FAILED(IMFSourceReader_GetCurrentMediaType(r, S, &t))) goto out;
+    IMFMediaType_GetUINT32(t, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate);
+    IMFMediaType_GetUINT32(t, &MF_MT_AUDIO_NUM_CHANNELS, &ch);
+    if (!rate || !ch || !(f = _wfopen(dst, L"wb"))) goto out;
+    uint8_t h[44] = { 0 };
+    fwrite(h, 1, sizeof h, f);
+    for (;;) {
+        DWORD flags = 0;
+        IMFSample *s = NULL;
+        IMFMediaBuffer *b = NULL;
+        if (FAILED(IMFSourceReader_ReadSample(r, S, 0, NULL, &flags, NULL, &s))) break;
+        if (s && SUCCEEDED(IMFSample_ConvertToContiguousBuffer(s, &b))) {
+            BYTE *p;
+            DWORD len;
+            if (SUCCEEDED(IMFMediaBuffer_Lock(b, &p, NULL, &len))) {
+                const float *x = (const float *)p;
+                DWORD n = len / 4 / ch;
+                uint8_t *o = malloc((size_t)n * 6 + 1);
+                for (DWORD i = 0; o && i < n; i++)
+                    for (UINT32 c = 0; c < 2; c++) {
+                        float v = x[i * ch + (ch > 1 ? c : 0)] * 8388608.0f;
+                        long q = v >= 8388607.0f ? 8388607 : v <= -8388608.0f ? -8388608 : lrintf(v);
+                        uint8_t *d = o + i * 6 + c * 3;
+                        d[0] = (uint8_t)q; d[1] = (uint8_t)(q >> 8); d[2] = (uint8_t)(q >> 16);
+                    }
+                if (o) { fwrite(o, 6, n, f); frames += n; }
+                free(o);
+                IMFMediaBuffer_Unlock(b);
+            }
+            IMFMediaBuffer_Release(b);
+        }
+        if (s) IMFSample_Release(s);
+        if (flags & MF_SOURCE_READERF_ERROR) break;
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { ok = frames > 0; break; }
+    }
+    if (ok) {   /* the header, now the length is known: PCM, 2 channels, 24-bit */
+        uint32_t data = (uint32_t)(frames * 6), v[] = { 36 + data, 16, 1 | 2 << 16, rate, rate * 6, 6 | 24 << 16, data };
+        memcpy(h, "RIFF", 4); memcpy(h + 4, &v[0], 4); memcpy(h + 8, "WAVEfmt ", 8); memcpy(h + 16, &v[1], 20);
+        memcpy(h + 36, "data", 4); memcpy(h + 40, &v[6], 4);
+        ok = !fseek(f, 0, SEEK_SET) && fwrite(h, 1, sizeof h, f) == sizeof h && !ferror(f);
+    }
+out:
+    if (f && fclose(f)) ok = false;
+    if (t) IMFMediaType_Release(t);
+    IMFSourceReader_Release(r);
+    if (f && !ok) DeleteFileW(dst);
+    return ok;
+}
+
+/* The decoded WAV for src, made if it isn't there yet. */
+static void ensure_decoded(const wchar_t *src)
+{
+    wchar_t dst[MAX_PATH], tmp[MAX_PATH + 32], codec[8];
+    queued_path(src, dst);
+    if (!is_mf(src) || GetFileAttributesW(dst) != INVALID_FILE_ATTRIBUTES) return;
+    swprintf(tmp, N(tmp), L"%ls.%lu.tmp", dst, GetCurrentThreadId());   /* never half a file under dst */
+    if (!mf_decode(src, tmp, codec) || !MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING)) { DeleteFileW(tmp); return; }
+    EnterCriticalSection(&dec_mu);
+    dec_codecs[dec_ncodecs++ % N(dec_codecs)].h = fnv(src);
+    wcscpy(dec_codecs[(dec_ncodecs - 1) % N(dec_codecs)].codec, codec);
+    LeaveCriticalSection(&dec_mu);
+}
+
+/* Keep tracks[lo..hi) decoded (those that need it), and nothing else. */
+static void want_rows(int lo, int hi)
+{
+    EnterCriticalSection(&dec_mu);
+    while (dec_nwant) free(dec_want[--dec_nwant]);
+    for (int r = lo < 0 ? 0 : lo; r < hi && r < ntracks && dec_nwant < (int)N(dec_want); r++)
+        if (is_mf(tracks[r])) dec_want[dec_nwant++] = _wcsdup(tracks[r]);
+    LeaveCriticalSection(&dec_mu);
+    SetEvent(dec_wake);
+}
+
+static DWORD WINAPI decoder(void *arg)
+{
+    (void)arg;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    for (;;) {
+        WaitForSingleObject(dec_wake, INFINITE);
+        wchar_t *want[N(dec_want)], d[MAX_PATH], pat[MAX_PATH], p[MAX_PATH], keep[N(dec_want)][MAX_PATH];
+        int n;
+        EnterCriticalSection(&dec_mu);
+        for (n = 0; n < dec_nwant; n++) want[n] = _wcsdup(dec_want[n]);
+        LeaveCriticalSection(&dec_mu);
+        for (int i = 0; i < n; i++) { if (want[i]) ensure_decoded(want[i]); free(want[i]); }
+        EnterCriticalSection(&dec_mu);   /* delete what is wanted no longer, as of now */
+        for (n = 0; n < dec_nwant; n++) queued_path(dec_want[n], keep[n]);
+        swprintf(pat, N(pat), L"%ls\\*.wav", decoded_dir(d));
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(pat, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                bool kept = false;
+                swprintf(p, N(p), L"%ls\\%ls", d, fd.cFileName);
+                for (int i = 0; i < n; i++) kept |= !_wcsicmp(p, keep[i]);
+                if (!kept) DeleteFileW(p);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        LeaveCriticalSection(&dec_mu);
+    }
+    return 0;
+}
+
+typedef struct { char *cmd; wchar_t *first[2]; } play_job;
+
+/* `play files`, once the first two tracks exist (eta-send reads them at once). */
+static DWORD WINAPI play_thread(void *arg)
+{
+    play_job *j = arg;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    for (int i = 0; i < 2; i++) { if (j->first[i]) ensure_decoded(j->first[i]); free(j->first[i]); }
+    run_thread(j->cmd);
+    free(j);
+    return 0;
+}
+
 /* Play from this row. eta-send takes up to 200 tracks: a window around it. */
 static void play(int row)
 {
     if (row < 0 || row >= ntracks) return;
     int lo = row > 50 ? row - 50 : 0, hi = lo + 200 < ntracks ? lo + 200 : ntracks;
     size_t cap = 32;
-    for (int i = lo; i < hi; i++) cap += 3 * wcslen(tracks[i]) + 2;
+    for (int i = lo; i < hi; i++) cap += 3 * MAX_PATH + 2;
     char *c = malloc(cap);
-    if (!c) return;
+    play_job *j = calloc(1, sizeof *j);
+    if (!c || !j) { free(c); free(j); return; }
     size_t n = (size_t)snprintf(c, cap, "play files %d", row - lo);
     for (int i = lo; i < hi; i++) {
+        wchar_t q[MAX_PATH];
+        queued_path(tracks[i], q);
         c[n++] = '\t';
-        int k = WideCharToMultiByte(CP_UTF8, 0, tracks[i], -1, c + n, (int)(cap - n), NULL, NULL);
+        int k = WideCharToMultiByte(CP_UTF8, 0, q, -1, c + n, (int)(cap - n), NULL, NULL);
         n += k > 0 ? (size_t)k - 1 : 0;
     }
     c[n] = 0;
     queue_lo = lo;
     queue_n = hi - lo;
-    run_owned(c);
+    want_rows(row - 1, row + 4);
+    j->cmd = c;
+    j->first[0] = _wcsdup(tracks[row]);
+    j->first[1] = row + 1 < hi ? _wcsdup(tracks[row + 1]) : NULL;
+    HANDLE t = CreateThread(NULL, 0, play_thread, j, 0, NULL);
+    if (t) CloseHandle(t);
+    else { free(j->first[0]); free(j->first[1]); free(j); free(c); }
 }
 
 static void title_of(const wchar_t *path, wchar_t *out, size_t cap)
@@ -446,6 +658,7 @@ static void on_player(const char *j)
         if (cur_row >= 0) ListView_RedrawItems(lv, cur_row, cur_row);
         if (row >= 0) ListView_RedrawItems(lv, row, row);
         cur_row = row;
+        if (row >= 0) want_rows(row - 1, row + 4);   /* decoded tracks: the window moves with play */
     }
     player_on = on;
     if (row >= 0) title_of(tracks[row], t, N(t));
@@ -460,7 +673,12 @@ static void on_player(const char *j)
         wchar_t fmt[16];
         jstr(pl, "format", fmt, N(fmt));
         int bits = !wcsncmp(fmt, L"S16", 3) ? 16 : !wcsncmp(fmt, L"S24", 3) ? 24 : !wcsncmp(fmt, L"S32", 3) ? 32 : 0;
-        if (dsd > 0)
+        wchar_t codec[8] = L"";
+        if (row >= 0 && is_mf(tracks[row])) codec_of(tracks[row], codec);
+        if (codec[0] && wcscmp(codec, L"ALAC"))   /* lossy: what reaches the DAC is Windows' decode */
+            swprintf(f, N(f), L"%ls%ls, decoded by Windows: not bit-perfect \u00b7 %g kHz", paused ? L"Paused \u00b7 " : L"",
+                     codec, isfinite(rate) ? rate / 1000 : 0);
+        else if (dsd > 0)
             swprintf(f, N(f), L"%lsBit-perfect \u00b7 DSD%g \u00b7 %ls \u00b7 in RAM", paused ? L"Paused \u00b7 " : L"",
                      dsd / 44100, jbool(pl, "dop") ? L"DoP" : L"native DSD");
         else
@@ -702,7 +920,7 @@ static void add_files(void)
     wchar_t *buf = calloc(65536, sizeof(wchar_t));
     if (!buf) return;
     OPENFILENAMEW o = { .lStructSize = sizeof o, .hwndOwner = win, .lpstrFile = buf, .nMaxFile = 65536,
-                        .lpstrFilter = L"Music (FLAC, WAV, AIFF, DSF, DFF)\0*.flac;*.wav;*.wave;*.aif;*.aiff;*.aifc;*.dsf;*.dff\0All files\0*.*\0",
+                        .lpstrFilter = L"Music (FLAC, WAV, AIFF, DSF, DFF, ALAC, MP3, AAC, WMA)\0*.flac;*.wav;*.wave;*.aif;*.aiff;*.aifc;*.dsf;*.dff;*.m4a;*.mp3;*.aac;*.wma\0All files\0*.*\0",
                         .Flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY };
     if (GetOpenFileNameW(&o)) {
         wchar_t *name = buf + wcslen(buf) + 1, p[MAX_PATH];
@@ -780,8 +998,8 @@ static LRESULT on_notify(NMHDR *h)
     case LVN_GETEMPTYMARKUP: {
         NMLVEMPTYMARKUP *m = (NMLVEMPTYMARKUP *)h;
         m->dwFlags = EMF_CENTERED;
-        swprintf(m->szMarkup, N(m->szMarkup), L"Drop music here\n\nFLAC, WAV, AIFF, DSF or DFF: files or whole folders.\n"
-                                                 L"Each track plays bit-perfect from RAM.");
+        swprintf(m->szMarkup, N(m->szMarkup), L"Drop music here\n\nFLAC, WAV, AIFF, DSF, DFF or Apple Lossless: files or whole folders,\n"
+                                                 L"bit-perfect from RAM. MP3, AAC and WMA play too, decoded by Windows.");
         return TRUE;
     }
     case NM_DBLCLK: play(((NMITEMACTIVATE *)h)->iItem); return 0;
@@ -914,6 +1132,14 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int shown)
 {
     (void)prev;
+    int argc;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argc == 4 && !wcscmp(argv[1], L"--decode")) {   /* the check: eta-player --decode <music file> <out.wav> */
+        wchar_t codec[8];
+        CoInitializeEx(NULL, COINIT_MULTITHREADED);
+        MFStartup(MF_VERSION, MFSTARTUP_LITE);
+        return mf_decode(argv[2], argv[3], codec) ? 0 : 1;
+    }
     bool tray_start = wcsstr(cmdline, L"--tray") != NULL;
     HWND other = FindWindowW(CLASS, NULL);
     if (other) {   /* one ETA Player: bring the running one forward */
@@ -923,6 +1149,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int shown)
         }
         return 0;
     }
+    InitializeCriticalSection(&dec_mu);
+    dec_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    MFStartup(MF_VERSION, MFSTARTUP_LITE);
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -942,6 +1171,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int shown)
     if (!tray_start || !tray_wanted()) ShowWindow(h, shown);
     HANDLE t = CreateThread(NULL, 0, poller, NULL, 0, NULL);
     if (t) CloseHandle(t);
+    want_rows(0, 0);   /* clears what an earlier run left decoded */
+    if ((t = CreateThread(NULL, 0, decoder, NULL, 0, NULL))) CloseHandle(t);
     ACCEL acc[] = { { FCONTROL | FVIRTKEY, 'O', IDM_ADD_FILES } };
     HACCEL ha = CreateAcceleratorTableW(acc, 1);
     MSG m;
