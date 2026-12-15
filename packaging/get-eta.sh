@@ -9,7 +9,7 @@
 # Then it picks the release package for this system (Mac .pkg; .deb on Raspberry Pi OS, Debian
 # and Ubuntu; the Arch package on AudioLinux and Arch; the tarball elsewhere), checks its SHA-256,
 # installs it and sets it up (Linux: eta-setup picks the port and DAC, starts it and checks it).
-# Running it again updates ETA and keeps the config and pairing. Windows: see docs/INSTALL.md.
+# Running it again updates ETA and keeps the config and pairing. Windows: packaging/get-eta.ps1.
 #
 # Options (after `sh -s --` when piped):  --receiver | --sender   skip the question
 #                                         --version X   a release other than the latest
@@ -87,7 +87,7 @@ case $OS in
             *) stop "no ETA package for a $CPU Mac (there are Apple Silicon and Intel ones)." ;;
         esac ;;
     Linux) PLATFORM=linux ;;
-    *) stop "this installer is for Linux and Macs. Windows: see docs/INSTALL.md (a PowerShell one-liner)." ;;
+    *) stop "this installer is for Linux and Macs. Windows: in an administrator PowerShell, irm https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.ps1 | iex" ;;
 esac
 
 if [ "$PLATFORM" = linux ]; then
