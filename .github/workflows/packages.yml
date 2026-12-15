@@ -5,6 +5,7 @@ name: Packages
 # (GentooPlayer). Runs on demand and when packaging or receiver code changes.
 on:
   workflow_dispatch:
+  workflow_call:   # release.yml attaches the Arch packages and tarballs it builds
   push:
     branches: [main]
     paths: ['packaging/**', 'linux/**', 'common/**', 'tools/eta-tui/**', '.github/workflows/packages.yml']

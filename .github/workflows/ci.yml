@@ -1,9 +1,12 @@
 name: CI
 
+# Docs-only changes don't run it; docs/SPEC.md does (test_proto checks the code against it).
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', '!docs/SPEC.md']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', '!docs/SPEC.md']
 
 permissions:
   contents: read
