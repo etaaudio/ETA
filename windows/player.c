@@ -41,7 +41,7 @@
 enum {
     ID_PREV = 100, ID_PLAY, ID_STOP, ID_NEXT, ID_TITLE, ID_FORMAT, ID_POS, ID_SEEK, ID_DUR, ID_LIST,
     ID_G_RX, ID_VERDICT, ID_INFO, ID_LEVEL, ID_G_WAIT, ID_WAIT, ID_ALLOW, ID_G_SET, ID_L_CYCLE, ID_CYCLE,
-    ID_L_BUF, ID_BUFFER, ID_L_DSD, ID_DSD, ID_G_PAIR, ID_PAIRED, ID_UNPAIR, ID_PAIRNOTE,
+    ID_L_BUF, ID_BUFFER, ID_L_DSD, ID_DSD, ID_L_DAC, ID_DAC, ID_L_NET, ID_NET, ID_G_PAIR, ID_PAIRED, ID_UNPAIR, ID_PAIRNOTE,
     IDM_ADD_FILES = 200, IDM_ADD_FOLDER, IDM_TRAY, IDM_UNINSTALL, IDM_EXIT, IDM_OPEN, IDM_PLAY_ROW, IDM_REMOVE,
 };
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_ERROR, WM_APP_TRAY };
@@ -72,6 +72,9 @@ static int queue_lo = -1, queue_n, cur_row = -1;   /* the rows eta-send's queue 
 static bool player_on, paused, seeking;
 static unsigned shown_cycle, shown_buffer, shown_dsd = 99;
 static char waiting_ids[4][33], shown_waiting[200], told_waiting[200];
+static bool show_waiting;   /* the Waiting to pair box, at the top of the panel, only while someone waits (as on the Mac) */
+static char dac_ids[8][65], shown_dacs[1200];   /* the receiver's devices in the Receiver DAC box: rx_outputs */
+static wchar_t shown_net[100];
 static COLORREF verdict_color;
 
 static int S(int x) { return MulDiv(x, (int)dpi, 96); }
@@ -717,6 +720,8 @@ static void on_player(const char *j)
     set_text(ID_PLAY, on && !paused ? L"\uE769" : L"\uE768");   /* Segoe MDL2 Assets: Pause, Play */
 }
 
+static void layout(void);
+
 static void on_status(const char *j)
 {
     wchar_t v[300], st[32], rx[100], dac[100], ifc[100], err[200], info[700], name[64];
@@ -794,6 +799,47 @@ static void on_status(const char *j)
     swprintf(name, N(name), L"Waiting to pair with %ls", paired && rx[0] ? rx : L"the receiver");
     set_text(ID_G_WAIT, name);
     EnableWindow(item(ID_ALLOW), paired && nw > 0);
+    if (show_waiting != (paired && nw > 0)) {
+        show_waiting = paired && nw > 0;
+        for (int id = ID_G_WAIT; id <= ID_ALLOW; id++) ShowWindow(item(id), show_waiting ? SW_SHOWNA : SW_HIDE);
+        layout();
+    }
+
+    /* Revision 1.5: the receiver's playback devices; choosing one sends `rx output <id>` */
+    char dacs[1200] = "";
+    const char *q = up ? jfind(j, "rx_outputs") : NULL, *qe = q && *q == '[' ? jend(q) : q;
+    int nd = 0, cur = -1;
+    wchar_t dnames[8][64];
+    while (q && nd < 8 && jnext(&q, qe, obj, sizeof obj)) {
+        char id[80];
+        jsub(obj, "id", id, sizeof id);
+        snprintf(dac_ids[nd], sizeof dac_ids[nd], "%.*s", id[0] == '"' ? (int)strlen(id) - 2 : 0, id + 1);
+        jstr(obj, "name", dnames[nd], N(dnames[nd]));
+        if (!dnames[nd][0]) MultiByteToWideChar(CP_UTF8, 0, dac_ids[nd], -1, dnames[nd], N(dnames[nd]));
+        if (jbool(obj, "current")) cur = nd;
+        strncat(dacs, obj, sizeof dacs - strlen(dacs) - 1);
+        nd++;
+    }
+    HWND dc = item(ID_DAC);
+    if (strcmp(dacs, shown_dacs) && !SendMessageW(dc, CB_GETDROPPEDSTATE, 0, 0)) {
+        SendMessageW(dc, CB_RESETCONTENT, 0, 0);
+        for (int i = 0; i < nd; i++) SendMessageW(dc, CB_ADDSTRING, 0, (LPARAM)dnames[i]);
+        if (!nd) SendMessageW(dc, CB_ADDSTRING, 0, (LPARAM)L"\u2014");
+        SendMessageW(dc, CB_SETCURSEL, nd ? cur : 0, 0);
+        snprintf(shown_dacs, sizeof shown_dacs, "%s", dacs);
+    }
+    EnableWindow(dc, paired && nd > 0);
+
+    /* The network path: on Windows the adapter is chosen at install (install.ps1 -Interface), so it only shows */
+    wchar_t net[100];
+    swprintf(net, N(net), L"%ls", ifc[0] ? ifc : L"\u2014");
+    if (wcscmp(net, shown_net)) {
+        HWND nc = item(ID_NET);
+        SendMessageW(nc, CB_RESETCONTENT, 0, 0);
+        SendMessageW(nc, CB_ADDSTRING, 0, (LPARAM)net);
+        SendMessageW(nc, CB_SETCURSEL, 0, 0);
+        wcscpy(shown_net, net);
+    }
 
     if (up) {
         double c = jnum(j, "cycle_setting_us");
@@ -843,23 +889,29 @@ static void layout(void)
     PUT(ID_DUR, W - pad - S(44), S(58), S(44), S(20));
     PUT(ID_LIST, pad, top, rx - 2 * pad, H - top - pad);
     int x = rx, w = R - pad, y = top, in = S(12), iw = w - 2 * in;
+    if (show_waiting) {
+        PUT(ID_G_WAIT, x, y, w, S(124));
+        PUT(ID_WAIT, x + in, y + S(24), iw, S(58));
+        PUT(ID_ALLOW, x + w - in - S(90), y + S(86), S(90), S(28));
+        y += S(132);
+    }
     PUT(ID_G_RX, x, y, w, S(196));
     PUT(ID_VERDICT, x + in, y + S(22), iw, S(36));
     PUT(ID_INFO, x + in, y + S(60), iw, S(104));
     PUT(ID_LEVEL, x + in, y + S(170), iw, S(10));
     y += S(204);
-    PUT(ID_G_WAIT, x, y, w, S(124));
-    PUT(ID_WAIT, x + in, y + S(24), iw, S(58));
-    PUT(ID_ALLOW, x + w - in - S(90), y + S(86), S(90), S(28));
-    y += S(132);
-    PUT(ID_G_SET, x, y, w, S(124));
+    PUT(ID_G_SET, x, y, w, S(188));
     PUT(ID_L_CYCLE, x + in, y + S(28), S(100), S(20));
     PUT(ID_CYCLE, x + in + S(104), y + S(24), iw - S(104), S(240));
     PUT(ID_L_BUF, x + in, y + S(60), S(100), S(20));
     PUT(ID_BUFFER, x + in + S(104), y + S(56), iw - S(104), S(240));
     PUT(ID_L_DSD, x + in, y + S(92), S(100), S(20));
     PUT(ID_DSD, x + in + S(104), y + S(88), iw - S(104), S(240));
-    y += S(132);
+    PUT(ID_L_DAC, x + in, y + S(124), S(100), S(20));
+    PUT(ID_DAC, x + in + S(104), y + S(120), iw - S(104), S(240));
+    PUT(ID_L_NET, x + in, y + S(156), S(100), S(20));
+    PUT(ID_NET, x + in + S(104), y + S(152), iw - S(104), S(240));
+    y += S(196);
     PUT(ID_G_PAIR, x, y, w, S(108));
     PUT(ID_PAIRED, x + in, y + S(28), iw - S(96), S(20));
     PUT(ID_UNPAIR, x + w - in - S(90), y + S(24), S(90), S(28));
@@ -907,6 +959,7 @@ static void create(void)
     add(L"BUTTON", L"Waiting to pair", BS_GROUPBOX, ID_G_WAIT);
     add(L"LISTBOX", L"", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_TABSTOP, ID_WAIT);
     add(L"BUTTON", L"Allow", BS_PUSHBUTTON | WS_TABSTOP, ID_ALLOW);
+    for (int id = ID_G_WAIT; id <= ID_ALLOW; id++) ShowWindow(item(id), SW_HIDE);   /* until someone waits */
     add(L"BUTTON", L"Settings", BS_GROUPBOX, ID_G_SET);
     add(L"STATIC", L"Send cycle", SS_LEFT, ID_L_CYCLE);
     HWND c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_CYCLE);
@@ -917,6 +970,10 @@ static void create(void)
     add(L"STATIC", L"DSD", SS_LEFT, ID_L_DSD);
     c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_DSD);
     for (size_t i = 0; i < N(DSD_NAMES); i++) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)DSD_NAMES[i]);
+    add(L"STATIC", L"Receiver DAC", SS_LEFT, ID_L_DAC);
+    add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_DAC);
+    add(L"STATIC", L"Network path", SS_LEFT, ID_L_NET);
+    EnableWindow(add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, ID_NET), FALSE);   /* chosen at install */
     add(L"BUTTON", L"Pairing", BS_GROUPBOX, ID_G_PAIR);
     add(L"STATIC", L"", SS_LEFTNOWORDWRAP | SS_NOPREFIX | SS_ENDELLIPSIS, ID_PAIRED);
     add(L"BUTTON", L"Unpair\u2026", BS_PUSHBUTTON | WS_TABSTOP, ID_UNPAIR);
@@ -1055,7 +1112,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_CREATE: win = h; dpi = GetDpiForWindow(h); create(); return 0;
     case WM_SIZE: layout(); return 0;
-    case WM_GETMINMAXINFO: ((MINMAXINFO *)lp)->ptMinTrackSize = (POINT){ S(820), S(700) }; return 0;
+    case WM_GETMINMAXINFO: ((MINMAXINFO *)lp)->ptMinTrackSize = (POINT){ S(820), S(720) }; return 0;
     case WM_DPICHANGED: {
         RECT *r = (RECT *)lp;
         dpi = HIWORD(wp);
@@ -1127,10 +1184,12 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case ID_CYCLE:
         case ID_BUFFER:
         case ID_DSD:
+        case ID_DAC:
             if (HIWORD(wp) == CBN_SELCHANGE) {
                 int i = (int)SendMessageW((HWND)lp, CB_GETCURSEL, 0, 0);
                 if (LOWORD(wp) == ID_CYCLE && i >= 0 && i < (int)N(CYCLES)) run("cycle %u", shown_cycle = CYCLES[i]);
                 if (LOWORD(wp) == ID_BUFFER && i >= 0 && i < (int)N(BUFFERS)) run("rx buffer %u", shown_buffer = BUFFERS[i]);
+                if (LOWORD(wp) == ID_DAC && i >= 0 && i < 8 && dac_ids[i][0]) run("rx output %s", dac_ids[i]);
                 if (LOWORD(wp) == ID_DSD && i >= 0 && i < (int)N(DSDS)) run("dsd %s", DSD_MODES[shown_dsd = (unsigned)i]);
             }
             break;
