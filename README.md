@@ -45,13 +45,13 @@ Get the file for each machine from the **[latest release](https://github.com/eta
 | **Raspberry Pi** (64-bit Pi OS), **Debian, Ubuntu** | `eta-receiver_<version>_arm64.deb` (`_amd64` on a PC) | `sudo apt install ./eta-receiver_*.deb`, then `sudo eta-setup` (for a sender: `sudo eta-setup sender`) |
 | **AudioLinux, Arch** | `eta-receiver-<version>-1-<arch>.pkg.tar.*` | `sudo pacman -U eta-receiver-*.pkg.tar.*`, then `sudo eta-setup` |
 | **Gentoo, GentooPlayer, other Linux** | `eta-receiver-<version>-linux-<arch>.tar.gz` | Unpack it and run `sudo sh install.sh`, which runs `eta-setup` ([docs/INSTALL.md](docs/INSTALL.md); Gentoo also has an ebuild) |
-| **Windows 10/11** (beta) | `ETA-<version>-windows-setup.exe` | Run it; it needs test signing on ([below](#sender-windows-beta)) |
+| **Windows 10/11** (beta) | `ETA-<version>-windows-setup.exe` | Run it, or use the one command [below](#or-one-command); it needs test signing on ([below](#sender-windows-beta)) |
 
 The Mac files aren't notarized yet: if macOS blocks one, allow it under System Settings → Privacy & Security → **Open Anyway**. A `.pkg` is there too, for macOS 13. Every file's SHA-256 is in `SHA256SUMS`.
 
-### Or one command (Linux and Mac)
+### Or one command
 
-On **each** machine, receiver or sender, this does the same in one go:
+On **each** machine, receiver or sender, this does the same in one go. **Linux and Mac:**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh
@@ -66,6 +66,14 @@ curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta
 
 Add `--yes` to accept every suggestion without questions, or `--dry-run` to see what it would do. Running it again updates ETA and keeps the settings and pairing. A **Raspberry Pi** needs **64-bit** Raspberry Pi OS (Pi 3, 4, 5 or Zero 2 W); the script says so if the card has the 32-bit one. Linux on a Chromebook and WSL can't take part ([why](docs/HARDWARE.md)).
 
+**Windows** (beta), in an administrator PowerShell (right-click Start → **Terminal (Admin)**):
+
+```powershell
+irm https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.ps1 | iex
+```
+
+It downloads the latest `ETA-<version>-windows-setup.exe`, checks its SHA-256 against the release's `SHA256SUMS` and runs it; the setup asks which network adapter faces the receiver and checks that test signing is on ([below](#sender-windows-beta)). Running it again updates ETA. `$env:ETA_VERSION = '0.3.4'` first installs that version.
+
 ### After installing
 
 *   **Receiver:** `eta-setup check` says what is set up and whether it's working; `eta-tui` shows it live. Change the port or DAC with `sudo eta-setup --reconfigure`.
@@ -76,7 +84,7 @@ From source: `cd linux && sudo sh setup-receiver.sh` (receiver), `make -C mac &&
 
 ### Sender: Windows (beta)
 
-`eta-send.exe` with the **Speakers (ETA)** driver: bit-perfect for players in exclusive mode. The driver isn't signed by Microsoft yet, so it only installs on PCs with test signing turned on: try it on a development machine, not your everyday PC. **ETA Direct** (`eta-direct.dll`, installed alongside) is for DAWs and players that bypass the Windows mixer: choose the ASIO driver type in their audio settings, then **ETA Direct**. Same clocking, bit-perfect for 16/24/32-bit integer audio. Install it with `ETA-<version>-windows-setup.exe` from the [latest release](https://github.com/etaaudio/ETA/releases/latest), which checks test signing first; building it yourself: [windows/driver/README.md](windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
+`eta-send.exe` with the **Speakers (ETA)** driver: bit-perfect for players in exclusive mode. The driver isn't signed by Microsoft yet, so it only installs on PCs with test signing turned on: try it on a development machine, not your everyday PC. **ETA Direct** (`eta-direct.dll`, installed alongside) is for DAWs and players that bypass the Windows mixer: choose the ASIO driver type in their audio settings, then **ETA Direct**. Same clocking, bit-perfect for 16/24/32-bit integer audio. Install it with the [one command](#or-one-command) or `ETA-<version>-windows-setup.exe` from the [latest release](https://github.com/etaaudio/ETA/releases/latest), which checks test signing first; building it yourself: [windows/driver/README.md](windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
 
 **ETA Player** (Start menu) plays files bit-perfect from a drag-and-drop playlist (and MP3, AAC, WMA and Apple Lossless, decoded by Windows) and shows the receiver, other computers waiting to pair (**Allow**) and the settings, like the Mac's ETA Player. **ETA → Keep in notification area** starts it with Windows, in the tray.
 
