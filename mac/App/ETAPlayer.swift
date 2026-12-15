@@ -598,29 +598,51 @@ struct EtaPanel: View {
         return rows
     }
 
-    /// Tick receivers to play to several at once (SPEC 11.4); the first ticked leads the clock.
-    @ViewBuilder var groupSection: some View {
-        let rows = candidates
-        Section("Play together") {
+    /// One list of receivers (SPEC 11.4): the toggle beside each name plays to it; turn on more to play
+    /// to them together, the first turned on leading the clock. Right-click the paired one to unpair.
+    @ViewBuilder var receiversSection: some View {
+        let seen = p.peers["seen"] as? [[String: Any]] ?? [], ingroup = p.peers["group"] as? [[String: Any]] ?? []
+        let pairedId = (p.peers["paired"] as? [String: Any])?["id"] as? String
+        let known = candidates
+        let rows = known + seen.compactMap { d -> (id: String, name: String)? in   // discovered only: Pair
+            let id = d["id"] as? String ?? ""
+            return id.isEmpty || known.contains { $0.id == id } ? nil : (id, d["name"] as? String ?? "")
+        }
+        Section("Receivers") {
             ForEach(rows, id: \.id) { r in
+                let d = seen.first { $0["id"] as? String == r.id }
                 let m = members.first { ($0["id"] as? String ?? $0["select"] as? String) == r.id }
-                Toggle(isOn: Binding(get: { chosen.contains { $0.key == r.id } }, set: { on in
-                    let list = on ? chosen.map(\.sel) + [Self.sel(r.id, r.name)] : chosen.filter { $0.key != r.id }.map(\.sel)
-                    p.run(list.count > 1 ? "group \(list.joined(separator: ","))" : list.first.map { "group \($0)" } ?? "group")
-                })) {
-                    VStack(alignment: .leading) {
-                        Text(r.name.isEmpty ? r.id : r.name)
-                        if let m {
-                            let err = (m["sync_error_us"] as? Double ?? (m["sync_error_us"] as? Int).map(Double.init))
-                                .map { String(format: "sync %+.0f µs", $0) }
-                            Text([m["role"] as? String ?? "", err ?? "", (m["slips"] as? Int).map { "\($0) slips" } ?? "",
-                                  m["last_error"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                        }
+                let st = d?["status"] as? String ?? (m != nil || ingroup.contains { $0["id"] as? String == r.id } ? "paired" : "")
+                let on = chosen.contains { $0.key == r.id }
+                let together = chosen.count > 1
+                let err = m.flatMap { ($0["sync_error_us"] as? Double ?? ($0["sync_error_us"] as? Int).map(Double.init)) }
+                let caption = [d?["detail"] as? String ?? m?["dac"] as? String ?? "",
+                               st == "paired" ? "" : st == "refused" ? "paired to another sender" : st,
+                               together ? m?["role"] as? String ?? "" : "",
+                               together ? err.map { String(format: "sync %+.0f µs", $0) } ?? "" : "",
+                               together ? (m?["slips"] as? Int).map { "\($0) slips" } ?? "" : "",
+                               m?["last_error"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                let label = VStack(alignment: .leading) {
+                    Text(r.name.isEmpty ? r.id : r.name)
+                    if !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+                }
+                Group {
+                    if st == "discovered" || st == "refused" {
+                        HStack { label; Spacer(); Button("Pair") { p.run("pair \(r.id)") }.disabled(st == "refused") }
+                    } else {
+                        Toggle(isOn: Binding(get: { on }, set: { v in
+                            let list = v ? chosen.map(\.sel) + [Self.sel(r.id, r.name)] : chosen.filter { $0.key != r.id }.map(\.sel)
+                            p.run(list.isEmpty ? "group" : "group \(list.joined(separator: ","))")
+                        })) { label }.disabled(on && chosen.count == 1)   // keep one receiver playing
                     }
                 }
+                .contextMenu { if r.id == pairedId { Button("Unpair…") { confirmUnpair = true } } }
             }
-            if rows.count < 2 { Text("Other receivers show here once heard").foregroundStyle(.secondary) }
+            if rows.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
+            else if rows.count < 2 {
+                Text("Turn on more receivers to play to them together; others show here once heard")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -684,31 +706,7 @@ struct EtaPanel: View {
                     }
                 }
             }
-            Section("Pairing") {
-                let seen = p.peers["seen"] as? [[String: Any]] ?? []
-                if let pd = p.peers["paired"] as? [String: Any] {
-                    LabeledContent("Paired with") {
-                        HStack {
-                            Text(pd["name"] as? String ?? pd["id"] as? String ?? "?")
-                            Button("Unpair") { confirmUnpair = true }
-                        }
-                    }
-                }
-                ForEach(seen.indices, id: \.self) { i in
-                    let d = seen[i], id = d["id"] as? String ?? "", st = d["status"] as? String ?? ""
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text((d["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id)
-                            Text([d["detail"] as? String ?? "", st].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if st != "paired" { Button("Pair") { p.run("pair \(id)") }.disabled(st == "refused") }
-                    }
-                }
-                if seen.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
-            }
-            groupSection
+            receiversSection
         }
         .formStyle(.grouped)
         .confirmationDialog("Unpair this Mac from the receiver?", isPresented: $confirmUnpair) {
