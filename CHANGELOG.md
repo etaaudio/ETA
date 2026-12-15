@@ -4,6 +4,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **macOS disk image is drag-to-Applications:** `ETA-<version>-macOS.dmg` holds ETA Player and a link to Applications on a styled window. ETA Player carries the driver, `etad` and the `eta` / `eta-tui` commands and installs them itself on first launch (one password prompt), offers **Update** when it carries newer ones (never older), and has **Uninstall ETA…** in its app menu. The `.pkg` puts ETA Player in Applications and runs the same `mac/Installer/install.sh`; so do `mac/dev_install.sh` and the release zip. The DMG needs macOS 14 (ETA Player's minimum); the `.pkg` still installs on 13.
 - **Names with accents and curly apostrophes:** status JSON kept only plain ASCII, so a sender named "BAE on Tommy’s MacBook Air" showed as "Tommy???s" in eta-tui's pairing list (every byte of the "’" became "?"). The receiver, the Linux and Windows sender and the Mac's etad now keep valid UTF-8 in names (`eta_utf8_len` in `common/eta_proto.h`) and replace only control characters and invalid bytes.
 
 ## [0.3.3] - 2026-12-14
