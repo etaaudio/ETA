@@ -12,6 +12,7 @@
 void *ETA_Create(CFAllocatorRef alloc, CFUUIDRef type);
 void eta_driver_test_attach(eta_shm *s);
 void eta_driver_test_tick(void);
+int eta_driver_test_phys_of(const AudioStreamBasicDescription *d);
 extern uint64_t (*eta_driver_clock)(void);
 
 static uint64_t fake_now;
@@ -138,6 +139,15 @@ int main(void)
     bad.mBytesPerFrame = bad.mBytesPerPacket = 8;   /* 24-in-32: not offered */
     assert(set(3, kAudioStreamPropertyPhysicalFormat, &bad, sizeof bad) == kAudioDeviceUnsupportedFormatError);
     printf("ok   format change through the configuration-change path\n");
+
+    /* ---- 24-in-32 alignment: only low-aligned maps to S24_4 ---- */
+    bad.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsNonMixable;
+    assert(eta_driver_test_phys_of(&bad) == ETA_SHM_PHYS_S24_4);
+    bad.mFormatFlags |= kAudioFormatFlagIsAlignedHigh;
+    assert(eta_driver_test_phys_of(&bad) == -1);
+    bad.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsBigEndian;
+    assert(eta_driver_test_phys_of(&bad) == -1);
+    printf("ok   24-in-32 high-aligned and big-endian refused\n");
 
     /* ---- IO into the ring ---- */
     assert((*D)->StartIO(D, 2, 0) == 0 && atomic_load(&s->io_running) == 1);
