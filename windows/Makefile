@@ -31,7 +31,7 @@ eta-proppage.dll: proppage.c proppage.h proppage.rc
 # ETA Player (player.c): playlist, status, pairing and settings, over eta-send's status socket.
 eta-player.exe: player.c eta-player.rc eta-player.ico eta-player.manifest
 	windres eta-player.rc -o eta-player.res.o
-	$(CC) $(CFLAGS) -municode -mwindows player.c eta-player.res.o -o $@ -lws2_32 -lcomctl32 -lcomdlg32 -lshell32 -lshlwapi -lole32 -ladvapi32 -static
+	$(CC) $(CFLAGS) -municode -mwindows player.c eta-player.res.o -o $@ -lws2_32 -lcomctl32 -lcomdlg32 -lshell32 -lshlwapi -lole32 -ladvapi32 -lmfplat -lmfreadwrite -lmfuuid -static
 	rm -f eta-player.res.o
 
 # ETA Direct (eta_direct.c): for DAWs and players that use ASIO drivers; install.ps1 registers it. 64-bit hosts only.

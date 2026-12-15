@@ -40,4 +40,5 @@ $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 Set-Location $env:TEMP
 Remove-Item -Recurse -Force $dest
 Remove-Item -Force (Join-Path $env:LOCALAPPDATA 'ETA\eta-send.sock'), (Join-Path $env:LOCALAPPDATA 'ETA\direct.ring'), (Join-Path $env:LOCALAPPDATA 'ETA\playlist.txt') -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force (Join-Path $env:LOCALAPPDATA 'ETA\decoded') -ErrorAction SilentlyContinue
 Write-Host 'ETA removed.'
