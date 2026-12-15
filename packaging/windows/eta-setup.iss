@@ -38,6 +38,10 @@ LicenseFile={#Payload}\LICENSE
 [Files]
 Source: "{#Payload}\*"; DestDir: "{tmp}\eta"; Flags: recursesubdirs ignoreversion deleteafterinstall
 
+[Run]
+; ETA Player as the user who ran setup, not as the administrator setup runs as
+Filename: "{commonpf}\ETA\eta-player.exe"; Description: "Open ETA Player"; Flags: postinstall nowait skipifsilent runasoriginaluser
+
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{commonpf}\ETA\uninstall.ps1"""; \
   Flags: runhidden waituntilterminated; RunOnceId: "EtaUninstall"
@@ -137,4 +141,21 @@ begin
     SuppressibleMsgBox('install.ps1 stopped (exit ' + IntToStr(Code) + '). To see why, run it in an administrator PowerShell:' + #13#10 +
            'powershell -ExecutionPolicy Bypass -File install.ps1 -Interface "' + Iface + '"' + #13#10 +
            'from the zip of this release.', mbError, MB_OK, IDOK);
+end;
+
+{ After uninstall: test signing lets any test-signed driver load, so offer to turn it back off.
+  A silent uninstall answers No: boot settings are never changed unattended. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code: Integer;
+begin
+  if (CurUninstallStep <> usPostUninstall) or not TestSigningOn() then Exit;
+  if SuppressibleMsgBox('ETA is removed. Windows is still in test-signing mode, which lets any test-signed driver load.' + #13#10#13#10 +
+         'Turn test signing off now? Choose No if another driver you use needs it.', mbConfirmation, MB_YESNO, IDNO) <> IDYES then Exit;
+  if Exec(ExpandConstant('{cmd}'), '/C bcdedit /set testsigning off', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    SuppressibleMsgBox('Test signing is off from the next restart. You can then turn Secure Boot back on in your PC''s firmware settings.',
+           mbInformation, MB_OK, IDOK)
+  else
+    SuppressibleMsgBox('bcdedit could not turn test signing off (exit ' + IntToStr(Code) + '). In an administrator Command Prompt:' + #13#10 +
+           'bcdedit /set testsigning off', mbError, MB_OK, IDOK);
 end;
