@@ -12,13 +12,13 @@ VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
 MSBUILD=$(cygpath -u "$("$VSWHERE" -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\amd64\MSBuild.exe' | head -n 1 | tr -d '\r')")
 OUT=dist/eta-windows-$VERSION
 
-make -C windows eta-send.exe drv-check.exe direct-check.exe eta-driver.exe eta-proppage.dll eta-direct.dll
+make -C windows eta-send.exe drv-check.exe direct-check.exe eta-driver.exe eta-proppage.dll eta-direct.dll eta-player.exe
 (cd tools/eta-tui && cargo build --release)
 (cd windows/driver && "$MSBUILD" SimpleAudioSample.sln -p:Configuration=Release -p:Platform=x64 -m -v:minimal -nologo)
 
 rm -rf "$OUT" "$OUT.zip"
 mkdir -p "$OUT/driver"
-cp windows/eta-send.exe windows/drv-check.exe windows/direct-check.exe windows/eta-driver.exe windows/eta-proppage.dll windows/eta-direct.dll tools/eta-tui/target/release/eta-tui.exe "$OUT/"
+cp windows/eta-send.exe windows/eta-player.exe windows/drv-check.exe windows/direct-check.exe windows/eta-driver.exe windows/eta-proppage.dll windows/eta-direct.dll tools/eta-tui/target/release/eta-tui.exe "$OUT/"
 cp windows/driver/x64/Release/package/* "$OUT/driver/"
 cp windows/driver/x64/Release/package.cer windows/driver/LICENSE-MS-PL "$OUT/driver/"
 cp packaging/windows/install.ps1 packaging/windows/uninstall.ps1 LICENSE "$OUT/"

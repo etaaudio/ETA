@@ -24,10 +24,12 @@ if ($ifs -notmatch [regex]::Escape($Interface)) { Write-Host $ifs; throw "No int
 
 # Windows can't replace a running eta-tui.exe: stop before touching anything.
 if (Get-Process eta-tui -ErrorAction SilentlyContinue) { throw 'Close eta-tui first, then run this again.' }
+$startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\ETA Player.lnk'
 
 Write-Host '1/5 stopping an older copy'
 Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
 Get-Process eta-send -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process eta-player -ErrorAction SilentlyContinue | Stop-Process -Force   # it keeps its playlist on disk
 Start-Sleep 1
 
 Write-Host "2/5 copying to $dest"
@@ -85,11 +87,16 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $task
 
-Write-Host '5/5 adding the folder to PATH (eta-tui, eta-send)'
+Write-Host '5/5 adding ETA Player to Start and the folder to PATH (eta-tui, eta-send)'
+$lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($startMenu)
+$lnk.TargetPath = Join-Path $dest 'eta-player.exe'
+$lnk.WorkingDirectory = $dest
+$lnk.Description = 'Play music bit-perfect through ETA; status, pairing and settings'
+$lnk.Save()
 $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 if (($path -split ';') -notcontains $dest) { [Environment]::SetEnvironmentVariable('Path', "$path;$dest", 'Machine') }
 
 Write-Host ''
-Write-Host 'Done. Choose Speakers (ETA) as the output, or ETA Direct in a DAW (ASIO driver type), and play. Watch it with eta-tui (a new terminal picks up PATH).'
-Write-Host 'Settings: Win+R mmsys.cpl > Speakers (ETA) > Properties > ETA tab (send cycle, receiver buffer).'
-Write-Host 'Pair this PC from the receiver if it is paired elsewhere (eta-tui on the receiver, key p).'
+Write-Host 'Done. Choose Speakers (ETA) as the output, or ETA Direct in a DAW (ASIO driver type), and play, or play files bit-perfect in ETA Player (Start menu).'
+Write-Host 'ETA Player also shows the receiver, lets other computers pair (Allow) and has the settings; so does the ETA tab (Win+R mmsys.cpl > Speakers (ETA) > Properties) and eta-tui.'
+Write-Host 'If the receiver is paired with another computer, choose Allow in ETA Player there, or use eta-tui on the receiver (key p).'
