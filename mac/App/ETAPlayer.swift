@@ -599,46 +599,87 @@ struct EtaPanel: View {
         return rows
     }
 
+    typealias Rx = (id: String, name: String)
+
+    /// The receivers to list: candidates, then ones only discovered (they get Pair).
+    var receiverRows: [Rx] {
+        let seen: [[String: Any]] = p.peers["seen"] as? [[String: Any]] ?? []
+        var rows: [Rx] = candidates
+        for d in seen {
+            let id: String = d["id"] as? String ?? ""
+            if id.isEmpty || rows.contains(where: { $0.id == id }) { continue }
+            rows.append((id, d["name"] as? String ?? ""))
+        }
+        return rows
+    }
+
+    /// A receiver's status from peers: paired, available, refused, discovered ("paired" for group members).
+    func receiverStatus(_ id: String) -> String {
+        let seen: [[String: Any]] = p.peers["seen"] as? [[String: Any]] ?? []
+        if let d = seen.first(where: { $0["id"] as? String == id }), let st = d["status"] as? String { return st }
+        let ingroup: [[String: Any]] = p.peers["group"] as? [[String: Any]] ?? []
+        if member(id) != nil || ingroup.contains(where: { $0["id"] as? String == id }) { return "paired" }
+        return ""
+    }
+
+    func member(_ id: String) -> [String: Any]? {
+        members.first { m in (m["id"] as? String ?? m["select"] as? String) == id }
+    }
+
+    /// Under the name: the DAC, the status unless paired, and while several play the role, sync and slips.
+    func receiverCaption(_ id: String, _ st: String) -> String {
+        let seen: [[String: Any]] = p.peers["seen"] as? [[String: Any]] ?? []
+        let d: [String: Any]? = seen.first { $0["id"] as? String == id }
+        let m: [String: Any] = member(id) ?? [:]
+        var parts: [String] = []
+        parts.append(d?["detail"] as? String ?? m["dac"] as? String ?? "")
+        parts.append(st == "paired" ? "" : st == "refused" ? "paired to another sender" : st)
+        if chosen.count > 1 {
+            parts.append(m["role"] as? String ?? "")
+            let err: Double? = m["sync_error_us"] as? Double ?? (m["sync_error_us"] as? Int).map { Double($0) }
+            if let e = err { parts.append(String(format: "sync %+.0f µs", e)) }
+            if let n = m["slips"] as? Int { parts.append("\(n) slips") }
+        }
+        parts.append(m["last_error"] as? String ?? "")
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// The toggle plays to this receiver too; off leaves it out (one stays on).
+    func setReceiver(_ r: Rx, _ v: Bool) {
+        let list: [String] = v ? chosen.map(\.sel) + [Self.sel(r.id, r.name)] : chosen.filter { $0.key != r.id }.map(\.sel)
+        p.run(list.isEmpty ? "group" : "group " + list.joined(separator: ","))
+    }
+
+    @ViewBuilder func receiverRow(_ r: Rx, paired pairedId: String?) -> some View {
+        let st: String = receiverStatus(r.id)
+        let caption: String = receiverCaption(r.id, st)
+        let on: Bool = chosen.contains { $0.key == r.id }
+        let label = VStack(alignment: .leading) {
+            Text(r.name.isEmpty ? r.id : r.name)
+            if !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+        }
+        Group {
+            if st == "discovered" || st == "refused" {
+                HStack { label; Spacer(); Button("Pair") { p.run("pair " + r.id) }.disabled(st == "refused") }
+            } else {
+                Toggle(isOn: Binding(get: { on }, set: { setReceiver(r, $0) })) { label }
+                    .disabled(on && chosen.count == 1)   // keep one receiver playing
+            }
+        }
+        .contextMenu { if r.id == pairedId { Button("Unpair…") { confirmUnpair = true } } }
+    }
+
     /// One list of receivers (SPEC 11.4): the toggle beside each name plays to it; turn on more to play
     /// to them together (multi-receiver, beta), the first turned on leading the clock. Right-click the paired one to unpair.
+    /// ponytail: split into small typed pieces; CI's older Swift timed out type-checking it as one body.
     @ViewBuilder var receiversSection: some View {
-        let seen = p.peers["seen"] as? [[String: Any]] ?? [], ingroup = p.peers["group"] as? [[String: Any]] ?? []
-        let pairedId = (p.peers["paired"] as? [String: Any])?["id"] as? String
-        let known = candidates
-        let rows = known + seen.compactMap { d -> (id: String, name: String)? in   // discovered only: Pair
-            let id = d["id"] as? String ?? ""
-            return id.isEmpty || known.contains { $0.id == id } ? nil : (id, d["name"] as? String ?? "")
-        }
+        let pairedId: String? = (p.peers["paired"] as? [String: Any])?["id"] as? String
+        let shownName: String? = p.status["receiver"] as? String
+        let rows: [Rx] = receiverRows
         Section("Receivers") {
             ForEach(rows, id: \.id) { r in
-                let d = seen.first { $0["id"] as? String == r.id }
-                let m = members.first { ($0["id"] as? String ?? $0["select"] as? String) == r.id }
-                let st = d?["status"] as? String ?? (m != nil || ingroup.contains { $0["id"] as? String == r.id } ? "paired" : "")
-                let on = chosen.contains { $0.key == r.id }
-                let together = chosen.count > 1
-                let err = m.flatMap { ($0["sync_error_us"] as? Double ?? ($0["sync_error_us"] as? Int).map(Double.init)) }
-                let caption = [d?["detail"] as? String ?? m?["dac"] as? String ?? "",
-                               st == "paired" ? "" : st == "refused" ? "paired to another sender" : st,
-                               together ? m?["role"] as? String ?? "" : "",
-                               together ? err.map { String(format: "sync %+.0f µs", $0) } ?? "" : "",
-                               together ? (m?["slips"] as? Int).map { "\($0) slips" } ?? "" : "",
-                               m?["last_error"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-                let label = VStack(alignment: .leading) {
-                    Text(r.name.isEmpty ? r.id : r.name)
-                    if !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
-                }
-                Group {
-                    if st == "discovered" || st == "refused" {
-                        HStack { label; Spacer(); Button("Pair") { p.run("pair \(r.id)") }.disabled(st == "refused") }
-                    } else {
-                        Toggle(isOn: Binding(get: { on }, set: { v in
-                            let list = v ? chosen.map(\.sel) + [Self.sel(r.id, r.name)] : chosen.filter { $0.key != r.id }.map(\.sel)
-                            p.run(list.isEmpty ? "group" : "group \(list.joined(separator: ","))")
-                        })) { label }.disabled(on && chosen.count == 1)   // keep one receiver playing
-                    }
-                }
-                .contextMenu { if r.id == pairedId { Button("Unpair…") { confirmUnpair = true } } }
-                if r.id == pairedId || r.name == p.status["receiver"] as? String { outputs.padding(.leading, 16) }
+                receiverRow(r, paired: pairedId)
+                if r.id == pairedId || r.name == shownName { outputs.padding(.leading, 16) }
             }
             if rows.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
             else if rows.count < 2 {
