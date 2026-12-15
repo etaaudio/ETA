@@ -19,7 +19,10 @@ void ring_reset(ring_t *r, eta_format f, uint32_t rate)
     r->cap = (uint32_t)((uint64_t)rate * ETA_RX_RING_MS / 1000);
     if (r->cap > RX_RING_FRAMES) r->cap = RX_RING_FRAMES;
     memset(r->have, 0, r->cap);
-    r->base = r->hi = 0;
+    r->base = r->hi = r->tail = 0;
+    memset(r->cur, 0, sizeof r->cur);
+    memset(r->mute, 0, sizeof r->mute);
+    r->live = 0;
     r->gaps = 0;
     r->in_gap = false;
 }
@@ -28,7 +31,7 @@ int ring_put(ring_t *r, uint64_t pos, const uint8_t *s, uint32_t frames)
 {
     uint64_t end = pos + frames;
     if (end <= r->base) return frames ? RING_LATE : RING_OK;   /* a zero-frame packet at base is on time */
-    if (end > r->base + r->cap) return RING_FAR;
+    if (end > r->tail + r->cap) return RING_FAR;   /* a follower DAC may still need the slots behind base */
     if (pos < r->base) {   /* partly played: keep the rest */
         s += (r->base - pos) * r->bpf;
         frames -= (uint32_t)(r->base - pos);
@@ -46,23 +49,78 @@ int ring_put(ring_t *r, uint64_t pos, const uint8_t *s, uint32_t frames)
     return RING_OK;
 }
 
-uint32_t ring_take(ring_t *r, uint8_t *dst, uint32_t frames)
+/* have[]: 1 = arrived; once every DAC has taken a frame it is freed: 2 if it held audio, else 0.
+ * A DAC stepping back (a repeat slip, a follower starting behind) gets the 2s back as audio, so
+ * a frame that never arrived (or belongs to an earlier stream) still plays as silence. */
+static void retail(ring_t *r)
 {
-    for (uint32_t k = 0; k < frames; k++, r->base++) {
-        uint32_t i = (uint32_t)(r->base % r->cap);
-        uint8_t *d = dst ? dst + (size_t)k * r->bpf : NULL;
-        if (r->have[i]) {
-            if (d) memcpy(d, r->buf + (size_t)i * r->bpf, r->bpf);
-            r->have[i] = 0;
-            r->in_gap = false;
+    uint64_t t = r->base;
+    for (int d = 1; d < RX_MAX_DACS; d++)
+        if (r->live >> d & 1 && r->cur[d] < t) t = r->cur[d];
+    for (uint64_t q = r->tail; q < t && q < r->tail + r->cap; q++) r->have[q % r->cap] = r->have[q % r->cap] ? 2 : 0;
+    for (uint64_t q = t; q < r->tail; q++) r->have[q % r->cap] = r->have[q % r->cap] == 2;
+    r->tail = t;
+}
+
+/* d = 0: the leader DAC, at base (committed_pos), counting gaps. d > 0: a follower DAC at its own cursor. */
+uint32_t ring_take_dac(ring_t *r, int d, uint8_t *dst, uint32_t frames)
+{
+    uint64_t *c = d ? &r->cur[d] : &r->base;
+    uint32_t k = 0;
+    if (d && r->mute[d]) {   /* a follower starting: silence until it knows where it plays */
+        k = frames < r->mute[d] ? frames : r->mute[d];
+        if (dst) eta_silence(r->f, dst, k);
+        r->mute[d] -= k;
+    }
+    for (; k < frames; k++, (*c)++) {
+        uint32_t i = (uint32_t)(*c % r->cap);
+        uint8_t *o = dst ? dst + (size_t)k * r->bpf : NULL;
+        if (r->have[i] == 1) {
+            if (o) memcpy(o, r->buf + (size_t)i * r->bpf, r->bpf);
+            if (!d) r->in_gap = false;
         } else {
-            if (d) eta_silence(r->f, d, 1);
-            if (!r->in_gap) r->gaps++;
-            r->in_gap = true;
+            if (o) eta_silence(r->f, o, 1);
+            if (!d && !r->in_gap) r->gaps++;
+            if (!d) r->in_gap = true;
         }
     }
     if (r->hi < r->base) r->hi = r->base;
+    retail(r);
     return frames;
+}
+
+uint32_t ring_take(ring_t *r, uint8_t *dst, uint32_t frames) { return ring_take_dac(r, 0, dst, frames); }
+
+/* The previous frames are still in their slots (the ring holds 600 ms; puts reach at most 200 ms ahead). */
+void ring_repeat(ring_t *r, uint32_t n)
+{
+    r->base = r->base > n ? r->base - n : 0;
+    retail(r);
+}
+
+void ring_seek(ring_t *r, int d, uint64_t pos)
+{
+    r->cur[d] = pos;
+    r->live |= (uint8_t)(1u << d);
+    retail(r);
+}
+
+void ring_release(ring_t *r, int d)
+{
+    r->live &= (uint8_t)~(1u << d);
+    r->mute[d] = 0;
+    retail(r);
+}
+
+/* DoP (DSD over PCM): the top byte of every sample alternates 0x05 / 0xFA. Looks at the
+ * last two frames taken, which are still in their slots. */
+bool ring_dop(const ring_t *r)
+{
+    int top = r->f == ETA_FMT_S32_LE ? 3 : r->f == ETA_FMT_S24_3LE || r->f == ETA_FMT_S24_LE ? 2 : -1;
+    if (top < 0 || r->base < 2) return false;
+    uint8_t a = r->buf[(size_t)((r->base - 2) % r->cap) * r->bpf + top];
+    uint8_t b = r->buf[(size_t)((r->base - 1) % r->cap) * r->bpf + top];
+    return (a == 0x05 && b == 0xFA) || (a == 0xFA && b == 0x05);
 }
 
 int64_t ring_ahead(const ring_t *r) { return (int64_t)(r->hi - r->base); }
