@@ -46,6 +46,11 @@ install -o root -g wheel -m 0644 "$src/build" "$SUPPORT/build"
 install -o root -g wheel -m 0644 "$src/com.etaaudio.etad.plist" "$PLIST"
 install -o root -g wheel -m 0755 "$src/eta" /usr/local/bin/eta
 [ ! -e "$src/eta-tui" ] || install -o root -g wheel -m 0755 "$src/eta-tui" /usr/local/bin/eta-tui
+# Core Audio only loads the driver, so it restarts only when the driver changed: every restart makes apps
+# that use sound stall while they reconnect (seen at 64% CPU for over 2 minutes on macOS 27), and
+# macOS allows no gentler restart than killing it (launchctl kickstart is refused under SIP).
+restart=1
+[ -d "$DRIVER" ] && diff -rq "$src/ETA.driver" "$DRIVER" >/dev/null 2>&1 && restart=0
 rm -rf "$DRIVER"
 cp -R "$src/ETA.driver" "$DRIVER"
 chown -R root:wheel "$DRIVER"
@@ -72,8 +77,14 @@ install -d -o root -g wheel -m 0755 "$LOGS"
 install -d -o _eta -g wheel -m 0700 "$SUPPORT/state"
 chown -R _eta "$SUPPORT/state"
 
-# 6. Restart Core Audio first, so no plug-in instance from before can attach to the
+# 6. A new driver: restart Core Audio first, so no plug-in instance from before can attach to the
 #    new daemon and leave stale state when it dies; the new instance attaches within 1 s.
-killall coreaudiod 2>/dev/null || true
+#    The same driver: the running one reattaches to the new etad, as after any etad restart.
+if [ "$restart" = 1 ]; then
+    killall coreaudiod 2>/dev/null || true
+    echo "ok: new ETA driver: Core Audio restarted, so sound cut out for a moment"
+else
+    echo "ok: ETA driver unchanged: Core Audio not restarted"
+fi
 launchctl bootstrap system "$PLIST"
 echo "ok: ETA installed. Choose \"ETA\" in Sound settings; status: eta status or eta-tui"
