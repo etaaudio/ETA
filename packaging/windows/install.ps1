@@ -24,10 +24,12 @@ if ($ifs -notmatch [regex]::Escape($Interface)) { Write-Host $ifs; throw "No int
 
 # Windows can't replace a running eta-tui.exe: stop before touching anything.
 if (Get-Process eta-tui -ErrorAction SilentlyContinue) { throw 'Close eta-tui first, then run this again.' }
+$startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\ETA Player.lnk'
 
 Write-Host '1/5 stopping an older copy'
 Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
 Get-Process eta-send -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process eta-player -ErrorAction SilentlyContinue | Stop-Process -Force   # it keeps its playlist on disk
 Start-Sleep 1
 
 Write-Host "2/5 copying to $dest"
@@ -48,8 +50,18 @@ $old = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareI
 foreach ($d in $old) { pnputil /remove-device $d.InstanceId | Out-Null }
 if ($old) { Write-Host '    removed an older WaveField device: restart Windows to finish' }
 $cer = Join-Path $dest 'driver\package.cer'
+# Each build's test certificate is a machine-wide trusted root: trust only the current one.
+# HKLM\SOFTWARE\ETA DriverCert names what we added, so an update or uninstall can take it out.
+$reg = 'HKLM:\SOFTWARE\ETA'
+$thumb = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 $cer).Thumbprint
+$prev = (Get-ItemProperty -Path $reg -Name DriverCert -ErrorAction SilentlyContinue).DriverCert
+if ($prev -and $prev -ne $thumb) {
+    foreach ($store in 'Root', 'TrustedPublisher') { Remove-Item "Cert:\LocalMachine\$store\$prev" -ErrorAction SilentlyContinue }
+}
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+New-Item -Force -Path $reg | Out-Null
+Set-ItemProperty -Path $reg -Name DriverCert -Value $thumb
 # The ETA tab in Speakers (ETA) > Properties: the INF names this CLSID as the endpoint's page provider.
 $clsid = 'HKLM:\SOFTWARE\Classes\CLSID\{2E943831-5106-43A6-9038-58D7650886F2}'
 New-Item -Force -Path "$clsid\InprocServer32" -Value (Join-Path $dest 'eta-proppage.dll') | Out-Null
@@ -75,11 +87,16 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $task
 
-Write-Host '5/5 adding the folder to PATH (eta-tui, eta-send)'
+Write-Host '5/5 adding ETA Player to Start and the folder to PATH (eta-tui, eta-send)'
+$lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($startMenu)
+$lnk.TargetPath = Join-Path $dest 'eta-player.exe'
+$lnk.WorkingDirectory = $dest
+$lnk.Description = 'Play music bit-perfect through ETA; status, pairing and settings'
+$lnk.Save()
 $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 if (($path -split ';') -notcontains $dest) { [Environment]::SetEnvironmentVariable('Path', "$path;$dest", 'Machine') }
 
 Write-Host ''
-Write-Host 'Done. Choose Speakers (ETA) as the output, or ETA Direct in a DAW (ASIO driver type), and play. Watch it with eta-tui (a new terminal picks up PATH).'
-Write-Host 'Settings: Win+R mmsys.cpl > Speakers (ETA) > Properties > ETA tab (send cycle, receiver buffer).'
-Write-Host 'Pair this PC from the receiver if it is paired elsewhere (eta-tui on the receiver, key p).'
+Write-Host 'Done. Choose Speakers (ETA) as the output, or ETA Direct in a DAW (ASIO driver type), and play, or play files bit-perfect in ETA Player (Start menu).'
+Write-Host 'ETA Player also shows the receiver, lets other computers pair (Allow) and has the settings; so does the ETA tab (Win+R mmsys.cpl > Speakers (ETA) > Properties) and eta-tui.'
+Write-Host 'If the receiver is paired with another computer, choose Allow in ETA Player there, or use eta-tui on the receiver (key p).'

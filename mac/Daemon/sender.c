@@ -81,7 +81,7 @@ void sender_cycle(uint64_t now)
         st.last_send = now;
     }
     uint32_t rf = shm->ring_frames;
-    if (!rf) return;
+    if (!rf || (uint64_t)rf * p.bpf_phys > ETA_SHM_RING_BYTES) return;   /* read from shared memory: bound it */
     int64_t due = target - (int64_t)st.read_pos;
     if (due < 0) due = 0;
     uint64_t wp = atomic_load_explicit(&shm->write_pos, memory_order_acquire);

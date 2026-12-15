@@ -161,12 +161,20 @@ static void stream_test(void)
     assert(tx.next_seq == 10 * p.ppc && tx.fails == 0);
     printf("ok   new stream: sequence and wire position restart\n");
 
+    /* shared memory is input: a ring length past ring[] sends nothing instead of reading past it */
+    shm->ring_frames = 0xffffffffu;
+    uint32_t sent = tx.packets;
+    run(8010, 8020, 480, false, true);
+    assert(tx.packets == sent);
+    shm->ring_frames = RF;
+    printf("ok   bad ring length: ignored, no read past the ring\n");
+
     /* not live: nothing sent, heartbeat still advances */
     p.live = false;
     stream_publish(&p);
     uint32_t pk = tx.packets;
     uint64_t hb = atomic_load(&shm->daemon_heartbeat);
-    run(8010, 8020, 480, true, true);
+    run(8020, 8030, 480, true, true);
     assert(tx.packets == pk && atomic_load(&shm->daemon_heartbeat) == hb + 10);
     printf("ok   idle: no packets, heartbeat every cycle\n");
 }
