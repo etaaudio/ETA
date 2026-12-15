@@ -78,6 +78,8 @@ From source: `cd linux && sudo sh setup-receiver.sh` (receiver), `make -C mac &&
 
 `eta-send.exe` with the **Speakers (ETA)** driver: bit-perfect for players in exclusive mode. The driver isn't signed by Microsoft yet, so it only installs on PCs with test signing turned on: try it on a development machine, not your everyday PC. **ETA Direct** (`eta-direct.dll`, installed alongside) is for DAWs and players that bypass the Windows mixer: choose the ASIO driver type in their audio settings, then **ETA Direct**. Same clocking, bit-perfect for 16/24/32-bit integer audio. Install it with `ETA-<version>-windows-setup.exe` from the [latest release](https://github.com/etaaudio/ETA/releases/latest), which checks test signing first; building it yourself: [windows/driver/README.md](windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
 
+**ETA Player** (Start menu) plays files bit-perfect from a drag-and-drop playlist and shows the receiver, other computers waiting to pair (**Allow**) and the settings, like the Mac's ETA Player. **ETA → Keep in notification area** starts it with Windows, in the tray.
+
 Settings live where Windows keeps audio settings: **Win+R → `mmsys.cpl` → Speakers (ETA) → Properties → ETA** (or Settings → Sound → More sound settings) has the send cycle and the receiver's buffer level ([Settings](#settings-send-cycle-and-buffer-level)).
 
 ### Pairing and switching
@@ -105,7 +107,7 @@ Tracks in the same format play gaplessly. Lossy files (MP3, AAC) are skipped: th
 
 ## Playing files on Linux and Windows (beta)
 
-The Linux and Windows senders have the same bit-perfect player, driven from `eta-tui`:
+The Linux and Windows senders have the same bit-perfect player. On Windows, **ETA Player** drives it: drop files or folders on its playlist. Everywhere, `eta-tui` does:
 
 ```sh
 eta-tui play ~/Music/Album        # a folder (in name order), or files: FLAC, WAV, AIFF, DSF, DFF
@@ -202,7 +204,7 @@ Keys: `b` buffer level (10–500 ms; smaller is lower latency, bigger rides out 
 | `common/` | Protocol, timeline, clock loop, format conversion, test signal, histograms, config (plain C11, no dependencies) |
 | `linux/` | Receiver `eta-rx`, sender `eta-send` (and its ETA device), `eta-tune`, `eta-hwstamp`, `setup-receiver.sh` |
 | `mac/` | Core Audio plug-in, `etad`, `eta`, `dev_install.sh`, `eta-play.sh` |
-| `windows/` | `eta-send.exe` (MSYS2), `drv-check.exe`, `eta-direct.dll` (ETA Direct) and `direct-check.exe`, and `driver/`: the ETA speaker driver (MS-PL, from Microsoft's SimpleAudioSample) |
+| `windows/` | `eta-send.exe` (MSYS2), `eta-player.exe` (ETA Player, `player.c`), `drv-check.exe`, `eta-direct.dll` (ETA Direct) and `direct-check.exe`, and `driver/`: the ETA speaker driver (MS-PL, from Microsoft's SimpleAudioSample) |
 | `tools/` | `eta-mkfile` (test-signal WAVs), `eta-tui` (status TUI, Rust) |
 | `tests/` | Unit tests (`run.sh`) and the loopback test (`ci_loopback.sh`) |
 | `packaging/` | Release packaging scripts |

@@ -11,7 +11,10 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 Write-Host 'stopping eta-send'
 Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
-Get-Process eta-send, eta-tui -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process eta-send, eta-tui, eta-player -ErrorAction SilentlyContinue | Stop-Process -Force
+Remove-Item -Force (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\ETA Player.lnk') -ErrorAction SilentlyContinue
+# ETA Player's "Keep in notification area" (this account's; other accounts' entries just find no file)
+Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'ETA Player' -ErrorAction SilentlyContinue
 
 Write-Host 'removing Speakers (ETA) and its driver package'
 & (Join-Path $dest 'eta-driver.exe') remove
@@ -36,5 +39,5 @@ $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 [Environment]::SetEnvironmentVariable('Path', (($path -split ';') | Where-Object { $_ -and $_ -ne $dest }) -join ';', 'Machine')
 Set-Location $env:TEMP
 Remove-Item -Recurse -Force $dest
-Remove-Item -Force (Join-Path $env:LOCALAPPDATA 'ETA\eta-send.sock'), (Join-Path $env:LOCALAPPDATA 'ETA\direct.ring') -ErrorAction SilentlyContinue
+Remove-Item -Force (Join-Path $env:LOCALAPPDATA 'ETA\eta-send.sock'), (Join-Path $env:LOCALAPPDATA 'ETA\direct.ring'), (Join-Path $env:LOCALAPPDATA 'ETA\playlist.txt') -ErrorAction SilentlyContinue
 Write-Host 'ETA removed.'
