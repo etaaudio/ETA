@@ -127,6 +127,13 @@ bool player_want(eta_phys *phys, uint32_t *rate)
     return ok;
 }
 
+void player_dsd_changed(void)
+{
+    eta_lock(&P.mu);
+    P.dop_rate = 0;   /* "DoP at this rate" was auto's choice: the next DSD track asks again */
+    eta_unlock(&P.mu);
+}
+
 void player_dop(void)
 {
     eta_lock(&P.mu);
@@ -314,13 +321,15 @@ void player_command(const char *cmd, const player_who *who, char *reply, size_t 
 /* ---- the loader thread ---- */
 
 #ifdef _WIN32
+static const char NOT_FOUND[] = "file not found";
+
 static uint8_t *read_file(const char *path, const player_who *who, size_t *size, const char **err)
 {
     (void)who;   /* eta-send runs as the user on Windows: their own files */
     wchar_t w[4096];
     if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 4096)) { *err = "file name too long"; return NULL; }
     FILE *f = _wfopen(w, L"rb");
-    if (!f) { *err = errno == ENOENT ? "file not found" : "can't open the file"; return NULL; }
+    if (!f) { *err = errno == ENOENT ? NOT_FOUND : "can't open the file"; return NULL; }
     _fseeki64(f, 0, SEEK_END);
     long long n = _ftelli64(f);
     rewind(f);
@@ -335,6 +344,8 @@ static uint8_t *read_file(const char *path, const player_who *who, size_t *size,
  * thread takes the user's file-system identity and groups for the open: the kernel checks it as
  * theirs and root can't be used to read what they can't. These raw system calls change only the
  * calling thread (glibc's wrappers would change every thread). */
+static const char NOT_FOUND[] = "file not found";
+
 static int open_as(const char *path, const player_who *who, const char **err)
 {
     int fd, e;
@@ -365,7 +376,7 @@ static int open_as(const char *path, const player_who *who, const char **err)
         syscall(SYS_setgroups, (size_t)ns, saved);
         if (!as_user) { *err = "couldn't take the user's identity to open the file"; return -1; }
     }
-    if (fd < 0) *err = e == ENOENT ? "file not found" : e == EACCES ? "permission denied" : "can't open the file";
+    if (fd < 0) *err = e == ENOENT ? NOT_FOUND : e == EACCES ? "permission denied" : "can't open the file";
     return fd;
 }
 
@@ -429,6 +440,9 @@ static void *loader(void *arg)
             t->frames = frames;
             t->err = err;
             t->state = d ? T_READY : T_FAILED;
+            /* the next track not there yet: tried again until it is due. ETA Player on Windows
+             * queues MP3s by the WAV it is still decoding them to. */
+            if (!d && err == NOT_FOUND && pick != P.cur) t->state = T_NONE;
             d = NULL;
         }
         eta_unlock(&P.mu);

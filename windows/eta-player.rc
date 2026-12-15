@@ -1,0 +1,3 @@
+// ETA Player (player.c): its icon (from the Mac app's) and manifest. SPDX-License-Identifier: MIT
+1 ICON "eta-player.ico"
+1 24 "eta-player.manifest"
