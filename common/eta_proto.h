@@ -16,6 +16,7 @@
 #define ETA_AUDIO_HDR    24
 #define ETA_CTRL_HDR     8
 #define ETA_MAX_PACKET   8960
+#define ETA_MIN_PACKET   1232   /* IPv6's smallest link (1,280) less 48: a smaller MAX_PACKET is a broken peer */
 #define ETA_CTRL_MAX     1500          /* SPEC 2.4; PROBE is the exception */
 #define ETA_CYCLE_US     500           /* default cycle; revision 1.6: 250..4000 in steps of 250 */
 #define ETA_CYCLE_MIN_US 250

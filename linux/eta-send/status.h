@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "eta_proto.h"   /* ETA_DEVID_LEN */
 
 /* The default socket path (also what eta-tui uses). */
 const char *status_default_path(void);
@@ -26,7 +27,11 @@ bool status_take_unpair(void);
 
 /* Main loop: a `cycle <us>` / `rx buffer <ms>` a client asked for (validated), once; 0 if none. */
 uint32_t status_take_cycle(void);
+/* `dsd auto|native|dop`: 0, 1, 2; -1 when not asked. */
+int status_take_dsd(void);
 uint32_t status_take_rx_buffer(void);
+/* `rx pair <id>` (revision 1.8): a waiting sender's DEVICE_ID, 32 hex digits; false if none asked. */
+bool status_take_rx_pair(char out[2 * ETA_DEVID_LEN + 1]);
 
 /* Main loop: an `rx output <id> ...` a client asked for (revision 1.10: up to 4, space-separated), once; false if none. */
 bool status_take_rx_output(char *out, size_t cap);
