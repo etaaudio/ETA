@@ -549,6 +549,7 @@ struct NowPlaying: View {
 struct EtaPanel: View {
     @ObservedObject var p: Player
     @State private var confirmUnpair = false
+    @State private var otherDacs = false   // the receiver's unused DACs, folded away
 
     static let cycles: [(Int, String)] = [(250, "250 µs: steadiest wired"), (500, "500 µs: default"), (1000, "1 ms"),
                                           (2000, "2 ms: lighter load"), (3000, "3 ms"), (4000, "4 ms: Wi-Fi")]
@@ -602,30 +603,120 @@ struct EtaPanel: View {
         return rows
     }
 
-    /// Tick receivers to play to several at once (SPEC 11.4); the first ticked leads the clock.
-    @ViewBuilder var groupSection: some View {
-        let rows = candidates
-        Section("Play together (beta)") {
-            ForEach(rows, id: \.id) { r in
-                let m = members.first { ($0["id"] as? String ?? $0["select"] as? String) == r.id }
-                Toggle(isOn: Binding(get: { chosen.contains { $0.key == r.id } }, set: { on in
-                    let list = on ? chosen.map(\.sel) + [Self.sel(r.id, r.name)] : chosen.filter { $0.key != r.id }.map(\.sel)
-                    p.run(list.count > 1 ? "group \(list.joined(separator: ","))" : list.first.map { "group \($0)" } ?? "group")
-                })) {
-                    VStack(alignment: .leading) {
-                        Text(r.name.isEmpty ? r.id : r.name)
-                        if let m {
-                            let err = (m["sync_error_us"] as? Double ?? (m["sync_error_us"] as? Int).map(Double.init))
-                                .map { String(format: "sync %+.0f µs", $0) }
-                            Text([m["role"] as? String ?? "", err ?? "", (m["slips"] as? Int).map { "\($0) slips" } ?? "",
-                                  m["last_error"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                        }
-                    }
-                }
-            }
-            if rows.count < 2 { Text("Other receivers show here once heard").foregroundStyle(.secondary) }
+    typealias Rx = (id: String, name: String)
+
+    /// The receivers to list: candidates, then ones only discovered (they get Pair).
+    var receiverRows: [Rx] {
+        let seen: [[String: Any]] = p.peers["seen"] as? [[String: Any]] ?? []
+        var rows: [Rx] = candidates
+        for d in seen {
+            let id: String = d["id"] as? String ?? ""
+            if id.isEmpty || rows.contains(where: { $0.id == id }) { continue }
+            rows.append((id, d["name"] as? String ?? ""))
         }
+        return rows
+    }
+
+    /// A receiver's status from peers: paired, available, refused, discovered ("paired" for group members).
+    func receiverStatus(_ id: String) -> String {
+        let seen: [[String: Any]] = p.peers["seen"] as? [[String: Any]] ?? []
+        if let d = seen.first(where: { $0["id"] as? String == id }), let st = d["status"] as? String { return st }
+        let ingroup: [[String: Any]] = p.peers["group"] as? [[String: Any]] ?? []
+        if member(id) != nil || ingroup.contains(where: { $0["id"] as? String == id }) { return "paired" }
+        return ""
+    }
+
+    func member(_ id: String) -> [String: Any]? {
+        members.first { m in (m["id"] as? String ?? m["select"] as? String) == id }
+    }
+
+    /// Under the name: the DAC, the status unless paired, and while several play the role, sync and slips.
+    func receiverCaption(_ id: String, _ st: String) -> String {
+        let seen: [[String: Any]] = p.peers["seen"] as? [[String: Any]] ?? []
+        let d: [String: Any]? = seen.first { $0["id"] as? String == id }
+        let m: [String: Any] = member(id) ?? [:]
+        var parts: [String] = []
+        parts.append(d?["detail"] as? String ?? m["dac"] as? String ?? "")
+        parts.append(st == "paired" ? "" : st == "refused" ? "paired to another sender" : st)
+        if chosen.count > 1 {
+            parts.append(m["role"] as? String ?? "")
+            let err: Double? = m["sync_error_us"] as? Double ?? (m["sync_error_us"] as? Int).map { Double($0) }
+            if let e = err { parts.append(String(format: "sync %+.0f µs", e)) }
+            if let n = m["slips"] as? Int { parts.append("\(n) slips") }
+        }
+        parts.append(m["last_error"] as? String ?? "")
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// The toggle plays to this receiver too; off leaves it out (one stays on).
+    func setReceiver(_ r: Rx, _ v: Bool) {
+        let list: [String] = v ? chosen.map(\.sel) + [Self.sel(r.id, r.name)] : chosen.filter { $0.key != r.id }.map(\.sel)
+        p.run(list.isEmpty ? "group" : "group " + list.joined(separator: ","))
+    }
+
+    @ViewBuilder func receiverRow(_ r: Rx, paired pairedId: String?) -> some View {
+        let st: String = receiverStatus(r.id)
+        let caption: String = receiverCaption(r.id, st)
+        let on: Bool = chosen.contains { $0.key == r.id }
+        let label = VStack(alignment: .leading) {
+            Text(r.name.isEmpty ? r.id : r.name)
+            if !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+        }
+        Group {
+            if st == "discovered" || st == "refused" {
+                HStack { label; Spacer(); Button("Pair") { p.run("pair " + r.id) }.disabled(st == "refused") }
+            } else {
+                Toggle(isOn: Binding(get: { on }, set: { setReceiver(r, $0) })) { label }
+                    .disabled(on && chosen.count == 1)   // keep one receiver playing
+            }
+        }
+        .contextMenu { if r.id == pairedId { Button("Unpair…") { confirmUnpair = true } } }
+    }
+
+    /// One list of receivers (SPEC 11.4): the toggle beside each name plays to it; turn on more to play
+    /// to them together (multi-receiver, beta), the first turned on leading the clock. Right-click the paired one to unpair.
+    /// ponytail: split into small typed pieces; CI's older Swift timed out type-checking it as one body.
+    @ViewBuilder var receiversSection: some View {
+        let pairedId: String? = (p.peers["paired"] as? [String: Any])?["id"] as? String
+        let shownName: String? = p.status["receiver"] as? String
+        let rows: [Rx] = receiverRows
+        Section("Receivers") {
+            ForEach(rows, id: \.id) { r in
+                receiverRow(r, paired: pairedId)
+                if r.id == pairedId || r.name == shownName { outputs.padding(.leading, 16) }
+            }
+            if rows.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
+            else if rows.count < 2 {
+                Text("Turn on more receivers to play to them together (beta); others show here once heard")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// The paired receiver's outputs (revision 1.10), under its name: the ones playing, leader first,
+    /// then the rest folded away. Turn on several to play them in sync; the first on leads the clock.
+    @ViewBuilder var outputs: some View {
+        let outs = p.status["rx_outputs"] as? [[String: Any]] ?? []
+        let inUse = outs.filter { $0["leader"] as? Bool == true } + outs.filter { $0["current"] as? Bool == true && $0["leader"] as? Bool != true }
+        let ids = inUse.compactMap { $0["id"] as? String }
+        let unused = outs.filter { !ids.contains($0["id"] as? String ?? "") }
+        ForEach(inUse.indices, id: \.self) { i in dacToggle(inUse[i], ids) }
+        if !unused.isEmpty {
+            DisclosureGroup("Other outputs (\(unused.count))", isExpanded: $otherDacs) {
+                ForEach(unused.indices, id: \.self) { i in dacToggle(unused[i], ids) }
+            }
+        }
+    }
+
+    /// One receiver output: on plays it too, in sync; the first on leads the clock (revision 1.10).
+    func dacToggle(_ o: [String: Any], _ ids: [String]) -> some View {
+        let id = o["id"] as? String ?? "", on = ids.contains(id)
+        return Toggle(isOn: Binding(get: { on }, set: { v in
+            let next = v ? ids + [id] : ids.filter { $0 != id }
+            if !next.isEmpty && next.count <= 4 { p.run("rx output " + next.joined(separator: " ")) }
+        })) {
+            Text((o["name"] as? String ?? "?") + (ids.count > 1 && ids.first == id ? " (leads)" : ""))
+        }.disabled(on && ids.count == 1)   // keep one playing
     }
 
     var body: some View {
@@ -670,20 +761,6 @@ struct EtaPanel: View {
                     Text("Native DSD").tag("native")
                     Text("DoP (DSD over PCM)").tag("dop")
                 }
-                // Revision 1.10: tick several DACs to play them in sync; the first ticked leads the clock
-                let outs = p.status["rx_outputs"] as? [[String: Any]] ?? []
-                let inUse = outs.filter { $0["leader"] as? Bool == true } + outs.filter { $0["current"] as? Bool == true && $0["leader"] as? Bool != true }
-                let ids = inUse.compactMap { $0["id"] as? String }
-                LabeledContent("Receiver DACs") { if outs.isEmpty { Text("—") } }
-                ForEach(outs.indices, id: \.self) { i in
-                    let id = outs[i]["id"] as? String ?? "", on = ids.contains(id)
-                    Toggle(isOn: Binding(get: { on }, set: { v in
-                        let next = v ? ids + [id] : ids.filter { $0 != id }
-                        if !next.isEmpty && next.count <= 4 { p.run("rx output " + next.joined(separator: " ")) }
-                    })) {
-                        Text((outs[i]["name"] as? String ?? "?") + (ids.count > 1 && ids.first == id ? " (leads)" : ""))
-                    }.disabled(on && ids.count == 1)
-                }
                 let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
                 Picker("Network path", selection: Binding(get: { p.interfaces["mode"] as? String ?? "auto" }, set: { p.run("interface \($0)") })) {
                     Text("Automatic (cable first)").tag("auto")
@@ -693,31 +770,7 @@ struct EtaPanel: View {
                     }
                 }
             }
-            Section("Pairing") {
-                let seen = p.peers["seen"] as? [[String: Any]] ?? []
-                if let pd = p.peers["paired"] as? [String: Any] {
-                    LabeledContent("Paired with") {
-                        HStack {
-                            Text(pd["name"] as? String ?? pd["id"] as? String ?? "?")
-                            Button("Unpair") { confirmUnpair = true }
-                        }
-                    }
-                }
-                ForEach(seen.indices, id: \.self) { i in
-                    let d = seen[i], id = d["id"] as? String ?? "", st = d["status"] as? String ?? ""
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text((d["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id)
-                            Text([d["detail"] as? String ?? "", st].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if st != "paired" { Button("Pair") { p.run("pair \(id)") }.disabled(st == "refused") }
-                    }
-                }
-                if seen.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
-            }
-            groupSection
+            receiversSection
         }
         .formStyle(.grouped)
         .confirmationDialog("Unpair this Mac from the receiver?", isPresented: $confirmUnpair) {
