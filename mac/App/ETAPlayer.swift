@@ -600,7 +600,7 @@ struct EtaPanel: View {
     }
 
     /// One list of receivers (SPEC 11.4): the toggle beside each name plays to it; turn on more to play
-    /// to them together, the first turned on leading the clock. Right-click the paired one to unpair.
+    /// to them together (multi-receiver, beta), the first turned on leading the clock. Right-click the paired one to unpair.
     @ViewBuilder var receiversSection: some View {
         let seen = p.peers["seen"] as? [[String: Any]] ?? [], ingroup = p.peers["group"] as? [[String: Any]] ?? []
         let pairedId = (p.peers["paired"] as? [String: Any])?["id"] as? String
@@ -642,7 +642,7 @@ struct EtaPanel: View {
             }
             if rows.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
             else if rows.count < 2 {
-                Text("Turn on more receivers to play to them together; others show here once heard")
+                Text("Turn on more receivers to play to them together (beta); others show here once heard")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
