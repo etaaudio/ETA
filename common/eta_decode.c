@@ -149,15 +149,15 @@ static const char *dsf_open(eta_dec *d, uint32_t *rate)
     if (n < 28 + 52 + 12 || le64(b + 4) != 28 || memcmp(b + 28, "fmt ", 4)) return "not a DSF file ETA can read";
     const uint8_t *f = b + 28;
     uint64_t flen = le64(f + 4);
-    if (flen < 52 || 28 + flen + 12 > n) return "damaged DSF header";
+    if (flen < 52 || flen > n || 28 + flen + 12 > n) return "damaged DSF header";   /* flen first: a huge one would wrap */
     if (le32(f + 16) != 0) return "DSF that isn't plain DSD";
     if (le32(f + 24) != 2) return "not stereo";
     uint32_t fs = le32(f + 28), bits = le32(f + 32), block = le32(f + 44);
     uint64_t samples = le64(f + 36);
     const uint8_t *c = f + flen;
     if (memcmp(c, "data", 4) || !block || block % 4 || fs % 32 || fs < 2822400 || (bits != 1 && bits != 8)) return "unusual DSF";
-    uint64_t per_ch = (samples + 7) / 8, blocks = (per_ch + block - 1) / block;
-    if ((size_t)(c + 12 - b) + blocks * block * 2 > n) return "DSF shorter than its header says";
+    uint64_t per_ch = samples / 8 + (samples % 8 != 0), blocks = per_ch / block + (per_ch % block != 0);   /* no +7 wrap */
+    if (blocks > n / 2 / block || (size_t)(c + 12 - b) + blocks * block * 2 > n) return "DSF shorter than its header says";
     d->data = c + 12;
     d->block = block;
     d->lsb_first = bits == 1;
