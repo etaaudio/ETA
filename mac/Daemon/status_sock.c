@@ -97,6 +97,8 @@ static char *reply_for(char *cmd)
         if (control_rx_pair(cmd + 8, &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strncmp(cmd, "cycle ", 6)) {   /* SPEC 1.6: the send cycle */
         if (control_set_cycle((uint32_t)strtoul(cmd + 6, NULL, 10), &err) == 0) return strdup("{\"ok\":true}\n");
+    } else if (!strcmp(cmd, "group") || !strncmp(cmd, "group ", 6)) {   /* revision 1.9: the receivers to play to; bare: one */
+        if (control_set_group(cmd[5] ? cmd + 6 : "", &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strcmp(cmd, "unpair")) {
         if (control_pair_reset() == 0) return strdup("{\"ok\":true}\n");
         err = "could not remove the pairing file";
@@ -117,7 +119,7 @@ static void serve_one(int fd)
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     int nosig = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof nosig);
-    char cmd[128] = { 0 };
+    char cmd[640] = { 0 };   /* `group` takes up to 8 names of 64 bytes */
     size_t n = 0;
     ssize_t r;
     while (n < sizeof cmd - 1 && !memchr(cmd, '\n', n) && (r = read(fd, cmd + n, sizeof cmd - 1 - n)) > 0) n += (size_t)r;

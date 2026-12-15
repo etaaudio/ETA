@@ -25,16 +25,18 @@ Every `status` reply carries `"role": "receiver"` or `"role": "sender"`.
 | `status` | both | the status object for that side (below) |
 | `interfaces` | sender | the network interfaces etad can send on (below) |
 | `interface <name>` or `interface auto` | sender | `{"ok": true}` once switched; persisted across restarts |
-| `outputs` | receiver | the playback devices (DACs) and which one is in use (below) |
-| `output <id>` | receiver | `{"ok": true}` once switched to that device (an `id` from `outputs`); stops any stream, re-reads the DAC's formats and sends the sender new CAPS; persisted, overriding the config's `alsa_device` |
+| `outputs` | receiver | the playback devices (DACs) and which are in use (below) |
+| `output <id> [<id> ...]` | receiver | `{"ok": true}` once switched to those devices (ids from `outputs`; up to 4, revision 1.10: they play in sync, the first leads); stops any stream, re-reads the leader's formats and sends the sender new CAPS; persisted, overriding the config's `alsa_device` |
+| `latency <id> <us>` | receiver | `{"ok": true}`; that DAC's latency past its driver, −100000..100000 µs (revision 1.10), overriding `dac_latency_us`; saved. A follower DAC plays the difference to the leader's early; the leader's goes into group sync (SPEC 10.3) |
 | `buffer <ms>` | receiver | `{"ok": true}` once the buffer level is set (10–500 ms, SPEC 1.4); saved across restarts, overriding the config's `buffer_ms`. Senders hear it in CAPS; a running stream restarts at the new level |
 | `play files <start>` then, each after a tab, the files | sender (Linux, Windows) | `{"ok": true, "count": <n>}`; plays the files (absolute paths, UTF-8; up to 200) from track `<start>` (0 = the first), replacing any queue. FLAC, WAV, AIFF, DSF and DFF, decoded by `common/eta_decode.c`. On Linux `eta-send` opens each file as the user who sent the command (the socket's peer credentials), so it can play only what that user can read. What `eta-tui play` and its file browser send. On the Mac, `eta play` starts the player instead (over XPC) |
 | `play pause`, `play resume`, `play toggle`, `play next`, `play prev`, `play stop` | sender | `{"ok": true}`; controls the bit-perfect player (`eta play` on the Mac, `play files` on Linux and Windows). `prev` restarts the track if more than 3 s of it has played. Error `nothing is playing` otherwise |
 | `play seek <seconds>` | sender | `{"ok": true}`; jumps to that point in the current track; a paused player resumes. On the Mac the stream restarts there; on Linux and Windows it carries on, so the jump is heard after the buffer level (50 ms by default) |
 | `cycle <us>` | sender | `{"ok": true}`; the send cycle, 250–4,000 µs in steps of 250 (SPEC 1.6), saved; a running stream restarts at it |
 | `dsd auto\|native\|dop` | sender | `{"ok": true}`; how DSD files go, saved, from the next track: `auto` sends native DSD when the DAC lists it at the track's rate and DoP otherwise, `native` only native (a track the DAC can't take natively is skipped), `dop` always DoP |
-| `rx buffer <ms>`, `rx output <id>` | sender | `{"ok": true}` once etad has sent SET (SPEC 7.4) to the paired receiver; the receiver answers with CAPS (new `buffer_ms` / `rx_outputs`) or ERROR `BAD_SETTING` (shown in `last_error`) |
-| `rx pair <device id>` | sender | `{"ok": true}` once etad has sent SET PAIR_ID (revision 1.8) for a sender in `rx_waiting`; the receiver pairs it and sends CAPS, or ERROR `BAD_SETTING` (shown in `last_error`) |
+| `rx buffer <ms>`, `rx output <id> [<id> ...]` | sender | `{"ok": true}` once the sender has sent SET (SPEC 7.4) to the paired receiver (Linux and Windows: `rx buffer` goes to every paired receiver, `rx output` and `rx pair` to the first); `rx output` with several ids, up to 4, plays them in sync, the first leading (revision 1.10). The receiver answers with CAPS (new `buffer_ms` / `rx_outputs`) or ERROR `BAD_SETTING` (shown in `last_error`) |
+| `rx pair <device id>` | sender | `{"ok": true}` once the sender has sent SET PAIR_ID (revision 1.8) for a sender in `rx_waiting`; the receiver pairs it and sends CAPS, or ERROR `BAD_SETTING` (shown in `last_error`) |
+| `group <receiver>,<receiver>,...` | sender | `{"ok": true}`; plays to these receivers in sync (revision 1.9, SPEC 11.4), at most 8: each a receiver `NAME` or at least 8 hex digits of its DEVICE_ID; the first leads the clock. Saved across restarts; `group` alone goes back to one receiver (the first to answer). Receivers already in the group keep their streams |
 | `peers` | both | the paired device and the devices heard recently (below) |
 | `pair <id>` | both | `{"ok": true}` once paired with that device (one listed by `peers`); persisted. The receiver **adds** it to its paired senders (up to 8; error when full); a sender replaces its one receiver |
 | `unpair` | both | `{"ok": true}`; forgets the paired device, on the receiver **every** paired sender (sender: as `eta pair --reset`; receiver: as `eta-rx --unpair`) |
@@ -98,6 +100,9 @@ More commands (controls) will be added here. A client must check `"ok"` and show
 *   Other `counters`, `arrival_us`, `write_us`: since the current stream's OPEN. They keep their last values after the stream ends, until the next OPEN.
 *   `arrival_us`: spacing between the first packets of consecutive cycles since OPEN (SPEC 6.3 ARRIVAL_SUMMARY). `write_us`: spacing of the receiver's output cycles while the output runs (a cycle may write nothing when the DAC has no room). Values have 10 µs resolution.
 *   `verify`: `null` unless `eta-rx` runs with `--verify`.
+*   `sync` (revision 1.9): `null`, or while streaming with a lag measured `{"role": "leader"|"follower", "lag_ns", "slips", "target_ns", "error_ns"}`: the receiver's lag (SPEC 10.3, including `dac_latency_us` from its config), frames slipped since OPEN, and for a follower the leader's lag it holds (`target_ns`) and `lag_ns − target_ns` (`null` for a leader).
+*   `dacs` (receiver, revision 1.10): every DAC in use, the leader first: `[{"id", "leader", "state", "latency_us", "error_ns", "slips", "drops", "repeats", "drift_ppm", "underruns", "restarts", "sim_play"}]`. `state` is `idle`, `starting`, `playing`, or `format not shared: the leader plays alone` (a follower that can't take the stream's format). For a follower DAC: `error_ns`, how late it plays against the leader, latencies included (`null` until measured), its slips since OPEN, split into `drops` (it played late, so it skipped ahead) and `repeats` (early), its clock against the leader's as the lag filter sees it (`drift_ppm`, > 0: it runs slow; two free-running DACs drift apart, so slips one way at that rate are expected, while drops and repeats both climbing mean it hunts), and its underruns and restarts. A follower starts on 100 ms of silence and joins on the leader's frame once its timestamps show where it plays, so a USB DAC's varying start delay doesn't need slips to make up. `sim_play` as below, per DAC; `tests/group_offset.py --dacs` compares two of them.
+*   `sim_play` (`--no-alsa` only): `{"raw_ns", "pos", "signal"}`: the wire position the simulated DAC plays at that CLOCK_MONOTONIC_RAW time, and with `--verify` the test-signal frame it is (`null` until verify syncs). `tests/group_offset.py` compares two receivers with it.
 *   **Not available:** track titles and other song metadata. The protocol carries only the stream's format and the two machines' names; a Core Audio output device never sees what is playing.
 *   **Compatibility:** fields are only ever added. Clients ignore fields they don't know.
 
@@ -126,12 +131,13 @@ The same keys `eta status` prints, plus `ok`, `version` and `role`:
 *   `dsd` (senders): the DSD setting, `"auto"`, `"native"` or `"dop"`.
 *   `cycle_us` / `cycle_setting_us` (Mac sender): the cycle in use, and the one chosen with `cycle` (they differ when an older receiver made it fall back to 500).
 *   `stream.cycle_us` (receiver): the cycle the sender opened the stream with; arrival spacing is judged against it.
-*   `rx_outputs` (senders): the receiver's playback devices from its CAPS (SPEC 1.5): `[{"id": "hw:CARD=E2,DEV=0", "name": "Eitr 2", "current": true}, ...]`; empty for receivers before 1.5.
+*   `rx_outputs` (senders; Linux and Windows: the first receiver's): the receiver's playback devices from its CAPS (SPEC 1.5): `[{"id": "hw:CARD=E2,DEV=0", "name": "Eitr 2", "current": true, "leader": true}, ...]`; `current` marks every device in use, `leader` the one that leads (revision 1.10); empty for receivers before 1.5.
 *   `rx_waiting` (senders): senders waiting to pair with the receiver, from its CAPS (revision 1.8): `[{"id": "<DEVICE_ID hex>", "name": "ETA on Living Room PC"}]`; `rx pair <id>` lets one in. Empty for receivers before 1.8.
 *   `player` (senders): `null`, or while the player has a queue (`eta play` on the Mac, `play files` on Linux and Windows) `{"state": "playing"|"paused", "track": "<file name>", "index": 2, "count": 12, "format": "S24_3", "rate": 96000, "dsd_rate": 0, "dop": false, "position_s": 61.2, "duration_s": 245.0, "bit_perfect": true}`. `position_s` follows what has been sent, so it leads the DAC by the buffer level. For a DSD file (beta), `dsd_rate` is its DSD rate (11289600 for DSD256) and `dop` says it goes as DoP; `format` and `rate` are then what travels (DoP: 24-bit PCM at the DSD rate / 16; native: `DSD` at the rate / 32). Linux and Windows also say `"state": "loading"` while the track due is read into memory, and add `"error"` once a track was skipped (`"skipped <file>: <why>"`, such as a file that isn't stereo or a format the DAC doesn't take).
 *   `last_error` (optional string): the last problem worth showing, such as a receiver's `NOT_PAIRED`. Absent when there is none; cleared by the next CAPS from the receiver.
 *   `rx`: the receiver's last STATUS. `state` is the numeric SPEC STATE (0 UNPAIRED, 1 IDLE, 2 STREAMING, 3 NO_DAC). `arrival_us` / `write_us` are `[p50, p99, p99.9, max]`.
 *   No `uptime_s` on the sender (yet).
+*   `group` (revision 1.9): `null` with one receiver; else every member in the order given, `[{"select", "id", "name", "dac", "state", "role": "leader"|"follower"|"waiting", "lag_ms", "sync_error_us", "slips", "gaps", "underruns", "last_error"}]`. `select` is what `group` named; `id` the receiver's DEVICE_ID hex (or address), `null` until it answers. `sync_error_us` is a follower's lag minus the leader's (0 for the leader), `null` while either hasn't reported one (a receiver before 1.9 never does). The top-level fields describe the leader.
 
 ## Sender `interfaces` reply
 
@@ -165,6 +171,7 @@ The same keys `eta status` prints, plus `ok`, `version` and `role`:
 ```
 
 *   `paired`: `null` when unpaired. On the receiver, the active sender (streaming, or the last to open).
+*   `group` (sender, revision 1.9): the paired members of the group, `[{"id", "name"}]`; receivers in `seen` that aren't members can be added with `group`.
 *   `paired_all`, `max_paired` (receiver): every paired sender, `[{"id", "mac", "name", "active"}]`, and the limit (8).
 *   `seen`: devices heard in the last 60 s, newest first, at most 16. A receiver lists senders that sent HELLO (including ones it answered `NOT_PAIRED`); a sender lists receivers that sent CAPS or `ERROR NOT_PAIRED`.
 *   `id`: **today the address**: a MAC on raw Ethernet, or `udp:[fe80::…%<interface>]` (link-local address and interface) on the UDP binding, where `mac` is `""`. With key-based pairing it becomes the public-key fingerprint (`SHA256:...`). Clients must treat it as an opaque string, display it, and pass it back unchanged to `pair <id>`.
@@ -176,14 +183,15 @@ The same keys `eta status` prints, plus `ok`, `version` and `role`:
 
 ```json
 {
-  "ok": true, "current": "hw:CARD=E2", "dac": "Eitr 2",
+  "ok": true, "current": "hw:CARD=Max,DEV=0", "in_use": ["hw:CARD=Max,DEV=0", "hw:CARD=E2,DEV=0"], "dac": "M18i Max",
   "outputs": [
-    { "id": "hw:CARD=Headphones,DEV=0", "name": "bcm2835 Headphones", "card": 0, "current": false },
-    { "id": "hw:CARD=E2,DEV=0",         "name": "Eitr 2",             "card": 3, "current": true }
+    { "id": "hw:CARD=Headphones,DEV=0", "name": "bcm2835 Headphones", "card": 0, "current": false, "leader": false, "latency_us": 0 },
+    { "id": "hw:CARD=E2,DEV=0",         "name": "Eitr 2",             "card": 3, "current": true,  "leader": false, "latency_us": 0 },
+    { "id": "hw:CARD=Max,DEV=0",        "name": "M18i Max",           "card": 4, "current": true,  "leader": true,  "latency_us": 0 }
   ]
 }
 ```
 
 *   `id`: an ALSA device name that stays the same across reboots and replugging (card numbers do not). Pass it unchanged to `output <id>`.
-*   `current`: the device in use (`current` at the top is the configured or chosen name as given).
+*   `current`: in use (`current` at the top is the leader's configured or chosen name as given; `in_use` lists them all, the leader first). `leader` (revision 1.10): the DAC the sender's clock follows; the others are held to it. `latency_us`: its latency setting (`latency`).
 *   `output <id>` on a device that is busy or offers no usable format replies `ok: false` but keeps the choice; the receiver retries it every second (NO_DAC) and announces it with CAPS once it opens.

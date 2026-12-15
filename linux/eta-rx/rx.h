@@ -19,6 +19,7 @@
 #include "eta_format.h"
 #include "eta_histo.h"
 #include "eta_proto.h"
+#include "eta_sync.h"
 #include "eta_testsignal.h"
 #include "eta_tuning.h"
 
@@ -27,6 +28,7 @@
 #define RX_MAX_BPF     8
 #define RX_RING_FRAMES (RX_MAX_RATE / 1000 * ETA_RX_RING_MS)
 #define RX_CTRLQ       64
+#define RX_MAX_DACS    4   /* revision 1.10: DACs playing at once; the first leads (SPEC 10.1) */
 #define ETA_UDP_PORT   47111   /* SPEC 2.5, until registered */
 #define ETA_UDP_HEADERS 48     /* IPv6 + UDP: off max_packet on the UDP binding */
 
@@ -109,8 +111,12 @@ typedef struct {
     uint32_t cap;
     uint16_t bpf;
     eta_format f;
-    uint64_t base;    /* next position to hand to the output = committed_pos */
+    uint64_t base;    /* next position to hand to the leader DAC = committed_pos */
     uint64_t hi;      /* just past the highest position received */
+    uint64_t tail;    /* lowest position some DAC still needs: min(base, live follower cursors) */
+    uint64_t cur[RX_MAX_DACS];   /* follower DACs' cursors (cur[0] unused: the leader's is base) */
+    uint8_t live;     /* follower cursors that hold the ring */
+    uint32_t mute[RX_MAX_DACS];   /* follower DACs: silent frames to give before reading again (a start) */
     uint32_t gaps;
     bool in_gap;
 } ring_t;
@@ -119,22 +125,31 @@ enum { RING_OK, RING_LATE, RING_FAR };
 int      ring_alloc(ring_t *r);
 void     ring_reset(ring_t *r, eta_format f, uint32_t rate);
 int      ring_put(ring_t *r, uint64_t pos, const uint8_t *s, uint32_t frames);
-uint32_t ring_take(ring_t *r, uint8_t *dst, uint32_t frames);   /* silence for missing positions */
+uint32_t ring_take(ring_t *r, uint8_t *dst, uint32_t frames);   /* the leader DAC; silence for missing positions */
+uint32_t ring_take_dac(ring_t *r, int d, uint8_t *dst, uint32_t frames);   /* DAC d: 0 = leader (ring_take) */
+void     ring_seek(ring_t *r, int d, uint64_t pos);   /* follower DAC d reads from pos on, and holds the ring */
+/* ring_take_dac on a follower gives r->mute[d] silent frames first, without moving its cursor */
+void     ring_release(ring_t *r, int d);              /* follower DAC d stopped: no longer holds the ring */
 int64_t  ring_ahead(const ring_t *r);
+void     ring_repeat(ring_t *r, uint32_t n);   /* group sync: play the last n frames taken again (SPEC 10.3) */
+bool     ring_dop(const ring_t *r);             /* the stream carries DoP markers */
 
-/* ---- output: sim_sink.c (--no-alsa); alsa_out.c next ---- */
+/* ---- output: sim_sink.c (--no-alsa) and alsa_out.c. d = the DAC, 0..rx.ndev-1; 0 leads ---- */
 typedef struct {
     const char *name;
-    void     (*caps)(eta_caps *out);                     /* helper: n = 0 means no DAC; also sets rx.dac_name */
-    int      (*open)(eta_format f, uint32_t rate);       /* helper: 0, or a ETA_ERR_* code for ERROR */
-    void     (*reset)(void);                             /* poll: new stream, nothing queued */
-    int64_t  (*delay)(void);                             /* poll: frames queued; < 0 = underrun */
-    void     (*fill)(ring_t *r, uint32_t frames);        /* poll: ring -> device */
-    void     (*start)(void);                             /* poll */
-    void     (*stop)(void);                              /* poll: after underrun or drain */
-    void     (*close)(void);                             /* helper: release the device (switching DACs) */
+    void     (*caps)(eta_caps *out);                     /* helper: the leader's; n = 0 means no DAC; also sets rx.dac_name */
+    int      (*open)(int d, eta_format f, uint32_t rate);   /* helper: 0, or a ETA_ERR_* code for ERROR */
+    void     (*reset)(int d);                            /* poll: new stream, nothing queued */
+    int64_t  (*delay)(int d, uint64_t *at_ns);           /* poll: frames queued at CLOCK_MONOTONIC *at_ns; < 0 = underrun */
+    void     (*fill)(int d, ring_t *r, uint32_t frames); /* poll: ring -> device */
+    void     (*start)(int d);                            /* poll */
+    void     (*stop)(int d);                             /* poll: after underrun or drain */
+    void     (*close)(int d);                            /* helper: release the device (switching DACs) */
 } sink_ops;
 extern const sink_ops sim_sink, alsa_sink;
+/* --no-alsa only, poll thread: frames DAC d played (fractional) at CLOCK_MONOTONIC_RAW *raw_ns, and frames
+ * written, so the exact wire position playing is its cursor - written + played (the CI sync check). */
+double sim_played(int d, uint64_t *raw_ns, uint64_t *written);
 
 /* Playback devices for `outputs` (alsa_out.c). id is stable across reboots and
  * replugging ("hw:CARD=E2,DEV=0"), unlike card numbers. */
@@ -164,6 +179,9 @@ typedef struct {
     uint32_t rate;
     bool paired;
     rx_addr peer;
+    bool has_target;       /* revision 1.9: a group follower, holding the leader's lag (SPEC 10.3) */
+    int32_t target_ns;
+    uint8_t dacs;          /* revision 1.10: the DACs open for this stream, bit d = DAC d (bit 0, the leader, always) */
 } rx_cfg;
 
 enum { C_GAPS, C_LATE, C_FAR, C_UNDERRUN, C_SWTS, C_WRONGGEN };
@@ -175,6 +193,19 @@ typedef struct {
     uint32_t counters[6], missing_cycles;
     uint32_t drop_stranger, drop_closed, drop_header, drop_short;   /* audio dropped before the ring, by reason */
     uint64_t packets, bytes, last_audio_ns;
+    bool have_lag;         /* revision 1.9: the lag estimate (SPEC 10.3), DAC latency included */
+    int32_t lag_ns;
+    uint32_t slips;
+    uint64_t sim_raw_ns;   /* --no-alsa: the wire position (fractional) playing at this CLOCK_MONOTONIC_RAW time */
+    double sim_pos;
+    struct {               /* revision 1.10: each DAC; [0] is the leader (its lag is above) */
+        bool running, have_err;
+        int32_t err_ns;    /* a follower: how late it plays against the leader, latencies included */
+        uint32_t slips, underruns, restarts, drops, repeats;
+        double drift_ppm;   /* the follower's clock against the leader's, > 0: it plays slower */
+        uint64_t sim_raw_ns;
+        double sim_pos;
+    } dac[RX_MAX_DACS];
     verify_t verify;
 } rx_snap;
 
@@ -197,9 +228,13 @@ extern struct rx {
     bool dnssd;                /* config dnssd: announce with DNS-SD (SPEC 2.6) */
     _Atomic uint32_t buffer_ms;   /* the buffer level (SPEC 1.4 BUFFER_MS): config buffer_ms, or `buffer <ms>` */
     bool remote_control;       /* config remote_control: paired senders may SET buffer and device (SPEC 7.4) */
-    double sim_ppm;
-    const char *alsa_device;   /* config alsa_device */
-    const char *alsa_config;   /* config alsa_device as written (alsa_device may follow a picker choice) */
+    double sim_ppm[RX_MAX_DACS];   /* config sim_ppm: one simulated DAC per value (--no-alsa) */
+    bool dac_quiet_start;      /* config dac_quiet_start: followers start on silence, then join aligned */
+    int32_t dac_latency_ns;    /* config dac_latency_us: a DAC's own latency past the driver, unless `latency` set it */
+    _Atomic int32_t lat_ns[RX_MAX_DACS];   /* each DAC's: group sync uses the leader's, a follower DAC its own */
+    char dev[RX_MAX_DACS][64]; /* the DACs in use: config alsa_device, or an `output` choice; dev[0] leads */
+    int ndev;
+    char alsa_config[64];      /* config alsa_device's first id (dac_label names it) */
     const char *dac_label;     /* config dac_label: the name shown while alsa_config is in use */
     const char *ifname;
     char dac_name[64];         /* set by sink caps() */
@@ -212,5 +247,6 @@ int   helper_run(const char *name, const char *state_dir, double seconds, const 
 int   status_open(const char *path);
 void  status_serve(int (*handle)(const char *cmd, char *out, size_t cap));   /* one command line in, one reply out */
 int   status_query(const char *path, const char *cmd);   /* client for --status */
+int   rx_parse_devs(const char *s, char dev[][64], int max);   /* space-separated ids: how many, or -1 */
 
 #endif
