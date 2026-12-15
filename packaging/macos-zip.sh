@@ -21,18 +21,12 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 d="$stage/$name"
 
-make -C mac ARCH="$arch" OUT="$b" >/dev/null
-mkdir -p "$d/mac/build" "$d/mac/Installer" "$d/mac/Daemon"
-cp -R "mac/$b/ETA.driver" "$d/mac/build/"
-cp "mac/$b/etad" "mac/$b/eta" "$d/mac/build/"
-cp -R "mac/$b/ETA Player.app" "$d/mac/build/"   # dev_install.sh puts it in Applications
-cp mac/Installer/com.etaaudio.etad.plist "$d/mac/Installer/"
-cp mac/Daemon/etad.conf "$d/mac/Daemon/"
+[ -x "$tui" ] || tui=   # eta-tui goes inside ETA Player's parts when it was built
+make -C mac ARCH="$arch" OUT="$b" TUI="${tui:+$PWD/$tui}" app >/dev/null
+mkdir -p "$d/mac/build" "$d/mac/Installer"
+cp -R "mac/$b/ETA Player.app" "$d/mac/build/"   # carries the driver, etad and the commands; dev_install.sh installs them
+cp mac/Installer/uninstall.sh "$d/mac/Installer/"
 cp mac/dev_install.sh "$d/mac/"
-if [ -x "$tui" ]; then
-    mkdir -p "$d/tools/eta-tui/target/release"   # where dev_install.sh looks
-    cp "$tui" "$d/tools/eta-tui/target/release/"
-fi
 cp LICENSE docs/INSTALL.md "$d/"
 cat > "$d/README.txt" <<EOF
 ETA $ver for macOS ($( [ "$arch" = arm64 ] && echo "Apple Silicon" || echo Intel )), development install.

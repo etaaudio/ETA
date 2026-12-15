@@ -1,0 +1,100 @@
+// ETA's system parts (the ETA driver, etad and its launchd job, the eta and eta-tui commands),
+// installed by ETA Player itself: the DMG is drag-to-Applications, and the app carries the parts in
+// Contents/Resources/Install. Installer/install.sh does the work, run with an administrator's password
+// through macOS's own prompt (AppleScript's "with administrator privileges"); the .pkg and
+// mac/dev_install.sh run the same script. SPDX-License-Identifier: MIT
+import AppKit
+import Foundation
+
+@MainActor
+final class SystemParts: ObservableObject {
+    enum State: Equatable { case ok, missing, outdated, newerInstalled, notInApplications }
+
+    @Published private(set) var state: State = .ok
+    @Published private(set) var busy = false
+    @Published private(set) var error: String?
+
+    private let bundled = Bundle.main.resourceURL!.appendingPathComponent("Install")
+    private static let support = URL(fileURLWithPath: "/Library/Application Support/ETA")
+    private static let driverBinary = "ETA.driver/Contents/MacOS/ETA"
+
+    init() { refresh() }
+
+    /// Missing if a part isn't installed, outdated if an installed one differs from this app's copy
+    /// (byte for byte), newerInstalled if the installed parts were built after this app's: never offer
+    /// to install older ones. A development build without the Install folder is always ok.
+    func refresh() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: bundled.path) else { state = .ok; return }
+        let mine = Self.build(bundled.appendingPathComponent("build")), theirs = Self.build(Self.support.appendingPathComponent("build"))
+        let installed = [
+            (bundled.appendingPathComponent("etad"), Self.support.appendingPathComponent("etad")),
+            (bundled.appendingPathComponent("eta"), URL(fileURLWithPath: "/usr/local/bin/eta")),
+            (bundled.appendingPathComponent(Self.driverBinary), URL(fileURLWithPath: "/Library/Audio/Plug-Ins/HAL/\(Self.driverBinary)")),
+        ]
+        let jobThere = fm.fileExists(atPath: "/Library/LaunchDaemons/com.etaaudio.etad.plist")
+        if installed.contains(where: { !fm.fileExists(atPath: $0.1.path) }) || !jobThere {
+            // Only from Applications: installing from the DMG would leave the app on a disk image.
+            state = Bundle.main.bundlePath.hasPrefix("/Volumes/") ? .notInApplications : .missing
+        } else if let mine, let theirs, mine < theirs {
+            state = .newerInstalled
+        } else if installed.contains(where: { !fm.contentsEqual(atPath: $0.0.path, andPath: $0.1.path) }) {
+            state = .outdated
+        } else {
+            state = .ok
+        }
+    }
+
+    private static func build(_ url: URL) -> Int? {
+        (try? String(contentsOf: url, encoding: .utf8)).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    func install() {
+        run(script: bundled.appendingPathComponent("install.sh").path, arg: bundled.path,
+            prompt: "ETA Player wants to install ETA's audio driver and its background service.") { [weak self] _ in self?.refresh() }
+    }
+
+    /// Asks, then removes the driver, etad, ETA's settings and pairing, the commands and this app
+    /// (Installer/uninstall.sh), and quits.
+    func uninstall() {
+        let a = NSAlert()
+        a.messageText = "Uninstall ETA?"
+        a.informativeText = "This removes the ETA output, its background service, the eta and eta-tui commands, this Mac's pairing and ETA Player. The receiver keeps its own pairing list. BAE, if installed, stays."
+        a.addButton(withTitle: "Uninstall")
+        a.addButton(withTitle: "Cancel")
+        a.buttons[0].hasDestructiveAction = true
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        run(script: Self.support.appendingPathComponent("uninstall.sh").path, arg: Bundle.main.bundlePath,
+            fallback: bundled.appendingPathComponent("uninstall.sh").path,
+            prompt: "ETA Player wants to remove ETA from this Mac.") { ok in
+            if ok { NSApp.terminate(nil) }
+        }
+    }
+
+    /// `sh <script> <arg>` as root, through macOS's administrator prompt, off the main thread.
+    private func run(script: String, arg: String, fallback: String? = nil, prompt: String, done: @escaping @MainActor (Bool) -> Void) {
+        let path = FileManager.default.fileExists(atPath: script) ? script : (fallback ?? script)
+        busy = true
+        error = nil
+        let source = "do shell script \"sh \" & quoted form of \(Self.literal(path)) & \" \" & quoted form of \(Self.literal(arg)) " +
+                     "with prompt \(Self.literal(prompt)) with administrator privileges"
+        DispatchQueue.global(qos: .userInitiated).async {
+            var info: NSDictionary?
+            NSAppleScript(source: source)?.executeAndReturnError(&info)
+            let code = info?[NSAppleScript.errorNumber] as? Int
+            let message = info?[NSAppleScript.errorMessage] as? String
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.busy = false
+                    if let code, code != -128 { self.error = message ?? "error \(code)" }   // -128: the password prompt was cancelled
+                    done(info == nil)
+                }
+            }
+        }
+    }
+
+    /// An AppleScript string literal for s.
+    private static func literal(_ s: String) -> String {
+        "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+}

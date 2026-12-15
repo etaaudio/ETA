@@ -1,15 +1,25 @@
 # ETA Player.app (the Mac music player). Included by mac/Makefile.
 # The binary is built without spaces in its path (make can't quote targets), then bundled.
-app: $(OUT)/eta-player
+# The app carries ETA's system parts in Contents/Resources/Install and installs them itself
+# (Installer/install.sh, with an administrator's password), so the DMG is drag-to-Applications.
+# TUI=<path to eta-tui> adds eta-tui to them: by default a local cargo build, if there is one.
+TUI ?= $(wildcard ../tools/eta-tui/target/release/eta-tui)
+APP := $(OUT)/ETA Player.app
 
-$(OUT)/eta-player: App/ETAPlayer.swift App/Info.plist App/ETAPlayer.icns
+app: $(OUT)/eta-player $(OUT)/etad $(OUT)/eta $(OUT)/ETA.driver
+	rm -rf "$(APP)" && mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources/Install"
+	cp App/Info.plist "$(APP)/Contents/Info.plist"
+	cp App/ETAPlayer.icns "$(APP)/Contents/Resources/"
+	cp $(OUT)/eta-player "$(APP)/Contents/MacOS/ETA Player"
+	cp -R $(OUT)/ETA.driver "$(APP)/Contents/Resources/Install/"
+	cp $(OUT)/etad $(OUT)/eta Installer/install.sh Installer/uninstall.sh Installer/com.etaaudio.etad.plist "$(APP)/Contents/Resources/Install/"
+	cp Daemon/etad.conf "$(APP)/Contents/Resources/Install/etad.conf"
+	[ -z "$(TUI)" ] || cp "$(TUI)" "$(APP)/Contents/Resources/Install/eta-tui"
+	date +%s > "$(APP)/Contents/Resources/Install/build"   # which parts are newer: ETA Player never installs older ones
+	codesign -s - -f "$(APP)"
+
+$(OUT)/eta-player: App/ETAPlayer.swift App/Install.swift App/Info.plist App/ETAPlayer.icns
 	@mkdir -p $(OUT)
-	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/ETAPlayer.swift -o $@
-	rm -rf "$(OUT)/ETA Player.app" && mkdir -p "$(OUT)/ETA Player.app/Contents/MacOS"
-	mkdir -p "$(OUT)/ETA Player.app/Contents/Resources"
-	cp App/Info.plist "$(OUT)/ETA Player.app/Contents/Info.plist"
-	cp App/ETAPlayer.icns "$(OUT)/ETA Player.app/Contents/Resources/"
-	cp $@ "$(OUT)/ETA Player.app/Contents/MacOS/ETA Player"
-	codesign -s - -f "$(OUT)/ETA Player.app"
+	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/ETAPlayer.swift App/Install.swift -o $@
 
 .PHONY: app
