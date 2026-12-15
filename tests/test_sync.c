@@ -10,6 +10,7 @@
 static uint32_t step = 1;   /* frames per slip: 2 for DoP */
 static uint64_t tau_ns;     /* 0: the group default; local follower DACs (eta-rx poll.c) set these */
 static uint32_t band_ns;
+static uint64_t from_ns;    /* measure the worst error from here; 0: 3 s + tau */
 
 /* Two simulated DACs: the leader sets the pace (the sender follows it, so arrivals run at its
  * rate); the follower's crystal is ppm off. Returns the follower's worst error after settling, frames. */
@@ -38,7 +39,7 @@ static double run(double ppm, double secs, double noise, uint32_t *slips)
         assert(r != ETA_SLIP_REALIGN);
         if (r == ETA_SLIP_DROP) fol_played += step;     /* skipping a frame plays the next one sooner */
         if (r == ETA_SLIP_REPEAT) fol_played -= step;
-        if (t > 3000000000ull + tau_ns) {
+        if (t > (from_ns ? from_ns : 3000000000ull + tau_ns)) {
             double e = fabs(fol_played - lead_played);
             if (e > worst) worst = e;
         }
@@ -67,7 +68,12 @@ int main(void)
     w = run(4, 60, 48, &slips);
     printf("ppm +4, 1 ms delay steps, local DAC filter: worst %.2f frames (%.1f us), %u slips\n", w, w * 1e6 / RATE, slips);
     assert(w <= 4.0 && slips <= 50 + 4e-6 * RATE * 60 + 10);
-    tau_ns = 0, band_ns = 0;
+    /* and 100 ppm apart (ci_loopback.sh's dac pass) is caught up by 5 s, within its 100 us */
+    from_ns = 5000000000ull;
+    w = run(100, 30, 0, &slips);
+    printf("ppm +100, local DAC filter, from 5 s: worst %.2f frames (%.1f us), %u slips\n", w, w * 1e6 / RATE, slips);
+    assert(w <= 4.8);
+    tau_ns = 0, band_ns = 0, from_ns = 0;
     /* DoP: two frames per slip, half as many slips, no hunting back and forth */
     step = 2;
     w = run(100, 30, 0, &slips);
