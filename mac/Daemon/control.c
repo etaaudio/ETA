@@ -671,6 +671,7 @@ static void start_probe(uint64_t now)
     uint32_t sz = c.ifs[pin].mtu;
     if (c.caps_max_packet < sz) sz = c.caps_max_packet;
     if (sz > ETA_MAX_PACKET) sz = ETA_MAX_PACKET;
+    if (sz < ETA_MIN_PACKET) sz = ETA_MIN_PACKET;   /* the peer's MAX_PACKET is input: 24 would divide by zero */
     c.probe_size = sz;
     c.tries = 1;
     go(PROBING);
@@ -692,6 +693,9 @@ static bool choose_format(void)
 {
     uint32_t phys, rate, bpf;
     uint32_t e = shm_format(&phys, &rate, &bpf);
+    /* Shared memory is input: the frame size must be the format's (sender.c copies by it). */
+    uint32_t want = phys == ETA_SHM_PHYS_S16 ? 4 : phys == ETA_SHM_PHYS_S24_3 ? 6 : phys <= ETA_SHM_PHYS_DSD32 ? 8 : 0;
+    if (!want || bpf != want) rate = 0;
     eta_format w = rate ? eta_choose_wire(phys_of(phys), rate, group_caps()) : 0;
     if (!w || (w == c.refused_fmt && rate == c.refused_rate)) {
         if (!c.noted_unsupported)
@@ -1137,6 +1141,7 @@ static void mprobe(member *m, uint64_t now)
     uint32_t sz = c.ifs[m->ifi].mtu;
     if (m->caps_max_packet < sz) sz = m->caps_max_packet;
     if (sz > ETA_MAX_PACKET) sz = ETA_MAX_PACKET;
+    if (sz < ETA_MIN_PACKET) sz = ETA_MIN_PACKET;   /* the peer's MAX_PACKET is input, as in start_probe */
     m->probe_size = sz;
     m->tries = 1;
     mgo(m, PROBING);

@@ -81,6 +81,7 @@ The words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as defined in RFC 
 ### 2.4 Packet size
 
 *   `max_packet` MUST NOT exceed the smaller of the two sides' interface MTUs, and MUST NOT exceed 8,960 bytes.
+*   A sender MUST treat a MAX_PACKET below 1,232 bytes (IPv6's smallest link, 1,280, less 48) as 1,232.
 *   It is agreed with PROBE (Section 8.3) before each first OPEN on a link.
 *   Control packets MUST NOT exceed 1,500 bytes, except PROBE, which is padded to the size under test.
 

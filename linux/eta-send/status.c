@@ -32,6 +32,9 @@ typedef int sock_t;
 
 static eta_mutex mu;
 static char *snap[3];        /* status, peers, interfaces */
+static uint32_t unpair_req, cycle_req, rxbuf_req, dsd_req;   /* 0 = none; dsd_req: the mode + 1 */
+static char rxout_req[65];   /* "" = none */
+static char rxpair_req[2 * ETA_DEVID_LEN + 1];       /* "" = none */
 static uint32_t unpair_req, cycle_req, rxbuf_req;   /* 0 = none */
 static char group_req[8 * 66];   /* revision 1.9: `group a,b`; valid while group_set */
 static bool group_set;
@@ -87,6 +90,29 @@ static char *reply_for(char *cmd, const player_who *who)
             eta_lock(&mu);
             strcpy(group_req, l);
             group_set = true;
+            eta_unlock(&mu);
+            return strdup("{\"ok\":true}");
+        }
+    } else if (!strncmp(cmd, "dsd ", 4)) {
+        const char *m = cmd + 4;
+        v = !strcmp(m, "auto") ? 1 : !strcmp(m, "native") ? 2 : !strcmp(m, "dop") ? 3 : 0;
+        if (v) req = &dsd_req;
+        else bad = "dsd takes auto, native or dop";   /* as the Mac's etad */
+    } else if (!strncmp(cmd, "rx output ", 10)) {
+        const char *id = cmd + 10;
+        if (!*id || strlen(id) > 64) bad = "bad output id";
+        else {
+            eta_lock(&mu);
+            snprintf(rxout_req, sizeof rxout_req, "%s", id);
+            eta_unlock(&mu);
+            return strdup("{\"ok\":true}");
+        }
+    } else if (!strncmp(cmd, "rx pair ", 8)) {
+        const char *h = cmd + 8;
+        if (strlen(h) != 2 * ETA_DEVID_LEN || strspn(h, "0123456789abcdefABCDEF") != 2 * ETA_DEVID_LEN) bad = "bad sender id";
+        else {
+            eta_lock(&mu);
+            memcpy(rxpair_req, h, sizeof rxpair_req);
             eta_unlock(&mu);
             return strdup("{\"ok\":true}");
         }
@@ -228,4 +254,27 @@ bool status_take_group(char *out, size_t cap)
     group_set = false;
     eta_unlock(&mu);
     return r;
+}
+
+int status_take_dsd(void) { return lsock != BAD_SOCK ? (int)take(&dsd_req) - 1 : -1; }
+
+bool status_take_rx_output(char out[65])
+{
+    if (lsock == BAD_SOCK) return false;
+    eta_lock(&mu);
+    bool any = rxout_req[0] != 0;
+    memcpy(out, rxout_req, sizeof rxout_req);
+    rxout_req[0] = 0;
+    eta_unlock(&mu);
+    return any;
+}
+
+bool status_take_rx_pair(char out[2 * ETA_DEVID_LEN + 1])
+{
+    if (lsock == BAD_SOCK) return false;
+    eta_lock(&mu);
+    memcpy(out, rxpair_req, sizeof rxpair_req);
+    rxpair_req[0] = 0;
+    eta_unlock(&mu);
+    return out[0] != 0;
 }
