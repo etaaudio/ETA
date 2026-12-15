@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Bug fixes and stability improvements** for the Windows driver and installer, the macOS daemon, the senders and the DSF decoder. Update every computer that runs ETA.
+
 ## [0.3.4] - 2026-12-14
 
 - **Pairing without SSH (protocol revision 1.8):** a second sender no longer needs eta-tui on the receiver.
