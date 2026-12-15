@@ -358,6 +358,7 @@ static int selected_row(void) { return ListView_GetNextItem(item(ID_LIST), -1, L
  * window says so. ponytail: skipping ahead faster than the decoder (about 1 s a track) skips a track. */
 static CRITICAL_SECTION dec_mu, dec_one;   /* dec_one: one decode at a time, none twice */
 static HANDLE dec_wake;
+static volatile LONG dec_gen;   /* moves on when the wanted tracks change: a decode for the old ones stops */
 static wchar_t *dec_want[8];   /* the sources to keep decoded (copies: the playlist may change meanwhile) */
 static int dec_nwant;
 static struct { uint64_t h; wchar_t codec[8]; } dec_codecs[32];
@@ -397,7 +398,7 @@ static void codec_of(const wchar_t *src, wchar_t *out)
 }
 
 /* src to dst, a 24-bit stereo WAV (mono doubled; ponytail: more channels keep the first two). */
-static bool mf_decode(const wchar_t *src, const wchar_t *dst, wchar_t *codec)
+static bool mf_decode(const wchar_t *src, const wchar_t *dst, wchar_t *codec, const volatile LONG *gen, LONG at)
 {
     const DWORD S = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM;
     IMFSourceReader *r = NULL;
@@ -433,7 +434,7 @@ static bool mf_decode(const wchar_t *src, const wchar_t *dst, wchar_t *codec)
         DWORD flags = 0;
         IMFSample *s = NULL;
         IMFMediaBuffer *b = NULL;
-        if (FAILED(IMFSourceReader_ReadSample(r, S, 0, NULL, &flags, NULL, &s))) break;
+        if ((gen && *gen != at) || FAILED(IMFSourceReader_ReadSample(r, S, 0, NULL, &flags, NULL, &s))) break;
         if (s && SUCCEEDED(IMFSample_ConvertToContiguousBuffer(s, &b))) {
             BYTE *p;
             DWORD len;
@@ -444,7 +445,8 @@ static bool mf_decode(const wchar_t *src, const wchar_t *dst, wchar_t *codec)
                 for (DWORD i = 0; o && i < n; i++)
                     for (UINT32 c = 0; c < 2; c++) {
                         float v = x[i * ch + (ch > 1 ? c : 0)] * 8388608.0f;
-                        long q = v >= 8388607.0f ? 8388607 : v <= -8388608.0f ? -8388608 : lrintf(v);
+                        long q = v >= 8388607.0f ? 8388607 : v <= -8388608.0f ? -8388608   /* not lrintf: MinGW's */
+                               : (long)(v + (v < 0 ? -0.5f : 0.5f));                        /* doubles the time */
                         uint8_t *d = o + i * 6 + c * 3;
                         d[0] = (uint8_t)q; d[1] = (uint8_t)(q >> 8); d[2] = (uint8_t)(q >> 16);
                     }
@@ -472,8 +474,8 @@ out:
     return ok;
 }
 
-/* The decoded WAV for src, made if it isn't there yet. */
-static void ensure_decoded(const wchar_t *src)
+/* The decoded WAV for src, made if it isn't there yet (given up if gen moves on from at). */
+static void ensure_decoded(const wchar_t *src, const volatile LONG *gen, LONG at)
 {
     wchar_t dst[MAX_PATH], tmp[MAX_PATH + 32], codec[8];
     queued_path(src, dst);
@@ -481,7 +483,7 @@ static void ensure_decoded(const wchar_t *src)
     EnterCriticalSection(&dec_one);
     if (GetFileAttributesW(dst) != INVALID_FILE_ATTRIBUTES) { LeaveCriticalSection(&dec_one); return; }
     swprintf(tmp, N(tmp), L"%ls.%lu.tmp", dst, GetCurrentThreadId());   /* never half a file under dst */
-    if (mf_decode(src, tmp, codec) && MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING)) {
+    if (mf_decode(src, tmp, codec, gen, at) && MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING)) {
         EnterCriticalSection(&dec_mu);
         dec_codecs[dec_ncodecs % N(dec_codecs)].h = fnv(src);
         wcscpy(dec_codecs[dec_ncodecs++ % N(dec_codecs)].codec, codec);
@@ -499,6 +501,7 @@ static void want_rows(int row)
         int r = k < 4 ? row + k : row - 1;
         if (r >= 0 && r < ntracks && is_mf(tracks[r])) dec_want[dec_nwant++] = _wcsdup(tracks[r]);
     }
+    InterlockedIncrement(&dec_gen);
     LeaveCriticalSection(&dec_mu);
     SetEvent(dec_wake);
 }
@@ -512,9 +515,10 @@ static DWORD WINAPI decoder(void *arg)
         wchar_t *want[N(dec_want)], d[MAX_PATH], pat[MAX_PATH], p[MAX_PATH], keep[N(dec_want)][MAX_PATH];
         int n;
         EnterCriticalSection(&dec_mu);
+        LONG at = dec_gen;
         for (n = 0; n < dec_nwant; n++) want[n] = _wcsdup(dec_want[n]);
         LeaveCriticalSection(&dec_mu);
-        for (int i = 0; i < n; i++) { if (want[i]) ensure_decoded(want[i]); free(want[i]); }
+        for (int i = 0; i < n; i++) { if (want[i] && dec_gen == at) ensure_decoded(want[i], &dec_gen, at); free(want[i]); }
         EnterCriticalSection(&dec_mu);   /* delete what is wanted no longer, as of now */
         for (n = 0; n < dec_nwant; n++) queued_path(dec_want[n], keep[n]);
         swprintf(pat, N(pat), L"%ls\\*.wav", decoded_dir(d));
@@ -542,7 +546,7 @@ static DWORD WINAPI play_thread(void *arg)
 {
     play_job *j = arg;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    ensure_decoded(j->first);
+    ensure_decoded(j->first, NULL, 0);
     free(j->first);
     run_thread(j->cmd);
     free(j);
@@ -1145,7 +1149,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int shown)
         wchar_t codec[8];
         CoInitializeEx(NULL, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_LITE);
-        return mf_decode(argv[2], argv[3], codec) ? 0 : 1;
+        return mf_decode(argv[2], argv[3], codec, NULL, 0) ? 0 : 1;
     }
     bool tray_start = wcsstr(cmdline, L"--tray") != NULL;
     HWND other = FindWindowW(CLASS, NULL);
