@@ -661,15 +661,20 @@ struct EtaPanel: View {
                 Picker("Receiver buffer", selection: Binding(get: { p.status["buffer_ms"] as? Int ?? 50 }, set: { p.run("rx buffer \($0)") })) {
                     ForEach(Self.buffers, id: \.0) { Text($0.1).tag($0.0) }
                 }.disabled(!paired)
+                // Revision 1.10: tick several DACs to play them in sync; the first ticked leads the clock
                 let outs = p.status["rx_outputs"] as? [[String: Any]] ?? []
-                Picker("Receiver DAC", selection: Binding(
-                    get: { outs.first { $0["current"] as? Bool == true }?["id"] as? String ?? "" },
-                    set: { p.run("rx output \($0)") })) {
-                    if outs.isEmpty { Text("—").tag("") }
-                    ForEach(outs.indices, id: \.self) { i in
-                        Text(outs[i]["name"] as? String ?? "?").tag(outs[i]["id"] as? String ?? "")
-                    }
-                }.disabled(outs.isEmpty)
+                let inUse = outs.filter { $0["leader"] as? Bool == true } + outs.filter { $0["current"] as? Bool == true && $0["leader"] as? Bool != true }
+                let ids = inUse.compactMap { $0["id"] as? String }
+                LabeledContent("Receiver DACs") { if outs.isEmpty { Text("—") } }
+                ForEach(outs.indices, id: \.self) { i in
+                    let id = outs[i]["id"] as? String ?? "", on = ids.contains(id)
+                    Toggle(isOn: Binding(get: { on }, set: { v in
+                        let next = v ? ids + [id] : ids.filter { $0 != id }
+                        if !next.isEmpty && next.count <= 4 { p.run("rx output " + next.joined(separator: " ")) }
+                    })) {
+                        Text((outs[i]["name"] as? String ?? "?") + (ids.count > 1 && ids.first == id ? " (leads)" : ""))
+                    }.disabled(on && ids.count == 1)
+                }
                 let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
                 Picker("Network path", selection: Binding(get: { p.interfaces["mode"] as? String ?? "auto" }, set: { p.run("interface \($0)") })) {
                     Text("Automatic (cable first)").tag("auto")
