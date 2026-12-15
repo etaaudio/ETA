@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-14
+
 - **Pairing without SSH (protocol revision 1.8):** a second sender no longer needs eta-tui on the receiver.
   - **Same computer:** senders now send a HOST_ID, the same for every sender on one computer. A new sender on a computer that's already paired (BAE next to ETA on one Mac) pairs by itself.
   - **Another computer:** the receiver tells paired senders who is waiting to pair, and ETA Player shows them under "Waiting to pair" with an **Allow** button (`rx pair <id>` on the status socket).
