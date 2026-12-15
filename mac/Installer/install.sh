@@ -1,0 +1,79 @@
+#!/bin/sh
+# Install or update ETA's system parts from a folder that holds them: the ETA driver, etad and its
+# launchd job, the eta and eta-tui commands, etad.conf's default and uninstall.sh. ETA Player carries
+# that folder (Contents/Resources/Install) and runs this with an administrator's password on first
+# launch or after an update; the .pkg's postinstall and mac/dev_install.sh run it too.
+#   sudo sh install.sh "<folder>"
+# SPDX-License-Identifier: MIT
+set -eu
+src=${1:?usage: sudo sh install.sh <folder with ETA.driver, etad, eta, etad.conf, com.etaaudio.etad.plist, uninstall.sh, build>}
+[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+SUPPORT="/Library/Application Support/ETA"
+PLIST=/Library/LaunchDaemons/com.etaaudio.etad.plist
+DRIVER=/Library/Audio/Plug-Ins/HAL/ETA.driver
+LOGS=/Library/Logs/ETA
+for f in ETA.driver etad eta etad.conf com.etaaudio.etad.plist uninstall.sh build; do [ -e "$src/$f" ] || { echo "missing $src/$f"; exit 1; }; done
+
+# 1. Stop etad (and the old name's), and wait: bootout returns before the job is gone.
+launchctl bootout system/com.etaaudio.etad 2>/dev/null || true
+launchctl bootout system/com.wavefield.wftd 2>/dev/null || true
+for i in 1 2 3 4 5 6 7 8 9 10; do launchctl print system/com.etaaudio.etad >/dev/null 2>&1 || break; sleep 0.5; done
+
+# 2. The _eta user and group: a free system id below 500.
+if ! dscl . -read /Users/_eta >/dev/null 2>&1; then
+    id=300
+    while dscl . -search /Users UniqueID "$id" | grep -q . || dscl . -search /Groups PrimaryGroupID "$id" | grep -q .; do
+        id=$((id + 1))
+        [ "$id" -lt 500 ] || { echo "no free system id below 500"; exit 1; }
+    done
+    dscl . -create /Groups/_eta PrimaryGroupID "$id"
+    dscl . -create /Groups/_eta RealName "ETA daemon"
+    dscl . -create /Users/_eta UniqueID "$id"
+    dscl . -create /Users/_eta PrimaryGroupID "$id"
+    dscl . -create /Users/_eta UserShell /usr/bin/false
+    dscl . -create /Users/_eta NFSHomeDirectory /var/empty
+    dscl . -create /Users/_eta RealName "ETA daemon"
+    echo "ok: created _eta ($id)"
+fi
+
+# 3. The parts. Config and state (pairing, DEVICE_ID) stay: kept across updates.
+install -d -o root -g wheel -m 0755 "$SUPPORT"
+mkdir -p /usr/local/bin   # ponytail: mkdir, not install -d: Homebrew on Intel owns /usr/local/bin
+install -o root -g wheel -m 0755 "$src/etad" "$SUPPORT/etad"
+install -o root -g wheel -m 0755 "$src/uninstall.sh" "$SUPPORT/uninstall.sh"
+install -o root -g wheel -m 0644 "$src/etad.conf" "$SUPPORT/etad.conf.default"
+install -o root -g wheel -m 0644 "$src/build" "$SUPPORT/build"
+install -o root -g wheel -m 0644 "$src/com.etaaudio.etad.plist" "$PLIST"
+install -o root -g wheel -m 0755 "$src/eta" /usr/local/bin/eta
+[ ! -e "$src/eta-tui" ] || install -o root -g wheel -m 0755 "$src/eta-tui" /usr/local/bin/eta-tui
+rm -rf "$DRIVER"
+cp -R "$src/ETA.driver" "$DRIVER"
+chown -R root:wheel "$DRIVER"
+find "$DRIVER" -type d -exec chmod 755 {} +
+find "$DRIVER" -type f -exec chmod 644 {} +
+find "$DRIVER/Contents/MacOS" -type f -exec chmod 755 {} +
+
+# 4. From before the rename (WaveField / wftd): keep its state (pairing, device ID), remove the rest.
+OLD_SUPPORT="/Library/Application Support/WaveField"
+if [ -e /Library/LaunchDaemons/com.wavefield.wftd.plist ] || [ -d "$OLD_SUPPORT" ]; then
+    rm -f /Library/LaunchDaemons/com.wavefield.wftd.plist
+    if [ -d "$OLD_SUPPORT/state" ] && [ ! -d "$SUPPORT/state" ]; then mv "$OLD_SUPPORT/state" "$SUPPORT/state"; fi
+    if [ -e "$OLD_SUPPORT/wftd.conf" ] && [ ! -e "$SUPPORT/etad.conf" ]; then cp "$OLD_SUPPORT/wftd.conf" "$SUPPORT/etad.conf"; fi
+    rm -rf "$OLD_SUPPORT" /Library/Audio/Plug-Ins/HAL/WaveField.driver /Library/Logs/WaveField /var/run/wavefield
+    rm -f /usr/local/bin/wft /usr/local/bin/wft-tui
+    dscl . -delete /Users/_wft 2>/dev/null || true
+    dscl . -delete /Groups/_wft 2>/dev/null || true
+    echo "ok: moved from WaveField to ETA (pairing and device ID kept)"
+fi
+
+# 5. Config (kept across updates), state owned by _eta, logs.
+[ -e "$SUPPORT/etad.conf" ] || cp "$SUPPORT/etad.conf.default" "$SUPPORT/etad.conf"
+install -d -o root -g wheel -m 0755 "$LOGS"
+install -d -o _eta -g wheel -m 0700 "$SUPPORT/state"
+chown -R _eta "$SUPPORT/state"
+
+# 6. Restart Core Audio first, so no plug-in instance from before can attach to the
+#    new daemon and leave stale state when it dies; the new instance attaches within 1 s.
+killall coreaudiod 2>/dev/null || true
+launchctl bootstrap system "$PLIST"
+echo "ok: ETA installed. Choose \"ETA\" in Sound settings; status: eta status or eta-tui"
