@@ -81,6 +81,15 @@ void EtaWrite(const UCHAR *dma, ULONG dma_size, ULONG off, ULONG n)
     KeAcquireSpinLock(&g.lock, &irql);
     while (n) {
         ULONG run = min(n, dma_size - off);
+        /* The client picks dma_size, so a run can outsize the ring: only its last
+         * ring's worth can be read back anyway, so skip the rest. */
+        if (run > ETA_DRV_RING_BYTES) {
+            ULONG skip = run - ETA_DRV_RING_BYTES;
+            g.wpos += skip;
+            off += skip;
+            n -= skip;
+            run = ETA_DRV_RING_BYTES;
+        }
         ULONG w = (ULONG)(g.wpos & (ETA_DRV_RING_BYTES - 1)), k = min(run, ETA_DRV_RING_BYTES - w);
         RtlCopyMemory(g.ring + w, dma + off, k);
         if (k < run) RtlCopyMemory(g.ring, dma + off + k, run - k);

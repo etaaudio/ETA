@@ -9,6 +9,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **Receiver DAC from Linux and Windows:** eta-send reports the receiver's playback devices as `rx_outputs` and takes `rx output <id>`, as the Mac's etad does. ETA Player on Windows shows **Receiver DAC** and **Network path** (the adapter chosen at install) under Settings, and **Waiting to pair** only while a computer waits, at the top, as on the Mac.
 - **DSD setting on Linux and Windows:** eta-send takes `dsd auto|native|dop` on its status socket and reports `"dsd"` in `status`, as the Mac's etad does, saved in its state folder. ETA Player shows it as **DSD** under Settings, on the Mac too (etad already took `dsd`). Before, Linux and Windows always picked auto.
 - **Linux and Windows senders can let others pair (protocol revision 1.8):** eta-send now reports the receiver's waiting senders as `rx_waiting` in `status` and takes `rx pair <id>`, as the Mac's etad does, so Allow works from ETA Player on Windows (and from any client of the status socket on Linux).
+- **Bug fixes and stability improvements** for the Windows driver and installer, the macOS daemon, the senders and the DSF decoder. Update every computer that runs ETA.
 
 ## [0.3.4] - 2026-12-14
 
