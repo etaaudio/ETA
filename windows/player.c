@@ -356,7 +356,7 @@ static int selected_row(void) { return ListView_GetNextItem(item(ID_LIST), -1, L
  * before the playing one, it and the next three (the decoder thread keeps them, deleting the rest).
  * ALAC comes out bit-exact (16- and 24-bit samples survive float); MP3, AAC and WMA are lossy, and the
  * window says so. ponytail: skipping ahead faster than the decoder (about 1 s a track) skips a track. */
-static CRITICAL_SECTION dec_mu;
+static CRITICAL_SECTION dec_mu, dec_one;   /* dec_one: one decode at a time, none twice */
 static HANDLE dec_wake;
 static wchar_t *dec_want[8];   /* the sources to keep decoded (copies: the playlist may change meanwhile) */
 static int dec_nwant;
@@ -477,22 +477,28 @@ static void ensure_decoded(const wchar_t *src)
 {
     wchar_t dst[MAX_PATH], tmp[MAX_PATH + 32], codec[8];
     queued_path(src, dst);
-    if (!is_mf(src) || GetFileAttributesW(dst) != INVALID_FILE_ATTRIBUTES) return;
+    if (!is_mf(src)) return;
+    EnterCriticalSection(&dec_one);
+    if (GetFileAttributesW(dst) != INVALID_FILE_ATTRIBUTES) { LeaveCriticalSection(&dec_one); return; }
     swprintf(tmp, N(tmp), L"%ls.%lu.tmp", dst, GetCurrentThreadId());   /* never half a file under dst */
-    if (!mf_decode(src, tmp, codec) || !MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING)) { DeleteFileW(tmp); return; }
-    EnterCriticalSection(&dec_mu);
-    dec_codecs[dec_ncodecs++ % N(dec_codecs)].h = fnv(src);
-    wcscpy(dec_codecs[(dec_ncodecs - 1) % N(dec_codecs)].codec, codec);
-    LeaveCriticalSection(&dec_mu);
+    if (mf_decode(src, tmp, codec) && MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING)) {
+        EnterCriticalSection(&dec_mu);
+        dec_codecs[dec_ncodecs % N(dec_codecs)].h = fnv(src);
+        wcscpy(dec_codecs[dec_ncodecs++ % N(dec_codecs)].codec, codec);
+        LeaveCriticalSection(&dec_mu);
+    } else DeleteFileW(tmp);
+    LeaveCriticalSection(&dec_one);
 }
 
-/* Keep tracks[lo..hi) decoded (those that need it), and nothing else. */
-static void want_rows(int lo, int hi)
+/* Keep row-1 to row+3 decoded (those that need it), in the order they are due, and nothing else. */
+static void want_rows(int row)
 {
     EnterCriticalSection(&dec_mu);
     while (dec_nwant) free(dec_want[--dec_nwant]);
-    for (int r = lo < 0 ? 0 : lo; r < hi && r < ntracks && dec_nwant < (int)N(dec_want); r++)
-        if (is_mf(tracks[r])) dec_want[dec_nwant++] = _wcsdup(tracks[r]);
+    for (int k = 0; k < 5; k++) {
+        int r = k < 4 ? row + k : row - 1;
+        if (r >= 0 && r < ntracks && is_mf(tracks[r])) dec_want[dec_nwant++] = _wcsdup(tracks[r]);
+    }
     LeaveCriticalSection(&dec_mu);
     SetEvent(dec_wake);
 }
@@ -528,14 +534,16 @@ static DWORD WINAPI decoder(void *arg)
     return 0;
 }
 
-typedef struct { char *cmd; wchar_t *first[2]; } play_job;
+typedef struct { char *cmd; wchar_t *first; } play_job;
 
-/* `play files`, once the first two tracks exist (eta-send reads them at once). */
+/* `play files`, once the first track exists. eta-send waits for the next one's file (the decoder
+ * thread makes it), so playing starts after one track's decode, not two. */
 static DWORD WINAPI play_thread(void *arg)
 {
     play_job *j = arg;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    for (int i = 0; i < 2; i++) { if (j->first[i]) ensure_decoded(j->first[i]); free(j->first[i]); }
+    ensure_decoded(j->first);
+    free(j->first);
     run_thread(j->cmd);
     free(j);
     return 0;
@@ -562,13 +570,12 @@ static void play(int row)
     c[n] = 0;
     queue_lo = lo;
     queue_n = hi - lo;
-    want_rows(row - 1, row + 4);
+    want_rows(row);
     j->cmd = c;
-    j->first[0] = _wcsdup(tracks[row]);
-    j->first[1] = row + 1 < hi ? _wcsdup(tracks[row + 1]) : NULL;
+    j->first = _wcsdup(tracks[row]);
     HANDLE t = CreateThread(NULL, 0, play_thread, j, 0, NULL);
     if (t) CloseHandle(t);
-    else { free(j->first[0]); free(j->first[1]); free(j); free(c); }
+    else { free(j->first); free(j); free(c); }
 }
 
 static void title_of(const wchar_t *path, wchar_t *out, size_t cap)
@@ -658,7 +665,7 @@ static void on_player(const char *j)
         if (cur_row >= 0) ListView_RedrawItems(lv, cur_row, cur_row);
         if (row >= 0) ListView_RedrawItems(lv, row, row);
         cur_row = row;
-        if (row >= 0) want_rows(row - 1, row + 4);   /* decoded tracks: the window moves with play */
+        if (row >= 0) want_rows(row);   /* decoded tracks: the window moves with play */
     }
     player_on = on;
     if (row >= 0) title_of(tracks[row], t, N(t));
@@ -1150,6 +1157,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int shown)
         return 0;
     }
     InitializeCriticalSection(&dec_mu);
+    InitializeCriticalSection(&dec_one);
     dec_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
     MFStartup(MF_VERSION, MFSTARTUP_LITE);
     WSADATA wsa;
@@ -1171,7 +1179,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int shown)
     if (!tray_start || !tray_wanted()) ShowWindow(h, shown);
     HANDLE t = CreateThread(NULL, 0, poller, NULL, 0, NULL);
     if (t) CloseHandle(t);
-    want_rows(0, 0);   /* clears what an earlier run left decoded */
+    want_rows(-9);   /* clears what an earlier run left decoded */
     if ((t = CreateThread(NULL, 0, decoder, NULL, 0, NULL))) CloseHandle(t);
     ACCEL acc[] = { { FCONTROL | FVIRTKEY, 'O', IDM_ADD_FILES } };
     HACCEL ha = CreateAcceleratorTableW(acc, 1);
