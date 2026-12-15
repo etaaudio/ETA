@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **drv-check plays quietly:** its test signal now peaks at -72 dBFS by default instead of full scale, since a running eta-send plays it on the receiver. `--level <dBFS>` sets it (down to -96 in a 32-bit format; `--level 0` is full scale). S16_LE needs `--level 0`.
+
 ## [0.3.4] - 2026-12-14
 
 - **Pairing without SSH (protocol revision 1.8):** a second sender no longer needs eta-tui on the receiver.
