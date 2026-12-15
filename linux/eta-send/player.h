@@ -30,6 +30,8 @@ bool player_want(eta_phys *phys, uint32_t *rate);
 /* Main loop: the DAC lists no native DSD at this rate: send this track (and following DSD
  * tracks at the same rate) as DoP. */
 void player_dop(void);
+/* The DSD setting changed: forget the DoP choice auto made for the following tracks. */
+void player_dsd_changed(void);
 
 /* Main loop: the DAC takes no form of this track: skip it, saying why. */
 void player_unplayable(const char *why);

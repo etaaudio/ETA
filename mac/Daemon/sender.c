@@ -91,7 +91,7 @@ void sender_cycle(uint64_t now)
         st.last_send = now;
     }
     uint32_t rf = shm->ring_frames;
-    if (!rf) return;
+    if (!rf || (uint64_t)rf * p.bpf_phys > ETA_SHM_RING_BYTES) return;   /* read from shared memory: bound it */
     /* Revision 1.9 (SPEC 11.4): the members in the stream; [0] is the first receiver. Alone, it is the stream. */
     member_params m[ETAD_MAX_MEMBERS];
     int nm = 1 + (p.n_more < ETAD_MAX_MEMBERS ? p.n_more : ETAD_MAX_MEMBERS - 1);
