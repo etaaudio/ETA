@@ -540,6 +540,7 @@ static void on_caps(const tlvs *t, const net_addr *src, uint16_t epoch, uint64_t
     if (!s.pair_ok && !s.fmt_wait && !s.playing) fprintf(stderr, "eta-send: receiver has no DAC; waiting\n");
     s.last_status = now;   /* CAPS re-arms T_STATUS like STATUS (SPEC 12.1 FAULT row) */
     bool lost = s.st == STREAMING && !s.pair_ok;
+    if (restarted) send_hello(&s.peer);   /* a restarted receiver relearns our name and HOST_ID (revision 1.8) only from HELLO */
     if (restarted || lost) {
         if (s.st == STREAMING) stop_stream(now, false);
         go(READY);
