@@ -757,7 +757,8 @@ static void on_status(const eta_tlv_index *t, uint16_t epoch, uint64_t now)
         return;
     }
     if (c.st == FAULT) { go(READY); return; }
-    if (c.st == CLOSING && !streaming) { go(READY); return; }
+    /* closed once it isn't playing our stream: another sender may have taken it at once (SPEC 12.1) */
+    if (c.st == CLOSING && (!streaming || eta_get16(t->v[ETA_TAG_GENERATION]) != c.sp.gen)) { go(READY); return; }
     if (c.st == STREAMING && state == ETA_ST_IDLE && now - c.stream_start > 300 * MS) {
         /* the receiver ended our stream (T_IDLE, a move, a restart we missed): open a new one (SPEC 12.1) */
         fprintf(stderr, "etad: receiver is IDLE but we are streaming; opening a new stream\n");
