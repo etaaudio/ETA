@@ -220,6 +220,8 @@ static void send_hello(const net_addr *dst)
     ADD(ETA_TAG_VERSIONS, &v, 1);
     ADD(ETA_TAG_NAME, name, (uint8_t)strlen(name));
     if (s.have_my_id) ADD(ETA_TAG_DEVICE_ID, s.my_id, ETA_DEVID_LEN);
+    uint8_t host[ETA_DEVID_LEN];
+    if (eta_host_id(host) == 0) ADD(ETA_TAG_HOST_ID, host, ETA_DEVID_LEN);   /* revision 1.8: same computer, pairs by itself */
     send_ctrl(dst);
 }
 
@@ -561,7 +563,8 @@ static void on_status(const tlvs *t, uint16_t epoch, uint64_t now)
         return;
     }
     if (s.st == FAULT) { go(READY); return; }
-    if (s.st == CLOSING && !streaming) { go(READY); return; }
+    /* closed once it isn't playing our stream: another sender may have taken it at once (SPEC 12.1) */
+    if (s.st == CLOSING && (!streaming || eta_get16(t->v[ETA_TAG_GENERATION]) != s.gen)) { go(READY); return; }
     if (s.st != STREAMING || !streaming || eta_get16(t->v[ETA_TAG_GENERATION]) != s.gen) return;
 
     for (int i = 0; i < 6; i++) s.counters[i] = eta_get32(t->v[ETA_TAG_COUNTERS] + 4 * i);
