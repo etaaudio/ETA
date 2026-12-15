@@ -11,6 +11,7 @@ void eta_sync_sample(eta_sync *s, uint64_t arrived_pos, double played, uint64_t 
     if (!s->have) {
         s->lag = lag;
         s->drift = 0;
+        s->n = 1;
         s->have = true;
         s->last_ns = s->first_ns = now_ns;
         return;
@@ -20,6 +21,11 @@ void eta_sync_sample(eta_sync *s, uint64_t arrived_pos, double played, uint64_t 
     double a = dt / (double)(s->tau_ns ? s->tau_ns : ETA_SYNC_TAU_NS);
     if (a > 1) a = 1;
     double b = a * a / (2 - a);   /* critically damped */
+    /* A long tau_ns starts as a least-squares line through every sample so far (the expanding-
+     * memory gains), so it has the drift within a second or two rather than falling drift x tau_ns
+     * behind first; once those gains drop below tau_ns's it carries on as above. */
+    double n = ++s->n;
+    if (s->tau_ns && 2 * (2 * n - 1) / (n * (n + 1)) > a) { a = 2 * (2 * n - 1) / (n * (n + 1)); b = 6 / (n * (n + 1)); }
     s->lag += s->drift * dt;
     double e = lag - s->lag;
     s->lag += a * e;
@@ -39,7 +45,7 @@ static double frames_of(const eta_sync *s, int32_t target_ns, int32_t dac_latenc
 
 int eta_sync_slip(eta_sync *s, int32_t target_ns, int32_t dac_latency_ns)
 {
-    if (!s->have || s->last_ns - s->first_ns < (s->tau_ns ? s->tau_ns : ETA_SYNC_TAU_NS)) return ETA_SLIP_NONE;   /* not settled yet */
+    if (!s->have || s->last_ns - s->first_ns < ETA_SYNC_TAU_NS) return ETA_SLIP_NONE;   /* not settled yet */
     double err = s->lag - frames_of(s, target_ns, dac_latency_ns);   /* > 0: we play late */
     if (err * 1e9 / s->rate > ETA_SYNC_REALIGN_NS || -err * 1e9 / s->rate > ETA_SYNC_REALIGN_NS) {
         s->have = false;   /* start afresh once output restarts */
