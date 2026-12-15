@@ -33,11 +33,11 @@ typedef int sock_t;
 static eta_mutex mu;
 static char *snap[3];        /* status, peers, interfaces */
 static uint32_t unpair_req, cycle_req, rxbuf_req, dsd_req;   /* 0 = none; dsd_req: the mode + 1 */
-static char rxout_req[65];   /* "" = none */
 static char rxpair_req[2 * ETA_DEVID_LEN + 1];       /* "" = none */
-static uint32_t unpair_req, cycle_req, rxbuf_req;   /* 0 = none */
 static char group_req[8 * 66];   /* revision 1.9: `group a,b`; valid while group_set */
 static bool group_set;
+static char rxout_req[4 * 66];   /* revision 1.10: `rx output a b`; valid while rxout_set */
+static bool rxout_set;
 static sock_t lsock = BAD_SOCK;
 
 const char *status_default_path(void)
@@ -81,6 +81,26 @@ static char *reply_for(char *cmd, const player_who *who)
         long ms = strtol(cmd + 10, NULL, 10);
         if (ms < 10 || ms > 500) bad = "buffer must be 10..500 ms";
         else { req = &rxbuf_req; v = (uint32_t)ms; }
+    } else if (!strncmp(cmd, "rx output ", 10)) {   /* SPEC 7.4; several DACs in sync: revision 1.10 */
+        const char *l = cmd + 10;
+        int n = 0;
+        bool ok = true;
+        for (const char *p = l; *p;) {
+            p += strspn(p, " ");
+            size_t k = strcspn(p, " ");
+            if (!k) break;
+            ok &= k <= 64;
+            n++;
+            p += k;
+        }
+        if (!ok || n < 1 || n > 4 || strlen(l) >= sizeof rxout_req) bad = "rx output: 1 to 4 ids from rx_outputs, space-separated";
+        else {
+            eta_lock(&mu);
+            strcpy(rxout_req, l);
+            rxout_set = true;
+            eta_unlock(&mu);
+            return strdup("{\"ok\":true}");
+        }
     } else if (!strcmp(cmd, "group") || !strncmp(cmd, "group ", 6)) {   /* "group" alone: one receiver, as before groups */
         const char *l = cmd[5] ? cmd + 6 : "";
         int n = *l ? 1 : 0;
@@ -98,15 +118,6 @@ static char *reply_for(char *cmd, const player_who *who)
         v = !strcmp(m, "auto") ? 1 : !strcmp(m, "native") ? 2 : !strcmp(m, "dop") ? 3 : 0;
         if (v) req = &dsd_req;
         else bad = "dsd takes auto, native or dop";   /* as the Mac's etad */
-    } else if (!strncmp(cmd, "rx output ", 10)) {
-        const char *id = cmd + 10;
-        if (!*id || strlen(id) > 64) bad = "bad output id";
-        else {
-            eta_lock(&mu);
-            snprintf(rxout_req, sizeof rxout_req, "%s", id);
-            eta_unlock(&mu);
-            return strdup("{\"ok\":true}");
-        }
     } else if (!strncmp(cmd, "rx pair ", 8)) {
         const char *h = cmd + 8;
         if (strlen(h) != 2 * ETA_DEVID_LEN || strspn(h, "0123456789abcdefABCDEF") != 2 * ETA_DEVID_LEN) bad = "bad sender id";
@@ -245,6 +256,17 @@ bool status_take_unpair(void) { return lsock != BAD_SOCK && take(&unpair_req); }
 uint32_t status_take_cycle(void) { return lsock != BAD_SOCK ? take(&cycle_req) : 0; }
 uint32_t status_take_rx_buffer(void) { return lsock != BAD_SOCK ? take(&rxbuf_req) : 0; }
 
+bool status_take_rx_output(char *out, size_t cap)
+{
+    if (lsock == BAD_SOCK) return false;
+    eta_lock(&mu);
+    bool r = rxout_set;
+    if (r) snprintf(out, cap, "%s", rxout_req);
+    rxout_set = false;
+    eta_unlock(&mu);
+    return r;
+}
+
 bool status_take_group(char *out, size_t cap)
 {
     if (lsock == BAD_SOCK) return false;
@@ -257,17 +279,6 @@ bool status_take_group(char *out, size_t cap)
 }
 
 int status_take_dsd(void) { return lsock != BAD_SOCK ? (int)take(&dsd_req) - 1 : -1; }
-
-bool status_take_rx_output(char out[65])
-{
-    if (lsock == BAD_SOCK) return false;
-    eta_lock(&mu);
-    bool any = rxout_req[0] != 0;
-    memcpy(out, rxout_req, sizeof rxout_req);
-    rxout_req[0] = 0;
-    eta_unlock(&mu);
-    return any;
-}
 
 bool status_take_rx_pair(char out[2 * ETA_DEVID_LEN + 1])
 {

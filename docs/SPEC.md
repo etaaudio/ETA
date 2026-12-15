@@ -11,6 +11,7 @@
 *   **Revision 1.7 (2026-12-09):** switching between paired senders. A sender whose audio has just started MAY mark its OPEN with TAKEOVER (tag `0x1D`); the receiver then ends the current stream, tells that sender with the new ERROR `TAKEN_OVER` (`0x0009`) and accepts the new one (Section 11). A sender that only sends digital silence SHOULD close its stream (Section 4.2). A receiver before 1.7 ignores the tag and answers BUSY as before; a sender before 1.7 treats TAKEN_OVER as an unknown error.
 *   **Revision 1.8 (2026-12-14):** pairing without the receiver's console (Section 11.3). A sender MAY send HOST_ID (tag `0x1E`) in HELLO; a new sender with the HOST_ID of a paired peer is paired on its own. A receiver MAY list senders waiting to pair in CAPS (WAITING, tag `0x22`), and a paired sender MAY pair one with SET PAIR_ID (tag `0x1F`). Earlier devices ignore the new tags; pairing then works as in revision 1.7.
 *   **Revision 1.9 (2026-12-15):** groups: one sender plays one stream to several receivers that play in sync (Sections 10.3, 11.4). A receiver reports its lag in STATUS (SYNC_LAG, tag `0x23`); the sender tells the others to hold the first receiver's lag with the new message SYNC (type `0x18`, TARGET_LAG, tag `0x24`). A receiver before 1.9 drops SYNC as an unknown type and plays the group's stream unsynced; nothing changes for one receiver.
+*   **Revision 1.10 (2026-12-15):** several DACs on one receiver (Section 10.1). A receiver MAY play a stream to up to 4 playback devices at once; the first leads, and every STATUS value comes from it. OUTPUTS flags gain bit 1 (the leader), and SET MAY carry OUTPUT_ID up to 4 times, in order, the first to lead (Section 7.4). A receiver before 1.10 uses the last OUTPUT_ID and plays that device alone; a sender before 1.10 sees several devices marked in use.
 *   **License:** CC BY 4.0 (see `docs/LICENSE-SPEC`)
 *   **Design document:** `docs/designs/eta_design.md` (revision 3). Where the two disagree on wire behavior, this document wins.
 
@@ -257,8 +258,8 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x18` | PAD | any bytes; value ignored | list |
 | `0x19` | DEVICE_ID | 16 bytes: the sending device's permanent identifier (Section 11.1) | single |
 | `0x1A` | BUFFER_MS | 2 bytes: the buffer level the receiver uses, in ms, 10–500 (Sections 8.1, 10.2) | single |
-| `0x1B` | OUTPUTS | the receiver's playback devices, repeated entries: flags (1 byte: bit 0 = in use), id length (1), id (UTF-8), name length (1), name (UTF-8); at most 8 entries, names cut to 40 bytes | list |
-| `0x1C` | OUTPUT_ID | UTF-8: a playback device id from OUTPUTS | single |
+| `0x1B` | OUTPUTS | the receiver's playback devices, repeated entries: flags (1 byte: bit 0 = in use; bit 1 = the leader DAC, revision 1.10, set on it even when it plays alone), id length (1), id (UTF-8), name length (1), name (UTF-8); at most 8 entries, names cut to 40 bytes | list |
+| `0x1C` | OUTPUT_ID | UTF-8: a playback device id from OUTPUTS | single; in SET up to 4, in order (revision 1.10) |
 | `0x1D` | TAKEOVER | empty: this OPEN may end another paired sender's stream (Section 11) | single |
 | `0x1E` | HOST_ID | 16 bytes: the same for every sender on one computer (Section 11.3) | single |
 | `0x1F` | PAIR_ID | 16 bytes: in SET, the DEVICE_ID of a waiting sender to pair (Section 11.3) | single |
@@ -338,6 +339,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 *   **BUFFER_MS:** the receiver changes its buffer level (10–500 ms) exactly as a local change would (Section 10.2): it ends a running stream and sends CAPS to its paired senders.
 *   **PAIR_ID:** the receiver pairs the waiting sender with that DEVICE_ID (Section 11.3).
 *   **OUTPUT_ID:** the receiver switches to that playback device (an id from its latest OUTPUTS): it stops a running stream, opens the device, and sends CAPS with the new formats.
+*   **Several OUTPUT_IDs (revision 1.10):** a receiver that plays several DACs (Section 10.1) takes up to 4, in order: the first leads. More than it supports, an unknown id or one listed twice gets ERROR `BAD_SETTING`. A receiver before 1.10 keeps only the last and plays that device alone (Appendix A.17).
 *   **Reply:** the new CAPS. A value it can't use gets ERROR `BAD_SETTING` and changes nothing.
 *   **Rate:** a sender SHOULD NOT send more than one SET per second.
 
@@ -417,6 +419,11 @@ These are the minimum rules that let any sender follow any receiver's DAC clock.
 *   **PLAYED_POS:** STATUS MUST carry the wire position of the next frame the DAC will play. Compute it as the position just past the last frame written to the DAC driver, minus OUTPUT_DELAY.
 *   **Silence counts as audio:** frames of silence written for missing positions MUST advance positions exactly as real audio would, so PLAYED_POS stays in the sender's coordinates through gaps and underruns.
 *   **OUTPUT_RUNNING:** MUST be 1 only while the DAC is actually consuming frames.
+*   **Several DACs (revision 1.10):** a receiver MAY play one stream to several playback devices. The first chosen is the **leader DAC**: PLAYED_POS, OUTPUT_DELAY, OUTPUT_RUNNING and SYNC_LAG describe it alone, so the sender (and a group, Section 10.3) follows its clock. The others are **follower DACs**, held to it by the receiver without any message:
+    *   all open in the stream's format and rate. One that can't take it sits the stream out and the leader plays alone; CAPS lists the leader's formats.
+    *   the receiver frees a received frame only once every running DAC has taken it.
+    *   at least once per cycle it compares each follower's play position with the leader's at the same instant, less the difference in their latencies past the driver (frames, at the nominal rate). It smooths the error and slips as a group follower does (Section 10.3: ¾ frame, one slip per cycle, two frames on DoP), and restarts that DAC alone, aligned, past 2 ms or after its own underrun. The leader and the other DACs play on.
+    *   a leader underrun or restart restarts the followers with it.
 
 ### 10.2 Sender
 
@@ -721,4 +728,11 @@ The zero-frame audio packet (A.11) is 24 bytes, and the HELLO (A.1) is 23 bytes.
 ```text
 0000  57 46 01 18 1f 3a 0a 00 07 02 e2 51 24 04 60 e3
 0010  16 00
+```
+
+### A.17 SET (revision 1.10: play on two DACs, `hw:CARD=Max,DEV=0` leading) (45 bytes)
+```text
+0000  57 46 01 17 1f 3a 25 00 1c 11 68 77 3a 43 41 52
+0010  44 3d 4d 61 78 2c 44 45 56 3d 30 1c 10 68 77 3a
+0020  43 41 52 44 3d 45 32 2c 44 45 56 3d 30
 ```
