@@ -12,6 +12,7 @@
 #include "eta_timeline.h"
 #include "eta_tuning.h"
 #include <dispatch/dispatch.h>
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,6 +52,8 @@ static struct {
     uint32_t buffer_ms;               /* the receiver's buffer level, CAPS BUFFER_MS (SPEC 1.4) */
     struct { char id[65], name[41]; bool cur; } rx_out[8];   /* its playback devices, CAPS OUTPUTS (SPEC 1.5) */
     int n_rx_out;
+    struct { char id[2 * ETA_DEVID_LEN + 1], name[41]; } rx_wait[4];   /* senders waiting to pair, CAPS WAITING (revision 1.8) */
+    int n_rx_wait;
     uint32_t cycle_us;                /* the send cycle setting (SPEC 1.6), default 500 */
     bool cycle_fallback;              /* the receiver refused it (older than 1.6): 500 until the setting changes */
     uint32_t refused_rate;
@@ -302,6 +305,10 @@ static void send_hello(void)
     ADD(ETA_TAG_VERSIONS, &v, 1);
     ADD(ETA_TAG_NAME, name, (uint8_t)strlen(name));
     ADD(ETA_TAG_DEVICE_ID, c.devid, ETA_DEVID_LEN);   /* revision 1.3: every HELLO (SPEC 11.1) */
+    static uint8_t host[ETA_DEVID_LEN];
+    static int have_host = -1;
+    if (have_host < 0) have_host = eta_host_id(host) == 0;
+    if (have_host) ADD(ETA_TAG_HOST_ID, host, ETA_DEVID_LEN);   /* revision 1.8: other senders on this Mac pair by themselves */
     int len = eta_ctrl_finish(cbuf);
     int pin = atomic_load(&c.pinned);
     uint8_t m[6];
@@ -673,6 +680,18 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
         c.n_rx_out++;
         i += 3 + il + nl;
     }
+    /* Revision 1.8: senders waiting to pair, for ETA Player's Allow (`rx pair <id>`) */
+    int wl = eta_tlv_join(b, len, ETA_TAG_WAITING, ob, sizeof ob);
+    c.n_rx_wait = 0;
+    for (int i = 0; wl > 0 && i + ETA_DEVID_LEN + 1 <= wl && c.n_rx_wait < 4;) {
+        int nl = ob[i + ETA_DEVID_LEN];
+        if (nl > 40 || i + ETA_DEVID_LEN + 1 + nl > wl) break;
+        eta_devid_hex(ob + i, c.rx_wait[c.n_rx_wait].id);
+        memcpy(c.rx_wait[c.n_rx_wait].name, ob + i + ETA_DEVID_LEN + 1, (size_t)nl);
+        c.rx_wait[c.n_rx_wait].name[nl] = 0;
+        c.n_rx_wait++;
+        i += ETA_DEVID_LEN + 1 + nl;
+    }
     /* SPEC 1.4: the level to aim for; the Core Audio device reports it as latency */
     uint32_t bm = t->v[ETA_TAG_BUFFER_MS] && t->n[ETA_TAG_BUFFER_MS] == 2 ? eta_get16(t->v[ETA_TAG_BUFFER_MS]) : ETA_TARGET_MS;
     if (bm != c.buffer_ms) {
@@ -738,7 +757,8 @@ static void on_status(const eta_tlv_index *t, uint16_t epoch, uint64_t now)
         return;
     }
     if (c.st == FAULT) { go(READY); return; }
-    if (c.st == CLOSING && !streaming) { go(READY); return; }
+    /* closed once it isn't playing our stream: another sender may have taken it at once (SPEC 12.1) */
+    if (c.st == CLOSING && (!streaming || eta_get16(t->v[ETA_TAG_GENERATION]) != c.sp.gen)) { go(READY); return; }
     if (c.st == STREAMING && state == ETA_ST_IDLE && now - c.stream_start > 300 * MS) {
         /* the receiver ended our stream (T_IDLE, a move, a restart we missed): open a new one (SPEC 12.1) */
         fprintf(stderr, "etad: receiver is IDLE but we are streaming; opening a new stream\n");
@@ -1256,6 +1276,30 @@ int control_rx_set(uint32_t buffer_ms, const char *output_id, const char **err)
     return r;
 }
 
+/* Revision 1.8: let a waiting sender pair with our receiver (SET PAIR_ID; the reply is CAPS, or ERROR BAD_SETTING). */
+int control_rx_pair(const char *hex, const char **err)
+{
+    __block int r = 0;
+    __block const char *e = NULL;
+    dispatch_sync(q, ^{
+        uint8_t id[ETA_DEVID_LEN];
+        bool ok = strlen(hex) == 2 * ETA_DEVID_LEN;
+        for (int i = 0; ok && i < ETA_DEVID_LEN; i++) {
+            unsigned v = 0;
+            ok = isxdigit((unsigned char)hex[2 * i]) && isxdigit((unsigned char)hex[2 * i + 1]) && sscanf(hex + 2 * i, "%2x", &v) == 1;
+            id[i] = (uint8_t)v;
+        }
+        if (!ok) { e = "bad sender id"; r = -1; return; }
+        if (!c.pr.paired || atomic_load(&c.pinned) < 0) { e = "no receiver connected"; r = -1; return; }
+        eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, c.epoch);
+        ADD(ETA_TAG_PAIR_ID, id, ETA_DEVID_LEN);
+        send_ctrl(c.pr.mac);
+        fprintf(stderr, "etad: asked the receiver to pair sender %s\n", hex);
+    });
+    *err = e;
+    return r;
+}
+
 int control_set_cycle(uint32_t us, const char **err)
 {
     if (!eta_cycle_ok(us)) { *err = "cycle must be 250..4000 us in steps of 250"; return -1; }
@@ -1451,6 +1495,14 @@ char *control_status_json(void)
                      c.rx_out[i].cur ? "true" : "false");
         }
         strlcat(rxo, "]", sizeof rxo);
+        char rxw[600] = "[";   /* revision 1.8: senders waiting to pair */
+        for (int i = 0; i < c.n_rx_wait; i++) {
+            char jn[100];
+            if (json_str(jn, sizeof jn, c.rx_wait[i].name, true) < 0) continue;
+            size_t k = strlen(rxw);
+            snprintf(rxw + k, sizeof rxw - k, "%s{\"id\":\"%s\",\"name\":%s}", k > 1 ? "," : "", c.rx_wait[i].id, jn);
+        }
+        strlcat(rxw, "]", sizeof rxw);
         char player[512] = "null", tn[300];   /* eta play: what is playing, and where */
         play_status ps;
         play_info(&ps);
@@ -1466,7 +1518,7 @@ char *control_status_json(void)
             "\"device_format\":\"%s\",\"rate\":%u,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
             "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
-            "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx\":",
+            "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"rx\":",
             stname[c.st], pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, c.pr.paired ? "true" : "false", c.pr.mac[0], c.pr.mac[1], c.pr.mac[2], c.pr.mac[3],
             c.pr.mac[4], c.pr.mac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], paths, b, a, phys_name(phys), rate,
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
@@ -1476,7 +1528,7 @@ char *control_status_json(void)
             live ? c.sp.cycle_us : (c.cycle_fallback ? ETA_CYCLE_US : c.cycle_us), c.cycle_us, (unsigned long long)atomic_load(&W.gaps),
             (unsigned long long)atomic_load(&W.late_cycles), (unsigned long long)atomic_load(&W.underruns),
             (unsigned long long)atomic_load(&W.packets), (unsigned long long)atomic_load(&s->overwrites),
-            (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped, player, rxo);
+            (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped, player, rxo, rxw);
         if (n < 0 || (size_t)n >= cap) { free(o); return; }
         if (c.rx.have)
             n += snprintf(o + n, cap - (size_t)n,

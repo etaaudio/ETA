@@ -64,6 +64,7 @@ int net_raw_recv(net_tx *n, uint8_t *buf, size_t cap, uint8_t src[6])
         }
         if (sll.sll_pkttype == PACKET_OUTGOING) continue;   /* our own packets loop back to packet sockets */
         if (sll.sll_pkttype == PACKET_OTHERHOST) continue;  /* for another MAC on this link (another sender, promiscuous mode) */
+        if (sll.sll_ifindex != n->ifindex) continue;        /* for a macvlan on our interface: the kernel passes us those too */
         memcpy(src, sll.sll_addr, 6);
         return (int)r;
     }

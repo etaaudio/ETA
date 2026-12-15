@@ -4,6 +4,7 @@
 # Not root? It re-runs itself in a user + network namespace (unshare -rn), so no sudo is needed.
 # Knobs: SECS (default 20), PPM (simulated DAC offset, default 0), PAIRS, SIZES, UDP_PAIRS,
 #        BINDINGS ("raw udp multi move buffer" by default; "multi" = two paired senders taking turns,
+#        "pair" = a second sender pairing by HOST_ID and a third let in by SET PAIR_ID (revision 1.8),
 #        "move" = one sender changing interface, recognised by DEVICE_ID; "buffer" = a 200 ms buffer level; "set" = a paired sender's SET changing it; "cycle" = 250 us and 4 ms send cycles;
 #        "player" = eta-send --player playing test-signal FLAC, WAV and AIFF files sent over its status socket).
 set -u
@@ -21,7 +22,7 @@ report() {   # report <binding> <format> <rate> <max_packet> <rc>
     printf '%-3s %-8s %6s Hz  max_packet %4s  %s\n' "$1" "$2" "$3" "$4" "$(tr '\n' ' ' < "$D/rx.out")"
     if [ "$5" -ne 0 ]; then
         fail=1
-        tail -n 6 "$D/rx.err" "$D/tx.err"
+        tail -n 40 "$D/rx.err" "$D/tx.err"
     fi
 }
 
@@ -128,6 +129,61 @@ multi_pass() {
     ip link del wa
 }
 
+# Pairing more senders (revision 1.8, SPEC 11.3). A pairs first. B, another device on the same
+# computer (same /etc/machine-id, so the same HOST_ID), pairs by itself and plays. Then a sender
+# from "another computer" (a HELLO built here, with its own HOST_ID) waits, and a SET PAIR_ID from
+# A's address lets it in. All three end up in the pairing file.
+pair_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up &&
+        ip link add link wa name wa2 type macvlan mode bridge && ip link set wa2 up &&
+        ip link add link wa name wa3 type macvlan mode bridge && ip link set wa3 up || exit 1
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    rm -f "$D/peer"
+    mac() { ip -o link show "$1" | sed 's/.*link\/ether \([0-9a-f:]*\).*/\1/'; }
+    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 16 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    rxp=$!
+    sleep 0.3
+    ./eta-send/eta-send --device-id-file "$D/id.a" --iface wa --format S32_LE --rate 48000 --seconds 8 > "$D/txa.err" 2>&1 &
+    ap=$!
+    sleep 1.5
+    ./eta-send/eta-send --device-id-file "$D/id.b" --iface wa2 --format S32_LE --rate 48000 --seconds 2 > "$D/tx.err" 2>&1
+    brc=$?
+    python3 -c '
+import socket, struct, sys, time
+other, a_if, a_mac, rx_mac = sys.argv[1:5]
+mac = lambda m: bytes.fromhex(m.replace(":", ""))
+def ctrl(typ, tlvs):
+    body = b"".join(bytes([t, len(v)]) + v for t, v in tlvs)
+    return b"WF" + bytes([1, typ]) + struct.pack("<HH", 0x1234, len(body)) + body
+def send(ifname, src, dst, pkt):
+    s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+    s.bind((ifname, 0))
+    s.send(mac(dst) + mac(src) + struct.pack(">H", 0x88B5) + pkt)
+x = bytes(range(0x40, 0x50))
+hello = ctrl(0x10, [(0x01, b"\x01"), (0x02, b"Other PC"), (0x19, x), (0x1E, b"\x77" * 16)])
+for _ in range(3):
+    send(other, sys.argv[5], "ff:ff:ff:ff:ff:ff", hello)
+    time.sleep(0.3)
+send(a_if, a_mac, rx_mac, ctrl(0x17, [(0x1F, x)]))   # SET PAIR_ID from paired sender A
+' wa3 wa "$(mac wa)" "$(mac wb)" "$(mac wa3)"
+    sleep 0.5
+    wait "$ap"
+    arc=$?
+    wait "$rxp"
+    n=$(grep -c . "$D/peer" 2>/dev/null || echo 0)
+    if [ $arc -eq 0 ] && [ $brc -eq 0 ] && grep -q 'same computer as' "$D/rx.err" && grep -q 'streaming generation' "$D/tx.err" &&
+        grep -q 'Other PC, allowed by' "$D/rx.err" && [ "$n" -eq 3 ] && [ "$(grep -c ' host ' "$D/peer")" -eq 3 ]; then
+        echo "pair: PASS: B on the same computer paired by itself and played; another computer let in by A's SET PAIR_ID; 3 paired" > "$D/rx.out"
+        report par S32_LE 48000 1500 0
+    else
+        echo "pair: FAIL: A rc $arc, B rc $brc, $n paired" > "$D/rx.out"
+        cat "$D/txa.err" >> "$D/tx.err"; cat "$D/peer" >> "$D/rx.err" 2>/dev/null
+        report par S32_LE 48000 1500 1
+    fi
+    rm -f "$D/peer"
+    ip link del wa
+}
+
 # One sender changes path (SPEC 11.1): it pairs and streams on wa, vanishes without CLOSE
 # (a pulled cable), and the same DEVICE_ID says HELLO from wa2, another MAC. The receiver
 # must move the pairing there, end the old stream, and play from the new path.
@@ -150,7 +206,7 @@ move_pass() {
     streams=$(grep -c ': stream ' "$D/rx.err")
     if [ $brc -eq 0 ] && [ "$streams" -eq 2 ] && grep -q ' moved from ' "$D/rx.err" &&
         grep -q 'ending the stream on the old path' "$D/rx.err" && [ "$(wc -l < "$D/peer")" -eq 1 ] &&
-        grep -q "^mac $mac2 id [0-9a-f]\{32\}\$" "$D/peer"; then
+        grep -q "^mac $mac2 id [0-9a-f]\{32\}\( host [0-9a-f]\{32\}\)\?\$" "$D/peer"; then
         echo "move: PASS: streaming on wa, same DEVICE_ID on wa2: pairing moved, old stream ended, new one played" > "$D/rx.out"
         report mov S32_LE 48000 1500 0
     else
@@ -287,11 +343,12 @@ r = s.recv(4096).decode(); print(r.strip(), file=sys.stderr); sys.exit(0 if "\"o
     ip link del wa
 }
 
-for b in ${BINDINGS:-raw udp multi move buffer set cycle player}; do
+for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
         multi) multi_pass ;;
+        pair) pair_pass ;;
         move) move_pass ;;
         buffer) buffer_pass ;;
         set) set_pass ;;

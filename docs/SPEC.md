@@ -9,6 +9,7 @@
 *   **Revision 1.5 (2026-12-09):** a receiver MAY list its playback devices in CAPS (OUTPUTS, tag `0x1B`), and a paired sender MAY change the receiver's buffer level or device with SET (type `0x17`; Section 7.4). A receiver that doesn't support SET ignores it.
 *   **Revision 1.6 (2026-12-09):** the cycle is the sender's choice, 250–4,000 µs in steps of 250 (OPEN CYCLE_US; Sections 4.2, 8.2). A receiver before 1.6 answers anything but 500 with ERROR `BAD_PACKET_SIZE`; the sender then uses 500 for that receiver.
 *   **Revision 1.7 (2026-12-09):** switching between paired senders. A sender whose audio has just started MAY mark its OPEN with TAKEOVER (tag `0x1D`); the receiver then ends the current stream, tells that sender with the new ERROR `TAKEN_OVER` (`0x0009`) and accepts the new one (Section 11). A sender that only sends digital silence SHOULD close its stream (Section 4.2). A receiver before 1.7 ignores the tag and answers BUSY as before; a sender before 1.7 treats TAKEN_OVER as an unknown error.
+*   **Revision 1.8 (2026-12-14):** pairing without the receiver's console (Section 11.3). A sender MAY send HOST_ID (tag `0x1E`) in HELLO; a new sender with the HOST_ID of a paired peer is paired on its own. A receiver MAY list senders waiting to pair in CAPS (WAITING, tag `0x22`), and a paired sender MAY pair one with SET PAIR_ID (tag `0x1F`). Earlier devices ignore the new tags; pairing then works as in revision 1.7.
 *   **License:** CC BY 4.0 (see `docs/LICENSE-SPEC`)
 *   **Design document:** `docs/designs/eta_design.md` (revision 3). Where the two disagree on wire behavior, this document wins.
 
@@ -255,8 +256,11 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x1B` | OUTPUTS | the receiver's playback devices, repeated entries: flags (1 byte: bit 0 = in use), id length (1), id (UTF-8), name length (1), name (UTF-8); at most 8 entries, names cut to 40 bytes | list |
 | `0x1C` | OUTPUT_ID | UTF-8: a playback device id from OUTPUTS | single |
 | `0x1D` | TAKEOVER | empty: this OPEN may end another paired sender's stream (Section 11) | single |
+| `0x1E` | HOST_ID | 16 bytes: the same for every sender on one computer (Section 11.3) | single |
+| `0x1F` | PAIR_ID | 16 bytes: in SET, the DEVICE_ID of a waiting sender to pair (Section 11.3) | single |
 | `0x20` | ERROR_CODE | 2 bytes (Section 9) | single |
 | `0x21` | ERROR_TEXT | UTF-8, for logs only | single |
+| `0x22` | WAITING | a sender waiting to pair: DEVICE_ID (16 bytes), name length (1), name (UTF-8, cut to 40 bytes); one TLV per sender, at most 4 (Section 11.3) | single, repeated |
 
 ## 7. Messages
 
@@ -281,9 +285,9 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 
 | Message | Required | Optional |
 |---|---|---|
-| HELLO | VERSIONS | NAME, DEVICE_ID |
-| CAPS | VERSIONS (the one chosen version), NAME, FORMATS, MAX_PACKET, STATE | DAC_NAME, DEVICE_ID, BUFFER_MS, OUTPUTS |
-| SET | at least one of BUFFER_MS, OUTPUT_ID | — |
+| HELLO | VERSIONS | NAME, DEVICE_ID, HOST_ID |
+| CAPS | VERSIONS (the one chosen version), NAME, FORMATS, MAX_PACKET, STATE | DAC_NAME, DEVICE_ID, BUFFER_MS, OUTPUTS, WAITING |
+| SET | at least one of BUFFER_MS, OUTPUT_ID, PAIR_ID | — |
 | OPEN | GENERATION, FORMAT, RATE, MAX_PACKET, PACKETS_PER_CYCLE, CYCLE_US | TAKEOVER |
 | OPEN_OK | GENERATION | ALSA_BUFFER, ALSA_PERIOD |
 | CLOSE | GENERATION | — |
@@ -324,6 +328,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 
 *   **Who:** only a paired sender (Section 11). A receiver MUST ignore SET from anyone else, and MAY ignore all SET by local configuration.
 *   **BUFFER_MS:** the receiver changes its buffer level (10–500 ms) exactly as a local change would (Section 10.2): it ends a running stream and sends CAPS to its paired senders.
+*   **PAIR_ID:** the receiver pairs the waiting sender with that DEVICE_ID (Section 11.3).
 *   **OUTPUT_ID:** the receiver switches to that playback device (an id from its latest OUTPUTS): it stops a running stream, opens the device, and sends CAPS with the new formats.
 *   **Reply:** the new CAPS. A value it can't use gets ERROR `BAD_SETTING` and changes nothing.
 *   **Rate:** a sender SHOULD NOT send more than one SET per second.
@@ -427,7 +432,7 @@ These are the minimum rules that let any sender follow any receiver's DAC clock.
     *   It then **pairs** with that HELLO's source address (MAC, or link-local IPv6 address on the UDP binding) and stores it so the pairing survives a restart.
 *   **Paired receiver:**
     *   Has 1 to 8 paired peers. It answers HELLO, PROBE and OPEN only from them; other senders get ERROR `NOT_PAIRED`.
-    *   Further senders are paired by a local user action (there is no wire message for it), up to 8.
+    *   Further senders are paired by a local user action, or as Section 11.3 says, up to 8.
     *   **One stream at a time.** While a paired peer's stream is open, an OPEN from another paired peer gets ERROR `BUSY`, unless that OPEN carries TAKEOVER (revision 1.7): then the receiver sends ERROR `TAKEN_OVER` to the streaming peer, ends its stream as if it had sent CLOSE, and handles the OPEN. Otherwise the first sender to open keeps the DAC until it sends CLOSE or the stream times out (T_IDLE, Section 12.3).
     *   **When a sender uses TAKEOVER.** Only on the first OPEN after its audio starts anew: the source device starting, or sound after at least 2 s of digital silence. Never on a retry after TAKEN_OVER or BUSY, so two senders can't take the receiver back and forth. While the receiver is STREAMING from another sender, a sender SHOULD wait for 1.5 s of sound first, so a short sound (a notification) doesn't cut off the other's music; an IDLE receiver it opens at once. Newest audio wins.
     *   **Silence.** A sender SHOULD close its stream after 5 s of nothing but digital silence (all samples zero), so an idle computer doesn't hold the receiver, and open again (with TAKEOVER) when sound returns.
@@ -452,6 +457,13 @@ These are the minimum rules that let any sender follow any receiver's DAC clock.
 *   **Automatic choice:** a sender that picks the path itself SHOULD try wired paths first and add Wi-Fi paths only when no wired path has a link or none answered within 3 HELLO intervals.
 *   **Failover:** when T_STATUS expires on the current path, a sender with failover enabled tries the next path in order: it sends HELLO unicast there and, on a CAPS with the paired DEVICE_ID, resumes (READY, then a new OPEN). A sender with failover disabled stays on its path and keeps sending HELLO there (Section 12.1, FAULT). Failover MUST be off unless the user turns it on: a path change interrupts the audio for at least one stream start, and a Wi-Fi path may not be bit-perfect in practice.
 *   **Returning:** a sender on a Wi-Fi path SHOULD keep looking for its receiver on wired paths while no audio is playing (HELLO every 2 s) and move back to the first one that answers with the paired DEVICE_ID.
+
+### 11.3 Pairing more senders (revision 1.8)
+
+*   **Same computer:** a sender MAY send HOST_ID in HELLO: 16 bytes derived from the computer's own identifier, the same for every sender on it, and not that identifier itself. A paired receiver stores each peer's HOST_ID with its pairing. A HELLO with a DEVICE_ID no peer has and the HOST_ID of a paired peer is paired at once, as if the user had paired it.
+*   **Waiting senders:** a paired receiver lists, in CAPS to its peers, senders that said HELLO in the last 60 s with a DEVICE_ID and aren't paired (WAITING, at most 4). It sends CAPS to every peer when a sender starts waiting (new, or not heard for 60 s) and when one is paired.
+*   **Letting one in:** a paired sender pairs a waiting sender with SET PAIR_ID. The receiver answers with CAPS to every peer, the new one included; an unknown DEVICE_ID or a full list gets ERROR `BAD_SETTING`. A receiver that ignores SET by local configuration (Section 7.4) ignores PAIR_ID too.
+*   **Trust:** both rules extend trust from a peer the user already paired. Neither adds authentication: HOST_ID can be copied like DEVICE_ID (Section 14).
 
 ## 12. State machines
 
@@ -538,6 +550,7 @@ An implementation states which levels it supports. A receiver that lists a pair 
 
 ## 14. Security considerations
 
+*   **HOST_ID and PAIR_ID** (Section 11.3) let a device that copies a paired peer's HOST_ID, or that a paired peer lets in, pair without the receiver's console. Like DEVICE_ID, they assume the link is the user's own.
 *   **DEVICE_ID is not authentication.** Any device on the link can claim another's DEVICE_ID and take over its pairing (Section 11.1). Key-based pairing (planned) replaces it with a proof of a private key.
 *   **No authentication or encryption.** ETA is designed for a single cable between two machines the user owns. Anyone who can send Ethernet frames on that cable can inject audio or control messages.
 *   **Peer filtering:** after pairing, both sides MUST ignore packets from other addresses (MAC, or link-local IPv6 on the UDP binding), except as Section 12 says. Link-local scope keeps UDP packets on the local link.
