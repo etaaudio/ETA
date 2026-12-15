@@ -283,6 +283,7 @@ static void start_probe(uint64_t now)
     if (cfg.max_packet && cfg.max_packet < sz) sz = cfg.max_packet;
     if (s.caps_max_packet < sz) sz = s.caps_max_packet;
     if (sz > ETA_MAX_PACKET) sz = ETA_MAX_PACKET;
+    if (sz < ETA_MIN_PACKET) sz = ETA_MIN_PACKET;   /* the peer's MAX_PACKET is input: 24 would divide by zero */
     s.probe_size = sz;
     s.tries = 1;
     go(PROBING);
