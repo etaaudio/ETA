@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Linux and Windows senders pick up a new receiver output at once:** when the receiver ends the stream while music plays (switching or adding a DAC with `rx output` or ETA Player's ticks, a new buffer level, its idle timeout), eta-send now opens a new stream within half a second, as the Mac's etad does. Before, it waited for the next track or format change.
+
 ## [0.4.0] - 2026-12-15
 
 - **Bug fixes and stability improvements** for the Windows driver and installer, the macOS daemon, the senders and the DSF decoder. Update every computer that runs ETA.
