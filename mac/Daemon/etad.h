@@ -190,6 +190,7 @@ bool control_dsd_use_dop(uint32_t word_rate);   /* for a DSD file at this word r
 int  control_set_cycle(uint32_t us, const char **err);   /* SPEC 1.6; persisted; restarts a running stream */
 /* SPEC 7.4: ask the paired receiver for a buffer level (0 = leave it) and/or a device (NULL = leave it). */
 int  control_rx_set(uint32_t buffer_ms, const char *output_id, const char **err);
+int  control_rx_pair(const char *device_id_hex, const char **err);   /* revision 1.8: SET PAIR_ID */
 int  control_pair(const char *id, const char **err);   /* 0, or -1 with *err */
 
 /* ---- status_sock.c: /var/run/eta/etad.sock (docs/status-socket.md) ---- */

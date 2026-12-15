@@ -580,6 +580,19 @@ struct EtaPanel: View {
         let paired = p.status["paired"] as? Bool == true
         let target = n("buffer_ms") ?? 50
         Form {
+            let waiting = p.status["rx_waiting"] as? [[String: Any]] ?? []
+            if paired && !waiting.isEmpty {   // revision 1.8: other computers asking the receiver to pair
+                Section("Waiting to pair with \(s("receiver"))") {
+                    ForEach(waiting.indices, id: \.self) { i in
+                        let w = waiting[i], id = w["id"] as? String ?? ""
+                        HStack {
+                            Text((w["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id)
+                            Spacer()
+                            Button("Allow") { p.run("rx pair \(id)") }
+                        }
+                    }
+                }
+            }
             Section("Receiver") {
                 Label(verdict.0, systemImage: "circle.fill").foregroundStyle(verdict.1)
                 if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
