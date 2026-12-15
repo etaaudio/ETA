@@ -26,6 +26,9 @@ static void usage(void)
         "       eta peers                         (receivers heard recently)\n"
         "       eta pair <id>                     (pair with one of them)\n"
         "       sudo eta pair --reset\n"
+        "       eta group                         (the receivers played to together: role and sync error)\n"
+        "       eta group <name|id>,<name|id>...  (play to several at once; the first leads the clock)\n"
+        "       eta group --clear                 (one receiver again)\n"
         "       eta play <files or folders>...   (bit-perfect: FLAC, ALAC, WAV, AIFF, CAF; DSF, DFF in beta; skips macOS's mixer)\n"
         "       eta pause | resume | next | prev | stop\n"
         "       eta play --testsignal <seed> --format S16|S24|S32 --rate <Hz> [--seconds n]\n"
@@ -283,6 +286,37 @@ int main(int argc, char **argv)
         printf("paired with %s; etad is opening the link (eta status to watch)\n", argv[2]);
         printf("note: if that receiver is paired with another sender, run eta-rx --unpair on it\n");
         free(j);
+        return 0;
+    }
+    if (!strcmp(cmd, "group") && argc == 2) {   /* revision 1.9: SPEC 11.4 */
+        xpc_object_t r = request(msg(ETA_XPC_STATUS));
+        const char *j = xpc_dictionary_get_string(r, "json"), *p = j ? strstr(j, "\"group\":[") : NULL;
+        if (!p) { printf("one receiver (no group); eta group <name>,<name> plays to several\n"); return 0; }
+        printf("  %-24s %-24s %-12s %-9s %-14s %s\n", "SELECTED AS", "NAME", "STATE", "ROLE", "SYNC ERROR", "SLIPS");
+        for (p = strstr(p, "{\"select\""); p; p = strstr(p + 1, "{\"select\"")) {
+            char sel[96], name[96], st[16], role[16], err[32], slips[16];
+            field(p, "select", sel, sizeof sel);
+            field(p, "name", name, sizeof name);
+            field(p, "state", st, sizeof st);
+            field(p, "role", role, sizeof role);
+            field(p, "sync_error_us", err, sizeof err);
+            field(p, "slips", slips, sizeof slips);
+            if (strcmp(err, "null")) strlcat(err, " us", sizeof err);
+            printf("  %-24s %-24s %-12s %-9s %-14s %s\n", sel[0] ? sel : "(first to answer)", name[0] ? name : "-", st, role,
+                   strcmp(err, "null") ? err : "-", slips);
+        }
+        return 0;
+    }
+    if (!strcmp(cmd, "group") && argc == 3) {
+        char c[640];
+        bool clear = !strcmp(argv[2], "--clear");
+        if (!clear && (argv[2][0] == '-' || strlen(argv[2]) > sizeof c - 8)) usage();
+        snprintf(c, sizeof c, clear ? "group" : "group %s", argv[2]);
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        free(j);
+        if (clear) printf("one receiver again (the paired one)\n");
+        else printf("group set: %s (the first leads the clock); eta group to watch\n", argv[2]);
         return 0;
     }
     if (!strcmp(cmd, "cycle") && argc == 3) {   /* SPEC 1.6 */
