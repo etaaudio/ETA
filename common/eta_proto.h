@@ -35,6 +35,7 @@ enum {
     ETA_T_PROBE    = 0x15,
     ETA_T_PROBE_OK = 0x16,
     ETA_T_SET      = 0x17,         /* revision 1.5: a paired sender changes the receiver's settings (SPEC 7.4) */
+    ETA_T_SYNC     = 0x18,         /* revision 1.9: sender -> group follower, the leader's lag (SPEC 10.3) */
     ETA_T_STATUS   = 0x20,
     ETA_T_NACK     = 0x21,         /* reserved: never sent in v1 */
     ETA_T_ERROR    = 0x7F,
@@ -77,6 +78,8 @@ enum {
     ETA_TAG_ERROR_CODE        = 0x20,
     ETA_TAG_ERROR_TEXT        = 0x21,
     ETA_TAG_WAITING           = 0x22,   /* revision 1.8: in CAPS, a sender waiting to pair: DEVICE_ID (16), name length (1), name */
+    ETA_TAG_SYNC_LAG          = 0x23,   /* revision 1.9: in STATUS, lag ns (signed 4) then slips (4) (SPEC 10.3) */
+    ETA_TAG_TARGET_LAG        = 0x24,   /* revision 1.9: in SYNC, the lag to hold, ns (signed 4) */
 };
 
 /* Receiver states carried in STATE (SPEC 6.3). */

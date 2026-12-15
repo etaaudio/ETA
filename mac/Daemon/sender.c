@@ -3,7 +3,9 @@
  *
  * Each 500 us: read the plug-in's timeline, take the frames due from the shm
  * ring, convert them to the wire format, split them over exactly
- * packets_per_cycle packets and send. No locks, no allocation. */
+ * packets_per_cycle packets and send. No locks, no allocation.
+ * Revision 1.9, a group (SPEC 11.4): the same frames go to every member in the
+ * stream, each split over its own packets, at its own positions (wire - base). */
 #include "etad.h"
 #include "eta_timeline.h"
 #include "eta_tuning.h"
@@ -51,10 +53,15 @@ static struct {
     uint32_t epoch;
     bool started;
     uint64_t read_pos, wire_pos, last_send;
-    uint32_t seq;
+    uint32_t cycles;                          /* turns the members' send order (SPEC 11.4) */
+    bool in[ETAD_MAX_MEMBERS];                /* revision 1.9: each member's own stream */
+    uint16_t gen[ETAD_MAX_MEMBERS];
+    uint32_t seq[ETAD_MAX_MEMBERS];
+    uint64_t base[ETAD_MAX_MEMBERS];
 } st;
 
-static uint8_t phys_buf[ETA_MAX_PACKET * 2], pkt[ETA_MAX_PACKET];
+/* One cycle at most (255 packets), read and converted once for every member */
+static uint8_t phys_buf[255 * ETA_MAX_PACKET * 2], wire_buf[255 * ETA_MAX_PACKET], pkt[ETA_MAX_PACKET];
 
 void sender_cycle(uint64_t now)
 {
@@ -65,8 +72,11 @@ void sender_cycle(uint64_t now)
     if (p.epoch != st.epoch) {   /* a new stream: positions start over */
         st.epoch = p.epoch;
         st.started = false;
-        st.seq = 0;
         st.wire_pos = 0;
+        for (int i = 0; i < ETAD_MAX_MEMBERS; i++) {
+            st.in[i] = false;
+            atomic_store_explicit(&W.joined[i], 0, memory_order_relaxed);
+        }
     }
     eta_anchor_val a = eta_anchor_read(&shm->anchor);
     if (!a.host) return;   /* no timeline yet (eta play publishes one when the stream starts) */
@@ -82,6 +92,16 @@ void sender_cycle(uint64_t now)
     }
     uint32_t rf = shm->ring_frames;
     if (!rf || (uint64_t)rf * p.bpf_phys > ETA_SHM_RING_BYTES) return;   /* read from shared memory: bound it */
+    /* Revision 1.9 (SPEC 11.4): the members in the stream; [0] is the first receiver. Alone, it is the stream. */
+    member_params m[ETAD_MAX_MEMBERS];
+    int nm = 1 + (p.n_more < ETAD_MAX_MEMBERS ? p.n_more : ETAD_MAX_MEMBERS - 1);
+    m[0] = (member_params){ !p.out0, -1, p.gen, { 0 }, p.ppc, p.cap_frames };
+    memcpy(m[0].peer, p.peer, 6);
+    for (int i = 1; i < nm; i++) m[i] = p.more[i - 1];
+    uint64_t cap = 0;   /* what every member can carry this cycle */
+    for (int i = 0; i < nm; i++)
+        if (m[i].live && (!cap || (uint64_t)m[i].ppc * m[i].cap_frames < cap)) cap = (uint64_t)m[i].ppc * m[i].cap_frames;
+    if (!cap) return;
     int64_t due = target - (int64_t)st.read_pos;
     if (due < 0) due = 0;
     uint64_t wp = atomic_load_explicit(&shm->write_pos, memory_order_acquire);
@@ -89,7 +109,7 @@ void sender_cycle(uint64_t now)
      * timeline; the wire position jumps too, so the receiver plays silence (design: Timeline). */
     int64_t ahead = (int64_t)(wp - (uint64_t)target);
     if (wp < (uint64_t)target) ahead = 0;
-    if (due > (int64_t)rf - ahead - (int64_t)p.ppc * p.cap_frames) {
+    if (due > (int64_t)rf - ahead - (int64_t)cap) {
         st.wire_pos += (uint64_t)due;
         st.read_pos = (uint64_t)target;
         atomic_fetch_add_explicit(&W.gaps, 1, memory_order_relaxed);
@@ -101,23 +121,49 @@ void sender_cycle(uint64_t now)
         due = (int64_t)avail;
         atomic_fetch_add_explicit(&W.underruns, 1, memory_order_relaxed);
     }
-    uint32_t n[255];
-    eta_split((uint32_t)(due > UINT32_MAX ? UINT32_MAX : due), p.ppc, p.cap_frames, n);
-    for (uint32_t i = 0; i < p.ppc; i++) {
-        uint32_t f = n[i];
-        for (uint32_t done = 0; done < f;) {   /* copy out of the ring, across its wrap */
-            uint32_t at = (uint32_t)((st.read_pos + done) % rf), k = rf - at < f - done ? rf - at : f - done;
-            memcpy(phys_buf + (size_t)done * p.bpf_phys, shm->ring + (size_t)at * p.bpf_phys, (size_t)k * p.bpf_phys);
-            done += k;
-        }
-        if (f) eta_convert(phys_of(p.phys), p.wire, phys_buf, pkt + ETA_AUDIO_HDR, f);
-        eta_audio_hdr h = { p.gen, (uint16_t)f, st.seq++, i == 0 ? ETA_F_CYCLE_START : 0, st.wire_pos };
-        eta_audio_hdr_write(pkt, &h);
-        W.send(p.peer, pkt, ETA_AUDIO_HDR + (size_t)f * p.bpf_wire);
-        st.read_pos += f;
-        st.wire_pos += f;
+    if ((uint64_t)due > cap) due = (int64_t)cap;
+    uint32_t f = (uint32_t)due;
+    for (uint32_t done = 0; done < f;) {   /* copy out of the ring, across its wrap */
+        uint32_t at = (uint32_t)((st.read_pos + done) % rf), k = rf - at < f - done ? rf - at : f - done;
+        memcpy(phys_buf + (size_t)done * p.bpf_phys, shm->ring + (size_t)at * p.bpf_phys, (size_t)k * p.bpf_phys);
+        done += k;
     }
-    atomic_fetch_add_explicit(&W.packets, p.ppc, memory_order_relaxed);
+    if (f) eta_convert(phys_of(p.phys), p.wire, phys_buf, wire_buf, f);
+    /* A member new to the stream starts at wire position 0 here (SPEC 11.4: base) */
+    uint32_t n[ETAD_MAX_MEMBERS][255], off[ETAD_MAX_MEMBERS] = { 0 }, most = 0, sent = 0;
+    for (int i = 0; i < nm; i++) {
+        if (!m[i].live) { st.in[i] = false; continue; }
+        if (!st.in[i] || st.gen[i] != m[i].gen) {
+            st.in[i] = true;
+            st.gen[i] = m[i].gen;
+            st.seq[i] = 0;
+            st.base[i] = st.wire_pos;
+            atomic_store_explicit(&W.base[i], st.base[i], memory_order_relaxed);
+            atomic_store_explicit(&W.joined[i], m[i].gen + 1u, memory_order_release);
+        }
+        eta_split(f, m[i].ppc, m[i].cap_frames, n[i]);
+        if (m[i].ppc > most) most = m[i].ppc;
+    }
+    /* Members take turns going first and their packets interleave, so no member's
+     * cycle-start packet is always later than another's (SPEC 11.4) */
+    for (uint32_t k = 0; k < most; k++)
+        for (int j = 0; j < nm; j++) {
+            int i = (int)((st.cycles + (uint32_t)j) % (uint32_t)nm);
+            if (!m[i].live || k >= m[i].ppc) continue;
+            uint32_t fr = n[i][k];
+            memcpy(pkt + ETA_AUDIO_HDR, wire_buf + (size_t)off[i] * p.bpf_wire, (size_t)fr * p.bpf_wire);
+            eta_audio_hdr h = { m[i].gen, (uint16_t)fr, st.seq[i]++, k == 0 ? ETA_F_CYCLE_START : 0, st.wire_pos - st.base[i] + off[i] };
+            eta_audio_hdr_write(pkt, &h);
+            size_t len = ETA_AUDIO_HDR + (size_t)fr * p.bpf_wire;
+            if (i == 0) W.send(m[i].peer, pkt, len);
+            else if (W.send_on) W.send_on(m[i].ifi, m[i].peer, pkt, len);
+            off[i] += fr;
+            sent++;
+        }
+    st.cycles++;
+    st.read_pos += f;
+    st.wire_pos += f;
+    atomic_fetch_add_explicit(&W.packets, sent, memory_order_relaxed);
     if (!tb.denom) mach_timebase_info(&tb);
     eta_histo_add(&W.send_h, (uint32_t)((now - st.last_send) * tb.numer / tb.denom / 1000));
     st.last_send = now;

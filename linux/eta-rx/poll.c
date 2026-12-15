@@ -6,6 +6,7 @@
  * publish a snapshot. Busy mode spins; sleep mode waits in ppoll (CI only). */
 #include "rx.h"
 #include <string.h>
+#include <time.h>
 
 static struct {
     rx_cfg cfg;            /* the settings in force */
@@ -17,7 +18,31 @@ static struct {
     uint32_t next_seq;
     bool have_seq, have_cycle_ts;
     verify_t verify;
+    /* group sync (SPEC 10.3): the DAC position at the last output cycle, to place each arrival against */
+    eta_sync sync;
+    uint64_t d_ns;          /* when delay was read (CLOCK_MONOTONIC) */
+    double d_played;        /* committed - delay then */
+    int64_t rt_off;         /* CLOCK_REALTIME - CLOCK_MONOTONIC: software packet stamps are realtime */
+    /* revision 1.10: follower DACs on this receiver, each held to the leader DAC (SPEC 10.1) */
+    struct {
+        bool running;
+        eta_sync sync;
+        uint32_t underruns, restarts, drops, repeats;
+        bool priming;       /* started on silence, not yet aligned */
+        uint64_t start_ns;
+    } f[RX_MAX_DACS];
 } p;
+
+/* Local follower DACs: measured on wft-rx (Questyle M18i Max + Schiit Eitr 2 at 44.1 kHz) the
+ * 0.5 s group filter passed +-12 us of timestamp noise and hunted (drops ~ repeats, 2.5/s) for
+ * ~4 ppm of real drift. */
+#define RX_DAC_TAU_NS  4000000000ull
+#define RX_DAC_BAND_NS 20000
+/* A USB DAC starts a varying 0-1 ms late (the Eitr 2: 0.2..1 ms from one start to the next), so a
+ * follower starts on silence and, once its timestamps say where it plays, joins on the leader's frame. */
+#define RX_DAC_PRIME_NS 100000000ull
+
+static void stop_follower(int d);
 
 #define MS_FRAMES(ms) ((uint32_t)((uint64_t)p.cfg.rate * (ms) / 1000))
 
@@ -30,8 +55,15 @@ static void apply_cfg(void)
     bool new_stream = c.open && (!p.cfg.open || c.gen != p.cfg.gen);
     if (new_stream) {   /* SPEC 12.2: drop buffered audio, start clean */
         ring_reset(&rx.ring, c.fmt, c.rate);
-        rx.sink->reset();
+        for (int d = 0; d < rx.ndev; d++) rx.sink->reset(d);
         p.running = false;
+        for (int d = 1; d < RX_MAX_DACS; d++) {
+            p.f[d].running = false;
+            p.f[d].underruns = p.f[d].restarts = p.f[d].drops = p.f[d].repeats = 0;
+            eta_sync_reset(&p.f[d].sync, c.rate);
+            p.f[d].sync.tau_ns = RX_DAC_TAU_NS;   /* two USB DACs' timestamps jitter more than a frame: hold steadier */
+            p.f[d].sync.band_ns = RX_DAC_BAND_NS;
+        }
         memset(p.counters, 0, sizeof p.counters);
         p.missing_cycles = 0;
         p.have_seq = p.have_cycle_ts = false;
@@ -39,9 +71,88 @@ static void apply_cfg(void)
         eta_histo_reset(&rx.arrival);
         eta_histo_reset(&rx.write);
         verify_reset(&p.verify);
+        eta_sync_reset(&p.sync, c.rate);
     }
-    if (!c.open && p.running) { rx.sink->stop(); p.running = false; }
+    if (!c.open && p.running) { rx.sink->stop(0); p.running = false; }
+    if (!c.open) for (int d = 1; d < RX_MAX_DACS; d++) stop_follower(d);
     p.cfg = c;
+}
+
+static void stop_follower(int d)
+{
+    if (!p.f[d].running) return;
+    rx.sink->stop(d);
+    rx.sink->reset(d);
+    ring_release(&rx.ring, d);
+    p.f[d].running = false;
+}
+
+/* Revision 1.10 (SPEC 10.1): the follower DACs. lead = the leader DAC's play position (fractional)
+ * at CLOCK_MONOTONIC lead_ns. Each follower plays, at every instant, the frame the leader plays
+ * plus its latency difference: held by the same filter and slips as a group follower (SPEC 10.3),
+ * restarted alone past 2 ms or after its own underrun. */
+static void followers(double lead, uint64_t lead_ns)
+{
+    bool on = p.running && p.cfg.accepting;
+    for (int d = 1; d < rx.ndev; d++) {
+        __typeof__(p.f[0]) *x = &p.f[d];
+        if (!on || !(p.cfg.dacs >> d & 1)) {   /* draining after CLOSE: play out what is queued */
+            if (x->running && (on || rx.sink->delay(d, NULL) <= 0)) stop_follower(d);
+            continue;
+        }
+        double off = (double)(atomic_load_explicit(&rx.lat_ns[d], memory_order_relaxed) -
+                              atomic_load_explicit(&rx.lat_ns[0], memory_order_relaxed)) * 1e-9 * p.cfg.rate;
+        if (!x->running) {   /* start on silence, holding the ring where the leader reads */
+            if (rx.dac_quiet_start) {
+                ring_seek(&rx.ring, d, rx.ring.base);
+                rx.ring.mute[d] = UINT32_MAX;
+            } else {   /* dac_quiet_start = off: play at once from where the leader plays now; slips make up the start delay */
+                double at = lead + (double)(rx_mono() - lead_ns) * 1e-9 * p.cfg.rate + off;
+                ring_seek(&rx.ring, d, at > 0 ? (uint64_t)(at + 0.5) : 0);
+            }
+            rx.sink->fill(d, &rx.ring, p.fill);
+            rx.sink->start(d);
+            x->running = true;
+            x->priming = rx.dac_quiet_start;
+            x->start_ns = rx_mono();
+            x->sync.have = false;
+            continue;
+        }
+        uint64_t t;
+        int64_t q = rx.sink->delay(d, &t);
+        if (q < 0) {   /* its own underrun: only this DAC restarts */
+            x->underruns++;
+            stop_follower(d);
+            continue;
+        }
+        if (x->priming) {
+            if (rx_mono() - x->start_ns >= RX_DAC_PRIME_NS) {
+                /* the next frame written plays after the q queued (silent) ones: make it the frame
+                 * the leader plays then, plus the latency difference */
+                double at = lead + ((double)t - (double)lead_ns) * 1e-9 * p.cfg.rate + off + (double)q;
+                ring_seek(&rx.ring, d, at > 0 ? (uint64_t)(at + 0.5) : 0);
+                rx.ring.mute[d] = 0;
+                x->priming = false;
+            } else {
+                ring_seek(&rx.ring, d, rx.ring.base);   /* keep holding the ring only from here */
+            }
+            if ((int64_t)p.fill > q) rx.sink->fill(d, &rx.ring, (uint32_t)((int64_t)p.fill - q));
+            continue;
+        }
+        /* how late it plays (frames): the leader's position at t, plus the latency difference, less its own */
+        double late = lead + ((double)t - (double)lead_ns) * 1e-9 * p.cfg.rate + off - ((double)rx.ring.cur[d] - (double)q);
+        eta_sync_sample(&x->sync, rx.ring.base, (double)rx.ring.base - late, t);
+        x->sync.step = ring_dop(&rx.ring) ? 2 : 1;
+        int r = eta_sync_slip(&x->sync, 0, 0);
+        if (r == ETA_SLIP_DROP) { ring_take_dac(&rx.ring, d, NULL, x->sync.step); x->drops++; }
+        else if (r == ETA_SLIP_REPEAT) { ring_seek(&rx.ring, d, rx.ring.cur[d] - x->sync.step); x->repeats++; }
+        else if (r == ETA_SLIP_REALIGN) {   /* restart: it starts on silence and joins aligned */
+            x->restarts++;
+            stop_follower(d);
+            continue;
+        }
+        if ((int64_t)p.fill > q) rx.sink->fill(d, &rx.ring, (uint32_t)((int64_t)p.fill - q));
+    }
 }
 
 static void on_audio(const net_pkt *k, uint64_t now)
@@ -62,6 +173,12 @@ static void on_audio(const net_pkt *k, uint64_t now)
         if (p.have_cycle_ts) eta_histo_add(&rx.arrival, (uint32_t)((k->ts_ns - p.last_cycle_ts) / 1000));
         p.last_cycle_ts = k->ts_ns;
         p.have_cycle_ts = true;
+        if (p.running && p.cfg.accepting) {   /* lag: how far behind this arrival the DAC plays */
+            uint64_t t = k->hw ? rx_mono() : k->ts_ns - (uint64_t)p.rt_off;   /* hardware stamps are the NIC's clock */
+            if (t > now + 1000 * 1000000ull || t + 1000 * 1000000ull < now) t = rx_mono();   /* not a realtime stamp */
+            double played = p.d_played + ((double)t - (double)p.d_ns) * 1e-9 * p.cfg.rate;
+            eta_sync_sample(&p.sync, h.pos, played, t);
+        }
     }
     const uint8_t *s = k->data + ETA_AUDIO_HDR;
     if (rx.verify) verify_packet(&p.verify, p.cfg.fmt, h.pos, s, h.frames);
@@ -96,40 +213,73 @@ static void on_packet(const net_pkt *k, uint64_t now)
  * of committed_pos (SPEC 8.1: at least 30, SHOULD 50), then queue 20 ms and
  * start, so the clock loop starts on target. Afterwards keep the fill topped up; any
  * position not received by then plays as silence. */
+static void note_delay(uint64_t now, int64_t d)
+{
+    p.d_ns = now;
+    p.d_played = (double)rx.ring.base - (double)d;
+}
+
 static int64_t output_cycle(uint64_t now)
 {
     if (!p.cfg.open) return 0;
+    bool follow = p.cfg.has_target && p.cfg.accepting;
     if (!p.running) {
         uint32_t level = atomic_load_explicit(&rx.buffer_ms, memory_order_relaxed);
-        if (p.cfg.accepting && ring_ahead(&rx.ring) >= MS_FRAMES(level)) {
-            p.fill = MS_FRAMES(eta_alsa_fill_ms(level));
-            rx.sink->fill(&rx.ring, p.fill);
-            rx.sink->start();
+        uint32_t fill = MS_FRAMES(eta_alsa_fill_ms(level));
+        int64_t need = follow ? eta_sync_start_frames(p.cfg.rate, p.cfg.target_ns, rx.lat_ns[0]) : MS_FRAMES(level);
+        int64_t have = ring_ahead(&rx.ring) + (follow ? fill : 0);   /* a follower's lag counts what it queues too */
+        if (follow && need < fill) need = fill;
+        if (p.cfg.accepting && have >= need) {
+            if (follow && have > need) ring_take(&rx.ring, NULL, (uint32_t)(have - need));   /* start on the leader's lag */
+            p.fill = fill;
+            rx.sink->fill(0, &rx.ring, p.fill);
+            rx.sink->start(0);
             p.running = true;
+            p.sync.have = false;   /* a new lag from here; slips keep counting */
             p.last_write = now;
+            note_delay(now, p.fill);
         }
         return p.running ? p.fill : 0;
     }
-    int64_t d = rx.sink->delay();
+    uint64_t t;
+    int64_t d = rx.sink->delay(0, &t);
+    double lead = (double)rx.ring.base - (double)d;   /* the leader's play position at t */
     if (!p.cfg.accepting) {              /* after CLOSE: play out, then stop; running dry is expected */
-        if (d <= 0) { rx.sink->stop(); p.running = false; }
+        if (d <= 0) { rx.sink->stop(0); p.running = false; }
+        followers(lead, t);
         return d > 0 ? d : 0;
     }
-    if (d < 0) {                         /* underrun: refill by the start rule */
+    if (d < 0) {                         /* underrun: refill by the start rule; the follower DACs start again with it */
         p.counters[C_UNDERRUN]++;
-        rx.sink->stop();
+        rx.sink->stop(0);
         p.running = false;
+        for (int k = 1; k < RX_MAX_DACS; k++) stop_follower(k);
         return 0;
     }
     /* Write spacing = this output cycle's regularity, recorded every cycle: a
      * USB DAC frees space only once per period, so most cycles write nothing. */
     eta_histo_add(&rx.write, (uint32_t)((now - p.last_write) / 1000));
     p.last_write = now;
+    if (follow) {   /* SPEC 10.3: a follower slips one frame (two for DoP) to hold the leader's lag */
+        p.sync.step = ring_dop(&rx.ring) ? 2 : 1;
+        int r = eta_sync_slip(&p.sync, p.cfg.target_ns, rx.lat_ns[0]);
+        if (r == ETA_SLIP_DROP) ring_take(&rx.ring, NULL, p.sync.step);
+        else if (r == ETA_SLIP_REPEAT) ring_repeat(&rx.ring, p.sync.step);
+        else if (r == ETA_SLIP_REALIGN) {   /* restart on target by the start rule */
+            rx.sink->stop(0);
+            rx.sink->reset(0);
+            p.running = false;
+            for (int k = 1; k < RX_MAX_DACS; k++) stop_follower(k);
+            return 0;
+        }
+    }
     int64_t want = (int64_t)p.fill - d;
     if (want > 0) {
-        rx.sink->fill(&rx.ring, (uint32_t)want);
+        rx.sink->fill(0, &rx.ring, (uint32_t)want);
         d += want;
     }
+    note_delay(now, d);
+    followers(lead, t);
     return d;
 }
 
@@ -152,6 +302,31 @@ static void publish(int64_t delay)
     s->packets = p.packets;
     s->bytes = p.bytes;
     s->last_audio_ns = p.last_audio_ns;
+    s->have_lag = p.running && p.sync.have;
+    s->lag_ns = p.sync.have ? eta_sync_lag_ns(&p.sync, rx.lat_ns[0]) : 0;
+    s->slips = p.sync.slips;
+    s->dac[0].running = p.running;
+    for (int d = 1; d < RX_MAX_DACS; d++) {
+        __typeof__(p.f[0]) *x = &p.f[d];
+        s->dac[d].running = x->running;
+        s->dac[d].have_err = x->running && x->sync.have;
+        s->dac[d].err_ns = x->sync.have ? eta_sync_lag_ns(&x->sync, 0) : 0;
+        s->dac[d].slips = x->sync.slips;
+        s->dac[d].underruns = x->underruns;
+        s->dac[d].restarts = x->restarts;
+        s->dac[d].drops = x->drops;
+        s->dac[d].repeats = x->repeats;
+        s->dac[d].drift_ppm = x->sync.have && x->sync.rate ? x->sync.drift * 1e15 / x->sync.rate : 0;   /* frames/ns -> ppm */
+    }
+    if (rx.sink == &sim_sink) {
+        for (int d = 0; d < rx.ndev; d++) {
+            uint64_t w;
+            double pl = sim_played(d, &s->dac[d].sim_raw_ns, &w);
+            s->dac[d].sim_pos = (double)(d ? rx.ring.cur[d] : rx.ring.base) - (double)w + pl;
+        }
+        s->sim_raw_ns = s->dac[0].sim_raw_ns;
+        s->sim_pos = s->dac[0].sim_pos;
+    }
     if (rx.verify) s->verify = p.verify;
     pthread_mutex_unlock(&rx.snap_mu);
 }
@@ -164,6 +339,9 @@ void *poll_main(void *arg)
     while (!atomic_load_explicit(&rx.quit, memory_order_relaxed)) {
         uint64_t now = rx_mono();
         if (now >= next) {
+            struct timespec rt;
+            clock_gettime(CLOCK_REALTIME, &rt);
+            p.rt_off = (int64_t)((uint64_t)rt.tv_sec * 1000000000ull + (uint64_t)rt.tv_nsec) - (int64_t)rx_mono();
             apply_cfg();
             delay = output_cycle(now);
             publish(delay);

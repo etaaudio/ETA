@@ -18,6 +18,11 @@ test-etad:
 	    ../tests/test_etad_sender.c Daemon/sender.c Daemon/caps.c $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c \
 	    $(COMMON)/eta_format.c $(COMMON)/eta_histo.c -o $(OUT)/test_etad_sender
 	$(OUT)/test_etad_sender
+	@mkdir -p $(OUT)
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon \
+	    ../tests/test_etad_group.c Daemon/sender.c Daemon/caps.c $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c \
+	    $(COMMON)/eta_format.c $(COMMON)/eta_histo.c -o $(OUT)/test_etad_group
+	$(OUT)/test_etad_group
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon \
 	    ../tests/test_etad_ifaces.c Daemon/transport_bpf.c Daemon/json.c \
 	    -framework CoreFoundation -framework SystemConfiguration -o $(OUT)/test_etad_ifaces
