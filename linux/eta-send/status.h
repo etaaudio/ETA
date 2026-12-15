@@ -9,6 +9,7 @@
 #define STATUS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* The default socket path (also what eta-tui uses). */
@@ -26,5 +27,8 @@ bool status_take_unpair(void);
 /* Main loop: a `cycle <us>` / `rx buffer <ms>` a client asked for (validated), once; 0 if none. */
 uint32_t status_take_cycle(void);
 uint32_t status_take_rx_buffer(void);
+
+/* Main loop: a `group <receiver,...>` a client asked for (revision 1.9), once; false if none. */
+bool status_take_group(char *out, size_t cap);
 
 #endif

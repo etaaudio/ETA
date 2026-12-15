@@ -33,6 +33,8 @@ typedef int sock_t;
 static eta_mutex mu;
 static char *snap[3];        /* status, peers, interfaces */
 static uint32_t unpair_req, cycle_req, rxbuf_req;   /* 0 = none */
+static char group_req[8 * 66];   /* revision 1.9: `group a,b`; valid while group_set */
+static bool group_set;
 static sock_t lsock = BAD_SOCK;
 
 const char *status_default_path(void)
@@ -76,6 +78,18 @@ static char *reply_for(char *cmd, const player_who *who)
         long ms = strtol(cmd + 10, NULL, 10);
         if (ms < 10 || ms > 500) bad = "buffer must be 10..500 ms";
         else { req = &rxbuf_req; v = (uint32_t)ms; }
+    } else if (!strcmp(cmd, "group") || !strncmp(cmd, "group ", 6)) {   /* "group" alone: one receiver, as before groups */
+        const char *l = cmd[5] ? cmd + 6 : "";
+        int n = *l ? 1 : 0;
+        for (const char *c = l; *c; c++) n += *c == ',';
+        if (strlen(l) >= sizeof group_req || n > 8) bad = "group: at most 8 receivers, comma-separated";
+        else {
+            eta_lock(&mu);
+            strcpy(group_req, l);
+            group_set = true;
+            eta_unlock(&mu);
+            return strdup("{\"ok\":true}");
+        }
     } else if (!strncmp(cmd, "pair ", 5)) bad = "pair from the receiver: eta-tui there, key p";
 #ifdef _WIN32
     else if (!strncmp(cmd, "interface ", 10)) bad = "the interface is set at install (install.ps1 -Interface) or with --iface";
@@ -204,3 +218,14 @@ static uint32_t take(uint32_t *req)
 bool status_take_unpair(void) { return lsock != BAD_SOCK && take(&unpair_req); }
 uint32_t status_take_cycle(void) { return lsock != BAD_SOCK ? take(&cycle_req) : 0; }
 uint32_t status_take_rx_buffer(void) { return lsock != BAD_SOCK ? take(&rxbuf_req) : 0; }
+
+bool status_take_group(char *out, size_t cap)
+{
+    if (lsock == BAD_SOCK) return false;
+    eta_lock(&mu);
+    bool r = group_set;
+    if (r) snprintf(out, cap, "%s", group_req);
+    group_set = false;
+    eta_unlock(&mu);
+    return r;
+}

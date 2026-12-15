@@ -6,7 +6,8 @@
 #        BINDINGS ("raw udp multi move buffer" by default; "multi" = two paired senders taking turns,
 #        "pair" = a second sender pairing by HOST_ID and a third let in by SET PAIR_ID (revision 1.8),
 #        "move" = one sender changing interface, recognised by DEVICE_ID; "buffer" = a 200 ms buffer level; "set" = a paired sender's SET changing it; "cycle" = 250 us and 4 ms send cycles;
-#        "player" = eta-send --player playing test-signal FLAC, WAV and AIFF files sent over its status socket).
+#        "player" = eta-send --player playing test-signal FLAC, WAV and AIFF files sent over its status socket;
+#        "group" = one sender, two receivers in sync within 100 us (revision 1.9)).
 set -u
 if [ "$(id -u)" != 0 ] && [ -z "${ETA_IN_NS:-}" ]; then
     exec env ETA_IN_NS=1 unshare -rn sh "$0" "$@"
@@ -343,7 +344,42 @@ r = s.recv(4096).decode(); print(r.strip(), file=sys.stderr); sys.exit(0 if "\"o
     ip link del wa
 }
 
-for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player}; do
+# Group sync (revision 1.9, SPEC 10.3, 11.4): one sender plays to two receivers behind a bridge,
+# their simulated DACs 100 ppm apart. rx1 leads the clock; rx2 follows with SYNC and single-frame
+# slips. tests/group_offset.py compares which test-signal frame each plays at the same instant:
+# within 100 us from 5 s to 30 s, with about as many slips as the clocks' difference needs.
+group_pass() {
+    ip link add name gbr type bridge && ip link set gbr up || exit 1
+    for x in wa r1 r2; do
+        ip link add name $x type veth peer name ${x}p && ip link set ${x}p master gbr &&
+            ip link set ${x}p up && ip link set $x up || exit 1
+    done
+    for i in 1 2; do
+        mkdir -p "$D/g$i"
+        ppm=60; [ $i = 2 ] && ppm=-40
+        printf 'interface = r%s\nname = rx%s\nmode = sleep\ndnssd = off\nstate_dir = %s\nsim_ppm = %s\n' $i $i "$D/g$i" $ppm > "$D/g$i/rx.conf"
+        ./eta-rx/eta-rx --config "$D/g$i/rx.conf" --no-alsa --verify --seconds 50 --status-socket "$D/g$i/s.sock" \
+            > "$D/g$i/rx.out" 2> "$D/g$i/rx.err" &
+        eval "rx$i=\$!"
+    done
+    sleep 0.3
+    ./eta-send/eta-send --device-id-file "$D/id.g" --iface wa --format S32_LE --rate 48000 --receivers rx1,rx2 --seconds 42 \
+        > "$D/tx.err" 2>&1 &
+    txp=$!
+    python3 ../tests/group_offset.py "$D/g1/s.sock" "$D/g2/s.sock" 48000 100 > "$D/rx.out" 2>&1
+    rc=$?
+    wait "$txp" || rc=1
+    wait "$rx1" || rc=1
+    wait "$rx2" || rc=1
+    for i in 1 2; do grep -q 'verify: PASS' "$D/g$i/rx.out" || rc=1; done
+    grep -q 'sync error' "$D/tx.err" || rc=1   # the sender's own view of the followers
+    if [ $rc -ne 0 ]; then cat "$D/g1/rx.err" > "$D/rx.err"; cat "$D/g2/rx.err" "$D/g1/rx.out" "$D/g2/rx.out" >> "$D/rx.err"; fi
+    report grp S32_LE 48000 1500 "$rc"
+    for x in wa r1 r2; do ip link del $x; done
+    ip link del gbr
+}
+
+for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
@@ -354,6 +390,7 @@ for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player}; do
         set) set_pass ;;
         cycle) cycle_pass ;;
         player) player_pass ;;
+        group) group_pass ;;
     esac
 done
 [ "$fail" -eq 0 ] && echo "all runs bit-perfect" || echo "FAILED"
