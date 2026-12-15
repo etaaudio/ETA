@@ -30,7 +30,7 @@ Skip the question with `sh -s -- --receiver` or `sh -s -- --sender` after `sudo`
 | AudioLinux, Arch Linux (ARM) | `eta-receiver-<version>-1-<arch>.pkg.tar.*` with pacman | same |
 | Gentoo, GentooPlayer, other glibc Linux | the tarball and its `install.sh` (systemd or OpenRC) | same |
 
-The Linux package holds both roles: `eta-setup sender` turns the receiver off and the sender on. Downloads are checked against the release's `SHA256SUMS`. It stops, with the reason, on 32-bit systems (a Pi 3, 4, 5 or Zero 2 W needs 64-bit Raspberry Pi OS), Linux on a Chromebook and WSL. Windows (beta) has no one-line install yet: run `ETA-<version>-windows-setup.exe` from the release (it asks which network adapter faces the receiver, then runs `install.ps1`; the driver is test-signed, so it stops until test signing is on), or see [windows/driver/README.md](../windows/driver/README.md).
+The Linux package holds both roles: `eta-setup sender` turns the receiver off and the sender on. Downloads are checked against the release's `SHA256SUMS`. It stops, with the reason, on 32-bit systems (a Pi 3, 4, 5 or Zero 2 W needs 64-bit Raspberry Pi OS), Linux on a Chromebook and WSL. Windows (beta), in an administrator PowerShell: `irm https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.ps1 | iex`, which downloads the release's `ETA-<version>-windows-setup.exe`, checks its SHA-256 and runs it. Or run `ETA-<version>-windows-setup.exe` from the release yourself (it asks which network adapter faces the receiver, then runs `install.ps1`; the driver is test-signed, so it stops until test signing is on), or see [windows/driver/README.md](../windows/driver/README.md).
 
 ### Packages by hand
 
