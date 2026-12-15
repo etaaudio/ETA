@@ -134,6 +134,22 @@ static inline void eta_put32(uint8_t *p, uint32_t v) { eta_put16(p, (uint16_t)v)
 static inline void eta_put64(uint8_t *p, uint64_t v) { eta_put32(p, (uint32_t)v); eta_put32(p + 4, (uint32_t)(v >> 32)); }
 static inline uint16_t eta_get16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static inline uint32_t eta_get32(const uint8_t *p) { return eta_get16(p) | ((uint32_t)eta_get16(p + 2) << 16); }
+
+/* The length of the valid UTF-8 character at s (1 to 4 bytes), or 0 if there isn't one there: a stray
+ * or truncated sequence, an overlong form, a surrogate or past U+10FFFF. Names that arrive over the
+ * network (NAME, DAC_NAME) are UTF-8 (SPEC 5): status JSON keeps the valid characters, so "Tommy’s"
+ * or "Café" read as written, and replaces only the rest. s must be NUL-terminated. */
+static inline int eta_utf8_len(const unsigned char *s)
+{
+    unsigned char c = s[0];
+    if (c < 0x80) return 1;
+    int n = c >= 0xC2 && c < 0xE0 ? 2 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+    if (!n) return 0;
+    unsigned char lo = c == 0xE0 ? 0xA0 : c == 0xF0 ? 0x90 : 0x80, hi = c == 0xED ? 0x9F : c == 0xF4 ? 0x8F : 0xBF;
+    if (s[1] < lo || s[1] > hi) return 0;
+    for (int i = 2; i < n; i++) if ((s[i] & 0xC0) != 0x80) return 0;
+    return n;
+}
 static inline uint64_t eta_get64(const uint8_t *p) { return eta_get32(p) | ((uint64_t)eta_get32(p + 4) << 32); }
 
 /* Audio header: write returns ETA_AUDIO_HDR; read checks magic, version,
