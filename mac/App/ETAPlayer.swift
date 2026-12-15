@@ -638,6 +638,7 @@ struct EtaPanel: View {
                     }
                 }
                 .contextMenu { if r.id == pairedId { Button("Unpair…") { confirmUnpair = true } } }
+                if r.id == pairedId || r.name == p.status["receiver"] as? String { outputs.padding(.leading, 16) }
             }
             if rows.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
             else if rows.count < 2 {
@@ -647,7 +648,22 @@ struct EtaPanel: View {
         }
     }
 
-    /// One receiver DAC: on plays it too, in sync; the first on leads the clock (revision 1.10).
+    /// The paired receiver's outputs (revision 1.10), under its name: the ones playing, leader first,
+    /// then the rest folded away. Turn on several to play them in sync; the first on leads the clock.
+    @ViewBuilder var outputs: some View {
+        let outs = p.status["rx_outputs"] as? [[String: Any]] ?? []
+        let inUse = outs.filter { $0["leader"] as? Bool == true } + outs.filter { $0["current"] as? Bool == true && $0["leader"] as? Bool != true }
+        let ids = inUse.compactMap { $0["id"] as? String }
+        let unused = outs.filter { !ids.contains($0["id"] as? String ?? "") }
+        ForEach(inUse.indices, id: \.self) { i in dacToggle(inUse[i], ids) }
+        if !unused.isEmpty {
+            DisclosureGroup("Other outputs (\(unused.count))", isExpanded: $otherDacs) {
+                ForEach(unused.indices, id: \.self) { i in dacToggle(unused[i], ids) }
+            }
+        }
+    }
+
+    /// One receiver output: on plays it too, in sync; the first on leads the clock (revision 1.10).
     func dacToggle(_ o: [String: Any], _ ids: [String]) -> some View {
         let id = o["id"] as? String ?? "", on = ids.contains(id)
         return Toggle(isOn: Binding(get: { on }, set: { v in
@@ -695,18 +711,6 @@ struct EtaPanel: View {
                 Picker("Receiver buffer", selection: Binding(get: { p.status["buffer_ms"] as? Int ?? 50 }, set: { p.run("rx buffer \($0)") })) {
                     ForEach(Self.buffers, id: \.0) { Text($0.1).tag($0.0) }
                 }.disabled(!paired)
-                // Revision 1.10: tick several DACs to play them in sync; the first ticked leads the clock
-                let outs = p.status["rx_outputs"] as? [[String: Any]] ?? []
-                let inUse = outs.filter { $0["leader"] as? Bool == true } + outs.filter { $0["current"] as? Bool == true && $0["leader"] as? Bool != true }
-                let ids = inUse.compactMap { $0["id"] as? String }
-                let unused = outs.filter { !ids.contains($0["id"] as? String ?? "") }
-                LabeledContent("Receiver DACs") { if outs.isEmpty { Text("—") } }
-                ForEach(inUse.indices, id: \.self) { i in dacToggle(inUse[i], ids) }   // the ones playing, leader first
-                if !unused.isEmpty {
-                    DisclosureGroup("Other DACs (\(unused.count))", isExpanded: $otherDacs) {
-                        ForEach(unused.indices, id: \.self) { i in dacToggle(unused[i], ids) }
-                    }
-                }
                 let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
                 Picker("Network path", selection: Binding(get: { p.interfaces["mode"] as? String ?? "auto" }, set: { p.run("interface \($0)") })) {
                     Text("Automatic (cable first)").tag("auto")
