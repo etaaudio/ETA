@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same branch cancels the older run: Mac runners are scarce.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux:
     name: Linux (${{ matrix.arch }})
@@ -43,8 +48,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { arch: arm64, runner: macos-latest }
-          - { arch: x86_64, runner: macos-15-intel }   # Intel Macs
+          # Intel only: Apple Silicon runners often found no runner in 15 min. The Apple Silicon
+          # package is built here (cross-compiled); its tests run on a developer's Apple Silicon Mac.
+          - { arch: x86_64, runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
@@ -65,6 +71,8 @@ jobs:
       - name: Build eta-tui
         run: cargo build --release --locked
         working-directory: tools/eta-tui
+      - name: Apple Silicon package (cross-compiled)
+        run: rustup target add aarch64-apple-darwin && ARCH=arm64 sh packaging/macos-pkg.sh dist
 
   windows:
     name: Windows

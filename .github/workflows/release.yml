@@ -34,12 +34,13 @@ jobs:
     strategy:
       matrix:
         include:
-          - { arch: arm64, runner: macos-latest }
+          - { arch: arm64, runner: macos-15-intel }   # cross-compiled: Apple Silicon runners often found none in 15 min
           - { arch: x86_64, runner: macos-15-intel }   # Intel Macs
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
       # TODO(release): sign and notarize with an Apple Developer ID; see packaging/macos-pkg.sh.
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: sh packaging/macos-pkg.sh dist   # builds eta-tui too
         env:
           ARCH: ${{ matrix.arch }}
