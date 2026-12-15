@@ -220,6 +220,17 @@ static int dsd(const char *mk)
             uint32_t rate;
             uint64_t nf;
             const char *err;
+            if (k == 0 && j == 0) {   /* bad DSF headers: a sample count that wraps, a huge fmt length */
+                static const uint64_t bad[][2] = { { 64, 0xFFFFFFFFFFFFFFF9ull }, { 64, 0x8000000000000000ull }, { 32, 0xFFFFFFFFFFFFFFF0ull } };
+                for (int b = 0; b < 3; b++) {
+                    uint8_t *h = malloc(n);
+                    if (!h) die("memory");
+                    memcpy(h, buf, n);
+                    for (int i = 0; i < 8; i++) h[bad[b][0] + i] = (uint8_t)(bad[b][1] >> (8 * i));
+                    eta_dec *x = eta_dec_open(h, n, &ph, &rate, &nf, &err);
+                    if (x) { fprintf(stderr, "FAIL DSF: bad header %d accepted\n", b); return 1; }   /* refused: it freed h */
+                }
+            }
             eta_dec *d = eta_dec_open(buf, n, &ph, &rate, &nf, &err);
             if (!d) { fprintf(stderr, "FAIL %s: %s\n", kinds[k], err); return 1; }
             uint64_t want = (uint64_t)(0.5 * fs[j] / 32);
