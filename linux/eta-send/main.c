@@ -122,6 +122,8 @@ static struct {
     uint64_t peek_last;          /* between streams: the source read up to here, listening for sound */
     bool yielded;                /* TAKEN_OVER: no TAKEOVER until our audio starts anew */
     char rx_name[64], dac_name[64], last_error[96];   /* for the status socket */
+    struct { char id[65], name[41]; bool cur; } rx_out[8];   /* the receiver's playback devices, CAPS OUTPUTS (revision 1.5) */
+    int n_rx_out;
     struct { char id[2 * ETA_DEVID_LEN + 1], name[41]; } rx_wait[4];   /* senders waiting to pair, CAPS WAITING (revision 1.8) */
     int n_rx_wait;
     bool rx_running;
@@ -428,14 +430,14 @@ static void send_cycle(uint64_t now)
 typedef struct {
     const uint8_t *v[256];
     uint8_t n[256];
-    uint8_t list[3][1280];
-    size_t nlist[3];
+    uint8_t list[4][1280];
+    size_t nlist[4];
 } tlvs;
 
 static int parse(const uint8_t *b, size_t len, tlvs *t)
 {
     memset(t->v, 0, sizeof t->v);
-    t->nlist[0] = t->nlist[1] = t->nlist[2] = 0;
+    t->nlist[0] = t->nlist[1] = t->nlist[2] = t->nlist[3] = 0;
     size_t off = ETA_CTRL_HDR;
     uint8_t tag, vlen;
     const uint8_t *val;
@@ -443,7 +445,7 @@ static int parse(const uint8_t *b, size_t len, tlvs *t)
     while ((r = eta_ctrl_next_tlv(b, len, &off, &tag, &val, &vlen)) > 0) {
         t->v[tag] = val;
         t->n[tag] = vlen;
-        int li = tag == ETA_TAG_VERSIONS ? 0 : tag == ETA_TAG_FORMATS ? 1 : tag == ETA_TAG_WAITING ? 2 : -1;
+        int li = tag == ETA_TAG_VERSIONS ? 0 : tag == ETA_TAG_FORMATS ? 1 : tag == ETA_TAG_WAITING ? 2 : tag == ETA_TAG_OUTPUTS ? 3 : -1;
         if (li >= 0 && t->nlist[li] + vlen <= sizeof t->list[li]) {
             memcpy(t->list[li] + t->nlist[li], val, vlen);
             t->nlist[li] += vlen;
@@ -510,6 +512,19 @@ static void on_caps(const tlvs *t, const net_addr *src, uint16_t epoch, uint64_t
         memcpy(s.rx_wait[s.n_rx_wait].name, t->list[2] + i + ETA_DEVID_LEN + 1, nl);
         s.rx_wait[s.n_rx_wait++].name[nl] = 0;
         i += ETA_DEVID_LEN + 1 + nl;
+    }
+    s.n_rx_out = 0;   /* revision 1.5: flags (1), id length (1), id, name length (1), name; for `rx output <id>` */
+    for (size_t i = 0; i + 3 <= t->nlist[3] && s.n_rx_out < 8;) {
+        size_t il = t->list[3][i + 1];
+        if (il > 64 || i + 3 + il > t->nlist[3]) break;
+        size_t nl = t->list[3][i + 2 + il];
+        if (nl > 40 || i + 3 + il + nl > t->nlist[3]) break;
+        s.rx_out[s.n_rx_out].cur = t->list[3][i] & 1;
+        memcpy(s.rx_out[s.n_rx_out].id, t->list[3] + i + 2, il);
+        s.rx_out[s.n_rx_out].id[il] = 0;
+        memcpy(s.rx_out[s.n_rx_out].name, t->list[3] + i + 3 + il, nl);
+        s.rx_out[s.n_rx_out++].name[nl] = 0;
+        i += 3 + il + nl;
     }
     s.caps.n = 0;
     for (size_t i = 0; i + 5 <= t->nlist[1] && s.caps.n < ETA_CAPS_MAX; i += 5)
@@ -769,6 +784,10 @@ static void publish_status(uint64_t now)
     n += snprintf(st + n, sizeof st - (size_t)n, "\"player\":%s,\"rx_waiting\":[", pl);
     for (int i = 0; i < s.n_rx_wait; i++)
         n += snprintf(st + n, sizeof st - (size_t)n, "%s{\"id\":\"%s\",\"name\":%s}", i ? "," : "", s.rx_wait[i].id, jstr(s.rx_wait[i].name, d, sizeof d));
+    n += snprintf(st + n, sizeof st - (size_t)n, "],\"rx_outputs\":[");
+    for (int i = 0; i < s.n_rx_out; i++)
+        n += snprintf(st + n, sizeof st - (size_t)n, "%s{\"id\":%s,\"name\":%s,\"current\":%s}", i ? "," : "",
+                      jstr(s.rx_out[i].id, a, sizeof a), jstr(s.rx_out[i].name, d, sizeof d), s.rx_out[i].cur ? "true" : "false");
     n += snprintf(st + n, sizeof st - (size_t)n, "],");
     snprintf(st + n, sizeof st - (size_t)n,
         "\"rx\":{\"state\":%u,\"output_running\":%s,\"gaps\":%u,\"late\":%u,\"too_far\":%u,\"underruns\":%u}}",
@@ -851,6 +870,16 @@ static void rx_set_buffer(uint32_t ms)
     ADD(ETA_TAG_BUFFER_MS, bm, 2);
     send_ctrl(&s.peer);
     fprintf(stderr, "eta-send: asked the receiver for a %u ms buffer\n", ms);
+}
+
+/* `rx output <id>`: SET OUTPUT_ID to the paired receiver (SPEC 7.4); CAPS with the new rx_outputs, or ERROR BAD_SETTING. */
+static void rx_set_output(const char *id)
+{
+    if (!s.paired) { snprintf(s.last_error, sizeof s.last_error, "rx output: no receiver connected"); return; }
+    eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, s.epoch);
+    ADD(ETA_TAG_OUTPUT_ID, id, (uint8_t)strlen(id));
+    send_ctrl(&s.peer);
+    fprintf(stderr, "eta-send: asked the receiver for output %s\n", id);
 }
 
 /* `rx pair <id>`: let a sender in rx_waiting pair with our receiver (SET PAIR_ID, revision 1.8); CAPS or ERROR BAD_SETTING follows. */
@@ -1016,7 +1045,7 @@ static void timers(uint64_t now)
         if (s.st == STREAMING) stop_stream(now, true);
         s.paired = false;
         s.have_peer_id = false;
-        s.n_rx_wait = 0;
+        s.n_rx_wait = s.n_rx_out = 0;
         fprintf(stderr, "eta-send: unpaired from the status socket\n");
         go(DISCOVERING);
     }
@@ -1027,6 +1056,8 @@ static void timers(uint64_t now)
     if (dsd >= 0) set_dsd(dsd);
     char hex[2 * ETA_DEVID_LEN + 1];
     if (status_take_rx_pair(hex)) rx_pair(hex);
+    char out[65];
+    if (status_take_rx_output(out)) rx_set_output(out);
 #endif
     bool live = s.st == READY || s.st == PROBING || s.st == OPENING || s.st == STREAMING || s.st == CLOSING;
     if (live && s.status_armed && now - s.last_status > ETA_STATUS_TIMEOUT_NS) {
