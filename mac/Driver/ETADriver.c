@@ -115,7 +115,11 @@ static AudioStreamBasicDescription asbd(uint32_t phys, uint32_t rate)
 static int phys_of(const AudioStreamBasicDescription *d)
 {
     if (d->mFormatID != kAudioFormatLinearPCM || d->mChannelsPerFrame != 2) return -1;
+    if (d->mFormatFlags & kAudioFormatFlagIsBigEndian) return -1;   /* the ring is little-endian */
     if (d->mFormatFlags & kAudioFormatFlagIsFloat) return d->mBitsPerChannel == 32 ? ETA_SHM_PHYS_F32 : -1;
+    if (!(d->mFormatFlags & kAudioFormatFlagIsSignedInteger)) return -1;
+    if (d->mBitsPerChannel == 24 && d->mBytesPerFrame == 8 && (d->mFormatFlags & kAudioFormatFlagIsAlignedHigh))
+        return -1;   /* S24_4 is low-aligned: high-aligned samples would lose their top byte */
     if (d->mBitsPerChannel == 16) return ETA_SHM_PHYS_S16;
     if (d->mBitsPerChannel == 32) return ETA_SHM_PHYS_S32;
     if (d->mBitsPerChannel == 24) return d->mBytesPerFrame == 6 ? ETA_SHM_PHYS_S24_3 : d->mBytesPerFrame == 8 ? ETA_SHM_PHYS_S24_4 : -1;
@@ -775,4 +779,5 @@ __attribute__((visibility("default"))) void *ETA_Create(CFAllocatorRef alloc, CF
 #ifdef ETA_DRIVER_TEST
 void eta_driver_test_attach(eta_shm *s) { finish_attach(s, 0); }
 void eta_driver_test_tick(void) { tick(); }
+int eta_driver_test_phys_of(const AudioStreamBasicDescription *d) { return phys_of(d); }
 #endif
