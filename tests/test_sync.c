@@ -8,6 +8,8 @@
 #define CYCLE_NS 500000ull
 
 static uint32_t step = 1;   /* frames per slip: 2 for DoP */
+static uint64_t tau_ns;     /* 0: the group default; local follower DACs (eta-rx poll.c) set these */
+static uint32_t band_ns;
 
 /* Two simulated DACs: the leader sets the pace (the sender follows it, so arrivals run at its
  * rate); the follower's crystal is ppm off. Returns the follower's worst error after settling, frames. */
@@ -17,6 +19,8 @@ static double run(double ppm, double secs, double noise, uint32_t *slips)
     eta_sync_reset(&lead, RATE);
     eta_sync_reset(&fol, RATE);
     fol.step = step;
+    fol.tau_ns = tau_ns;
+    fol.band_ns = band_ns;
     double lead_played = 0, fol_played = -50;    /* the follower starts 50 frames (~1 ms) early */
     double worst = 0, per_cycle = RATE * CYCLE_NS / 1e9;
     uint64_t pos = 2400;                          /* 50 ms ahead of the leader */
@@ -34,7 +38,7 @@ static double run(double ppm, double secs, double noise, uint32_t *slips)
         assert(r != ETA_SLIP_REALIGN);
         if (r == ETA_SLIP_DROP) fol_played += step;     /* skipping a frame plays the next one sooner */
         if (r == ETA_SLIP_REPEAT) fol_played -= step;
-        if (t > 3000000000ull) {
+        if (t > 3000000000ull + tau_ns) {
             double e = fabs(fol_played - lead_played);
             if (e > worst) worst = e;
         }
@@ -57,6 +61,13 @@ int main(void)
     double w = run(100, 30, 48, &slips);
     printf("ppm +100, 1 ms delay steps: worst %.2f frames (%.1f us), %u slips\n", w, w * 1e6 / RATE, slips);
     assert(w <= 4.0);
+    /* local follower DACs: 4 s filter, 20 us deadband. 1 ms delay steps and 4 ppm of drift must
+     * slip only for the drift, not hunt back and forth (seen on real USB DACs with the 0.5 s filter) */
+    tau_ns = 4000000000ull, band_ns = 20000;
+    w = run(4, 60, 48, &slips);
+    printf("ppm +4, 1 ms delay steps, local DAC filter: worst %.2f frames (%.1f us), %u slips\n", w, w * 1e6 / RATE, slips);
+    assert(w <= 4.0 && slips <= 50 + 4e-6 * RATE * 60 + 10);
+    tau_ns = 0, band_ns = 0;
     /* DoP: two frames per slip, half as many slips, no hunting back and forth */
     step = 2;
     w = run(100, 30, 0, &slips);
