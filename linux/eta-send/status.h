@@ -28,6 +28,9 @@ bool status_take_unpair(void);
 uint32_t status_take_cycle(void);
 uint32_t status_take_rx_buffer(void);
 
+/* Main loop: an `rx output <id> ...` a client asked for (revision 1.10: up to 4, space-separated), once; false if none. */
+bool status_take_rx_output(char *out, size_t cap);
+
 /* Main loop: a `group <receiver,...>` a client asked for (revision 1.9), once; false if none. */
 bool status_take_group(char *out, size_t cap);
 

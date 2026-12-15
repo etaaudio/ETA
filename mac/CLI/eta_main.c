@@ -22,6 +22,8 @@ static void usage(void)
         "       eta failover on|off               (with interface auto: switch to another wired path if this one dies)\n"
         "       eta dsd auto|native|dop           (DSD files, beta: native DSD, DoP, or auto: native if the DAC takes it, else DoP)\n"
         "       eta cycle <us>                    (send cycle 250..4000 us, default 500: longer = fewer, bigger packets)\n"
+        "       eta rx output                     (the receiver's DACs; * in use, L the leader)\n"
+        "       eta rx output <id> [<id>...]      (play on these DACs, up to 4, in sync; the first leads)\n"
         "       eta histo --dump <file.csv>\n"
         "       eta peers                         (receivers heard recently)\n"
         "       eta pair <id>                     (pair with one of them)\n"
@@ -317,6 +319,34 @@ int main(int argc, char **argv)
         free(j);
         if (clear) printf("one receiver again (the paired one)\n");
         else printf("group set: %s (the first leads the clock); eta group to watch\n", argv[2]);
+        return 0;
+    }
+    if (!strcmp(cmd, "rx") && argc == 3 && !strcmp(argv[2], "output")) {   /* SPEC 1.5; leader: revision 1.10 */
+        xpc_object_t r = request(msg(ETA_XPC_STATUS));
+        const char *j = xpc_dictionary_get_string(r, "json"), *p = j ? strstr(j, "\"rx_outputs\":[") : NULL;
+        const char *end = p ? strchr(p, ']') : NULL;
+        if (!p || p[14] == ']') { printf("the receiver listed no DACs (not connected, or before revision 1.5)\n"); return 0; }
+        for (p = strstr(p, "{\"id\""); p && p < end; p = strstr(p + 1, "{\"id\"")) {
+            char id[96], name[96], cur[8], lead[8];
+            field(p, "id", id, sizeof id);
+            field(p, "name", name, sizeof name);
+            field(p, "current", cur, sizeof cur);
+            field(p, "leader", lead, sizeof lead);
+            printf("%s%s %-28s %s\n", strcmp(cur, "true") ? " " : "*", strcmp(lead, "true") ? " " : "L", id, name);
+        }
+        return 0;
+    }
+    if (!strcmp(cmd, "rx") && argc >= 4 && argc <= 7 && !strcmp(argv[2], "output")) {   /* revision 1.10: several DACs */
+        char c[320] = "rx output";
+        for (int i = 3; i < argc; i++) {
+            if (strlen(argv[i]) > 64 || strchr(argv[i], ' ')) usage();
+            strlcat(c, " ", sizeof c);
+            strlcat(c, argv[i], sizeof c);
+        }
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        free(j);
+        printf("asked the receiver for %s%s (eta rx output to check)\n", argc > 4 ? "these DACs, the first leading: " : "", c + 10);
         return 0;
     }
     if (!strcmp(cmd, "cycle") && argc == 3) {   /* SPEC 1.6 */
