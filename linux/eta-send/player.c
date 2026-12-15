@@ -127,6 +127,13 @@ bool player_want(eta_phys *phys, uint32_t *rate)
     return ok;
 }
 
+void player_dsd_changed(void)
+{
+    eta_lock(&P.mu);
+    P.dop_rate = 0;   /* "DoP at this rate" was auto's choice: the next DSD track asks again */
+    eta_unlock(&P.mu);
+}
+
 void player_dop(void)
 {
     eta_lock(&P.mu);

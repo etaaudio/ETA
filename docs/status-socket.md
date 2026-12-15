@@ -32,6 +32,7 @@ Every `status` reply carries `"role": "receiver"` or `"role": "sender"`.
 | `play pause`, `play resume`, `play toggle`, `play next`, `play prev`, `play stop` | sender | `{"ok": true}`; controls the bit-perfect player (`eta play` on the Mac, `play files` on Linux and Windows). `prev` restarts the track if more than 3 s of it has played. Error `nothing is playing` otherwise |
 | `play seek <seconds>` | sender | `{"ok": true}`; jumps to that point in the current track; a paused player resumes. On the Mac the stream restarts there; on Linux and Windows it carries on, so the jump is heard after the buffer level (50 ms by default) |
 | `cycle <us>` | sender | `{"ok": true}`; the send cycle, 250–4,000 µs in steps of 250 (SPEC 1.6), saved; a running stream restarts at it |
+| `dsd auto\|native\|dop` | sender | `{"ok": true}`; how DSD files go, saved, from the next track: `auto` sends native DSD when the DAC lists it at the track's rate and DoP otherwise, `native` only native (a track the DAC can't take natively is skipped), `dop` always DoP |
 | `rx buffer <ms>`, `rx output <id>` | sender (Linux and Windows: `rx buffer` only) | `{"ok": true}` once etad has sent SET (SPEC 7.4) to the paired receiver; the receiver answers with CAPS (new `buffer_ms` / `rx_outputs`) or ERROR `BAD_SETTING` (shown in `last_error`) |
 | `rx pair <device id>` | sender | `{"ok": true}` once etad has sent SET PAIR_ID (revision 1.8) for a sender in `rx_waiting`; the receiver pairs it and sends CAPS, or ERROR `BAD_SETTING` (shown in `last_error`) |
 | `peers` | both | the paired device and the devices heard recently (below) |
@@ -122,6 +123,7 @@ The same keys `eta status` prints, plus `ok`, `version` and `role`:
 *   `state`: the SPEC 12.1 sender state (`DISCOVERING`, `READY`, `PROBING`, `OPENING`, `STREAMING`, `CLOSING`, `FAULT`).
 *   `interface_mode`: `auto` (wired Ethernet first; Wi-Fi when no cable has a link or no wired path answers; back to the cable when it answers while nothing plays) or the interface name chosen with `interface <name>`.
 *   `peer`: the receiver's MAC as a string, `""` when unpaired (the receiver's own reply uses an object or `null`).
+*   `dsd` (senders): the DSD setting, `"auto"`, `"native"` or `"dop"`.
 *   `cycle_us` / `cycle_setting_us` (Mac sender): the cycle in use, and the one chosen with `cycle` (they differ when an older receiver made it fall back to 500).
 *   `stream.cycle_us` (receiver): the cycle the sender opened the stream with; arrival spacing is judged against it.
 *   `rx_outputs` (Mac sender): the receiver's playback devices from its CAPS (SPEC 1.5): `[{"id": "hw:CARD=E2,DEV=0", "name": "Eitr 2", "current": true}, ...]`; empty for receivers before 1.5.

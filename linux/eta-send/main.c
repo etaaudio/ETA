@@ -69,6 +69,7 @@ static struct {
     uint32_t rate, max_packet;   /* max_packet 0 = interface MTU */
     uint32_t cycle_us;           /* --cycle (SPEC 1.6): 250..4000 us, default 500 */
     uint32_t cycle_set;          /* the chosen cycle; cycle_us falls back to 500 for an older receiver */
+    int dsd;                     /* DSD files: 0 auto (native if the DAC lists it, else DoP), 1 native, 2 DoP */
     double seconds;
     uint64_t seed;
     int binding;                 /* NET_RAW, or NET_UDP with --udp */
@@ -78,6 +79,7 @@ static struct {
     const char *status_socket;   /* --status-socket; NULL = status_default_path() */
     bool player_only;            /* --player: no other source; streams only what eta-tui plays */
 } cfg = { .seed = 1, .cycle_us = ETA_CYCLE_US, .cycle_set = 0 };
+static const char *const dsd_names[3] = { "auto", "native", "dop" };   /* cfg.dsd */
 
 static struct {
     net_tx net;
@@ -754,9 +756,9 @@ static void publish_status(uint64_t now)
         s.playing || (cfg.driver && df.known && df.phys != ETA_PHYS_F32) ? "true" : "false",
         s.playing ? "ETA player" : cfg.driver ? (df.running ? HOST " (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
     n += snprintf(st + n, sizeof st - (size_t)n,
-        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,"
+        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,"
         "\"gaps\":%u,\"late_cycles\":%llu,\"underruns\":%u,\"packets\":%llu,\"overwrites\":0,\"late_io\":0,\"dropped\":%llu,",
-        cfg.cycle_us, cfg.cycle_set, streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", s.max_packet, streaming ? s.ppc : 0, s.gen,
+        cfg.cycle_us, cfg.cycle_set, dsd_names[cfg.dsd], streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", s.max_packet, streaming ? s.ppc : 0, s.gen,
         s.clk.ppb / 1000.0, streaming ? eta_clock_level_ms(&s.clk) : 0.0, s.buffer_ms ? s.buffer_ms : ETA_TARGET_MS, s.counters[0], (unsigned long long)s.late_cycles,
         s.counters[3], (unsigned long long)s.packets, (unsigned long long)s.dropped);
     if (s.last_error[0]) n += snprintf(st + n, sizeof st - (size_t)n, "\"last_error\":%s,", jstr(s.last_error, a, sizeof a));
@@ -803,24 +805,35 @@ static void driver_reformat(uint64_t now)
 #endif
 
 #if HAVE_DRV
-static const char *cycle_path(void)
+/* A saved setting: cycle_us, dsd. */
+static const char *state_path(const char *name)
 {
     static char p[1024];
 #ifdef _WIN32
     const char *base = getenv("LOCALAPPDATA");
-    if (!p[0]) snprintf(p, sizeof p, "%s\\ETA\\cycle_us", base ? base : ".");
+    snprintf(p, sizeof p, "%s\\ETA\\%s", base ? base : ".", name);
 #else   /* next to the DEVICE_ID: the service's state directory, or ~/.local/state/eta */
     const char *xdg = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
-    if (!p[0] && xdg && *xdg) snprintf(p, sizeof p, "%s/eta/cycle_us", xdg);
-    else if (!p[0]) snprintf(p, sizeof p, "%s/.local/state/eta/cycle_us", home ? home : ".");
+    if (xdg && *xdg) snprintf(p, sizeof p, "%s/eta/%s", xdg, name);
+    else snprintf(p, sizeof p, "%s/.local/state/eta/%s", home ? home : ".", name);
 #endif
     return p;
+}
+
+/* `dsd <mode>` from ETA Player or eta-tui: saved, as the Mac's etad does; from the next DSD track. */
+static void set_dsd(int mode)
+{
+    FILE *f = fopen(state_path("dsd"), "w");
+    if (f) { fprintf(f, "%s\n", dsd_names[mode]); fclose(f); }
+    cfg.dsd = mode;
+    player_dsd_changed();
+    fprintf(stderr, "eta-send: dsd %s (from the next track)\n", dsd_names[mode]);
 }
 
 /* `cycle <us>` from eta-tui or the ETA tab: saved; a stream reopens at it (fixed per stream, SPEC 8.2). */
 static void set_cycle(uint64_t now, uint32_t us)
 {
-    FILE *f = fopen(cycle_path(), "w");
+    FILE *f = fopen(state_path("cycle_us"), "w");
     if (f) { fprintf(f, "%u\n", us); fclose(f); }
     bool changed = us != cfg.cycle_us;
     cfg.cycle_us = cfg.cycle_set = us;
@@ -859,17 +872,18 @@ static void rx_pair(const char *hex)
 
 #if HAVE_DRV
 /* The player's track that is due, in a format the DAC takes: cfg.fmt, cfg.rate and s.pfmt set.
- * Native DSD if the DAC lists it, else DoP; a track the DAC takes in no form is skipped. */
+ * DSD: as cfg.dsd says (auto: native if the DAC lists it, else DoP); a track the DAC takes in no form is skipped. */
 static bool player_pick(void)
 {
     eta_phys ph;
     uint32_t r;
     for (int tries = 0; tries < 400 && s.caps.n && player_want(&ph, &r); tries++) {
         eta_format w = eta_choose_wire(ph, r, &s.caps);
-        if (!w && ph == ETA_PHYS_DSD32) { player_dop(); continue; }
+        if (ph == ETA_PHYS_DSD32 && (cfg.dsd == 2 || (!w && cfg.dsd == 0))) { player_dop(); continue; }
         if (!w) {
             char why[96];
-            snprintf(why, sizeof why, "the DAC doesn't take this track's format at %u Hz", r);
+            if (ph == ETA_PHYS_DSD32) snprintf(why, sizeof why, "the DAC lists no native DSD at %u Hz (DSD is set to native)", r * 32);
+            else snprintf(why, sizeof why, "the DAC doesn't take this track's format at %u Hz", r);
             player_unplayable(why);
             continue;
         }
@@ -1009,6 +1023,8 @@ static void timers(uint64_t now)
     uint32_t us = status_take_cycle(), ms = status_take_rx_buffer();
     if (us) set_cycle(now, us);
     if (ms) rx_set_buffer(ms);
+    int dsd = status_take_dsd();
+    if (dsd >= 0) set_dsd(dsd);
     char hex[2 * ETA_DEVID_LEN + 1];
     if (status_take_rx_pair(hex)) rx_pair(hex);
 #endif
@@ -1210,11 +1226,16 @@ int main(int argc, char **argv)
     player_init();
     status_start(cfg.status_socket ? cfg.status_socket : status_default_path());   /* eta-tui on this machine; works without it */
     if (!cfg.cycle_set) {   /* the cycle eta-tui or the ETA tab chose last time; --cycle overrides it */
-        FILE *f = fopen(cycle_path(), "r");
+        FILE *f = fopen(state_path("cycle_us"), "r");
         unsigned us = 0;
         if (f && fscanf(f, "%u", &us) == 1 && eta_cycle_ok(us)) cfg.cycle_us = us;
         if (f) fclose(f);
     }
+    FILE *df = fopen(state_path("dsd"), "r");
+    char dm[16] = "";
+    if (df && fscanf(df, "%15s", dm) == 1)
+        for (int i = 0; i < 3; i++) if (!strcmp(dm, dsd_names[i])) cfg.dsd = i;
+    if (df) fclose(df);
     cfg.cycle_set = cfg.cycle_us;
 #endif
     if (s.have_my_id) {
