@@ -7,6 +7,8 @@
 #define RATE 48000u
 #define CYCLE_NS 500000ull
 
+static uint32_t step = 1;   /* frames per slip: 2 for DoP */
+
 /* Two simulated DACs: the leader sets the pace (the sender follows it, so arrivals run at its
  * rate); the follower's crystal is ppm off. Returns the follower's worst error after settling, frames. */
 static double run(double ppm, double secs, double noise, uint32_t *slips)
@@ -14,6 +16,7 @@ static double run(double ppm, double secs, double noise, uint32_t *slips)
     eta_sync lead, fol;
     eta_sync_reset(&lead, RATE);
     eta_sync_reset(&fol, RATE);
+    fol.step = step;
     double lead_played = 0, fol_played = -50;    /* the follower starts 50 frames (~1 ms) early */
     double worst = 0, per_cycle = RATE * CYCLE_NS / 1e9;
     uint64_t pos = 2400;                          /* 50 ms ahead of the leader */
@@ -29,8 +32,8 @@ static double run(double ppm, double secs, double noise, uint32_t *slips)
         eta_sync_sample(&fol, pos, fol_played - jitter + q, t);
         int r = eta_sync_slip(&fol, eta_sync_lag_ns(&lead, 0), 0);
         assert(r != ETA_SLIP_REALIGN);
-        if (r == ETA_SLIP_DROP) fol_played += 1;     /* skipping a frame plays the next one sooner */
-        if (r == ETA_SLIP_REPEAT) fol_played -= 1;
+        if (r == ETA_SLIP_DROP) fol_played += step;     /* skipping a frame plays the next one sooner */
+        if (r == ETA_SLIP_REPEAT) fol_played -= step;
         if (t > 3000000000ull) {
             double e = fabs(fol_played - lead_played);
             if (e > worst) worst = e;
@@ -54,6 +57,12 @@ int main(void)
     double w = run(100, 30, 48, &slips);
     printf("ppm +100, 1 ms delay steps: worst %.2f frames (%.1f us), %u slips\n", w, w * 1e6 / RATE, slips);
     assert(w <= 4.0);
+    /* DoP: two frames per slip, half as many slips, no hunting back and forth */
+    step = 2;
+    w = run(100, 30, 0, &slips);
+    printf("ppm +100, DoP (2-frame slips): worst %.2f frames (%.1f us), %u slips\n", w, w * 1e6 / RATE, slips);
+    assert(w <= 3.0 && slips >= (50 + 144) / 2 * 0.9 - 5 && slips <= (50 + 144) / 2 * 1.1 + 5);
+    step = 1;
     /* far off: realign, not thousands of slips */
     eta_sync s;
     eta_sync_reset(&s, RATE);
