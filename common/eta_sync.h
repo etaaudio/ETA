@@ -23,6 +23,8 @@ typedef struct {
     bool     have;
     uint32_t slips;
     uint32_t step;         /* frames per slip: 1, or 2 for DoP so the 0x05/0xFA markers keep alternating */
+    uint64_t tau_ns;       /* 0: ETA_SYNC_TAU_NS. Longer for noisy samples (two USB DACs' timestamps) */
+    uint32_t band_ns;      /* 0: none. The deadband is at least this long, so noise at high rates can't hunt */
 } eta_sync;
 
 enum { ETA_SLIP_NONE = 0, ETA_SLIP_DROP = 1, ETA_SLIP_REPEAT = -1, ETA_SLIP_REALIGN = 2 };

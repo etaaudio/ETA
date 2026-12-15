@@ -17,7 +17,7 @@ void eta_sync_sample(eta_sync *s, uint64_t arrived_pos, double played, uint64_t 
     }
     double dt = (double)(now_ns - s->last_ns);
     if (dt <= 0) dt = 1;
-    double a = dt / (double)ETA_SYNC_TAU_NS;
+    double a = dt / (double)(s->tau_ns ? s->tau_ns : ETA_SYNC_TAU_NS);
     if (a > 1) a = 1;
     double b = a * a / (2 - a);   /* critically damped */
     s->lag += s->drift * dt;
@@ -39,13 +39,14 @@ static double frames_of(const eta_sync *s, int32_t target_ns, int32_t dac_latenc
 
 int eta_sync_slip(eta_sync *s, int32_t target_ns, int32_t dac_latency_ns)
 {
-    if (!s->have || s->last_ns - s->first_ns < ETA_SYNC_TAU_NS) return ETA_SLIP_NONE;   /* not settled yet */
+    if (!s->have || s->last_ns - s->first_ns < (s->tau_ns ? s->tau_ns : ETA_SYNC_TAU_NS)) return ETA_SLIP_NONE;   /* not settled yet */
     double err = s->lag - frames_of(s, target_ns, dac_latency_ns);   /* > 0: we play late */
     if (err * 1e9 / s->rate > ETA_SYNC_REALIGN_NS || -err * 1e9 / s->rate > ETA_SYNC_REALIGN_NS) {
         s->have = false;   /* start afresh once output restarts */
         return ETA_SLIP_REALIGN;
     }
     double step = s->step > 1 ? s->step : 1, band = step - 1 + ETA_SYNC_DEADBAND;
+    if (band < s->band_ns * 1e-9 * s->rate) band = s->band_ns * 1e-9 * s->rate;
     if (err > band) { s->lag -= step; s->slips++; return ETA_SLIP_DROP; }
     if (err < -band) { s->lag += step; s->slips++; return ETA_SLIP_REPEAT; }
     return ETA_SLIP_NONE;
