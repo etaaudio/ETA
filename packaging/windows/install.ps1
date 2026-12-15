@@ -48,8 +48,18 @@ $old = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareI
 foreach ($d in $old) { pnputil /remove-device $d.InstanceId | Out-Null }
 if ($old) { Write-Host '    removed an older WaveField device: restart Windows to finish' }
 $cer = Join-Path $dest 'driver\package.cer'
+# Each build's test certificate is a machine-wide trusted root: trust only the current one.
+# HKLM\SOFTWARE\ETA DriverCert names what we added, so an update or uninstall can take it out.
+$reg = 'HKLM:\SOFTWARE\ETA'
+$thumb = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 $cer).Thumbprint
+$prev = (Get-ItemProperty -Path $reg -Name DriverCert -ErrorAction SilentlyContinue).DriverCert
+if ($prev -and $prev -ne $thumb) {
+    foreach ($store in 'Root', 'TrustedPublisher') { Remove-Item "Cert:\LocalMachine\$store\$prev" -ErrorAction SilentlyContinue }
+}
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+New-Item -Force -Path $reg | Out-Null
+Set-ItemProperty -Path $reg -Name DriverCert -Value $thumb
 # The ETA tab in Speakers (ETA) > Properties: the INF names this CLSID as the endpoint's page provider.
 $clsid = 'HKLM:\SOFTWARE\Classes\CLSID\{2E943831-5106-43A6-9038-58D7650886F2}'
 New-Item -Force -Path "$clsid\InprocServer32" -Value (Join-Path $dest 'eta-proppage.dll') | Out-Null
