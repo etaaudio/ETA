@@ -82,7 +82,7 @@ This section is for the machine with the DAC. For a Linux machine that **sends**
 | Key | Default | Meaning |
 |---|---|---|
 | `interface` | none (required) | Port wired to the sender, e.g. `eth0` (or `wlan0`, experimental) |
-| `alsa_device` | `hw:0` | The DAC; `aplay -l` lists cards (card 1 → `hw:1`) |
+| `alsa_device` | `hw:0` | The DAC; `aplay -l` lists cards (card 1 → `hw:1`). Up to 4, space-separated, play in sync; the first leads (SPEC 10.1) |
 | `mode` | `busy` | `busy`: real-time polling (needs `PREEMPT_RT` and an isolated core). `sleep`: runs on any kernel, for trying it out |
 | `dac_label` | unset | The name senders show for the DAC, for one Linux can't see (behind an S/PDIF output). Applies while `alsa_device` is in use |
 | `remote_control` | `on` | `off` stops paired senders changing `buffer_ms` and the DAC over the network (SPEC 7.4) |
@@ -90,7 +90,7 @@ This section is for the machine with the DAC. For a Linux machine that **sends**
 | `name` | hostname | Shown on the sender if the DAC has no name |
 | `poll_cpu`, `irq_cpu` | 3, 2 | Busy mode: the core the polling thread owns, and the core network interrupts go to |
 | `fair_server_ns` | unset | Kernel 6.12+ busy mode: fair-server runtime on `poll_cpu` |
-| `sim_ppm` | 0 | Only with `--no-alsa`: simulated DAC clock offset |
+| `sim_ppm` | 0 | Only with `--no-alsa`: simulated DAC clock offset; several values, one simulated DAC each |
 | `state_dir` | `/var/lib/eta-rx` | Where the pairing is kept |
 
 Start with `mode = sleep`:

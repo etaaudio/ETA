@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Several DACs on one receiver (protocol revision 1.10):** eta-rx plays one stream on up to 4 ALSA devices at once, held within a frame of each other. `alsa_device` takes a space-separated list; the first leads (its position, delay and lag go into STATUS), the others follow it with the same slip rule as group followers and restart alone if they drift past 2 ms or underrun. A format or rate a follower can't play goes to the leader alone, and `status` says so per DAC (`dacs`). Pick them with `output <id> <id>` on the receiver, `rx output <id> <id>` on any sender, `eta rx output`, ETA Player's ticks, or Space in eta-tui's output view (`o`). `latency <id> <us>` sets each DAC's latency. Older receivers given several play the last one.
+
 ## [0.3.4] - 2026-12-14
 
 - **Pairing without SSH (protocol revision 1.8):** a second sender no longer needs eta-tui on the receiver.
