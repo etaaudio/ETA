@@ -719,6 +719,7 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
     if (!c.caps.n) fprintf(stderr, "etad: receiver has no DAC\n");
     c.last_status = now;   /* CAPS re-arms T_STATUS like STATUS */
     bool lost = c.st == STREAMING && (!c.caps.n || !eta_choose_wire(phys_of(c.sp.phys), c.sp.rate, &c.caps));
+    if (restarted) send_hello();   /* a restarted receiver relearns our name and HOST_ID (revision 1.8) only from HELLO */
     if (restarted || lost || moved) {
         if (c.st == STREAMING) stop_stream(now, false);
         go(READY);
