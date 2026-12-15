@@ -25,7 +25,7 @@ uint64_t rx_mono(void)
 static volatile int stop;
 static void on_signal(int sig) { (void)sig; stop = 1; }
 
-enum { K_IFACE, K_NAME, K_ALSA, K_MODE, K_POLL_CPU, K_IRQ_CPU, K_FAIR, K_SIM_PPM, K_STATE_DIR, K_DNSSD, K_BUFFER, K_REMOTE, K_LABEL, K_N };
+enum { K_IFACE, K_NAME, K_ALSA, K_MODE, K_POLL_CPU, K_IRQ_CPU, K_FAIR, K_SIM_PPM, K_STATE_DIR, K_DNSSD, K_BUFFER, K_REMOTE, K_LABEL, K_DACLAT, K_QUIET, K_N };
 static eta_conf_kv conf[K_N] = {
     [K_IFACE] = { "interface", "", NULL },       [K_NAME] = { "name", "", NULL },
     [K_ALSA] = { "alsa_device", "", "hw:0" },    [K_MODE] = { "mode", "", "busy" },
@@ -35,7 +35,9 @@ static eta_conf_kv conf[K_N] = {
     [K_DNSSD] = { "dnssd", "", "on" },   /* SPEC 2.6 announcement: on or off */
     [K_BUFFER] = { "buffer_ms", "", "50" },   /* SPEC 1.4: the buffer level, 10..500 ms */
     [K_REMOTE] = { "remote_control", "", "on" },   /* SPEC 7.4: paired senders may change buffer and device */
-    [K_LABEL] = { "dac_label", "", "" },   /* the DAC's name for senders, e.g. the DAC behind an S/PDIF output */
+    [K_DACLAT] = { "dac_latency_us", "", "0" },    /* SPEC 10.3: the DAC's latency past the driver, for group sync */
+    [K_LABEL] = { "dac_label", "", "" },
+    [K_QUIET] = { "dac_quiet_start", "", "on" },   /* revision 1.10: follower DACs start on 100 ms of silence */   /* the DAC's name for senders, e.g. the DAC behind an S/PDIF output */
 };
 
 static bool read_line(const char *path, char *buf, size_t cap)
@@ -148,8 +150,33 @@ int main(int argc, char **argv)
     if (!rx.busy && strcmp(conf[K_MODE].value, "sleep")) { fprintf(stderr, "eta-rx: mode must be busy or sleep\n"); return 1; }
     int cpu = atoi(conf[K_POLL_CPU].value);
     if (rx.busy && !busy_checks(cpu)) return 1;
-    rx.sim_ppm = strtod(conf[K_SIM_PPM].value, NULL);
-    rx.alsa_device = rx.alsa_config = conf[K_ALSA].value;
+    int nsim = 0;   /* one simulated DAC per sim_ppm value (revision 1.10) */
+    for (char *q = conf[K_SIM_PPM].value, *e; nsim < RX_MAX_DACS; q = e) {
+        rx.sim_ppm[nsim] = strtod(q, &e);
+        if (e == q) break;
+        nsim++;
+    }
+    if (strcmp(conf[K_QUIET].value, "on") && strcmp(conf[K_QUIET].value, "off")) {
+        fprintf(stderr, "eta-rx: dac_quiet_start must be on or off\n");
+        return 2;
+    }
+    rx.dac_quiet_start = !strcmp(conf[K_QUIET].value, "on");
+    long dl = strtol(conf[K_DACLAT].value, NULL, 10);
+    if (dl < -100000 || dl > 100000) {
+        fprintf(stderr, "eta-rx: dac_latency_us must be -100000..100000\n");
+        return 1;
+    }
+    rx.dac_latency_ns = (int32_t)dl * 1000;
+    for (int d = 0; d < RX_MAX_DACS; d++) rx.lat_ns[d] = rx.dac_latency_ns;   /* `latency` overrides (helper.c) */
+    if ((rx.ndev = rx_parse_devs(conf[K_ALSA].value, rx.dev, RX_MAX_DACS)) < 1) {
+        fprintf(stderr, "eta-rx: alsa_device: 1 to %d device ids, space-separated (the first leads)\n", RX_MAX_DACS);
+        return 1;
+    }
+    snprintf(rx.alsa_config, sizeof rx.alsa_config, "%s", rx.dev[0]);
+    if (no_alsa) {
+        rx.ndev = nsim ? nsim : 1;
+        for (int d = 0; d < rx.ndev; d++) snprintf(rx.dev[d], sizeof rx.dev[d], "sim%d", d + 1);
+    }
     rx.dac_label = conf[K_LABEL].value;
     rx.ifname = conf[K_IFACE].value;
     rx.dnssd = strcmp(conf[K_DNSSD].value, "off") != 0;
