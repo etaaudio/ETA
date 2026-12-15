@@ -188,7 +188,7 @@ Keys: `b` buffer level (10–500 ms; smaller is lower latency, bigger rides out 
 | **Windows sender** `eta-send.exe`: the **Speakers (ETA)** driver (bit-perfect in exclusive mode), with an ETA settings tab in Sound properties | **Beta**: test-signed, development machines only; Microsoft signing in progress ([windows/driver](windows/driver/README.md)) |
 | **File player on Linux and Windows**: `eta-tui play`, or `f` in eta-tui; FLAC, WAV, AIFF, DSF, DFF | 🧪 **Beta**: verified bit-perfect end to end in loopback tests (FLAC, WAV, AIFF); not yet tried on real hardware |
 | **Real-time `busy` mode** (`PREEMPT_RT`, isolated core) | Written, not yet tested |
-| **DSD** | 🧪 **Beta**, Mac: DSF and DFF files in ETA Player and `eta play`, as native DSD or DoP (`eta dsd auto\|native\|dop`; auto picks native when the DAC lists it; on Linux and Windows `dsd <mode>` on eta-send's status socket, or **DSD** in ETA Player's settings on Windows). Use `dop` for DACs or bridges that play only DoP. Bit-perfect checks pass for native DSD64–DSD1024; tested on one DAC so far (plays as DoP). Not yet from Windows, or through the ETA output device |
+| **DSD** | 🧪 **Beta**, Mac: DSF and DFF files in ETA Player and `eta play`, as native DSD or DoP (`eta dsd auto\|native\|dop`; auto picks native when the DAC lists it; on Linux and Windows `dsd <mode>` on eta-send's status socket, and **DSD** in ETA Player's settings on Mac and Windows). Use `dop` for DACs or bridges that play only DoP. Bit-perfect checks pass for native DSD64–DSD1024; tested on one DAC so far (plays as DoP). Not yet from Windows, or through the ETA output device |
 
 ## How it works
 
