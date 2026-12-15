@@ -4,7 +4,7 @@
  * The counterpart of the Mac's ETA Player (mac/App/ETAPlayer.swift). It plays through eta-send's own
  * player (`play files`, docs/status-socket.md), which reads each track into RAM and feeds the stream
  * directly: Windows' mixer and volume are never in the way. Beside the playlist: the receiver's state,
- * computers waiting to pair with it (Allow: `rx pair <id>`), the send cycle and receiver buffer (as
+ * computers waiting to pair with it (Allow: `rx pair <id>`), the send cycle, receiver buffer and DSD mode (as
  * the ETA tab), Unpair. All of it over eta-send's status socket, polled from a thread.
  * "Keep in notification area" starts it with Windows, in the tray, and says when a computer is waiting
  * to pair. Installing and updating stay with the installer; "Uninstall ETA..." runs its uninstaller.
@@ -41,7 +41,7 @@
 enum {
     ID_PREV = 100, ID_PLAY, ID_STOP, ID_NEXT, ID_TITLE, ID_FORMAT, ID_POS, ID_SEEK, ID_DUR, ID_LIST,
     ID_G_RX, ID_VERDICT, ID_INFO, ID_LEVEL, ID_G_WAIT, ID_WAIT, ID_ALLOW, ID_G_SET, ID_L_CYCLE, ID_CYCLE,
-    ID_L_BUF, ID_BUFFER, ID_G_PAIR, ID_PAIRED, ID_UNPAIR, ID_PAIRNOTE,
+    ID_L_BUF, ID_BUFFER, ID_L_DSD, ID_DSD, ID_G_PAIR, ID_PAIRED, ID_UNPAIR, ID_PAIRNOTE,
     IDM_ADD_FILES = 200, IDM_ADD_FOLDER, IDM_TRAY, IDM_UNINSTALL, IDM_EXIT, IDM_OPEN, IDM_PLAY_ROW, IDM_REMOVE,
 };
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_ERROR, WM_APP_TRAY };
@@ -56,6 +56,9 @@ static const unsigned BUFFERS[] = { 10, 20, 30, 50, 100, 150, 200, 300, 500 };
 static const wchar_t *const BUFFER_NAMES[] = { L"10 ms: real-time kernel", L"20 ms", L"30 ms: quiet wired", L"50 ms: default",
                                                L"100 ms: busy network", L"150 ms", L"200 ms: Wi-Fi", L"300 ms: weak Wi-Fi",
                                                L"500 ms: most robust" };
+static const unsigned DSDS[] = { 0, 1, 2 };   /* eta-send's `dsd auto|native|dop` */
+static const char *const DSD_MODES[] = { "auto", "native", "dop" };
+static const wchar_t *const DSD_NAMES[] = { L"Auto: native if the DAC takes it", L"Native DSD", L"DoP (DSD over PCM)" };
 static const wchar_t *const EXTS[] = { L"flac", L"wav", L"wave", L"aif", L"aiff", L"aifc", L"dsf", L"dff" };   /* eta_decode.c */
 static const wchar_t *const MF_EXTS[] = { L"mp3", L"m4a", L"aac", L"wma" };   /* decoded here by Windows */
 
@@ -67,7 +70,7 @@ static wchar_t **tracks;   /* the playlist: absolute paths */
 static int ntracks, cap_tracks;
 static int queue_lo = -1, queue_n, cur_row = -1;   /* the rows eta-send's queue came from; the playing row */
 static bool player_on, paused, seeking;
-static unsigned shown_cycle, shown_buffer;
+static unsigned shown_cycle, shown_buffer, shown_dsd = 99;
 static char waiting_ids[4][33], shown_waiting[200], told_waiting[200];
 static COLORREF verdict_color;
 
@@ -797,6 +800,12 @@ static void on_status(const char *j)
         pick(ID_CYCLE, CYCLES, N(CYCLES), isfinite(c) && c > 0 ? (unsigned)c : 500, &shown_cycle);
         pick(ID_BUFFER, BUFFERS, N(BUFFERS), (unsigned)tgt, &shown_buffer);
     }
+    wchar_t dm[16];
+    unsigned mode = 99;
+    for (unsigned i = 0; up && jstr(j, "dsd", dm, N(dm)) && i < N(DSD_MODES); i++)
+        if (dm[0] == DSD_MODES[i][0]) mode = i;   /* a, n, d */
+    if (mode < N(DSDS)) pick(ID_DSD, DSDS, N(DSDS), mode, &shown_dsd);
+    EnableWindow(item(ID_DSD), mode < N(DSDS));   /* an eta-send from before 0.3.5 has no DSD setting */
     EnableWindow(item(ID_CYCLE), up);
     EnableWindow(item(ID_BUFFER), paired);
     swprintf(info, N(info), L"%ls%ls", paired ? L"Paired with " : L"Not paired", paired ? (rx[0] ? rx : L"a receiver") : L"");
@@ -843,12 +852,14 @@ static void layout(void)
     PUT(ID_WAIT, x + in, y + S(24), iw, S(58));
     PUT(ID_ALLOW, x + w - in - S(90), y + S(86), S(90), S(28));
     y += S(132);
-    PUT(ID_G_SET, x, y, w, S(92));
+    PUT(ID_G_SET, x, y, w, S(124));
     PUT(ID_L_CYCLE, x + in, y + S(28), S(100), S(20));
     PUT(ID_CYCLE, x + in + S(104), y + S(24), iw - S(104), S(240));
     PUT(ID_L_BUF, x + in, y + S(60), S(100), S(20));
     PUT(ID_BUFFER, x + in + S(104), y + S(56), iw - S(104), S(240));
-    y += S(100);
+    PUT(ID_L_DSD, x + in, y + S(92), S(100), S(20));
+    PUT(ID_DSD, x + in + S(104), y + S(88), iw - S(104), S(240));
+    y += S(132);
     PUT(ID_G_PAIR, x, y, w, S(108));
     PUT(ID_PAIRED, x + in, y + S(28), iw - S(96), S(20));
     PUT(ID_UNPAIR, x + w - in - S(90), y + S(24), S(90), S(28));
@@ -903,6 +914,9 @@ static void create(void)
     add(L"STATIC", L"Receiver buffer", SS_LEFT, ID_L_BUF);
     c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_BUFFER);
     for (size_t i = 0; i < N(BUFFERS); i++) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)BUFFER_NAMES[i]);
+    add(L"STATIC", L"DSD", SS_LEFT, ID_L_DSD);
+    c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_DSD);
+    for (size_t i = 0; i < N(DSD_NAMES); i++) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)DSD_NAMES[i]);
     add(L"BUTTON", L"Pairing", BS_GROUPBOX, ID_G_PAIR);
     add(L"STATIC", L"", SS_LEFTNOWORDWRAP | SS_NOPREFIX | SS_ENDELLIPSIS, ID_PAIRED);
     add(L"BUTTON", L"Unpair\u2026", BS_PUSHBUTTON | WS_TABSTOP, ID_UNPAIR);
@@ -1041,7 +1055,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_CREATE: win = h; dpi = GetDpiForWindow(h); create(); return 0;
     case WM_SIZE: layout(); return 0;
-    case WM_GETMINMAXINFO: ((MINMAXINFO *)lp)->ptMinTrackSize = (POINT){ S(820), S(660) }; return 0;
+    case WM_GETMINMAXINFO: ((MINMAXINFO *)lp)->ptMinTrackSize = (POINT){ S(820), S(700) }; return 0;
     case WM_DPICHANGED: {
         RECT *r = (RECT *)lp;
         dpi = HIWORD(wp);
@@ -1112,10 +1126,12 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case ID_CYCLE:
         case ID_BUFFER:
+        case ID_DSD:
             if (HIWORD(wp) == CBN_SELCHANGE) {
                 int i = (int)SendMessageW((HWND)lp, CB_GETCURSEL, 0, 0);
                 if (LOWORD(wp) == ID_CYCLE && i >= 0 && i < (int)N(CYCLES)) run("cycle %u", shown_cycle = CYCLES[i]);
                 if (LOWORD(wp) == ID_BUFFER && i >= 0 && i < (int)N(BUFFERS)) run("rx buffer %u", shown_buffer = BUFFERS[i]);
+                if (LOWORD(wp) == ID_DSD && i >= 0 && i < (int)N(DSDS)) run("dsd %s", DSD_MODES[shown_dsd = (unsigned)i]);
             }
             break;
         case IDM_ADD_FILES: add_files(); break;
