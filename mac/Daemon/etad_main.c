@@ -43,8 +43,18 @@ static void reply_error(xpc_connection_t p, xpc_object_t msg, const char *e)
     xpc_release(r);
 }
 
+/* The shared memory is the audio itself: only the HAL plug-in may have it. It runs as
+ * _coreaudiod (in coreaudiod or Apple's driver-service helper); root may anyway. */
+static uid_t coreaudiod_uid = (uid_t)-1;
+
 static void on_plugin(xpc_connection_t p, xpc_object_t msg)
 {
+    uid_t euid = xpc_connection_get_euid(p);
+    if (euid != 0 && euid != coreaudiod_uid) {
+        fprintf(stderr, "etad: refused plug-in attach from pid %d (uid %u)\n", xpc_connection_get_pid(p), euid);
+        xpc_connection_cancel(p);
+        return;
+    }
     const char *type = xpc_dictionary_get_string(msg, ETA_XPC_TYPE);
     if (!type || strcmp(type, ETA_XPC_ATTACH)) { reply_error(p, msg, "unknown request"); return; }
     xpc_object_t r = xpc_dictionary_create_reply(msg);
@@ -145,7 +155,7 @@ static void listen_on(const char *name, void (*handler)(xpc_connection_t, xpc_ob
 static void drop_privileges(void)
 {
     struct passwd *pw = getpwnam("_eta");
-    if (!pw) { fprintf(stderr, "etad: warning: no _eta user; staying root (development)\n"); return; }
+    if (!pw) { fprintf(stderr, "etad: no _eta user; not running as root (reinstall ETA)\n"); exit(1); }
     gid_t g = pw->pw_gid;
     if (setgroups(1, &g) || setgid(g) || setuid(pw->pw_uid)) {
         fprintf(stderr, "etad: dropping to _eta failed: %s\n", strerror(errno));
@@ -206,6 +216,8 @@ int main(int argc, char **argv)
     W.shm->ring_bytes = ETA_SHM_RING_BYTES;
     W.shm->timebase = (eta_timebase){ mtb.numer, mtb.denom };
 
+    struct passwd *ca = getpwnam("_coreaudiod");
+    if (ca) coreaudiod_uid = ca->pw_uid;
     if (status_sock_open()) fprintf(stderr, "etad: warning: no status socket (eta-tui and eta interfaces won't work)\n");
     drop_privileges();
     etad_cfg cfg = { state, iface };
