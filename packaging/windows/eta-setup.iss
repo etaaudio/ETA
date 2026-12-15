@@ -38,6 +38,10 @@ LicenseFile={#Payload}\LICENSE
 [Files]
 Source: "{#Payload}\*"; DestDir: "{tmp}\eta"; Flags: recursesubdirs ignoreversion deleteafterinstall
 
+[Run]
+; ETA Player as the user who ran setup, not as the administrator setup runs as
+Filename: "{commonpf}\ETA\eta-player.exe"; Description: "Open ETA Player"; Flags: postinstall nowait skipifsilent runasoriginaluser
+
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{commonpf}\ETA\uninstall.ps1"""; \
   Flags: runhidden waituntilterminated; RunOnceId: "EtaUninstall"

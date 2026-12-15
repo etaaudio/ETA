@@ -120,6 +120,8 @@ static struct {
     uint64_t peek_last;          /* between streams: the source read up to here, listening for sound */
     bool yielded;                /* TAKEN_OVER: no TAKEOVER until our audio starts anew */
     char rx_name[64], dac_name[64], last_error[96];   /* for the status socket */
+    struct { char id[2 * ETA_DEVID_LEN + 1], name[41]; } rx_wait[4];   /* senders waiting to pair, CAPS WAITING (revision 1.8) */
+    int n_rx_wait;
     bool rx_running;
     uint64_t next_publish;
     /* the file player (player.c): the stream carries its audio, in this decoded format */
@@ -420,18 +422,18 @@ static void send_cycle(uint64_t now)
 
 /* ---- control packets in ---- */
 
-/* Last value of each tag; list tags (VERSIONS, FORMATS) joined (SPEC 6.2). */
+/* Last value of each tag; list tags (VERSIONS, FORMATS) and WAITING (revision 1.8) joined (SPEC 6.2). */
 typedef struct {
     const uint8_t *v[256];
     uint8_t n[256];
-    uint8_t list[2][1280];
-    size_t nlist[2];
+    uint8_t list[3][1280];
+    size_t nlist[3];
 } tlvs;
 
 static int parse(const uint8_t *b, size_t len, tlvs *t)
 {
     memset(t->v, 0, sizeof t->v);
-    t->nlist[0] = t->nlist[1] = 0;
+    t->nlist[0] = t->nlist[1] = t->nlist[2] = 0;
     size_t off = ETA_CTRL_HDR;
     uint8_t tag, vlen;
     const uint8_t *val;
@@ -439,7 +441,7 @@ static int parse(const uint8_t *b, size_t len, tlvs *t)
     while ((r = eta_ctrl_next_tlv(b, len, &off, &tag, &val, &vlen)) > 0) {
         t->v[tag] = val;
         t->n[tag] = vlen;
-        int li = tag == ETA_TAG_VERSIONS ? 0 : tag == ETA_TAG_FORMATS ? 1 : -1;
+        int li = tag == ETA_TAG_VERSIONS ? 0 : tag == ETA_TAG_FORMATS ? 1 : tag == ETA_TAG_WAITING ? 2 : -1;
         if (li >= 0 && t->nlist[li] + vlen <= sizeof t->list[li]) {
             memcpy(t->list[li] + t->nlist[li], val, vlen);
             t->nlist[li] += vlen;
@@ -498,6 +500,15 @@ static void on_caps(const tlvs *t, const net_addr *src, uint16_t epoch, uint64_t
     s.caps_max_packet = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
     s.buffer_ms = t->v[ETA_TAG_BUFFER_MS] && t->n[ETA_TAG_BUFFER_MS] == 2 ? eta_get16(t->v[ETA_TAG_BUFFER_MS]) : ETA_TARGET_MS;
     eta_clock_set_target(&s.clk, s.buffer_ms);   /* SPEC 10.2: aim for the receiver's level */
+    s.n_rx_wait = 0;   /* revision 1.8: senders waiting to pair, for ETA Player's Allow (`rx pair <id>`) */
+    for (size_t i = 0; i + ETA_DEVID_LEN + 1 <= t->nlist[2] && s.n_rx_wait < 4;) {
+        size_t nl = t->list[2][i + ETA_DEVID_LEN];
+        if (nl > 40 || i + ETA_DEVID_LEN + 1 + nl > t->nlist[2]) break;
+        eta_devid_hex(t->list[2] + i, s.rx_wait[s.n_rx_wait].id);
+        memcpy(s.rx_wait[s.n_rx_wait].name, t->list[2] + i + ETA_DEVID_LEN + 1, nl);
+        s.rx_wait[s.n_rx_wait++].name[nl] = 0;
+        i += ETA_DEVID_LEN + 1 + nl;
+    }
     s.caps.n = 0;
     for (size_t i = 0; i + 5 <= t->nlist[1] && s.caps.n < ETA_CAPS_MAX; i += 5)
         s.caps.e[s.caps.n++] = (eta_cap_entry){ t->list[1][i], eta_get32(t->list[1] + i + 1) };
@@ -727,7 +738,7 @@ static void publish_status(uint64_t now)
 {
     (void)now;
     static const char *const physname[] = { "S16", "S24_3", "S24_4", "S32", "float", "DSD" };
-    char st[4096], pe[512], in[512], peer[80] = "", a[160], b[160], c[160], d[200], e[160], pl[1200];
+    char st[6144], pe[512], in[512], peer[80] = "", a[160], b[160], c[160], d[200], e[160], pl[1200];
     if (s.paired) net_addr_str(&s.peer, peer, sizeof peer);
     drv_format df = cfg.driver ? drv_get_format() : (drv_format){ 0 };
     drv_stats ds = cfg.driver ? drv_get_stats() : (drv_stats){ 0 };
@@ -753,7 +764,10 @@ static void publish_status(uint64_t now)
         n += snprintf(st + n, sizeof st - (size_t)n, "\"driver\":{\"level_ms\":%.2f,\"silent\":%llu,\"resyncs\":%llu},",
                       ds.level_ms, (unsigned long long)ds.silent, (unsigned long long)ds.resyncs);
     player_json(pl, sizeof pl);
-    n += snprintf(st + n, sizeof st - (size_t)n, "\"player\":%s,", pl);
+    n += snprintf(st + n, sizeof st - (size_t)n, "\"player\":%s,\"rx_waiting\":[", pl);
+    for (int i = 0; i < s.n_rx_wait; i++)
+        n += snprintf(st + n, sizeof st - (size_t)n, "%s{\"id\":\"%s\",\"name\":%s}", i ? "," : "", s.rx_wait[i].id, jstr(s.rx_wait[i].name, d, sizeof d));
+    n += snprintf(st + n, sizeof st - (size_t)n, "],");
     snprintf(st + n, sizeof st - (size_t)n,
         "\"rx\":{\"state\":%u,\"output_running\":%s,\"gaps\":%u,\"late\":%u,\"too_far\":%u,\"underruns\":%u}}",
         s.rstate, s.rx_running ? "true" : "false", s.counters[0], s.counters[1], s.counters[2], s.counters[3]);
@@ -824,6 +838,22 @@ static void rx_set_buffer(uint32_t ms)
     ADD(ETA_TAG_BUFFER_MS, bm, 2);
     send_ctrl(&s.peer);
     fprintf(stderr, "eta-send: asked the receiver for a %u ms buffer\n", ms);
+}
+
+/* `rx pair <id>`: let a sender in rx_waiting pair with our receiver (SET PAIR_ID, revision 1.8); CAPS or ERROR BAD_SETTING follows. */
+static void rx_pair(const char *hex)
+{
+    if (!s.paired) { snprintf(s.last_error, sizeof s.last_error, "rx pair: no receiver connected"); return; }
+    uint8_t id[ETA_DEVID_LEN];
+    for (int i = 0; i < ETA_DEVID_LEN; i++) {
+        unsigned v = 0;
+        sscanf(hex + 2 * i, "%2x", &v);   /* status.c checked the 32 hex digits */
+        id[i] = (uint8_t)v;
+    }
+    eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, s.epoch);
+    ADD(ETA_TAG_PAIR_ID, id, ETA_DEVID_LEN);
+    send_ctrl(&s.peer);
+    fprintf(stderr, "eta-send: asked the receiver to pair sender %s\n", hex);
 }
 #endif
 
@@ -972,12 +1002,15 @@ static void timers(uint64_t now)
         if (s.st == STREAMING) stop_stream(now, true);
         s.paired = false;
         s.have_peer_id = false;
+        s.n_rx_wait = 0;
         fprintf(stderr, "eta-send: unpaired from the status socket\n");
         go(DISCOVERING);
     }
     uint32_t us = status_take_cycle(), ms = status_take_rx_buffer();
     if (us) set_cycle(now, us);
     if (ms) rx_set_buffer(ms);
+    char hex[2 * ETA_DEVID_LEN + 1];
+    if (status_take_rx_pair(hex)) rx_pair(hex);
 #endif
     bool live = s.st == READY || s.st == PROBING || s.st == OPENING || s.st == STREAMING || s.st == CLOSING;
     if (live && s.status_armed && now - s.last_status > ETA_STATUS_TIMEOUT_NS) {

@@ -33,6 +33,7 @@ typedef int sock_t;
 static eta_mutex mu;
 static char *snap[3];        /* status, peers, interfaces */
 static uint32_t unpair_req, cycle_req, rxbuf_req;   /* 0 = none */
+static char rxpair_req[2 * ETA_DEVID_LEN + 1];       /* "" = none */
 static sock_t lsock = BAD_SOCK;
 
 const char *status_default_path(void)
@@ -76,6 +77,15 @@ static char *reply_for(char *cmd, const player_who *who)
         long ms = strtol(cmd + 10, NULL, 10);
         if (ms < 10 || ms > 500) bad = "buffer must be 10..500 ms";
         else { req = &rxbuf_req; v = (uint32_t)ms; }
+    } else if (!strncmp(cmd, "rx pair ", 8)) {
+        const char *h = cmd + 8;
+        if (strlen(h) != 2 * ETA_DEVID_LEN || strspn(h, "0123456789abcdefABCDEF") != 2 * ETA_DEVID_LEN) bad = "bad sender id";
+        else {
+            eta_lock(&mu);
+            memcpy(rxpair_req, h, sizeof rxpair_req);
+            eta_unlock(&mu);
+            return strdup("{\"ok\":true}");
+        }
     } else if (!strncmp(cmd, "pair ", 5)) bad = "pair from the receiver: eta-tui there, key p";
 #ifdef _WIN32
     else if (!strncmp(cmd, "interface ", 10)) bad = "the interface is set at install (install.ps1 -Interface) or with --iface";
@@ -204,3 +214,13 @@ static uint32_t take(uint32_t *req)
 bool status_take_unpair(void) { return lsock != BAD_SOCK && take(&unpair_req); }
 uint32_t status_take_cycle(void) { return lsock != BAD_SOCK ? take(&cycle_req) : 0; }
 uint32_t status_take_rx_buffer(void) { return lsock != BAD_SOCK ? take(&rxbuf_req) : 0; }
+
+bool status_take_rx_pair(char out[2 * ETA_DEVID_LEN + 1])
+{
+    if (lsock == BAD_SOCK) return false;
+    eta_lock(&mu);
+    memcpy(out, rxpair_req, sizeof rxpair_req);
+    rxpair_req[0] = 0;
+    eta_unlock(&mu);
+    return out[0] != 0;
+}
