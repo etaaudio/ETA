@@ -591,10 +591,14 @@ struct EtaPanel: View {
     /// Receivers to choose from: the members, then every receiver heard (by DEVICE_ID, else MAC).
     var candidates: [(id: String, name: String)] {
         let seen = p.peers["seen"] as? [[String: Any]] ?? [], ingroup = p.peers["group"] as? [[String: Any]] ?? []
+        // Typed steps: as one expression, Swift on the Intel CI runner gave up type-checking it.
+        let heard: [[String: Any]] = ingroup + seen.filter { $0["status"] as? String != "discovered" }
+        var all: [(id: String, name: String)] = members.map { d -> (id: String, name: String) in
+            (d["id"] as? String ?? d["select"] as? String ?? "", d["name"] as? String ?? "")
+        }
+        all += heard.map { d -> (id: String, name: String) in (d["id"] as? String ?? "", d["name"] as? String ?? "") }
         var rows: [(id: String, name: String)] = []
-        for (id, name) in members.map({ ($0["id"] as? String ?? $0["select"] as? String ?? "", $0["name"] as? String ?? "") })
-            + (ingroup + seen.filter { $0["status"] as? String != "discovered" }).map({ ($0["id"] as? String ?? "", $0["name"] as? String ?? "") })
-            where !id.isEmpty && !rows.contains(where: { $0.id == id }) { rows.append((id, name)) }
+        for r in all where !r.id.isEmpty && !rows.contains(where: { $0.id == r.id }) { rows.append(r) }
         return rows
     }
 
