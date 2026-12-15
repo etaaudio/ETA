@@ -81,7 +81,7 @@ char *json_peers(const peer_list *l, const pair_rec *paired, const char *paired_
         mac_str(m, paired->mac);
         if (paired->has_id) eta_devid_hex(paired->id, id);
         else strcpy(id, m);
-        if (json_str(nm, sizeof nm, paired_name ? paired_name : "", false) < 0) { free(o); return NULL; }
+        if (json_str(nm, sizeof nm, paired_name ? paired_name : "", true) < 0) { free(o); return NULL; }
         PUT("{\"id\":\"%s\",\"mac\":\"%s\",\"name\":%s}", id, m, nm);
     } else {
         PUT("null");
@@ -91,7 +91,7 @@ char *json_peers(const peer_list *l, const pair_rec *paired, const char *paired_
         const peer_seen *e = &l->e[i];
         char m[18] = "", nm[160], dt[160];
         if (!zero_mac(e->mac)) mac_str(m, e->mac);
-        if (json_str(nm, sizeof nm, e->name, false) < 0 || json_str(dt, sizeof dt, e->detail, false) < 0) { free(o); return NULL; }
+        if (json_str(nm, sizeof nm, e->name, true) < 0 || json_str(dt, sizeof dt, e->detail, false) < 0) { free(o); return NULL; }
         int s = is_paired(paired, e) ? PEER_PAIRED
               : e->status == PEER_PAIRED ? PEER_AVAILABLE : e->status;   /* paired is always relative to now */
         PUT("%s{\"id\":\"%s\",\"mac\":\"%s\",\"name\":%s,\"detail\":%s,\"status\":\"%s\",\"last_seen_s\":%.1f}", i ? "," : "", e->id, m,

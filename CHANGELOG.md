@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Names with accents and curly apostrophes:** status JSON kept only plain ASCII, so a sender named "BAE on Tommy’s MacBook Air" showed as "Tommy???s" in eta-tui's pairing list (every byte of the "’" became "?"). The receiver, the Linux and Windows sender and the Mac's etad now keep valid UTF-8 in names (`eta_utf8_len` in `common/eta_proto.h`) and replace only control characters and invalid bytes.
+
 ## [0.3.3] - 2026-12-14
 
 - **Mac output's name:** the output in Sound settings and Audio MIDI Setup is now just "ETA", not "ETA: <DAC name>" (such as "ETA: Eitr 2"). The DAC and receiver show in `eta status` and eta-tui.
