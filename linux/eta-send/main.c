@@ -115,7 +115,7 @@ typedef struct {
     eta_caps caps;               /* its last CAPS formats */
     uint32_t buffer_ms;          /* CAPS BUFFER_MS (SPEC 1.4); 0 = 50 */
     char rx_name[64], dac_name[64], last_error[96];
-    struct { char id[65], name[41]; bool cur; } rx_out[8];   /* its playback devices, CAPS OUTPUTS (revision 1.5) */
+    struct { char id[65], name[41]; uint8_t flags; } rx_out[8];   /* CAPS OUTPUTS (SPEC 1.5): bit 0 in use, bit 1 leader (1.10) */
     int n_rx_out;
     struct { char id[2 * ETA_DEVID_LEN + 1], name[41]; } rx_wait[4];   /* senders waiting to pair, CAPS WAITING (revision 1.8) */
     int n_rx_wait;
@@ -749,13 +749,13 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
         m->rx_wait[m->n_rx_wait++].name[nl] = 0;
         i += ETA_DEVID_LEN + 1 + nl;
     }
-    m->n_rx_out = 0;   /* revision 1.5: flags (1), id length (1), id, name length (1), name; for `rx output <id>` */
+    m->n_rx_out = 0;   /* revision 1.5: flags (1), id length (1), id, name length (1), name; for `rx output` and eta-tui's o */
     for (size_t i = 0; i + 3 <= t->nlist[3] && m->n_rx_out < 8;) {
         size_t il = t->list[3][i + 1];
         if (il > 64 || i + 3 + il > t->nlist[3]) break;
         size_t nl = t->list[3][i + 2 + il];
         if (nl > 40 || i + 3 + il + nl > t->nlist[3]) break;
-        m->rx_out[m->n_rx_out].cur = t->list[3][i] & 1;
+        m->rx_out[m->n_rx_out].flags = t->list[3][i];
         memcpy(m->rx_out[m->n_rx_out].id, t->list[3] + i + 2, il);
         m->rx_out[m->n_rx_out].id[il] = 0;
         memcpy(m->rx_out[m->n_rx_out].name, t->list[3] + i + 3 + il, nl);
@@ -1024,8 +1024,9 @@ static void publish_status(uint64_t now)
             n += snprintf(st + n, sizeof st - (size_t)n, "%s{\"id\":\"%s\",\"name\":%s}", i ? "," : "", r->rx_wait[i].id, jstr(r->rx_wait[i].name, d, sizeof d));
         n += snprintf(st + n, sizeof st - (size_t)n, "],\"rx_outputs\":[");
         for (int i = 0; i < r->n_rx_out; i++)
-            n += snprintf(st + n, sizeof st - (size_t)n, "%s{\"id\":%s,\"name\":%s,\"current\":%s}", i ? "," : "",
-                          jstr(r->rx_out[i].id, a, sizeof a), jstr(r->rx_out[i].name, d, sizeof d), r->rx_out[i].cur ? "true" : "false");
+            n += snprintf(st + n, sizeof st - (size_t)n, "%s{\"id\":%s,\"name\":%s,\"current\":%s,\"leader\":%s}", i ? "," : "",
+                          jstr(r->rx_out[i].id, a, sizeof a), jstr(r->rx_out[i].name, d, sizeof d),
+                          r->rx_out[i].flags & 1 ? "true" : "false", r->rx_out[i].flags & 2 ? "true" : "false");   /* leader: revision 1.10 */
         n += snprintf(st + n, sizeof st - (size_t)n, "],");
     }
     /* revision 1.9: every member of the group, in order (the leader leads the clock); null for one receiver */
@@ -1198,14 +1199,23 @@ static void rx_set_buffer(uint32_t ms)
     fprintf(stderr, "eta-send: asked for a %u ms buffer\n", ms);
 }
 
-/* `rx output <id>`: SET OUTPUT_ID to the first receiver (SPEC 7.4); CAPS with the new rx_outputs, or ERROR BAD_SETTING. */
-static void rx_set_output(const char *id)
+/* `rx output <id> [<id>...]`: SET with one OUTPUT_ID each, in order, to the first receiver (SPEC 7.4):
+ * ids are its rx_outputs. Several play in sync, the first leading (revision 1.10). */
+static void rx_set_output(const char *ids)
 {
-    if (!g[0].paired) { snprintf(s.last_error, sizeof s.last_error, "rx output: no receiver connected"); return; }
+    member *m = &g[0];
+    if (!m->paired) { snprintf(s.last_error, sizeof s.last_error, "rx output: no receiver connected"); return; }
     eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, s.epoch);
-    ADD(ETA_TAG_OUTPUT_ID, id, (uint8_t)strlen(id));
-    send_ctrl(&g[0].peer);
-    fprintf(stderr, "eta-send: asked the receiver for output %s\n", id);
+    for (const char *p = ids; *p;) {
+        p += strspn(p, " ");
+        size_t l = strcspn(p, " ");
+        if (!l) break;
+        ADD(ETA_TAG_OUTPUT_ID, p, (uint8_t)l);   /* status.c checked: up to 4, each under 65 bytes */
+        p += l;
+    }
+    send_ctrl(&m->peer);
+    s.last_error[0] = 0;
+    fprintf(stderr, "eta-send: asked %s for output %s\n", m->rx_name[0] ? m->rx_name : "the receiver", ids);
 }
 
 /* `rx pair <id>`: let a sender in rx_waiting pair with our first receiver (SET PAIR_ID, revision 1.8); CAPS or ERROR BAD_SETTING follows. */
@@ -1454,8 +1464,8 @@ static void timers(uint64_t now)
     if (dsd >= 0) set_dsd(dsd);
     char hex[2 * ETA_DEVID_LEN + 1];
     if (status_take_rx_pair(hex)) rx_pair(hex);
-    char out[65];
-    if (status_take_rx_output(out)) rx_set_output(out);
+    char outs[4 * 66];
+    if (status_take_rx_output(outs, sizeof outs)) rx_set_output(outs);
     char grp[MAX_MEMBERS * 66];
     if (status_take_group(grp, sizeof grp)) {
         if (set_group(grp, now)) snprintf(s.last_error, sizeof s.last_error, "group: at most %d receivers, names under 65 bytes", MAX_MEMBERS);

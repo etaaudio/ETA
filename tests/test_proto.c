@@ -130,6 +130,13 @@ static void spec_examples(void)
     u16t(ETA_TAG_GENERATION, GEN); u32t(ETA_TAG_TARGET_LAG, 1500000);
     same("A.16 SYNC", b, eta_ctrl_finish(b), "57 46 01 18 1f 3a 0a 00 07 02 e2 51 24 04 60 e3 16 00");
 
+    /* revision 1.10: two DACs, the first leading */
+    eta_ctrl_begin(b, CAP, ETA_T_SET, SND);
+    strt(ETA_TAG_OUTPUT_ID, "hw:CARD=Max,DEV=0"); strt(ETA_TAG_OUTPUT_ID, "hw:CARD=E2,DEV=0");
+    same("A.17 SET", b, eta_ctrl_finish(b),
+         "57 46 01 17 1f 3a 25 00 1c 11 68 77 3a 43 41 52 44 3d 4d 61 78 2c 44 45 56 3d 30 1c 10 68 77 3a"
+         "43 41 52 44 3d 45 32 2c 44 45 56 3d 30");
+
     eta_audio_hdr z = { GEN, 0, 1201, 0, 26484 };
     same("A.11 AUDIO zero-frame", b, eta_audio_hdr_write(b, &z),
          "57 46 01 01 e2 51 00 00 b1 04 00 00 00 00 00 00 74 67 00 00 00 00 00 00");
