@@ -601,7 +601,7 @@ struct EtaPanel: View {
     /// Tick receivers to play to several at once (SPEC 11.4); the first ticked leads the clock.
     @ViewBuilder var groupSection: some View {
         let rows = candidates
-        Section("Play together") {
+        Section("Play together (beta)") {
             ForEach(rows, id: \.id) { r in
                 let m = members.first { ($0["id"] as? String ?? $0["select"] as? String) == r.id }
                 Toggle(isOn: Binding(get: { chosen.contains { $0.key == r.id } }, set: { on in
