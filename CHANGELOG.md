@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **ETA Player for Windows: one Receivers list, as on the Mac.** It replaces the Pairing box and the Receiver DAC list. Each receiver has a tick; tick more to play to them together (beta, `group`), the first ticked leading the clock, and while several play each shows its role, sync error and slips. The paired receiver's outputs sit under it, indented, the ones playing first (the leader marked "leads"); tick several to play them in sync (`rx output`, up to 4). Unused outputs fold under "Other outputs (n)". Unpair is in the paired receiver's right-click menu and stays as a button. Left as before, since eta-send on Windows refuses them: choosing the network adapter (set at install) and pairing a receiver that is only heard.
+
 ## [0.4.0] - 2026-12-15
 
 - **Bug fixes and stability improvements** for the Windows driver and installer, the macOS daemon, the senders and the DSF decoder. Update every computer that runs ETA.
