@@ -576,6 +576,54 @@ struct EtaPanel: View {
         }
     }
 
+    /// Revision 1.9: the group's members (status "group"), null for one receiver.
+    var members: [[String: Any]] { p.status["group"] as? [[String: Any]] ?? [] }
+    /// A selector for `group`: the DEVICE_ID, or the name for a receiver known only by MAC.
+    static func sel(_ id: String, _ name: String) -> String { id.contains(":") ? name : id }
+    /// The receivers playing together, in order (the first leads the clock): the group's, else the paired one.
+    var chosen: [(key: String, sel: String)] {
+        if !members.isEmpty {
+            return members.map { m in let s = m["select"] as? String ?? ""; return (m["id"] as? String ?? s, s) }
+        }
+        guard let pd = p.peers["paired"] as? [String: Any], let id = pd["id"] as? String else { return [] }
+        return [(id, Self.sel(id, pd["name"] as? String ?? ""))]
+    }
+    /// Receivers to choose from: the members, then every receiver heard (by DEVICE_ID, else MAC).
+    var candidates: [(id: String, name: String)] {
+        let seen = p.peers["seen"] as? [[String: Any]] ?? [], ingroup = p.peers["group"] as? [[String: Any]] ?? []
+        var rows: [(id: String, name: String)] = []
+        for (id, name) in members.map({ ($0["id"] as? String ?? $0["select"] as? String ?? "", $0["name"] as? String ?? "") })
+            + (ingroup + seen.filter { $0["status"] as? String != "discovered" }).map({ ($0["id"] as? String ?? "", $0["name"] as? String ?? "") })
+            where !id.isEmpty && !rows.contains(where: { $0.id == id }) { rows.append((id, name)) }
+        return rows
+    }
+
+    /// Tick receivers to play to several at once (SPEC 11.4); the first ticked leads the clock.
+    @ViewBuilder var groupSection: some View {
+        let rows = candidates
+        Section("Play together") {
+            ForEach(rows, id: \.id) { r in
+                let m = members.first { ($0["id"] as? String ?? $0["select"] as? String) == r.id }
+                Toggle(isOn: Binding(get: { chosen.contains { $0.key == r.id } }, set: { on in
+                    let list = on ? chosen.map(\.sel) + [Self.sel(r.id, r.name)] : chosen.filter { $0.key != r.id }.map(\.sel)
+                    p.run(list.count > 1 ? "group \(list.joined(separator: ","))" : list.first.map { "group \($0)" } ?? "group")
+                })) {
+                    VStack(alignment: .leading) {
+                        Text(r.name.isEmpty ? r.id : r.name)
+                        if let m {
+                            let err = (m["sync_error_us"] as? Double ?? (m["sync_error_us"] as? Int).map(Double.init))
+                                .map { String(format: "sync %+.0f µs", $0) }
+                            Text([m["role"] as? String ?? "", err ?? "", (m["slips"] as? Int).map { "\($0) slips" } ?? "",
+                                  m["last_error"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                }
+            }
+            if rows.count < 2 { Text("Other receivers show here once heard").foregroundStyle(.secondary) }
+        }
+    }
+
     var body: some View {
         let paired = p.status["paired"] as? Bool == true
         let target = n("buffer_ms") ?? 50
@@ -655,6 +703,7 @@ struct EtaPanel: View {
                 }
                 if seen.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
             }
+            groupSection
         }
         .formStyle(.grouped)
         .confirmationDialog("Unpair this Mac from the receiver?", isPresented: $confirmUnpair) {

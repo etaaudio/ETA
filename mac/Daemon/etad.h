@@ -127,6 +127,15 @@ bool dnssd_parse_txt(const void *txt, uint16_t len, disc_rec *r);   /* true if i
 bool eui64_mac(const struct in6_addr *a, uint8_t mac[6]);           /* a MAC from an EUI-64 interface id */
 
 /* ---- sender.c ---- */
+#define ETAD_MAX_MEMBERS 8     /* revision 1.9: receivers in a group (SPEC 11.4) */
+typedef struct {               /* a group member after the first: its own session, the group's audio */
+    bool live;                 /* in the stream now */
+    int8_t ifi;                /* the interface it answers on (W.send_on) */
+    uint16_t gen;
+    uint8_t peer[6];
+    uint32_t ppc, cap_frames;
+} member_params;
+
 typedef struct {
     bool live;
     uint32_t epoch;            /* +1 per stream: the sender restarts its positions */
@@ -137,6 +146,10 @@ typedef struct {
     uint16_t bpf_phys, bpf_wire;
     uint32_t ppc, cap_frames;
     uint32_t cycle_us;         /* SPEC 1.6: the send cycle, 250..4000 us */
+    /* revision 1.9, a group (SPEC 11.4): gen, peer, ppc and cap_frames above are the first receiver's */
+    bool out0;                 /* the first receiver isn't in the stream now; the others play on */
+    uint8_t n_more;
+    member_params more[ETAD_MAX_MEMBERS - 1];
 } stream_params;
 
 typedef struct {
@@ -144,6 +157,7 @@ typedef struct {
     size_t shm_size;
     /* the pinned interface's send; tests replace it */
     int (*send)(const uint8_t dst[6], const void *buf, size_t len);
+    int (*send_on)(int ifi, const uint8_t dst[6], const void *buf, size_t len);   /* the other group members */
     /* control -> sender */
     _Atomic uint32_t sp_seq;
     stream_params sp;
@@ -151,6 +165,10 @@ typedef struct {
     _Atomic uint64_t sent_wire_pos;   /* wire position just past the last frame sent */
     _Atomic uint32_t started_epoch;   /* stream epoch whose first cycle has run */
     _Atomic uint64_t gaps, underruns, late_cycles, packets;
+    /* revision 1.9 (SPEC 11.4): member i (0 = the first receiver) joined the stream at wire position base[i];
+     * joined[i] = its generation + 1 once it has, 0 before */
+    _Atomic uint32_t joined[ETAD_MAX_MEMBERS];
+    _Atomic uint64_t base[ETAD_MAX_MEMBERS];
     eta_histo send_h;                 /* send spacing, us */
 } etad_t;
 extern etad_t W;
@@ -192,6 +210,9 @@ int  control_set_cycle(uint32_t us, const char **err);   /* SPEC 1.6; persisted;
 int  control_rx_set(uint32_t buffer_ms, const char *output_id, const char **err);
 int  control_rx_pair(const char *device_id_hex, const char **err);   /* revision 1.8: SET PAIR_ID */
 int  control_pair(const char *id, const char **err);   /* 0, or -1 with *err */
+/* Revision 1.9: the receivers to play to, "a,b,..." (NAME or DEVICE_ID hex), the first leading the clock;
+ * "" = one receiver, as before groups. Persisted. 0, or -1 with *err. */
+int  control_set_group(const char *list, const char **err);
 
 /* ---- status_sock.c: /var/run/eta/etad.sock (docs/status-socket.md) ---- */
 int  status_sock_open(void);                   /* as root, before dropping privileges */

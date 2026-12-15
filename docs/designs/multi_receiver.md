@@ -62,6 +62,15 @@ The DACs run on separate crystals, typically 10–100 ppm apart. Without resampl
 *   **In product:** the sender shows `lag_i − lag_leader` for each member. This is the controller's error and excludes network and DAC latency differences.
 *   **CI (ground truth, no hardware):** `tests/ci_loopback.sh` gets a `group` binding. One sender and two `eta-rx --no-alsa` receivers run behind a Linux bridge in the namespace, with the simulated DACs at +60 and −40 ppm. Both run on one machine, so each simulated DAC knows exactly when it plays a given **test-signal index** (the `--verify` mapping makes this independent of `base_i`). Each receiver reports it on its status socket. The test asserts |offset| ≤ **100 µs** from 5 s to the end of a 30 s run, and checks that the follower's slips are close to the expected count (100 ppm × 30 s × rate).
 *   **On hardware (acoustic):** connect both DAC outputs to the two inputs of one stereo ADC and play the test signal at **below −70 dBFS**. A small tool cross-correlates the recording and prints the offset. This is what `dac_latency_us` gets calibrated against.
+
+    ```sh
+    tools/eta-sync-measure.py signal quiet.wav --seconds 60      # white noise, peaks at -72 dBFS
+    eta-send --iface <if> --file quiet.wav --receivers <rx1>,<rx2>
+    # record both ADC inputs (rx1 left, rx2 right) at the same rate, then:
+    tools/eta-sync-measure.py measure rec.wav                    # offset per second, median, spread
+    ```
+
+    With identical DACs the median should be near 0. A steady median is the DACs' latency difference: set `dac_latency_us` on rx2 to it (positive if rx2 plays later), restart, and measure again. The spread is what sync itself achieves.
 *   **Unit tests:** `test_proto` (SYNC and SYNC_LAG bytes and Appendix A), and a new `common/eta_sync.c` with its own test for the lag estimator and the slip decision. This shared, pure logic is what eta-rx calls, so it can be tested without a network.
 
 ## Decisions (owner, 2026-12-15)
