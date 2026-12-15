@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Mac: fewer dropouts on Wi-Fi after a restart:** ETA saves how fast each DAC's clock runs, so the next session starts in step. A measurement taken over Wi-Fi, or cut short by a restart, could be badly off, and starting from it made the receiver drop the stream again and again. ETA now saves it only from a wired session that played for over a minute, and ignores a saved value past ±200 ppm.
+
 ## [0.4.0] - 2026-12-15
 
 - **Bug fixes and stability improvements** for the Windows driver and installer, the macOS daemon, the senders and the DSF decoder. Update every computer that runs ETA.
