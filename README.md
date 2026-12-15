@@ -78,7 +78,7 @@ From source: `cd linux && sudo sh setup-receiver.sh` (receiver), `make -C mac &&
 
 `eta-send.exe` with the **Speakers (ETA)** driver: bit-perfect for players in exclusive mode. The driver isn't signed by Microsoft yet, so it only installs on PCs with test signing turned on: try it on a development machine, not your everyday PC. **ETA Direct** (`eta-direct.dll`, installed alongside) is for DAWs and players that bypass the Windows mixer: choose the ASIO driver type in their audio settings, then **ETA Direct**. Same clocking, bit-perfect for 16/24/32-bit integer audio. Install it with `ETA-<version>-windows-setup.exe` from the [latest release](https://github.com/etaaudio/ETA/releases/latest), which checks test signing first; building it yourself: [windows/driver/README.md](windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
 
-**ETA Player** (Start menu) plays files bit-perfect from a drag-and-drop playlist and shows the receiver, other computers waiting to pair (**Allow**) and the settings, like the Mac's ETA Player. **ETA → Keep in notification area** starts it with Windows, in the tray.
+**ETA Player** (Start menu) plays files bit-perfect from a drag-and-drop playlist (and MP3, AAC, WMA and Apple Lossless, decoded by Windows) and shows the receiver, other computers waiting to pair (**Allow**) and the settings, like the Mac's ETA Player. **ETA → Keep in notification area** starts it with Windows, in the tray.
 
 Settings live where Windows keeps audio settings: **Win+R → `mmsys.cpl` → Speakers (ETA) → Properties → ETA** (or Settings → Sound → More sound settings) has the send cycle and the receiver's buffer level ([Settings](#settings-send-cycle-and-buffer-level)).
 
