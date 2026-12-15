@@ -5,7 +5,10 @@
  * player (`play files`, docs/status-socket.md), which reads each track into RAM and feeds the stream
  * directly: Windows' mixer and volume are never in the way. Beside the playlist: the receiver's state,
  * computers waiting to pair with it (Allow: `rx pair <id>`), the send cycle, receiver buffer and DSD mode (as
- * the ETA tab), Unpair. All of it over eta-send's status socket, polled from a thread.
+ * the ETA tab), and one Receivers list: a tick per receiver plays to it (`group`, several together: beta),
+ * its outputs under it (`rx output`, several in sync), Unpair. All of it over eta-send's status socket,
+ * polled from a thread. Not here, as eta-send refuses them on Windows: choosing the network adapter
+ * (chosen at install) and pairing a receiver that is only heard (`pair`).
  * "Keep in notification area" starts it with Windows, in the tray, and says when a computer is waiting
  * to pair. Installing and updating stay with the installer; "Uninstall ETA..." runs its uninstaller.
  * MP3, AAC, WMA and Apple Lossless, which eta-send doesn't read, are decoded here by Windows' Media
@@ -41,10 +44,10 @@
 enum {
     ID_PREV = 100, ID_PLAY, ID_STOP, ID_NEXT, ID_TITLE, ID_FORMAT, ID_POS, ID_SEEK, ID_DUR, ID_LIST,
     ID_G_RX, ID_VERDICT, ID_INFO, ID_LEVEL, ID_G_WAIT, ID_WAIT, ID_ALLOW, ID_G_SET, ID_L_CYCLE, ID_CYCLE,
-    ID_L_BUF, ID_BUFFER, ID_L_DSD, ID_DSD, ID_L_DAC, ID_DAC, ID_L_NET, ID_NET, ID_G_PAIR, ID_PAIRED, ID_UNPAIR, ID_PAIRNOTE,
-    IDM_ADD_FILES = 200, IDM_ADD_FOLDER, IDM_TRAY, IDM_UNINSTALL, IDM_EXIT, IDM_OPEN, IDM_PLAY_ROW, IDM_REMOVE,
+    ID_L_BUF, ID_BUFFER, ID_L_DSD, ID_DSD, ID_L_NET, ID_NET, ID_G_PAIR, ID_RXLIST, ID_UNPAIR, ID_PAIRNOTE,
+    IDM_ADD_FILES = 200, IDM_ADD_FOLDER, IDM_TRAY, IDM_UNINSTALL, IDM_EXIT, IDM_OPEN, IDM_PLAY_ROW, IDM_REMOVE, IDM_UNPAIR,
 };
-enum { WM_APP_STATUS = WM_APP + 1, WM_APP_ERROR, WM_APP_TRAY };
+enum { WM_APP_STATUS = WM_APP + 1, WM_APP_ERROR, WM_APP_TRAY, WM_APP_PEERS };
 #define CLASS L"ETAPlayer"
 #define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define RUN_VALUE L"ETA Player"
@@ -73,7 +76,6 @@ static bool player_on, paused, seeking;
 static unsigned shown_cycle, shown_buffer, shown_dsd = 99;
 static char waiting_ids[4][33], shown_waiting[200], told_waiting[200];
 static bool show_waiting;   /* the Waiting to pair box, at the top of the panel, only while someone waits (as on the Mac) */
-static char dac_ids[8][65], shown_dacs[1200];   /* the receiver's devices in the Receiver DAC box: rx_outputs */
 static wchar_t shown_net[100];
 static COLORREF verdict_color;
 
@@ -199,7 +201,7 @@ static bool jnext(const char **p, const char *end, char *out, size_t cap)
 
 static DWORD WINAPI run_thread(void *arg)
 {
-    char *cmd = arg, r[1024];
+    char *cmd = arg, r[1024];   /* `play files` is long, but its reply is short */
     wchar_t e[300], w[600], name[64];
     e[0] = 0;
     if (ask(cmd, r, sizeof r)) wcscpy(e, L"eta-send isn't running. It starts at logon: Task Scheduler, \"ETA sender\".");
@@ -223,10 +225,10 @@ static void run_owned(char *cmd)
 
 static void run(const char *fmt, ...)
 {
-    char *c = malloc(256);
+    char *c = malloc(1024);   /* `group` with 8 receivers */
     va_list ap;
     va_start(ap, fmt);
-    if (c) vsnprintf(c, 256, fmt, ap);
+    if (c) vsnprintf(c, 1024, fmt, ap);
     va_end(ap);
     run_owned(c);
 }
@@ -234,10 +236,15 @@ static void run(const char *fmt, ...)
 static DWORD WINAPI poller(void *arg)
 {
     (void)arg;
-    for (;;) {
+    for (unsigned tick = 0;; tick++) {
         char *s = malloc(16384);
         if (s && ask("status", s, 16384)) { free(s); s = NULL; }   /* NULL: eta-send isn't running */
         if (!PostMessageW(win, WM_APP_STATUS, 0, (LPARAM)s)) free(s);
+        if (tick % 8 == 0) {   /* the receivers heard: every 2 s, as on the Mac */
+            char *p = malloc(8192);
+            if (p && ask("peers", p, 8192)) p[0] = 0;
+            if (p && !PostMessageW(win, WM_APP_PEERS, 0, (LPARAM)p)) free(p);
+        }
         Sleep(250);
     }
     return 0;
@@ -722,6 +729,214 @@ static void on_player(const char *j)
 
 static void layout(void);
 
+/* ---- the Receivers list (as the Mac's): a tick per receiver, its outputs under it ----
+ * A receiver ticked plays (revision 1.9, `group a,b`, beta: the first ticked leads the clock); under the
+ * paired one its outputs, the ones playing first, the rest folded under "Other outputs (n)" (revision 1.10,
+ * `rx output a b`: they play in sync, the first leads). One receiver and one output stay ticked. */
+enum { ROW_RX, ROW_OUT, ROW_FOLD };
+typedef struct { int kind, check, indent; char key[80]; wchar_t text[96], detail[200]; } rxrow;   /* check: 0 none, 1 off, 2 on */
+static rxrow rows[40];
+static int nrows, nheard;
+static bool other_open, filling;
+static char status_j[16384], peers_j[8192], paired_id[80];
+static char chosen_key[8][80], chosen_sel[8][80], use_ids[8][80];   /* the receivers playing, by id and as `group` names them; the outputs playing */
+static int nchosen, nuse;
+
+/* A string value as it is in the JSON (ids: hex, MACs, udp:[fe80::...]); "" if absent or null. */
+static char *jraw(const char *j, const char *key, char *out, size_t cap)
+{
+    char v[128];
+    jsub(j, key, v, sizeof v);
+    size_t n = v[0] == '"' && strlen(v) >= 2 ? strlen(v) - 2 : 0;
+    snprintf(out, cap, "%.*s", (int)n, v + 1);
+    return out;
+}
+
+/* The object in array text arr whose key is val, copied to out; false if none. */
+static bool jfind_obj(const char *arr, const char *key, const char *val, char *out, size_t cap)
+{
+    char k[80];
+    for (const char *p = arr, *e = arr + strlen(arr); jnext(&p, e, out, cap);)
+        if (!strcmp(jraw(out, key, k, sizeof k), val)) return true;
+    return false;
+}
+
+static void add_row(int kind, int check, int indent, const char *key, const wchar_t *text, const wchar_t *detail)
+{
+    if (nrows == N(rows)) return;
+    rxrow *r = &rows[nrows++];
+    memset(r, 0, sizeof *r);
+    r->kind = kind;
+    r->check = check;
+    r->indent = indent;   /* in steps of the list's blank image width: the tick moves too, so outputs sit under their receiver */
+    snprintf(r->key, sizeof r->key, "%s", key);
+    swprintf(r->text, N(r->text), L"%ls", text);
+    swprintf(r->detail, N(r->detail), L"%ls", detail);
+}
+
+/* The paired receiver's outputs (status rx_outputs): those playing, leader first, then the fold. */
+static void add_outputs(const char *j)
+{
+    static char outs[4096];
+    char obj[512], id[80];
+    wchar_t name[64], t[96];
+    jsub(j, "rx_outputs", outs, sizeof outs);
+    const char *e = outs + strlen(outs);
+    nuse = 0;
+    for (int pass = 0; pass < 2; pass++)   /* the leader, then the others in use */
+        for (const char *p = outs; nuse < 8 && jnext(&p, e, obj, sizeof obj);)
+            if (jbool(obj, "current") && jbool(obj, "leader") == !pass) jraw(obj, "id", use_ids[nuse++], sizeof use_ids[0]);
+    int unused = 0;
+    for (int pass = 0; pass < 2; pass++)   /* the ones in use, then the rest */
+        for (const char *p = outs; jnext(&p, e, obj, sizeof obj);) {
+            jraw(obj, "id", id, sizeof id);
+            bool on = false;
+            for (int i = 0; i < nuse; i++) on |= !strcmp(use_ids[i], id);
+            if (pass == 0 || on) continue;
+            unused++;
+        }
+    for (int i = 0; i < nuse; i++) {
+        jfind_obj(outs, "id", use_ids[i], obj, sizeof obj);
+        jstr(obj, "name", name, N(name));
+        swprintf(t, N(t), L"%ls%ls", name[0] ? name : L"?", nuse > 1 && i == 0 ? L" (leads)" : L"");
+        add_row(ROW_OUT, 2, 1, use_ids[i], t, L"");
+    }
+    if (!unused) return;
+    swprintf(t, N(t), L"%ls Other outputs (%d)", other_open ? L"\u25be" : L"\u25b8", unused);
+    add_row(ROW_FOLD, 0, 1, "", t, L"");
+    for (const char *p = outs; other_open && jnext(&p, e, obj, sizeof obj);) {
+        jraw(obj, "id", id, sizeof id);
+        bool on = false;
+        for (int i = 0; i < nuse; i++) on |= !strcmp(use_ids[i], id);
+        if (on) continue;
+        jstr(obj, "name", name, N(name));
+        add_row(ROW_OUT, 1, 2, id, name[0] ? name : L"?", L"");
+    }
+}
+
+/* Rebuilds the rows from the last status and peers, and updates the list where they differ. */
+static void rx_refresh(void)
+{
+    static char members[8192], pgroup[4096], seen[4096];
+    char obj[1024], id[80], st[32], pname[80];
+    wchar_t name[64], shown[100], detail[200], w[100];
+    const char *j = status_j;
+    rxrow old[N(rows)];
+    int nold = nrows;
+    memcpy(old, rows, sizeof rows);
+    nrows = nheard = nchosen = 0;
+    jsub(j, "group", members, sizeof members);
+    jsub(peers_j, "group", pgroup, sizeof pgroup);
+    jsub(peers_j, "seen", seen, sizeof seen);
+    jsub(peers_j, "paired", obj, sizeof obj);
+    jraw(obj, "id", paired_id, sizeof paired_id);
+    jraw(obj, "name", pname, sizeof pname);
+    jstr(j, "receiver", shown, N(shown));
+
+    /* the receivers playing: the group's members, else the paired one (by DEVICE_ID, or name for one known by address) */
+    for (const char *p = members, *e = p + strlen(p); nchosen < 8 && jnext(&p, e, obj, sizeof obj); nchosen++) {
+        jraw(obj, "select", chosen_sel[nchosen], sizeof chosen_sel[0]);
+        if (!jraw(obj, "id", chosen_key[nchosen], sizeof chosen_key[0])[0]) strcpy(chosen_key[nchosen], chosen_sel[nchosen]);
+    }
+    char pk[80];   /* eta-send names the paired one by address in `paired`, by DEVICE_ID in `group`: the same receiver */
+    for (const char *p = pgroup, *e = p + strlen(p); pname[0] && jnext(&p, e, obj, sizeof obj);)
+        if (!strcmp(jraw(obj, "name", pk, sizeof pk), pname)) { jraw(obj, "id", paired_id, sizeof paired_id); break; }
+    if (!nchosen && paired_id[0]) {
+        strcpy(chosen_key[0], paired_id);
+        snprintf(chosen_sel[0], sizeof chosen_sel[0], "%s", strchr(paired_id, ':') ? pname : paired_id);
+        nchosen = 1;
+    }
+
+    /* every receiver: members, then the paired ones and those heard, each once */
+    const char *lists[] = { members, pgroup, seen };
+    char done[24][80];
+    int ndone = 0;
+    for (int l = 0; l < 3; l++)
+        for (const char *p = lists[l], *e = p + strlen(p); ndone < 24 && jnext(&p, e, obj, sizeof obj);) {
+            if (!jraw(obj, "id", id, sizeof id)[0] && (l || !jraw(obj, "select", id, sizeof id)[0])) continue;
+            bool dup = false;
+            for (int i = 0; i < ndone; i++) dup |= !strcmp(done[i], id);
+            if (dup) continue;
+            strcpy(done[ndone++], id);
+            jstr(obj, "name", name, N(name));
+            char m[1024] = "", sd[1024] = "";
+            bool member = false, ingroup = jfind_obj(pgroup, "id", id, sd, sizeof sd), heard = jfind_obj(seen, "id", id, sd, sizeof sd);
+            for (const char *q = members, *qe = q + strlen(q); !member && jnext(&q, qe, m, sizeof m);) {
+                char k[80];
+                if (!jraw(m, "id", k, sizeof k)[0]) jraw(m, "select", k, sizeof k);
+                member = !strcmp(k, id);
+            }
+            if (!member) m[0] = 0;
+            if (heard) jraw(sd, "status", st, sizeof st);
+            else strcpy(st, member || ingroup ? "paired" : "");
+            /* under the name, as the Mac's: the DAC, the status unless paired, and while several play the role, sync and slips */
+            detail[0] = 0;
+            wchar_t part[200];
+#define PART(...) do { swprintf(part, N(part), __VA_ARGS__); if (part[0]) swprintf(detail + wcslen(detail), N(detail) - wcslen(detail), L"%ls%ls", detail[0] ? L" \u00b7 " : L"", part); } while (0)
+            jstr(heard ? sd : m, heard ? "detail" : "dac", w, N(w));
+            if (!w[0] && member) jstr(m, "dac", w, N(w));
+            PART(L"%ls", w);
+            MultiByteToWideChar(CP_UTF8, 0, !strcmp(st, "paired") ? "" : !strcmp(st, "refused") ? "paired to another sender" : st, -1, w, N(w));
+            PART(L"%ls", w);
+            if (nchosen > 1 && member) {
+                double se = jnum(m, "sync_error_us"), sl = jnum(m, "slips");
+                PART(L"%ls", jstr(m, "role", w, N(w)));
+                if (isfinite(se)) PART(L"sync %+.0f \u00b5s", se);
+                if (isfinite(sl)) PART(L"%g slips", sl);
+            }
+            if (member) PART(L"%ls", jstr(m, "last_error", w, N(w)));
+#undef PART
+            bool on = false;
+            for (int i = 0; i < nchosen; i++) on |= !strcmp(chosen_key[i], id);
+            bool can = strcmp(st, "discovered") && strcmp(st, "refused");   /* those need `pair`, which eta-send refuses */
+            if (!name[0]) MultiByteToWideChar(CP_UTF8, 0, id, -1, name, N(name));
+            add_row(ROW_RX, can ? (on ? 2 : 1) : 0, 0, id, name, detail);
+            nheard++;
+            if ((paired_id[0] && !strcmp(id, paired_id)) || (shown[0] && !wcscmp(name, shown))) add_outputs(j);
+        }
+
+    set_text(ID_PAIRNOTE, !nheard ? L"No receivers heard in the last minute. To pair this PC, choose Allow in ETA Player on a "
+                                    L"computer that's paired, or use eta-tui on the receiver (key p)."
+                          : nheard < 2 ? L"Others show here once heard. Tick several to play to them together (beta)."
+                          : L"Tick several to play to them together (beta); the first ticked leads the clock.");
+    HWND lv = item(ID_RXLIST);
+    filling = true;
+    while (ListView_GetItemCount(lv) > nrows) ListView_DeleteItem(lv, ListView_GetItemCount(lv) - 1);
+    for (int i = 0; i < nrows; i++) {
+        rxrow *r = &rows[i];
+        if (i >= ListView_GetItemCount(lv)) ListView_InsertItem(lv, (&(LVITEMW){ .mask = LVIF_TEXT, .iItem = i, .pszText = (wchar_t *)L"" }));
+        else if (i < nold && !memcmp(&old[i], r, sizeof *r)) continue;
+        ListView_SetItem(lv, (&(LVITEMW){ .mask = LVIF_TEXT | LVIF_INDENT, .iItem = i, .pszText = r->text, .iIndent = r->indent }));
+        ListView_SetItemText(lv, i, 1, r->detail);
+        ListView_SetItemState(lv, i, INDEXTOSTATEIMAGEMASK(r->check), LVIS_STATEIMAGEMASK);
+    }
+    filling = false;
+}
+
+/* A tick changed by the user: play to that receiver or output too, or leave it out (one stays). */
+static void rx_toggle(int i, bool on)
+{
+    rxrow *r = &rows[i];
+    char l[1024] = "";
+    int n = 0;
+    if (r->kind == ROW_RX) {
+        for (int k = 0; k < nchosen; k++)
+            if (on || strcmp(chosen_key[k], r->key)) n += snprintf(l + strlen(l), sizeof l - strlen(l), "%s%s", n ? "," : "", chosen_sel[k]) > 0;
+        if (on) {   /* `group` names a receiver by DEVICE_ID, or by name if it is known only by address */
+            char name[100] = "";
+            WideCharToMultiByte(CP_UTF8, 0, r->text, -1, name, sizeof name, NULL, NULL);
+            n += snprintf(l + strlen(l), sizeof l - strlen(l), "%s%s", n ? "," : "", strchr(r->key, ':') ? name : r->key) > 0;
+        }
+        if (n) run("group %s", l);
+    } else if (r->kind == ROW_OUT) {
+        for (int k = 0; k < nuse; k++)
+            if (on || strcmp(use_ids[k], r->key)) n += snprintf(l + strlen(l), sizeof l - strlen(l), "%s%s", n ? " " : "", use_ids[k]) > 0;
+        if (on) n += snprintf(l + strlen(l), sizeof l - strlen(l), "%s%s", n ? " " : "", r->key) > 0;
+        if (n && n <= 4) run("rx output %s", l);
+    }
+    r->check = -1;   /* the tick follows eta-send: the next status sets it, or puts it back if refused */
+}
+
 static void on_status(const char *j)
 {
     wchar_t v[300], st[32], rx[100], dac[100], ifc[100], err[200], info[700], name[64];
@@ -805,31 +1020,6 @@ static void on_status(const char *j)
         layout();
     }
 
-    /* Revision 1.5: the receiver's playback devices; choosing one sends `rx output <id>` */
-    char dacs[1200] = "";
-    const char *q = up ? jfind(j, "rx_outputs") : NULL, *qe = q && *q == '[' ? jend(q) : q;
-    int nd = 0, cur = -1;
-    wchar_t dnames[8][64];
-    while (q && nd < 8 && jnext(&q, qe, obj, sizeof obj)) {
-        char id[80];
-        jsub(obj, "id", id, sizeof id);
-        snprintf(dac_ids[nd], sizeof dac_ids[nd], "%.*s", id[0] == '"' ? (int)strlen(id) - 2 : 0, id + 1);
-        jstr(obj, "name", dnames[nd], N(dnames[nd]));
-        if (!dnames[nd][0]) MultiByteToWideChar(CP_UTF8, 0, dac_ids[nd], -1, dnames[nd], N(dnames[nd]));
-        if (jbool(obj, "current")) cur = nd;
-        strncat(dacs, obj, sizeof dacs - strlen(dacs) - 1);
-        nd++;
-    }
-    HWND dc = item(ID_DAC);
-    if (strcmp(dacs, shown_dacs) && !SendMessageW(dc, CB_GETDROPPEDSTATE, 0, 0)) {
-        SendMessageW(dc, CB_RESETCONTENT, 0, 0);
-        for (int i = 0; i < nd; i++) SendMessageW(dc, CB_ADDSTRING, 0, (LPARAM)dnames[i]);
-        if (!nd) SendMessageW(dc, CB_ADDSTRING, 0, (LPARAM)L"\u2014");
-        SendMessageW(dc, CB_SETCURSEL, nd ? cur : 0, 0);
-        snprintf(shown_dacs, sizeof shown_dacs, "%s", dacs);
-    }
-    EnableWindow(dc, paired && nd > 0);
-
     /* The network path: on Windows the adapter is chosen at install (install.ps1 -Interface), so it only shows */
     wchar_t net[100];
     swprintf(net, N(net), L"%ls", ifc[0] ? ifc : L"\u2014");
@@ -854,13 +1044,21 @@ static void on_status(const char *j)
     EnableWindow(item(ID_DSD), mode < N(DSDS));   /* an eta-send from before 0.3.5 has no DSD setting */
     EnableWindow(item(ID_CYCLE), up);
     EnableWindow(item(ID_BUFFER), paired);
-    swprintf(info, N(info), L"%ls%ls", paired ? L"Paired with " : L"Not paired", paired ? (rx[0] ? rx : L"a receiver") : L"");
-    set_text(ID_PAIRED, info);
     EnableWindow(item(ID_UNPAIR), paired);
     on_player(up ? j : NULL);
+    snprintf(status_j, sizeof status_j, "%s", up ? j : "");
+    rx_refresh();
 }
 
 /* ---- window ---- */
+
+/* A blank image list: report view indents a row, tick and all, by its image width, so outputs nest under their receiver. */
+static void rx_indent(void)
+{
+    HIMAGELIST il = ImageList_Create(S(18), 1, ILC_COLOR32, 0, 0);
+    HIMAGELIST old = ListView_SetImageList(item(ID_RXLIST), il, LVSIL_SMALL);
+    if (old) ImageList_Destroy(old);
+}
 
 static void make_fonts(void)
 {
@@ -900,22 +1098,21 @@ static void layout(void)
     PUT(ID_INFO, x + in, y + S(60), iw, S(104));
     PUT(ID_LEVEL, x + in, y + S(170), iw, S(10));
     y += S(204);
-    PUT(ID_G_SET, x, y, w, S(188));
+    PUT(ID_G_SET, x, y, w, S(156));
     PUT(ID_L_CYCLE, x + in, y + S(28), S(100), S(20));
     PUT(ID_CYCLE, x + in + S(104), y + S(24), iw - S(104), S(240));
     PUT(ID_L_BUF, x + in, y + S(60), S(100), S(20));
     PUT(ID_BUFFER, x + in + S(104), y + S(56), iw - S(104), S(240));
     PUT(ID_L_DSD, x + in, y + S(92), S(100), S(20));
     PUT(ID_DSD, x + in + S(104), y + S(88), iw - S(104), S(240));
-    PUT(ID_L_DAC, x + in, y + S(124), S(100), S(20));
-    PUT(ID_DAC, x + in + S(104), y + S(120), iw - S(104), S(240));
-    PUT(ID_L_NET, x + in, y + S(156), S(100), S(20));
-    PUT(ID_NET, x + in + S(104), y + S(152), iw - S(104), S(240));
-    y += S(196);
-    PUT(ID_G_PAIR, x, y, w, S(108));
-    PUT(ID_PAIRED, x + in, y + S(28), iw - S(96), S(20));
-    PUT(ID_UNPAIR, x + w - in - S(90), y + S(24), S(90), S(28));
-    PUT(ID_PAIRNOTE, x + in, y + S(58), iw, S(44));
+    PUT(ID_L_NET, x + in, y + S(124), S(100), S(20));
+    PUT(ID_NET, x + in + S(104), y + S(120), iw - S(104), S(240));
+    y += S(164);
+    int b = H - pad;   /* the Receivers box fills the rest */
+    PUT(ID_G_PAIR, x, y, w, b - y);
+    PUT(ID_RXLIST, x + in, y + S(24), iw, b - y - S(24) - S(66));
+    PUT(ID_PAIRNOTE, x + in, b - S(58), iw - S(100), S(52));
+    PUT(ID_UNPAIR, x + w - in - S(90), b - S(42), S(90), S(28));
 #undef PUT
     EndDeferWindowPos(d);
     HWND lv = item(ID_LIST);
@@ -924,6 +1121,9 @@ static void layout(void)
     ListView_SetColumnWidth(lv, 1, (lw - S(26) - S(64)) * 6 / 10);
     ListView_SetColumnWidth(lv, 2, (lw - S(26) - S(64)) * 4 / 10);
     ListView_SetColumnWidth(lv, 3, S(64));
+    HWND rl = item(ID_RXLIST);
+    ListView_SetColumnWidth(rl, 0, iw * 55 / 100);
+    ListView_SetColumnWidth(rl, 1, iw - iw * 55 / 100 - GetSystemMetrics(SM_CXVSCROLL) - S(4));
     int tabs[] = { 64 };   /* dialog units: the info lines' values line up */
     SendMessageW(item(ID_INFO), EM_SETTABSTOPS, 1, (LPARAM)tabs);
 }
@@ -970,15 +1170,15 @@ static void create(void)
     add(L"STATIC", L"DSD", SS_LEFT, ID_L_DSD);
     c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_DSD);
     for (size_t i = 0; i < N(DSD_NAMES); i++) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)DSD_NAMES[i]);
-    add(L"STATIC", L"Receiver DAC", SS_LEFT, ID_L_DAC);
-    add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_DAC);
     add(L"STATIC", L"Network path", SS_LEFT, ID_L_NET);
     EnableWindow(add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, ID_NET), FALSE);   /* chosen at install */
-    add(L"BUTTON", L"Pairing", BS_GROUPBOX, ID_G_PAIR);
-    add(L"STATIC", L"", SS_LEFTNOWORDWRAP | SS_NOPREFIX | SS_ENDELLIPSIS, ID_PAIRED);
+    add(L"BUTTON", L"Receivers", BS_GROUPBOX, ID_G_PAIR);
+    HWND rl = add(WC_LISTVIEWW, L"", WS_BORDER | WS_TABSTOP | LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL, ID_RXLIST);
+    ListView_SetExtendedListViewStyle(rl, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_LABELTIP | LVS_EX_DOUBLEBUFFER);
+    for (int i = 0; i < 2; i++) ListView_InsertColumn(rl, i, (&(LVCOLUMNW){ .mask = LVCF_WIDTH, .cx = 100 }));
+    rx_indent();
+    add(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, ID_PAIRNOTE);
     add(L"BUTTON", L"Unpair\u2026", BS_PUSHBUTTON | WS_TABSTOP, ID_UNPAIR);
-    add(L"STATIC", L"To pair this PC, choose Allow in ETA Player on a computer that's paired, or use eta-tui on the receiver (key p).",
-        SS_LEFT, ID_PAIRNOTE);
 
     HMENU m = CreateMenu(), f = CreatePopupMenu();
     AppendMenuW(f, MF_STRING, IDM_ADD_FILES, L"&Add Music\u2026\tCtrl+O");
@@ -1052,8 +1252,42 @@ static void menu_at(HMENU m, POINT pt)
     DestroyMenu(m);
 }
 
+static LRESULT on_rx_notify(NMHDR *h)
+{
+    switch (h->code) {
+    case LVN_ITEMCHANGED: {   /* a tick, by mouse or Space */
+        NMLISTVIEW *v = (NMLISTVIEW *)h;
+        UINT was = v->uOldState & LVIS_STATEIMAGEMASK, now = v->uNewState & LVIS_STATEIMAGEMASK;
+        if (!filling && (v->uChanged & LVIF_STATE) && was && now && was != now && v->iItem >= 0 && v->iItem < nrows) {
+            rx_toggle(v->iItem, now == INDEXTOSTATEIMAGEMASK(2));
+            rx_refresh();   /* back to what is playing until eta-send has it */
+        }
+        return 0;
+    }
+    case NM_CLICK:
+    case NM_RETURN: {
+        int i = ListView_GetNextItem(h->hwndFrom, -1, LVNI_SELECTED);
+        if (h->code == NM_CLICK) i = ((NMITEMACTIVATE *)h)->iItem;
+        if (i >= 0 && i < nrows && rows[i].kind == ROW_FOLD) { other_open = !other_open; rx_refresh(); }
+        return 0;
+    }
+    case NM_RCLICK: {   /* Unpair, on the paired receiver, as on the Mac */
+        int i = ((NMITEMACTIVATE *)h)->iItem;
+        if (i < 0 || i >= nrows || rows[i].kind != ROW_RX || strcmp(rows[i].key, paired_id)) return 0;
+        HMENU m = CreatePopupMenu();
+        AppendMenuW(m, MF_STRING, IDM_UNPAIR, L"Unpair\u2026");
+        POINT pt;
+        GetCursorPos(&pt);
+        menu_at(m, pt);
+        return 0;
+    }
+    }
+    return 0;
+}
+
 static LRESULT on_notify(NMHDR *h)
 {
+    if (h->idFrom == ID_RXLIST) return on_rx_notify(h);
     if (h->idFrom != ID_LIST) return 0;
     switch (h->code) {
     case LVN_GETDISPINFOW: {
@@ -1112,11 +1346,12 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_CREATE: win = h; dpi = GetDpiForWindow(h); create(); return 0;
     case WM_SIZE: layout(); return 0;
-    case WM_GETMINMAXINFO: ((MINMAXINFO *)lp)->ptMinTrackSize = (POINT){ S(820), S(720) }; return 0;
+    case WM_GETMINMAXINFO: ((MINMAXINFO *)lp)->ptMinTrackSize = (POINT){ S(820), S(760) }; return 0;
     case WM_DPICHANGED: {
         RECT *r = (RECT *)lp;
         dpi = HIWORD(wp);
         make_fonts();
+        rx_indent();
         SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
     }
@@ -1130,6 +1365,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
     }
     case WM_APP_STATUS: on_status((char *)lp); free((char *)lp); return 0;
+    case WM_APP_PEERS: snprintf(peers_j, sizeof peers_j, "%s", (char *)lp); free((char *)lp); rx_refresh(); return 0;
     case WM_APP_ERROR: MessageBoxW(h, (wchar_t *)lp, L"ETA", MB_OK | MB_ICONWARNING); free((wchar_t *)lp); return 0;
     case WM_APP_TRAY:
         if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == NIN_BALLOONUSERCLICK) show();
@@ -1177,6 +1413,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         case ID_UNPAIR:
+        case IDM_UNPAIR:
             if (MessageBoxW(h, L"Unpair this PC from the receiver?\n\nTo pair again, choose Allow in ETA Player on a computer that's "
                                L"still paired, or use eta-tui on the receiver (key p).",
                             L"Unpair", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) == IDOK) run("unpair");
@@ -1184,12 +1421,10 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case ID_CYCLE:
         case ID_BUFFER:
         case ID_DSD:
-        case ID_DAC:
             if (HIWORD(wp) == CBN_SELCHANGE) {
                 int i = (int)SendMessageW((HWND)lp, CB_GETCURSEL, 0, 0);
                 if (LOWORD(wp) == ID_CYCLE && i >= 0 && i < (int)N(CYCLES)) run("cycle %u", shown_cycle = CYCLES[i]);
                 if (LOWORD(wp) == ID_BUFFER && i >= 0 && i < (int)N(BUFFERS)) run("rx buffer %u", shown_buffer = BUFFERS[i]);
-                if (LOWORD(wp) == ID_DAC && i >= 0 && i < 8 && dac_ids[i][0]) run("rx output %s", dac_ids[i]);
                 if (LOWORD(wp) == ID_DSD && i >= 0 && i < (int)N(DSDS)) run("dsd %s", DSD_MODES[shown_dsd = (unsigned)i]);
             }
             break;
@@ -1252,7 +1487,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int shown)
     load();
     dpi = GetDpiForSystem();
     HWND h = CreateWindowExW(0, CLASS, L"ETA Player", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
-                             S(1160), S(720), NULL, NULL, inst, NULL);
+                             S(1160), S(800), NULL, NULL, inst, NULL);
     if (!h) return 1;
     if (tray_wanted()) set_tray(true);   /* the tray icon, and the Run entry pointing at this copy */
     if (!tray_start || !tray_wanted()) ShowWindow(h, shown);
