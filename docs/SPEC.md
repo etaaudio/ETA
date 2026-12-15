@@ -10,6 +10,7 @@
 *   **Revision 1.6 (2026-12-09):** the cycle is the sender's choice, 250–4,000 µs in steps of 250 (OPEN CYCLE_US; Sections 4.2, 8.2). A receiver before 1.6 answers anything but 500 with ERROR `BAD_PACKET_SIZE`; the sender then uses 500 for that receiver.
 *   **Revision 1.7 (2026-12-09):** switching between paired senders. A sender whose audio has just started MAY mark its OPEN with TAKEOVER (tag `0x1D`); the receiver then ends the current stream, tells that sender with the new ERROR `TAKEN_OVER` (`0x0009`) and accepts the new one (Section 11). A sender that only sends digital silence SHOULD close its stream (Section 4.2). A receiver before 1.7 ignores the tag and answers BUSY as before; a sender before 1.7 treats TAKEN_OVER as an unknown error.
 *   **Revision 1.8 (2026-12-14):** pairing without the receiver's console (Section 11.3). A sender MAY send HOST_ID (tag `0x1E`) in HELLO; a new sender with the HOST_ID of a paired peer is paired on its own. A receiver MAY list senders waiting to pair in CAPS (WAITING, tag `0x22`), and a paired sender MAY pair one with SET PAIR_ID (tag `0x1F`). Earlier devices ignore the new tags; pairing then works as in revision 1.7.
+*   **Revision 1.9 (2026-12-15):** groups: one sender plays one stream to several receivers that play in sync (Sections 10.3, 11.4). A receiver reports its lag in STATUS (SYNC_LAG, tag `0x23`); the sender tells the others to hold the first receiver's lag with the new message SYNC (type `0x18`, TARGET_LAG, tag `0x24`). A receiver before 1.9 drops SYNC as an unknown type and plays the group's stream unsynced; nothing changes for one receiver.
 *   **License:** CC BY 4.0 (see `docs/LICENSE-SPEC`)
 *   **Design document:** `docs/designs/eta_design.md` (revision 3). Where the two disagree on wire behavior, this document wins.
 
@@ -46,6 +47,8 @@ The words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as defined in RFC 
 | **Epoch** | A 16-bit value each side picks at random when its process starts. A changed epoch means that side restarted. |
 | **ETA packet** | The bytes after the Ethernet header: a ETA header plus its payload. |
 | **`max_packet`** | The largest ETA packet allowed in a stream. |
+| **Group** | Receivers one sender plays the same audio to, each with its own stream (Section 11.4, revision 1.9). The first that streams is the **leader**; the others are **followers**. |
+| **Lag** | How long after a cycle-start packet arrives its first frame leaves the DAC, as the receiver measures it (Section 10.3). |
 | **Paired peer** | The one address an implementation exchanges messages with after pairing: a MAC address on raw Ethernet, or a link-local IPv6 address and interface on the UDP binding (Section 2.5). |
 
 ### 1.4 Byte order and encoding
@@ -261,6 +264,8 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x20` | ERROR_CODE | 2 bytes (Section 9) | single |
 | `0x21` | ERROR_TEXT | UTF-8, for logs only | single |
 | `0x22` | WAITING | a sender waiting to pair: DEVICE_ID (16 bytes), name length (1), name (UTF-8, cut to 40 bytes); one TLV per sender, at most 4 (Section 11.3) | single, repeated |
+| `0x23` | SYNC_LAG | 8 bytes: the receiver's lag in ns (signed, 4 bytes), then frames slipped since OPEN (4 bytes) (Section 10.3) | single |
+| `0x24` | TARGET_LAG | 4 bytes: in SYNC, the lag in ns a follower holds (signed; 1 to 1,000,000,000) (Section 10.3) | single |
 
 ## 7. Messages
 
@@ -277,6 +282,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x15` | PROBE | sender → receiver | unicast |
 | `0x16` | PROBE_OK | receiver → sender | unicast |
 | `0x17` | SET | sender → receiver | unicast |
+| `0x18` | SYNC | sender → receiver (revision 1.9) | unicast |
 | `0x20` | STATUS | receiver → sender | unicast |
 | `0x21` | NACK | reserved for retransmission; MUST NOT be sent in version 1 | — |
 | `0x7F` | ERROR | either | unicast |
@@ -288,12 +294,13 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | HELLO | VERSIONS | NAME, DEVICE_ID, HOST_ID |
 | CAPS | VERSIONS (the one chosen version), NAME, FORMATS, MAX_PACKET, STATE | DAC_NAME, DEVICE_ID, BUFFER_MS, OUTPUTS, WAITING |
 | SET | at least one of BUFFER_MS, OUTPUT_ID, PAIR_ID | — |
+| SYNC | GENERATION, TARGET_LAG | — |
 | OPEN | GENERATION, FORMAT, RATE, MAX_PACKET, PACKETS_PER_CYCLE, CYCLE_US | TAKEOVER |
 | OPEN_OK | GENERATION | ALSA_BUFFER, ALSA_PERIOD |
 | CLOSE | GENERATION | — |
 | PROBE | PROBE_SIZE, PAD (enough to reach PROBE_SIZE) | — |
 | PROBE_OK | PROBE_SIZE | — |
-| STATUS | STATE, OUTPUT_RUNNING; and while STREAMING: GENERATION, PLAYED_POS, OUTPUT_DELAY, RING_LEVEL, COUNTERS | ARRIVAL_SUMMARY, WRITE_SUMMARY |
+| STATUS | STATE, OUTPUT_RUNNING; and while STREAMING: GENERATION, PLAYED_POS, OUTPUT_DELAY, RING_LEVEL, COUNTERS | ARRIVAL_SUMMARY, WRITE_SUMMARY, SYNC_LAG |
 | ERROR | ERROR_CODE | VERSIONS, ERROR_TEXT |
 
 *   **Missing required TLV:** the message MUST be dropped and counted.
@@ -425,6 +432,20 @@ These are the minimum rules that let any sender follow any receiver's DAC clock.
 *   **Target level:** the sender aims for the receiver's BUFFER_MS from its latest CAPS, or 50 ms if CAPS had none. A larger level rides out longer network stalls (Wi-Fi); a smaller one lowers latency. A sender that reports output latency to its audio system SHOULD include the level.
 *   **Changing the level:** a receiver that changes its BUFFER_MS sends CAPS to its paired senders and ends a running stream as if T_IDLE had expired, so the next stream starts at the new level.
 
+### 10.3 Group sync (revision 1.9)
+
+A group's receivers each follow their own DAC, and a sender's rate can follow only one of them (the leader, Section 11.4). The others stay in step with the leader by measuring the same quantity and holding it equal.
+
+*   **Lag:** for each cycle-start AUDIO packet of its stream, a receiver of revision 1.9 takes the packet's wire position minus the position its DAC plays at the packet's arrival time (PLAYED_POS, interpolated between output writes), in frames; converts it to ns at the nominal rate; and adds the DAC's own latency past its driver, a per-device setting (0 if unknown). It smooths the samples over no more than 0.5 s, tracking drift, and reports the result in every STATUS while it has one (SYNC_LAG), with the frames it has slipped since OPEN. Arrival time is the packet's receive timestamp where the receiver has one.
+*   **Why it syncs:** the sender sends each member's cycle-start packet of a cycle together (Section 11.4), all carrying the same audio. Two receivers whose lags are equal play that audio at the same instant, to within the difference in the packets' network delay.
+*   **SYNC:** about every 100 ms, the sender sends each follower SYNC with the leader's latest SYNC_LAG as TARGET_LAG, if it has one from the last 500 ms. It sends none to the leader.
+*   **Follower:** a receiver that gets SYNC for its current stream, from the sender of that stream, holds its lag at TARGET_LAG:
+    *   when its lag is more than ¾ of a frame above the target, it drops one frame from the audio it writes; when more than ¾ of a frame below, it plays one frame twice. At most one slip per cycle, none until it has 0.5 s of samples. This is the only time a receiver plays a frame other than once, and only followers do it; a slip MUST touch one frame and MUST NOT resample.
+    *   when the error exceeds 2 ms (a start, or a step in the network), it stops output and starts again as Section 8.1 says, but at the level that gives TARGET_LAG instead of BUFFER_MS, dropping any extra audio.
+    *   with no valid SYNC for 2 s, or a new stream, it stops following and plays as a leader.
+*   **Leader:** never slips. Its sender follows its DAC as Section 10.2 says.
+*   **SYNC for another generation**, from another sender, or with TARGET_LAG out of range: drop it.
+
 ## 11. Pairing
 
 *   **Unpaired receiver:**
@@ -464,6 +485,15 @@ These are the minimum rules that let any sender follow any receiver's DAC clock.
 *   **Waiting senders:** a paired receiver lists, in CAPS to its peers, senders that said HELLO in the last 60 s with a DEVICE_ID and aren't paired (WAITING, at most 4). It sends CAPS to every peer when a sender starts waiting (new, or not heard for 60 s) and when one is paired.
 *   **Letting one in:** a paired sender pairs a waiting sender with SET PAIR_ID. The receiver answers with CAPS to every peer, the new one included; an unknown DEVICE_ID or a full list gets ERROR `BAD_SETTING`. A receiver that ignores SET by local configuration (Section 7.4) ignores PAIR_ID too.
 *   **Trust:** both rules extend trust from a peer the user already paired. Neither adds authentication: HOST_ID can be copied like DEVICE_ID (Section 14).
+
+### 11.4 Groups (revision 1.9)
+
+*   **Members:** a sender MAY play to a group of up to 8 receivers, chosen by the user in order. Each member is paired (Section 11), probed and opened on its own, with its own generation, `max_packet` and packets per cycle; one failing or leaving doesn't stop the others.
+*   **One stream of audio:** the members get the same frames in one format and rate, which every member lists in CAPS. Each member's wire positions start at 0 at its own OPEN_OK: a sender keeps one group position and sends member *i* `group position − base_i`, where `base_i` is the group position at that member's OPEN_OK.
+*   **Starting:** the sender starts its cycle once every member it opened has answered OPEN_OK, or 300 ms after the first did. A member that opens later joins the running cycle at the current group position.
+*   **Each cycle:** the sender sends every member the same frames, splitting them into each member's packets, and interleaves the members' packets (the first of each, then the second of each, …), turning the order every cycle, so no member's cycle-start packet always goes last.
+*   **Leader:** the first member in the user's order that is streaming. The sender's clock follows it alone (Section 10.2) and aims for the largest BUFFER_MS of the members. When it leaves, the next takes over.
+*   **Receivers before 1.9** play the stream unsynced (they drop SYNC). A sender SHOULD show which members report SYNC_LAG and, for the followers, their lag minus the leader's.
 
 ## 12. State machines
 
@@ -515,6 +545,7 @@ Timers are in Section 12.3. Any event not listed in a state is ignored. Ignored 
 | STREAMING | OPEN, same generation | send OPEN_OK | STREAMING |
 | STREAMING | OPEN, new generation, valid | drop buffered audio; reopen output if the format changed; send OPEN_OK | STREAMING |
 | STREAMING | AUDIO | per Section 4.3 | STREAMING |
+| STREAMING | SYNC, current generation, from the streaming peer | hold TARGET_LAG (Section 10.3) | STREAMING |
 | STREAMING | CLOSE, current generation | play out queued audio; stop output | IDLE |
 | STREAMING | no AUDIO for T_IDLE | stop output | IDLE |
 | IDLE, STREAMING | DAC lost | stop output; send CAPS with empty FORMATS | NO_DAC |
@@ -683,3 +714,9 @@ If the sender had sent frames up to position 443,205 when this STATUS arrived, t
 ### A.15 Short frames
 
 The zero-frame audio packet (A.11) is 24 bytes, and the HELLO (A.1) is 23 bytes. On the wire, both are padded to a 46-byte Ethernet payload (A.12 shows the HELLO). Receivers find the real length from the header (Section 2.3) and ignore the padding.
+
+### A.16 SYNC (revision 1.9: hold a lag of 1.5 ms) (18 bytes)
+```text
+0000  57 46 01 18 1f 3a 0a 00 07 02 e2 51 24 04 60 e3
+0010  16 00
+```

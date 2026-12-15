@@ -34,6 +34,7 @@ Every `status` reply carries `"role": "receiver"` or `"role": "sender"`.
 | `cycle <us>` | sender | `{"ok": true}`; the send cycle, 250–4,000 µs in steps of 250 (SPEC 1.6), saved; a running stream restarts at it |
 | `rx buffer <ms>`, `rx output <id>` | sender (Linux and Windows: `rx buffer` only) | `{"ok": true}` once etad has sent SET (SPEC 7.4) to the paired receiver; the receiver answers with CAPS (new `buffer_ms` / `rx_outputs`) or ERROR `BAD_SETTING` (shown in `last_error`) |
 | `rx pair <device id>` | Mac sender | `{"ok": true}` once etad has sent SET PAIR_ID (revision 1.8) for a sender in `rx_waiting`; the receiver pairs it and sends CAPS, or ERROR `BAD_SETTING` (shown in `last_error`) |
+| `group <receiver>,<receiver>,...` | sender | `{"ok": true}`; plays to these receivers in sync (revision 1.9, SPEC 11.4), at most 8: each a receiver `NAME` or at least 8 hex digits of its DEVICE_ID; the first leads the clock. Saved across restarts; `group` alone goes back to one receiver (the first to answer). Receivers already in the group keep their streams |
 | `peers` | both | the paired device and the devices heard recently (below) |
 | `pair <id>` | both | `{"ok": true}` once paired with that device (one listed by `peers`); persisted. The receiver **adds** it to its paired senders (up to 8; error when full); a sender replaces its one receiver |
 | `unpair` | both | `{"ok": true}`; forgets the paired device, on the receiver **every** paired sender (sender: as `eta pair --reset`; receiver: as `eta-rx --unpair`) |
@@ -97,6 +98,8 @@ More commands (controls) will be added here. A client must check `"ok"` and show
 *   Other `counters`, `arrival_us`, `write_us`: since the current stream's OPEN. They keep their last values after the stream ends, until the next OPEN.
 *   `arrival_us`: spacing between the first packets of consecutive cycles since OPEN (SPEC 6.3 ARRIVAL_SUMMARY). `write_us`: spacing of the receiver's output cycles while the output runs (a cycle may write nothing when the DAC has no room). Values have 10 µs resolution.
 *   `verify`: `null` unless `eta-rx` runs with `--verify`.
+*   `sync` (revision 1.9): `null`, or while streaming with a lag measured `{"role": "leader"|"follower", "lag_ns", "slips", "target_ns", "error_ns"}`: the receiver's lag (SPEC 10.3, including `dac_latency_us` from its config), frames slipped since OPEN, and for a follower the leader's lag it holds (`target_ns`) and `lag_ns − target_ns` (`null` for a leader).
+*   `sim_play` (`--no-alsa` only): `{"raw_ns", "pos", "signal"}`: the wire position the simulated DAC plays at that CLOCK_MONOTONIC_RAW time, and with `--verify` the test-signal frame it is (`null` until verify syncs). `tests/group_offset.py` compares two receivers with it.
 *   **Not available:** track titles and other song metadata. The protocol carries only the stream's format and the two machines' names; a Core Audio output device never sees what is playing.
 *   **Compatibility:** fields are only ever added. Clients ignore fields they don't know.
 
@@ -130,6 +133,7 @@ The same keys `eta status` prints, plus `ok`, `version` and `role`:
 *   `last_error` (optional string): the last problem worth showing, such as a receiver's `NOT_PAIRED`. Absent when there is none; cleared by the next CAPS from the receiver.
 *   `rx`: the receiver's last STATUS. `state` is the numeric SPEC STATE (0 UNPAIRED, 1 IDLE, 2 STREAMING, 3 NO_DAC). `arrival_us` / `write_us` are `[p50, p99, p99.9, max]`.
 *   No `uptime_s` on the sender (yet).
+*   `group` (revision 1.9): `null` with one receiver; else every member in the order given, `[{"select", "id", "name", "dac", "state", "role": "leader"|"follower"|"waiting", "lag_ms", "sync_error_us", "slips", "gaps", "underruns", "last_error"}]`. `select` is what `group` named; `id` the receiver's DEVICE_ID hex (or address), `null` until it answers. `sync_error_us` is a follower's lag minus the leader's (0 for the leader), `null` while either hasn't reported one (a receiver before 1.9 never does). The top-level fields describe the leader.
 
 ## Sender `interfaces` reply
 
@@ -163,6 +167,7 @@ The same keys `eta status` prints, plus `ok`, `version` and `role`:
 ```
 
 *   `paired`: `null` when unpaired. On the receiver, the active sender (streaming, or the last to open).
+*   `group` (sender, revision 1.9): the paired members of the group, `[{"id", "name"}]`; receivers in `seen` that aren't members can be added with `group`.
 *   `paired_all`, `max_paired` (receiver): every paired sender, `[{"id", "mac", "name", "active"}]`, and the limit (8).
 *   `seen`: devices heard in the last 60 s, newest first, at most 16. A receiver lists senders that sent HELLO (including ones it answered `NOT_PAIRED`); a sender lists receivers that sent CAPS or `ERROR NOT_PAIRED`.
 *   `id`: **today the address**: a MAC on raw Ethernet, or `udp:[fe80::…%<interface>]` (link-local address and interface) on the UDP binding, where `mac` is `""`. With key-based pairing it becomes the public-key fingerprint (`SHA256:...`). Clients must treat it as an opaque string, display it, and pass it back unchanged to `pair <id>`.

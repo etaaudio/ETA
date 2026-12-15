@@ -125,6 +125,11 @@ static void spec_examples(void)
          "57 46 01 01 e2 51 17 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
          "00 00 e8 03 00 00 18 fc");
 
+    /* revision 1.9: a follower is told to hold a 1.5 ms lag */
+    eta_ctrl_begin(b, CAP, ETA_T_SYNC, SND);
+    u16t(ETA_TAG_GENERATION, GEN); u32t(ETA_TAG_TARGET_LAG, 1500000);
+    same("A.16 SYNC", b, eta_ctrl_finish(b), "57 46 01 18 1f 3a 0a 00 07 02 e2 51 24 04 60 e3 16 00");
+
     eta_audio_hdr z = { GEN, 0, 1201, 0, 26484 };
     same("A.11 AUDIO zero-frame", b, eta_audio_hdr_write(b, &z),
          "57 46 01 01 e2 51 00 00 b1 04 00 00 00 00 00 00 74 67 00 00 00 00 00 00");

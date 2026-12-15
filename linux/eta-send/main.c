@@ -149,7 +149,7 @@ static struct {
     char last_error[96];         /* for the status socket */
     uint64_t next_publish;
     /* receivers that answered HELLO but aren't members, for `peers` and `group` */
-    struct { char id[48], name[64]; uint64_t at; } seen[16];
+    struct { char id[80], name[64]; uint64_t at; } seen[16];
     int nseen;
     /* the file player (player.c): the stream carries its audio, in this decoded format */
     bool playing;
@@ -218,7 +218,7 @@ static const char *who(const member *m)
 {
     static char b[96];
     if (ng == 1) return "eta-send";
-    snprintf(b, sizeof b, "eta-send [%s]", m->rx_name[0] ? m->rx_name : m->sel[0] ? m->sel : "?");
+    snprintf(b, sizeof b, "eta-send [%.64s]", m->rx_name[0] ? m->rx_name : m->sel[0] ? m->sel : "?");
     return b;
 }
 
@@ -692,7 +692,7 @@ static bool selected(const member *m, const tlvs *t)
 /* A receiver that answered but isn't a member, for `peers` and `group` (docs/status-socket.md). */
 static void note_seen(const tlvs *t, const net_addr *src, uint64_t now)
 {
-    char id[48], nm[64];
+    char id[80], nm[64];
     if (has(t, ETA_TAG_DEVICE_ID, ETA_DEVID_LEN)) eta_devid_hex(t->v[ETA_TAG_DEVICE_ID], id);
     else net_addr_str(src, id, sizeof id);
     snprintf(nm, sizeof nm, "%.*s", has(t, ETA_TAG_NAME, 0) ? t->n[ETA_TAG_NAME] : 0, has(t, ETA_TAG_NAME, 0) ? (const char *)t->v[ETA_TAG_NAME] : "");
@@ -993,7 +993,7 @@ static void publish_status(uint64_t now)
         n += snprintf(st + n, sizeof st - (size_t)n, "\"group\":[");
         for (int i = 0; i < ng; i++) {
             const member *x = &g[i];
-            char id[48] = "";
+            char id[80] = "";
             if (x->have_peer_id) eta_devid_hex(x->peer_id, id); else if (x->paired) net_addr_str(&x->peer, id, sizeof id);
             bool lag = x->have_lag && now - x->lag_at < 500 * MS;
             n += snprintf(st + n, sizeof st - (size_t)n,
@@ -1020,15 +1020,15 @@ static void publish_status(uint64_t now)
                   : snprintf(pe, sizeof pe, "{\"ok\":true,\"paired\":null,\"group\":[");
     for (int i = 0, k = 0; i < ng; i++) {
         if (!g[i].paired) continue;
-        char id[48];
+        char id[80];
         if (g[i].have_peer_id) eta_devid_hex(g[i].peer_id, id); else net_addr_str(&g[i].peer, id, sizeof id);
         n += snprintf(pe + n, sizeof pe - (size_t)n, "%s{\"id\":%s,\"name\":%s}", k++ ? "," : "", jstr(id, a, sizeof a), jstr(g[i].rx_name, b, sizeof b));
     }
     n += snprintf(pe + n, sizeof pe - (size_t)n, "],\"seen\":[");
     for (int i = 0, k = 0; i < s.nseen; i++) {
         if (now - s.seen[i].at > 60000 * MS) continue;
-        n += snprintf(pe + n, sizeof pe - (size_t)n, "%s{\"id\":%s,\"name\":%s,\"age_s\":%.1f}", k++ ? "," : "", jstr(s.seen[i].id, a, sizeof a),
-                      jstr(s.seen[i].name, b, sizeof b), (double)(now - s.seen[i].at) * 1e-9);
+        n += snprintf(pe + n, sizeof pe - (size_t)n, "%s{\"id\":%s,\"mac\":\"\",\"name\":%s,\"detail\":\"\",\"status\":\"available\",\"last_seen_s\":%.1f}",
+                      k++ ? "," : "", jstr(s.seen[i].id, a, sizeof a), jstr(s.seen[i].name, b, sizeof b), (double)(now - s.seen[i].at) * 1e-9);
     }
     snprintf(pe + n, sizeof pe - (size_t)n, "]}");
     snprintf(in, sizeof in, "{\"ok\":true,\"mode\":%s,\"interfaces\":[{\"name\":%s,\"kind\":\"ethernet\",\"label\":%s,"
@@ -1103,7 +1103,7 @@ static int set_group(const char *list, uint64_t now)
         int j = 0;
         while (j < nold && strcmp(old[j].sel, sel[i])) j++;
         if (j < nold) { g[i] = old[j]; old[j].sel[0] = 1; }
-        else { memset(&g[i], 0, sizeof g[i]); snprintf(g[i].sel, sizeof g[i].sel, "%s", sel[i]); g[i].st = DISCOVERING; }
+        else { memset(&g[i], 0, sizeof g[i]); snprintf(g[i].sel, sizeof g[i].sel, "%.64s", sel[i]); g[i].st = DISCOVERING; }
     }
     for (int j = 0; j < nold; j++)
         if (old[j].sel[0] != 1 && old[j].st == CLOSING) send_close(&old[j], now);   /* leaving: one more CLOSE, then forgotten */
