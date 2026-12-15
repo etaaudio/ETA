@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same branch cancels the older run: Mac runners are scarce.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux:
     name: Linux (${{ matrix.arch }})
@@ -43,7 +48,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { arch: arm64, runner: macos-latest }
+          - { arch: arm64, runner: macos-15 }      # macos-latest (26) often found no runner in 15 min
           - { arch: x86_64, runner: macos-15-intel }   # Intel Macs
     runs-on: ${{ matrix.runner }}
     steps:

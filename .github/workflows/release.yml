@@ -34,7 +34,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { arch: arm64, runner: macos-latest }
+          - { arch: arm64, runner: macos-15 }      # macos-latest (26) often found no runner in 15 min
           - { arch: x86_64, runner: macos-15-intel }   # Intel Macs
     runs-on: ${{ matrix.runner }}
     steps:
