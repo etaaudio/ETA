@@ -50,7 +50,7 @@ static struct {
     uint32_t stream_fmt_epoch;
     eta_format refused_fmt;
     uint32_t buffer_ms;               /* the receiver's buffer level, CAPS BUFFER_MS (SPEC 1.4) */
-    struct { char id[65], name[41]; bool cur; } rx_out[8];   /* its playback devices, CAPS OUTPUTS (SPEC 1.5) */
+    struct { char id[65], name[41]; bool cur, leader; } rx_out[8];   /* its playback devices, CAPS OUTPUTS (SPEC 1.5; leader: 1.10) */
     int n_rx_out;
     struct { char id[2 * ETA_DEVID_LEN + 1], name[41]; } rx_wait[4];   /* senders waiting to pair, CAPS WAITING (revision 1.8) */
     int n_rx_wait;
@@ -928,6 +928,7 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
         int nl = ob[i + 2 + il];
         if (i + 3 + il + nl > ol || il > 64 || nl > 40) break;
         c.rx_out[c.n_rx_out].cur = ob[i] & 1;
+        c.rx_out[c.n_rx_out].leader = ob[i] & 2;   /* revision 1.10: the DAC the others are held to */
         memcpy(c.rx_out[c.n_rx_out].id, ob + i + 2, (size_t)il);
         c.rx_out[c.n_rx_out].id[il] = 0;
         memcpy(c.rx_out[c.n_rx_out].name, ob + i + 3 + il, (size_t)nl);
@@ -2090,15 +2091,27 @@ int control_rx_set(uint32_t buffer_ms, const char *output_id, const char **err)
     dispatch_sync(q, ^{
         if (!c.pr.paired || atomic_load(&c.pinned) < 0) { e = "no receiver connected"; r = -1; return; }
         if (buffer_ms && (buffer_ms < ETA_BUFFER_MIN_MS || buffer_ms > ETA_BUFFER_MAX_MS)) { e = "buffer must be 10..500 ms"; r = -1; return; }
-        if (output_id && (!*output_id || strlen(output_id) > 64)) { e = "bad output id"; r = -1; return; }
+        /* revision 1.10: up to 4 ids, space-separated, the first leading; one OUTPUT_ID TLV each, in order */
+        char ids[4][65];
+        int n = 0;
+        for (const char *s = output_id; s && *s;) {
+            s += strspn(s, " ");
+            size_t l = strcspn(s, " ");
+            if (!l) break;
+            if (n == 4 || l > 64) { e = "rx output: 1 to 4 ids of up to 64 bytes"; r = -1; return; }
+            memcpy(ids[n], s, l);
+            ids[n++][l] = 0;
+            s += l;
+        }
+        if (output_id && !n) { e = "bad output id"; r = -1; return; }
         uint8_t bm[2];
         eta_put16(bm, (uint16_t)buffer_ms);
         eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, c.epoch);
         if (buffer_ms) ADD(ETA_TAG_BUFFER_MS, bm, 2);
-        if (output_id) ADD(ETA_TAG_OUTPUT_ID, output_id, (uint8_t)strlen(output_id));
+        for (int i = 0; i < n; i++) ADD(ETA_TAG_OUTPUT_ID, ids[i], (uint8_t)strlen(ids[i]));
         send_ctrl(c.pr.mac);   /* the reply is a CAPS with the new settings, or ERROR BAD_SETTING */
         fprintf(stderr, "etad: asked the receiver for%s%s%s\n", buffer_ms ? " a new buffer level" : "",
-                buffer_ms && output_id ? " and" : "", output_id ? " another output" : "");
+                buffer_ms && output_id ? " and" : "", !output_id ? "" : n > 1 ? " several outputs" : " another output");
     });
     *err = e;
     return r;
@@ -2360,8 +2373,8 @@ char *control_status_json(void)
             char ji[140], jn[100];
             if (json_str(ji, sizeof ji, c.rx_out[i].id, true) < 0 || json_str(jn, sizeof jn, c.rx_out[i].name, true) < 0) continue;
             size_t k = strlen(rxo);
-            snprintf(rxo + k, sizeof rxo - k, "%s{\"id\":%s,\"name\":%s,\"current\":%s}", k > 1 ? "," : "", ji, jn,
-                     c.rx_out[i].cur ? "true" : "false");
+            snprintf(rxo + k, sizeof rxo - k, "%s{\"id\":%s,\"name\":%s,\"current\":%s,\"leader\":%s}", k > 1 ? "," : "", ji, jn,
+                     c.rx_out[i].cur ? "true" : "false", c.rx_out[i].leader ? "true" : "false");
         }
         strlcat(rxo, "]", sizeof rxo);
         char rxw[600] = "[";   /* revision 1.8: senders waiting to pair */

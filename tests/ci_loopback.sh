@@ -7,7 +7,8 @@
 #        "pair" = a second sender pairing by HOST_ID and a third let in by SET PAIR_ID (revision 1.8),
 #        "move" = one sender changing interface, recognised by DEVICE_ID; "buffer" = a 200 ms buffer level; "set" = a paired sender's SET changing it; "cycle" = 250 us and 4 ms send cycles;
 #        "player" = eta-send --player playing test-signal FLAC, WAV and AIFF files sent over its status socket;
-#        "group" = one sender, two receivers in sync within 100 us (revision 1.9)).
+#        "group" = one sender, two receivers in sync within 100 us (revision 1.9);
+#        "dacs" = one receiver playing two DACs in sync within 100 us (revision 1.10)).
 set -u
 if [ "$(id -u)" != 0 ] && [ -z "${ETA_IN_NS:-}" ]; then
     exec env ETA_IN_NS=1 unshare -rn sh "$0" "$@"
@@ -379,7 +380,30 @@ group_pass() {
     ip link del gbr
 }
 
-for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group}; do
+# Several DACs on one receiver (revision 1.10, SPEC 10.1): two simulated DACs 100 ppm apart, the
+# first leading. The second is held to it by slips, on the receiver alone; group_offset.py --dacs
+# compares which test-signal frame each plays at the same instant: within 100 us from 5 s to 30 s.
+dacs_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
+    mkdir -p "$D/d"
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\nsim_ppm = 60 -40\n' "$D/d" > "$D/d/rx.conf"
+    ./eta-rx/eta-rx --config "$D/d/rx.conf" --no-alsa --verify --seconds 50 --status-socket "$D/d/s.sock" \
+        > "$D/d/rx.out" 2> "$D/rx.err" &
+    rxp=$!
+    sleep 0.3
+    ./eta-send/eta-send --device-id-file "$D/id.d" --iface wa --format S32_LE --rate 48000 --seconds 42 > "$D/tx.err" 2>&1 &
+    txp=$!
+    python3 ../tests/group_offset.py --dacs "$D/d/s.sock" 48000 100 > "$D/rx.out" 2>&1
+    rc=$?
+    wait "$txp" || rc=1
+    wait "$rxp" || rc=1
+    grep -q 'verify: PASS' "$D/d/rx.out" || rc=1
+    [ $rc -ne 0 ] && cat "$D/d/rx.out" >> "$D/rx.err"
+    report dac S32_LE 48000 1500 "$rc"
+    ip link del wa
+}
+
+for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
@@ -391,6 +415,7 @@ for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group}; do
         cycle) cycle_pass ;;
         player) player_pass ;;
         group) group_pass ;;
+        dacs) dacs_pass ;;
     esac
 done
 [ "$fail" -eq 0 ] && echo "all runs bit-perfect" || echo "FAILED"
