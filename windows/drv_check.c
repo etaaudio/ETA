@@ -3,8 +3,12 @@
  * Plays the test signal into "Speakers (ETA)" in WASAPI exclusive mode
  * and reads it back through the driver's ring (source_drv.c), as eta-send
  * does, then checks every frame. Touches neither the default output nor the
- * network. Usage: drv-check [--format S16_LE|S24_3LE|S24_32|S32_LE] [--rate Hz] [--seconds n]
- * (S24_32 is Windows' 24-in-32, high-aligned.) */
+ * network, but a running eta-send reads the same ring and plays it on the receiver.
+ * Usage: drv-check [--format S16_LE|S24_3LE|S24_32|S32_LE] [--rate Hz] [--seconds n] [--level dBFS]
+ * (S24_32 is Windows' 24-in-32, high-aligned.)
+ * --level (default -70) plays the signal that quiet or quieter: each sample is shifted right
+ * (6.02 dB a bit) and checked as sent. The preamble needs 16 bits, so a 32-bit format goes to
+ * -96 dBFS, S24_3LE to -48 and S16_LE only 0; --level 0 is full scale. */
 #define COBJMACROS
 #include <windows.h>
 #include <initguid.h>
@@ -16,6 +20,29 @@
 #include <string.h>
 #include "source_drv.h"
 #include "eta_testsignal.h"
+#include <math.h>
+
+/* Arithmetic right shift by sh of every sample (n bytes each, little-endian) in place. */
+static void quieter(uint8_t *p, size_t samples, unsigned n, unsigned sh)
+{
+    for (size_t i = 0; i < samples; i++, p += n) {
+        uint32_t v = 0;
+        for (unsigned b = 0; b < n; b++) v |= (uint32_t)p[b] << (8 * (4 - n + b));
+        v = (uint32_t)((int32_t)v >> sh);
+        for (unsigned b = 0; b < n; b++) p[b] = (uint8_t)(v >> (8 * (4 - n + b)));
+    }
+}
+
+/* Undo quieter() for sync: shift left by sh (the preamble's low bits are zero, so it comes back exact). */
+static void louder(uint8_t *p, size_t samples, unsigned n, unsigned sh)
+{
+    for (size_t i = 0; i < samples; i++, p += n) {
+        uint32_t v = 0;
+        for (unsigned b = 0; b < n; b++) v |= (uint32_t)p[b] << (8 * (4 - n + b));
+        v <<= sh;
+        for (unsigned b = 0; b < n; b++) p[b] = (uint8_t)(v >> (8 * (4 - n + b)));
+    }
+}
 
 DEFINE_GUID(SUBTYPE_PCM_, 0x00000001, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
 
@@ -49,11 +76,12 @@ int main(int argc, char **argv)
 {
     const char *fname = "S24_32";
     uint32_t rate = 44100;
-    double secs = 10;
+    double secs = 10, level = -70;
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--format")) fname = argv[i + 1];
         else if (!strcmp(argv[i], "--rate")) rate = (uint32_t)strtoul(argv[i + 1], NULL, 10);
         else if (!strcmp(argv[i], "--seconds")) secs = strtod(argv[i + 1], NULL);
+        else if (!strcmp(argv[i], "--level")) level = strtod(argv[i + 1], NULL);
     }
     /* Windows container/valid bits, and the wire format the same bytes are */
     uint16_t cbits, vbits;
@@ -63,6 +91,12 @@ int main(int argc, char **argv)
     else if (!strcmp(fname, "S24_32")) { cbits = 32; vbits = 24; w = ETA_FMT_S32_LE; }
     else if (!strcmp(fname, "S32_LE")) { cbits = 32; vbits = 32; w = ETA_FMT_S32_LE; }
     else { fprintf(stderr, "drv-check: unknown format %s\n", fname); return 2; }
+    unsigned sh = level < 0 ? (unsigned)ceil(-level / 6.0206) : 0;   /* peak at or below `level` */
+    if (sh > cbits - 16u) {
+        fprintf(stderr, "drv-check: --level %g is below what %s can carry (%g dBFS); use S32_LE or S24_32\n", level, fname,
+                -6.0206 * (cbits - 16) + 0.0);
+        return 2;
+    }
 
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     if (drv_open()) { fprintf(stderr, "drv-check: no ETA speaker\n"); return 1; }
@@ -95,12 +129,13 @@ int main(int argc, char **argv)
     int locked = 0;
     int64_t skip = 0;
     uint32_t wbpf = eta_bytes_per_frame(w);
-    uint8_t *in = malloc((size_t)rate * wbpf);
+    uint8_t *in = malloc((size_t)rate * wbpf), *ex = malloc((size_t)rate * wbpf);
     eta_mismatch first = { 0 };
 
     BYTE *p;
     if (SUCCEEDED(IAudioRenderClient_GetBuffer(rc, bufsz, &p))) {
         eta_ts_fill(&ts, w, wpos, bufsz, p);
+        quieter(p, 2 * (size_t)bufsz, cbits / 8, sh);
         wpos += bufsz;
         IAudioRenderClient_ReleaseBuffer(rc, bufsz, 0);
     }
@@ -118,6 +153,7 @@ int main(int argc, char **argv)
         if (SUCCEEDED(IAudioClient_GetCurrentPadding(ac, &pad)) && pad < bufsz &&
             SUCCEEDED(IAudioRenderClient_GetBuffer(rc, bufsz - pad, &p))) {
             eta_ts_fill(&ts, w, wpos, bufsz - pad, p);
+            quieter(p, 2 * (size_t)(bufsz - pad), cbits / 8, sh);
             wpos += bufsz - pad;
             IAudioRenderClient_ReleaseBuffer(rc, bufsz - pad, 0);
         }
@@ -130,7 +166,9 @@ int main(int argc, char **argv)
         uint8_t *q = in;
         uint32_t left = nf;
         if (!locked) {
-            int64_t off = eta_ts_sync(&sync, w, q, left, &got);
+            memcpy(ex, q, (size_t)left * wbpf);   /* sync on a copy with the preamble at full scale again */
+            louder(ex, 2 * (size_t)left, wbpf / 2, sh);
+            int64_t off = eta_ts_sync(&sync, w, ex, left, &got);
             if (off < 0) continue;
             locked = 1;
             index = got.start;
@@ -141,7 +179,16 @@ int main(int argc, char **argv)
         left -= (uint32_t)skip;
         skip = 0;
         eta_mismatch m;
-        uint32_t b = eta_ts_check(&ts, w, index, q, left, &m);
+        uint32_t b;
+        if (sh) {   /* expected = the signal from index on, made quieter the same way */
+            eta_ts_fill(&ts, w, index + ETA_TS_PREAMBLE, left, ex);
+            quieter(ex, 2 * (size_t)left, wbpf / 2, sh);
+            b = 0;
+            for (uint32_t j = 0; j < 2 * left; j++)
+                if (memcmp(ex + (size_t)j * (wbpf / 2), q + (size_t)j * (wbpf / 2), wbpf / 2) && !b++)
+                    m = (eta_mismatch){ .index = index + j / 2, .channel = j % 2 };
+        } else
+            b = eta_ts_check(&ts, w, index, q, left, &m);
         if (b && !bad) first = m;
         bad += b;
         index += left;
@@ -150,7 +197,7 @@ int main(int argc, char **argv)
     timeEndPeriod(1);
     IAudioClient_Stop(ac);
     drv_stats ds = drv_get_stats();
-    printf("drv-check %s %u Hz: %s, %llu frames checked, %u mismatched samples, %llu resyncs, level %.1f ms\n", fname, rate,
+    printf("drv-check %s %u Hz, %.1f dBFS: %s, %llu frames checked, %u mismatched samples, %llu resyncs, level %.1f ms\n", fname, rate, -6.0206 * sh,
            locked && !bad && !ds.resyncs && checked ? "PASS" : "FAIL", (unsigned long long)checked, bad,
            (unsigned long long)ds.resyncs, ds.level_ms);
     if (bad) printf("  first mismatch at index %llu ch %u\n", (unsigned long long)first.index, first.channel);
