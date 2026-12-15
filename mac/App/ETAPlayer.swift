@@ -576,6 +576,58 @@ struct EtaPanel: View {
         }
     }
 
+    /// Revision 1.9: the group's members (status "group"), null for one receiver.
+    var members: [[String: Any]] { p.status["group"] as? [[String: Any]] ?? [] }
+    /// A selector for `group`: the DEVICE_ID, or the name for a receiver known only by MAC.
+    static func sel(_ id: String, _ name: String) -> String { id.contains(":") ? name : id }
+    /// The receivers playing together, in order (the first leads the clock): the group's, else the paired one.
+    var chosen: [(key: String, sel: String)] {
+        if !members.isEmpty {
+            return members.map { m in let s = m["select"] as? String ?? ""; return (m["id"] as? String ?? s, s) }
+        }
+        guard let pd = p.peers["paired"] as? [String: Any], let id = pd["id"] as? String else { return [] }
+        return [(id, Self.sel(id, pd["name"] as? String ?? ""))]
+    }
+    /// Receivers to choose from: the members, then every receiver heard (by DEVICE_ID, else MAC).
+    var candidates: [(id: String, name: String)] {
+        let seen = p.peers["seen"] as? [[String: Any]] ?? [], ingroup = p.peers["group"] as? [[String: Any]] ?? []
+        // Typed steps: as one expression, Swift on the Intel CI runner gave up type-checking it.
+        let heard: [[String: Any]] = ingroup + seen.filter { $0["status"] as? String != "discovered" }
+        var all: [(id: String, name: String)] = members.map { d -> (id: String, name: String) in
+            (d["id"] as? String ?? d["select"] as? String ?? "", d["name"] as? String ?? "")
+        }
+        all += heard.map { d -> (id: String, name: String) in (d["id"] as? String ?? "", d["name"] as? String ?? "") }
+        var rows: [(id: String, name: String)] = []
+        for r in all where !r.id.isEmpty && !rows.contains(where: { $0.id == r.id }) { rows.append(r) }
+        return rows
+    }
+
+    /// Tick receivers to play to several at once (SPEC 11.4); the first ticked leads the clock.
+    @ViewBuilder var groupSection: some View {
+        let rows = candidates
+        Section("Play together (beta)") {
+            ForEach(rows, id: \.id) { r in
+                let m = members.first { ($0["id"] as? String ?? $0["select"] as? String) == r.id }
+                Toggle(isOn: Binding(get: { chosen.contains { $0.key == r.id } }, set: { on in
+                    let list = on ? chosen.map(\.sel) + [Self.sel(r.id, r.name)] : chosen.filter { $0.key != r.id }.map(\.sel)
+                    p.run(list.count > 1 ? "group \(list.joined(separator: ","))" : list.first.map { "group \($0)" } ?? "group")
+                })) {
+                    VStack(alignment: .leading) {
+                        Text(r.name.isEmpty ? r.id : r.name)
+                        if let m {
+                            let err = (m["sync_error_us"] as? Double ?? (m["sync_error_us"] as? Int).map(Double.init))
+                                .map { String(format: "sync %+.0f µs", $0) }
+                            Text([m["role"] as? String ?? "", err ?? "", (m["slips"] as? Int).map { "\($0) slips" } ?? "",
+                                  m["last_error"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                }
+            }
+            if rows.count < 2 { Text("Other receivers show here once heard").foregroundStyle(.secondary) }
+        }
+    }
+
     var body: some View {
         let paired = p.status["paired"] as? Bool == true
         let target = n("buffer_ms") ?? 50
@@ -618,15 +670,20 @@ struct EtaPanel: View {
                     Text("Native DSD").tag("native")
                     Text("DoP (DSD over PCM)").tag("dop")
                 }
+                // Revision 1.10: tick several DACs to play them in sync; the first ticked leads the clock
                 let outs = p.status["rx_outputs"] as? [[String: Any]] ?? []
-                Picker("Receiver DAC", selection: Binding(
-                    get: { outs.first { $0["current"] as? Bool == true }?["id"] as? String ?? "" },
-                    set: { p.run("rx output \($0)") })) {
-                    if outs.isEmpty { Text("—").tag("") }
-                    ForEach(outs.indices, id: \.self) { i in
-                        Text(outs[i]["name"] as? String ?? "?").tag(outs[i]["id"] as? String ?? "")
-                    }
-                }.disabled(outs.isEmpty)
+                let inUse = outs.filter { $0["leader"] as? Bool == true } + outs.filter { $0["current"] as? Bool == true && $0["leader"] as? Bool != true }
+                let ids = inUse.compactMap { $0["id"] as? String }
+                LabeledContent("Receiver DACs") { if outs.isEmpty { Text("—") } }
+                ForEach(outs.indices, id: \.self) { i in
+                    let id = outs[i]["id"] as? String ?? "", on = ids.contains(id)
+                    Toggle(isOn: Binding(get: { on }, set: { v in
+                        let next = v ? ids + [id] : ids.filter { $0 != id }
+                        if !next.isEmpty && next.count <= 4 { p.run("rx output " + next.joined(separator: " ")) }
+                    })) {
+                        Text((outs[i]["name"] as? String ?? "?") + (ids.count > 1 && ids.first == id ? " (leads)" : ""))
+                    }.disabled(on && ids.count == 1)
+                }
                 let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
                 Picker("Network path", selection: Binding(get: { p.interfaces["mode"] as? String ?? "auto" }, set: { p.run("interface \($0)") })) {
                     Text("Automatic (cable first)").tag("auto")
@@ -660,6 +717,7 @@ struct EtaPanel: View {
                 }
                 if seen.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
             }
+            groupSection
         }
         .formStyle(.grouped)
         .confirmationDialog("Unpair this Mac from the receiver?", isPresented: $confirmUnpair) {
