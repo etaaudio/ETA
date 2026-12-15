@@ -1476,8 +1476,8 @@ char *control_status_json(void)
                                    c.ifs[pl[i]].name, i == pcur ? "true" : "false");
         snprintf(paths + pk, sizeof paths - pk, "]");
         char le[400];
-        if (json_str(a, sizeof a, c.dac_name, false) < 0) strcpy(a, "\"\"");
-        if (json_str(b, sizeof b, c.rx_name, false) < 0) strcpy(b, "\"\"");
+        if (json_str(a, sizeof a, c.dac_name, true) < 0) strcpy(a, "\"\"");
+        if (json_str(b, sizeof b, c.rx_name, true) < 0) strcpy(b, "\"\"");
         if (!c.last_error[0]) strcpy(le, "null");
         else if (json_str(le, sizeof le, c.last_error, false) < 0) strcpy(le, "\"error\"");
         eta_shm *s = W.shm;

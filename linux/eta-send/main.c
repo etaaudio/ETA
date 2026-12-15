@@ -704,14 +704,16 @@ static bool driver_playing(uint64_t now)
     return s.drv_playing;
 }
 
-/* JSON string: printable ASCII kept, quotes and backslashes escaped, the rest '?'. */
+/* JSON string: valid UTF-8 kept, quotes and backslashes escaped, control characters and invalid bytes '?'. */
 static const char *jstr(const char *in, char *out, size_t cap)
 {
     size_t k = 0;
     out[k++] = '"';
     for (; *in && k + 3 < cap; in++) {
         unsigned char c = (unsigned char)*in;
+        int u = c >= 0x80 ? eta_utf8_len((const unsigned char *)in) : 1;
         if (c == '"' || c == '\\') { out[k++] = '\\'; out[k++] = (char)c; }
+        else if (c >= 0x80 && u && k + (size_t)u + 2 < cap) { memcpy(out + k, in, (size_t)u); k += (size_t)u; in += u - 1; }
         else out[k++] = c >= 0x20 && c < 0x7f ? (char)c : '?';
     }
     out[k++] = '"';

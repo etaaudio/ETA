@@ -12,9 +12,11 @@ int json_str(char *out, size_t cap, const char *s, bool utf8)
         unsigned char ch = (unsigned char)*s;
         char esc[8];
         size_t k;
+        int u = 0;
         if (ch == '"' || ch == '\\') { esc[0] = '\\'; esc[1] = (char)ch; k = 2; }
         else if (ch < 0x20 || ch == 0x7f) k = (size_t)snprintf(esc, sizeof esc, "\\u%04x", ch);
-        else if (ch >= 0x80 && !utf8) { esc[0] = '?'; k = 1; }
+        else if (ch >= 0x80 && (!utf8 || !(u = eta_utf8_len((const unsigned char *)s)))) { esc[0] = '?'; k = 1; }   /* invalid UTF-8 too */
+        else if (ch >= 0x80) { memcpy(esc, s, (size_t)u); k = (size_t)u; s += u - 1; }
         else { esc[0] = (char)ch; k = 1; }
         if (n + k + 2 > cap) return -1;   /* room for the closing quote and NUL */
         for (size_t i = 0; i < k; i++) out[n++] = esc[i];

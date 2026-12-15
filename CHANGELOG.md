@@ -8,9 +8,14 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
   - **Same computer:** senders now send a HOST_ID, the same for every sender on one computer. A new sender on a computer that's already paired (BAE next to ETA on one Mac) pairs by itself.
   - **Another computer:** the receiver tells paired senders who is waiting to pair, and ETA Player shows them under "Waiting to pair" with an **Allow** button (`rx pair <id>` on the status socket).
   - Receivers keep each sender's HOST_ID in the pairing file (`host <hex>`; older files load as before). A sender that's already paired learns it from its next HELLO, so update the receiver and the senders, then let each sender say HELLO once.
+- **Fixed:** a sender stopping while another one waited for the receiver could hang in "closing" (Linux: quit with "receiver never reported IDLE after CLOSE"), because the waiting sender took over at once. A close now ends once the receiver plays someone else's stream.
+- **Names with accents and curly apostrophes:** status JSON kept only plain ASCII, so a sender named "BAE on Tommy’s MacBook Air" showed as "Tommy???s" in eta-tui's pairing list (every byte of the "’" became "?"). The receiver, the Linux and Windows sender and the Mac's etad now keep valid UTF-8 in names (`eta_utf8_len` in `common/eta_proto.h`) and replace only control characters and invalid bytes.
+
+## [0.3.3] - 2026-12-14
 
 - **Mac output's name:** the output in Sound settings and Audio MIDI Setup is now just "ETA", not "ETA: <DAC name>" (such as "ETA: Eitr 2"). The DAC and receiver show in `eta status` and eta-tui.
 - **Mac sender's name:** a receiver now lists the Mac as "ETA on <Computer Name>" (the name in System Settings > General > Sharing, such as "ETA on Tom's MacBook Air") instead of its network hostname (`Toms-Air.localdomain`). It reads better in the receiver's pairing list and tells ETA apart from another sender on the same Mac, such as eta-bae's "BAE on ...". The receiver takes the name from each HELLO, so a Mac already paired shows it at once.
+- **Fixed (Mac):** a player asking the ETA output for 24-bit audio high-aligned in 4 bytes was given the low-aligned format, so each sample lost its top byte and played badly distorted. The plug-in now refuses that format, and big-endian or unsigned ones, so the player picks one it handles. Test: `make -C mac test-driver`.
 
 ## [0.3.2] - 2026-12-14
 
