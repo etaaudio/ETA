@@ -373,12 +373,20 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
 // MARK: - Views
 
 @main struct ETAPlayerApp: App {
+    @StateObject private var parts = SystemParts()   // Install.swift: the driver and etad this app carries
+
     var body: some Scene {
-        WindowGroup("ETA Player") { ContentView() }.defaultSize(width: 1240, height: 760)
+        WindowGroup("ETA Player") { ContentView(parts: parts) }.defaultSize(width: 1240, height: 760)
+            .commands {
+                CommandGroup(after: .appInfo) {
+                    Button("Uninstall ETA…") { parts.uninstall() }.disabled(parts.busy)
+                }
+            }
     }
 }
 
 struct ContentView: View {
+    @ObservedObject var parts: SystemParts
     @StateObject private var p = Player()
     @State private var sel = Set<Track.ID>()
     @State private var dropping = false
@@ -387,6 +395,7 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if parts.state != .ok { InstallBanner(parts: parts) }
             NowPlaying(p: p, selectedRow: selectedRow)
             Divider()
             HStack(spacing: 0) {
@@ -395,6 +404,7 @@ struct ContentView: View {
                 EtaPanel(p: p).frame(width: 330)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in parts.refresh() }
         .alert("ETA", isPresented: Binding(get: { p.message != nil }, set: { if !$0 { p.message = nil } })) {
             Button("OK") { p.message = nil }
         } message: { Text(p.message ?? "") }
@@ -447,6 +457,41 @@ struct ContentView: View {
         o.allowsMultipleSelection = true
         o.canChooseDirectories = true
         if o.runModal() == .OK { p.add(urls: o.urls) }
+    }
+}
+
+/// ETA's driver and service: install them (first launch), update them (a newer ETA Player), or move
+/// the app to Applications first (opened from the DMG).
+struct InstallBanner: View {
+    @ObservedObject var parts: SystemParts
+
+    var body: some View {
+        let (title, text): (String, String) = switch parts.state {
+        case .notInApplications: ("Move ETA Player to Applications",
+                                  "Drag it from the disk image to the Applications folder, then open it from there to finish installing.")
+        case .newerInstalled: ("A newer ETA is installed",
+                               "This copy of ETA Player is older than the ETA output and service on this Mac. Open the newer ETA Player, or download the latest, and delete this one.")
+        case .outdated: ("Update ETA's driver and service",
+                         "This ETA Player is newer than the ETA output on this Mac. Updating asks for your password; sound stops for a moment. Pairing and settings stay.")
+        default: ("Install ETA's driver and service",
+                  "ETA Player adds the ETA output to Sound settings, starts ETA's background service and installs the eta and eta-tui commands. It asks for your password once; sound stops for a moment.")
+        }
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "arrow.down.app").font(.title2).foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let e = parts.error { Text(e).font(.caption).foregroundStyle(.red) }
+            }
+            Spacer()
+            if parts.state == .missing || parts.state == .outdated {
+                if parts.busy { ProgressView().controlSize(.small) }
+                Button(parts.state == .outdated ? "Update" : "Install") { parts.install() }
+                    .buttonStyle(.borderedProminent).disabled(parts.busy)
+            }
+        }
+        .padding(14)
+        .background(Color.accentColor.opacity(0.10))
     }
 }
 
