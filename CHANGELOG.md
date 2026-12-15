@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Mac: reinstalling no longer freezes sound apps:** the installer restarted Core Audio every time, and after each restart apps that use sound stalled for up to a few minutes while they reconnected. It now restarts Core Audio only when the ETA driver itself changed; otherwise the running driver reconnects to the new etad within a second.
+
 ## [0.4.0] - 2026-12-15
 
 - **Bug fixes and stability improvements** for the Windows driver and installer, the macOS daemon, the senders and the DSF decoder. Update every computer that runs ETA.
