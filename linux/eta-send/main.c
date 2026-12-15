@@ -81,7 +81,9 @@ static struct {
     bool player_only;            /* --player: no other source; streams only what eta-tui plays */
     const char *receivers;       /* --receivers a,b (revision 1.9); NULL = the saved group, else one receiver */
 } cfg = { .seed = 1, .cycle_us = ETA_CYCLE_US, .cycle_set = 0 };
+#if HAVE_DRV
 static const char *const dsd_names[3] = { "auto", "native", "dop" };   /* cfg.dsd */
+#endif
 
 /* One receiver the sender streams to (SPEC 11.4, revision 1.9: a group has several). Each
  * member runs its own SPEC 12.1 session; the group shares one source, one cycle and one clock. */
