@@ -406,14 +406,14 @@ dacs_pass() {
 
 # The receiver ends a stream while it plays (`output` switching DACs, `buffer`: SPEC 1.4, T_IDLE). The sender
 # must open a new one within a second, not wait for its next track or format change. `buffer` stands in for
-# `output`, which --no-alsa refuses: both end the stream and send CAPS.
+# `output`, which --no-alsa refuses: both end the stream and send CAPS. --seconds counts each stream anew: 4 + 8 s.
 reopen_pass() {
     ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
     printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
-    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 14 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 22 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
     rxp=$!
     sleep 0.3
-    ./eta-send/eta-send --device-id-file "$D/id.re" --iface wa --format S32_LE --rate 48000 --seconds 12 > "$D/tx.err" 2>&1 &
+    ./eta-send/eta-send --device-id-file "$D/id.re" --iface wa --format S32_LE --rate 48000 --seconds 8 > "$D/tx.err" 2>&1 &
     txp=$!
     python3 -c 'import json, socket, sys, time
 def ask(c):
