@@ -17,49 +17,22 @@ arch=${ARCH:-$( [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && echo arm
 name=ETA-$ver-macOS; [ "$arch" = arm64 ] || name=$name-$arch
 app=$(ARCH=$arch sh packaging/macos-app.sh)
 
-# ETA Player and a link to Applications, to drag it onto.
-mkdir -p "$stage/dmg/.background"
-cp -R "$app" "$stage/dmg/"
-ln -s /Applications "$stage/dmg/Applications"
-# The window: a background (packaging/dmg-background.swift, 1x and 2x in one TIFF), ETA Player and
-# Applications on its card with an arrow between them. Finder lays it out and stores it in the image's
-# .DS_Store: the first run asks to let Terminal control Finder (System Settings > Privacy & Security >
-# Automation). STYLE=0 skips it (a plain window, as in CI where no one is logged in).
-vol="ETA $ver"
+# The window: a background (packaging/dmg-background.swift, 1x and 2x), ETA Player and Applications on
+# its card with an arrow between them. dmgbuild writes Finder's layout (.DS_Store) itself, so this
+# needs no Finder and no login session, and CI's images get the same window as a local build.
+# Needs dmgbuild: python3 -m pip install dmgbuild==2.0.0 (or set PYTHON to a python that has it).
 swiftc -O packaging/dmg-background.swift -o "$stage/bg" 2>/dev/null
 "$stage/bg" "$stage/bg.png" 1 "$ver" && "$stage/bg" "$stage/bg@2x.png" 2 "$ver"
-tiffutil -cathidpicheck "$stage/bg.png" "$stage/bg@2x.png" -out "$stage/dmg/.background/background.tiff" >/dev/null 2>&1
 rm -f "$out/$name.dmg"
-hdiutil create -volname "$vol" -srcfolder "$stage/dmg" -fs HFS+ -format UDRW -ov "$stage/rw.dmg" >/dev/null 2>&1
-if [ "${STYLE:-1}" != 0 ]; then
-    [ ! -d "/Volumes/$vol" ] || hdiutil detach -quiet "/Volumes/$vol"   # an older copy open in Finder
-    hdiutil attach -readwrite -noverify -noautoopen "$stage/rw.dmg" >/dev/null 2>&1
-    osascript <<OSA
-tell application "Finder"
-    tell disk "$vol"
-        open
-        set current view of container window to icon view
-        set toolbar visible of container window to false
-        set statusbar visible of container window to false
-        set the bounds of container window to {200, 120, 840, 548}   -- 640 x 400 of content under the title bar
-        set opts to the icon view options of container window
-        set arrangement of opts to not arranged
-        set icon size of opts to 80
-        set text size of opts to 12
-        set background picture of opts to file ".background:background.tiff"
-        set position of item "ETA Player.app" of container window to {170, 177}
-        set position of item "Applications" of container window to {470, 177}
-        close
-        open
-        update without registering applications
-        delay 1
-        close
-    end tell
-end tell
-OSA
-    sync
-    rm -rf "/Volumes/$vol/.fseventsd"
-    hdiutil detach -quiet "/Volumes/$vol"
-fi
-hdiutil convert "$stage/rw.dmg" -format UDZO -o "$out/$name.dmg" >/dev/null 2>&1
+APP="$app" BG="$stage/bg.png" "${PYTHON:-python3}" -I -c '
+import os, sys, dmgbuild
+app = os.environ["APP"]
+dmgbuild.build_dmg(sys.argv[1], sys.argv[2], settings={
+    "format": "UDZO", "filesystem": "HFS+",
+    "files": [app], "symlinks": {"Applications": "/Applications"},
+    "background": os.environ["BG"],   # bg@2x.png beside it: dmgbuild makes the HiDPI TIFF
+    "window_rect": ((200, 120), (640, 400)), "show_status_bar": False, "show_toolbar": False,
+    "icon_size": 80, "text_size": 12, "arrange_by": None,
+    "icon_locations": {os.path.basename(app): (170, 177), "Applications": (470, 177)},
+})' "$out/$name.dmg" "ETA $ver"
 echo "$out/$name.dmg"
