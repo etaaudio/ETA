@@ -203,10 +203,16 @@ static void clock_load(void)
     char p[512];
     clock_file f;
     clock_path(p, sizeof p);
+    /* ponytail: real DAC clocks sit within about ±100 ppm; a saved offset past ±200 ppm was measured
+     * over a bad link, and starting from it drains or floods the receiver's buffer until it gives up. */
     if (eta_state_load(p, &f, sizeof f) == (ssize_t)sizeof f) {
-        c.saved_ppb = f.ppb;
-        c.saved_integral = f.integral;
-        fprintf(stderr, "etad: restored clock offset %+.1f ppm for this DAC\n", f.ppb / 1000.0);
+        if (llabs(f.ppb) > 200000) {
+            fprintf(stderr, "etad: ignored saved clock offset %+.1f ppm for this DAC: out of range\n", f.ppb / 1000.0);
+        } else {
+            c.saved_ppb = f.ppb;
+            c.saved_integral = f.integral;
+            fprintf(stderr, "etad: restored clock offset %+.1f ppm for this DAC\n", f.ppb / 1000.0);
+        }
     }
     atomic_store_explicit(&W.shm->rate_offset_ppb, c.saved_ppb, memory_order_release);   /* restored before streaming */
 }
@@ -612,7 +618,10 @@ static void stop_stream(uint64_t now, bool close)
         c.sp.live = false;
         stream_publish(&c.sp);
         /* a group's clock is saved for the first receiver's DAC only while that DAC led it */
-        bool settled = c.clk.running && now - c.stream_start > 60000 * MS && (ng == 1 || grp.leader == 0);
+        /* not over Wi-Fi: late packets there make the buffer look emptier than it is, skewing the offset */
+        int pin = atomic_load(&c.pinned);
+        bool wired = pin >= 0 && !c.ifs[pin].wifi;
+        bool settled = wired && c.clk.running && now - c.stream_start > 60000 * MS && (ng == 1 || grp.leader == 0);
         clock_save(settled);
     }
     grp.first_ok = 0;
@@ -1830,7 +1839,7 @@ void control_stop_and_exit(void)
             send_close(now);
             if (!live) clock_save(false);
         }
-        clock_save(c.clk.running);
+        /* nothing more to disk: a settled stream saved itself when it stopped, and an unsettled one must not */
         fprintf(stderr, "etad: stopped\n");
         exit(0);
     });
