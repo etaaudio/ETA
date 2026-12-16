@@ -44,9 +44,11 @@ jobs:
       - run: sh packaging/macos-pkg.sh dist   # builds eta-tui too
         env:
           ARCH: ${{ matrix.arch }}
-      - run: STYLE=0 sh packaging/macos-dmg.sh dist   # drag-to-Applications; no Finder layout without a login session
+      - run: python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q dmgbuild==2.0.0
+      - run: sh packaging/macos-dmg.sh dist   # drag-to-Applications, with its window laid out by dmgbuild
         env:
           ARCH: ${{ matrix.arch }}
+          PYTHON: ${{ runner.temp }}/py/bin/python
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}
