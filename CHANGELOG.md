@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Mac: no dropouts in the first minutes after a restart:** at startup ETA now waits up to 30 seconds for Wi-Fi or Ethernet to connect. It used to start before the network was up and restart itself as soon as it was, and the receiver then dropped the first streams.
+- **Mac: reinstalling no longer freezes sound apps:** the installer restarted Core Audio every time, and after each restart apps that use sound stalled for up to a few minutes while they reconnected. It now restarts Core Audio only when the ETA driver itself changed; otherwise the running driver reconnects to the new etad within a second.
 - **Mac: fewer dropouts on Wi-Fi after a restart:** ETA saves how fast each DAC's clock runs, so the next session starts in step. A measurement taken over Wi-Fi, or cut short by a restart, could be badly off, and starting from it made the receiver drop the stream again and again. ETA now saves it only from a wired session that played for over a minute, and ignores a saved value past ±200 ppm.
 
 ## [0.4.0] - 2026-12-15
