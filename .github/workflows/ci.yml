@@ -35,8 +35,9 @@ jobs:
       - name: Build receiver, test sender and tools
         run: make -C linux
       # clang: with gcc, the timeline test's 8-hour simulations took 6 min on arm64 (3 s on x86_64).
+      # compiler-rt: UBSan's 128-bit multiply check calls __muloti4, which arm64's libgcc lacks.
       - name: Unit tests (ASan, UBSan, TSan)
-        run: CC=clang sh tests/run.sh
+        run: CC="clang --rtlib=compiler-rt --unwindlib=libgcc" sh tests/run.sh
       - name: Decoder (FLAC, WAV, AIFF, DSD) against the reference flac
         run: sh tests/decode_test.sh
       - name: eta-setup and get-eta.sh (fake machines)
