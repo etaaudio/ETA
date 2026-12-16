@@ -2,7 +2,8 @@
 # Install the Mac .pkg for real, check it runs, remove it:  sudo sh tests/mac_install_test.sh <pkg>
 # For CI runners (Apple Silicon and Intel): it restarts Core Audio and removes any ETA install.
 # Checks: every binary (ETA Player too) is this Mac's chip, etad answers `eta status`, Core Audio loads the
-# plug-in (its "Core Audio Driver (ETA.driver)" helper), eta-tui reads etad, uninstall leaves nothing.
+# plug-in (its "Core Audio Driver (ETA.driver)" helper), eta-tui reads etad, a reinstall leaves Core Audio
+# running, uninstall leaves nothing.
 # SPDX-License-Identifier: MIT
 set -u
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
@@ -41,6 +42,12 @@ fi
 
 if codesign --verify "$APP" 2>/dev/null; then ok "ETA Player is signed intact"; else fail "ETA Player signature broken"; fi
 if /usr/local/bin/eta-tui --once >/dev/null 2>&1; then ok "eta-tui reads etad"; else fail "eta-tui --once failed"; fi
+
+# Installing the same package again leaves Core Audio running (same driver), and etad comes back.
+ca=$(pgrep -x coreaudiod)
+installer -pkg "$PKG" -target / >/dev/null 2>&1 || fail "reinstall"
+if [ "$(pgrep -x coreaudiod)" = "$ca" ]; then ok "reinstall left Core Audio running"; else fail "reinstall restarted Core Audio"; fi
+if wait_for 20 /usr/local/bin/eta status; then ok "etad answers after the reinstall"; else fail "etad didn't answer after the reinstall"; fi
 
 sh "$SUPPORT/uninstall.sh" >/dev/null
 left=""
