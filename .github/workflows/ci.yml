@@ -34,14 +34,29 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libavahi-compat-libdnssd-dev clang flac
       - name: Build receiver, test sender and tools
         run: make -C linux
+      # clang: with gcc, the timeline test's 8-hour simulations took 6 min on arm64 (3 s on x86_64).
       - name: Unit tests (ASan, UBSan, TSan)
-        run: sh tests/run.sh
+        run: CC=clang sh tests/run.sh
       - name: Decoder (FLAC, WAV, AIFF, DSD) against the reference flac
         run: sh tests/decode_test.sh
       - name: eta-setup and get-eta.sh (fake machines)
         run: sudo apt-get install -y shellcheck && shellcheck -s sh linux/eta-setup packaging/get-eta.sh packaging/release-sums.sh && sh tests/setup_test.sh && sh tests/get_test.sh
+      # Three groups at once, each in its own network namespace (the passes share nothing else): about
+      # 2 min instead of 5.5. ponytail: groups balanced by hand from a run's timings; rebalance if one grows.
       - name: Loopback test (every format and the file player, verified bit-perfect)
-        run: sudo env SECS=5 sh tests/ci_loopback.sh
+        run: |
+          i=0
+          for b in "raw" "udp multi pair move buffer set cycle" "player group dacs reopen refuse"; do
+            i=$((i + 1))
+            sudo unshare -n env SECS=5 BINDINGS="$b" sh tests/ci_loopback.sh > "$RUNNER_TEMP/loopback$i.log" 2>&1 &
+            eval "pid$i=$!"
+          done
+          rc=0
+          for i in 1 2 3; do
+            eval "wait \$pid$i" || rc=1
+            echo "::group::loopback group $i"; cat "$RUNNER_TEMP/loopback$i.log"; echo "::endgroup::"
+          done
+          exit $rc
       - name: Build eta-tui
         run: cargo build --release --locked
         working-directory: tools/eta-tui
