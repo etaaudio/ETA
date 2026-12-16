@@ -802,6 +802,7 @@ static void on_status(member *m, const tlvs *t, uint16_t epoch, uint64_t now)
         /* the receiver ended our stream (`output` switched its DACs, T_IDLE, a restart we missed): open a new one at
          * once rather than at the next track, as the Mac's etad does (SPEC 12.1) */
         fprintf(stderr, "%s: receiver is IDLE but we are streaming; opening a new stream\n", who(m));
+        m->yielded = true;   /* no TAKEOVER: if another sender got it first (its TAKEN_OVER to us late or lost), we get BUSY and wait */
         member_stop(m, now, READY);
         return;
     }
