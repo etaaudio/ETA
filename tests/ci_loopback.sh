@@ -8,7 +8,8 @@
 #        "move" = one sender changing interface, recognised by DEVICE_ID; "buffer" = a 200 ms buffer level; "set" = a paired sender's SET changing it; "cycle" = 250 us and 4 ms send cycles;
 #        "player" = eta-send --player playing test-signal FLAC, WAV and AIFF files sent over its status socket;
 #        "group" = one sender, two receivers in sync within 100 us (revision 1.9);
-#        "dacs" = one receiver playing two DACs in sync within 100 us (revision 1.10)).
+#        "dacs" = one receiver playing two DACs in sync within 100 us (revision 1.10);
+#        "reopen" = the receiver ending a stream mid-play, as `output` and `buffer` do: the sender opens a new one at once).
 set -u
 if [ "$(id -u)" != 0 ] && [ -z "${ETA_IN_NS:-}" ]; then
     exec env ETA_IN_NS=1 unshare -rn sh "$0" "$@"
@@ -403,7 +404,46 @@ dacs_pass() {
     ip link del wa
 }
 
-for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs}; do
+# The receiver ends a stream while it plays (`output` switching DACs, `buffer`: SPEC 1.4, T_IDLE). The sender
+# must open a new one within a second, not wait for its next track or format change. `buffer` stands in for
+# `output`, which --no-alsa refuses: both end the stream and send CAPS. --seconds counts each stream anew: 4 + 8 s.
+reopen_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 22 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    rxp=$!
+    sleep 0.3
+    ./eta-send/eta-send --device-id-file "$D/id.re" --iface wa --format S32_LE --rate 48000 --seconds 8 > "$D/tx.err" 2>&1 &
+    txp=$!
+    python3 -c 'import json, socket, sys, time
+def ask(c):
+    s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(c.encode() + b"\n")
+    b = b""
+    while not b.endswith(b"\n"):
+        k = s.recv(65536)
+        if not k: break
+        b += k
+    return json.loads(b)
+def gen():
+    st = ask("status")
+    return st["stream"]["generation"] if st["state"] == "STREAMING" and st.get("stream") else None
+time.sleep(4)
+g0 = gen()
+assert g0 is not None, "not streaming before the change"
+assert ask("buffer 100")["ok"]
+for _ in range(20):   # within 2 s, a new stream (a new generation)
+    time.sleep(0.1)
+    g = gen()
+    if g is not None and g != g0: print("reopened: generation %d -> %d" % (g0, g)); sys.exit(0)
+print("the sender never opened a new stream (generation %s)" % g0); sys.exit(1)' "$D/s.sock" > "$D/rx.out" 2>&1
+    rc=$?
+    wait "$txp" || rc=1
+    wait "$rxp"
+    report reo S32_LE 48000 1500 "$rc"
+    ip link del wa
+}
+
+for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs reopen}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
@@ -416,6 +456,7 @@ for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs}
         player) player_pass ;;
         group) group_pass ;;
         dacs) dacs_pass ;;
+        reopen) reopen_pass ;;
     esac
 done
 [ "$fail" -eq 0 ] && echo "all runs bit-perfect" || echo "FAILED"
