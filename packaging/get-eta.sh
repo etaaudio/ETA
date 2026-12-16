@@ -265,7 +265,7 @@ if [ "$DRY" = 1 ]; then
     echo
     say "plan: download $BASE/$ASSET"
     case $PLATFORM:$ROLE in
-        mac:*) say "plan: install it with installer(8) (Core Audio restarts), then: eta status" ;;
+        mac:*) say "plan: install it with installer(8) (Core Audio restarts if the ETA driver changed), then: eta status" ;;
         *:receiver) say "plan: install it, then: eta-setup receiver$( [ "$BEFORE" = 1 ] && echo " (config kept: check only)")" ;;
         *:sender) say "plan: install it, then: eta-setup sender" ;;
     esac
@@ -296,7 +296,7 @@ say "installing ..."
 case $KIND in
     pkg)
         installer -pkg "$TMP/$ASSET" -target / > "$TMP/install.log" 2>&1 || { tail -n 20 "$TMP/install.log"; stop "the Mac installer failed (above)."; }
-        ok "installed: Core Audio restarted, so sound cut out for a moment"
+        ok "installed (if the ETA driver changed, Core Audio restarted and sound cut out for a moment)"
         echo
         sleep 3
         /usr/local/bin/eta status 2>&1 | sed 's/^/  /' || true
