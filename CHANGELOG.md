@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Mac disk image opens laid out again:** the release build now arranges its window (the background, ETA Player, the arrow and Applications) without Finder, so downloaded `.dmg` files show it, not just ones built on a Mac.
+
 ## [0.4.1] - 2026-12-15
 
 - **Mac: no dropouts in the first minutes after a restart:** at startup ETA now waits up to 30 seconds for Wi-Fi or Ethernet to connect. It used to start before the network was up and restart itself as soon as it was, and the receiver then dropped the first streams.
