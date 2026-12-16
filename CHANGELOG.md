@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Fixed (Linux and Windows senders): a refused receiver setting no longer stops the music.** When the receiver turned down an `rx pair`, `rx output` or `rx buffer` (ERROR BAD_SETTING: a sender it never heard of, an unknown DAC, a level out of range), eta-send dropped the receiver and started over, cutting what was playing. It now keeps playing and shows why in `last_error`, as SPEC 7.4 says and as the Mac's etad already did. Test: `ci_loopback.sh`'s refuse pass.
+
 ## [0.4.2] - 2026-12-15
 
 - **Mac disk image opens laid out again:** the release build now arranges its window (the background, ETA Player, the arrow and Applications) without Finder, so downloaded `.dmg` files show it, not just ones built on a Mac.
