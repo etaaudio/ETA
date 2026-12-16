@@ -192,6 +192,17 @@ int main(int argc, char **argv)
      * later as _eta. Which one is used: config/state (control.c); auto = wired only. */
     iface_info found[ETAD_MAX_IF];
     int n = iface_scan(found, ETAD_MAX_IF);
+    /* At boot etad starts before Wi-Fi or Ethernet has a link; it would open what it finds, then restart
+     * as soon as the adapter comes up, and the receiver dropped the first streams after that restart.
+     * Wait for a link first. ponytail: polls once a second for up to 30 s, then starts as before. */
+    for (int t = 0; t < 30; t++) {
+        bool link = false;
+        for (int i = 0; i < n; i++) link |= found[i].link;
+        if (link) break;
+        if (!t) fprintf(stderr, "etad: no network link yet; waiting up to 30 s\n");
+        sleep(1);
+        n = iface_scan(found, ETAD_MAX_IF);
+    }
     for (int i = 0; i < n; i++) {
         if (bpf_open(found[i].name, &ifs[nifs])) continue;
         strlcpy(ifs[nifs].label, found[i].label, sizeof ifs[nifs].label);
