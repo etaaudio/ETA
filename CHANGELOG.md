@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Mac: no dropouts in the first minutes after a restart:** at startup ETA now waits up to 30 seconds for Wi-Fi or Ethernet to connect. It used to start before the network was up and restart itself as soon as it was, and the receiver then dropped the first streams.
+
 ## [0.4.0] - 2026-12-15
 
 - **Bug fixes and stability improvements** for the Windows driver and installer, the macOS daemon, the senders and the DSF decoder. Update every computer that runs ETA.
