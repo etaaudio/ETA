@@ -104,6 +104,7 @@ typedef struct {
     /* its stream */
     uint32_t ppc, cap_frames, seq;
     uint64_t base;               /* group position at its OPEN_OK: its wire position 0 */
+    uint64_t join_at;            /* when it got OPEN_OK */
     /* the receiver's view, from STATUS */
     uint8_t rstate;
     uint32_t counters[6], underruns_seen;
@@ -425,6 +426,7 @@ static void member_streams(member *m, uint64_t now)
     m->busy_said = false;
     m->yielded = false;   /* we hold the receiver again */
     m->have_lag = false;
+    m->join_at = now;
     fprintf(stderr, "%s: streaming generation %u: %u packets/cycle, max_packet %u%s\n", who(m), m->gen, m->ppc, m->max_packet,
             s.streaming ? ", joining the group" : "");
     go(m, STREAMING);
@@ -796,6 +798,14 @@ static void on_status(member *m, const tlvs *t, uint16_t epoch, uint64_t now)
     if (m->st == FAULT) { go(m, READY); return; }
     /* closed once it isn't playing our stream: another sender may have taken it at once (SPEC 12.1) */
     if (m->st == CLOSING && (!streaming || eta_get16(t->v[ETA_TAG_GENERATION]) != m->gen)) { go(m, READY); return; }
+    if (m->st == STREAMING && m->rstate == ETA_ST_IDLE && now - m->join_at > 300 * MS) {
+        /* the receiver ended our stream (`output` switched its DACs, T_IDLE, a restart we missed): open a new one at
+         * once rather than at the next track, as the Mac's etad does (SPEC 12.1) */
+        fprintf(stderr, "%s: receiver is IDLE but we are streaming; opening a new stream\n", who(m));
+        m->yielded = true;   /* no TAKEOVER: if another sender got it first (its TAKEN_OVER to us late or lost), we get BUSY and wait */
+        member_stop(m, now, READY);
+        return;
+    }
     if (m->st != STREAMING || !streaming || eta_get16(t->v[ETA_TAG_GENERATION]) != m->gen) return;
 
     for (int i = 0; i < 6; i++) m->counters[i] = eta_get32(t->v[ETA_TAG_COUNTERS] + 4 * i);
