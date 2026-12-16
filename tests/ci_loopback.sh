@@ -9,7 +9,8 @@
 #        "player" = eta-send --player playing test-signal FLAC, WAV and AIFF files sent over its status socket;
 #        "group" = one sender, two receivers in sync within 100 us (revision 1.9);
 #        "dacs" = one receiver playing two DACs in sync within 100 us (revision 1.10);
-#        "reopen" = the receiver ending a stream mid-play, as `output` and `buffer` do: the sender opens a new one at once).
+#        "reopen" = the receiver ending a stream mid-play, as `output` and `buffer` do: the sender opens a new one at once;
+#        "refuse" = a SET the receiver refuses (ERROR BAD_SETTING) mid-stream: the stream plays on, SPEC 7.4).
 set -u
 if [ "$(id -u)" != 0 ] && [ -z "${ETA_IN_NS:-}" ]; then
     exec env ETA_IN_NS=1 unshare -rn sh "$0" "$@"
@@ -443,7 +444,52 @@ print("the sender never opened a new stream (generation %s)" % g0); sys.exit(1)'
     ip link del wa
 }
 
-for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs reopen}; do
+# A SET the receiver refuses changes nothing (SPEC 7.4): `rx pair` with a sender it never heard gets ERROR
+# BAD_SETTING, and the sender must keep the same stream playing (no FAULT, no new generation), saying why in
+# last_error. Still bit-perfect.
+refuse_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds 12 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    rxp=$!
+    sleep 0.3
+    ./eta-send/eta-send --device-id-file "$D/id.rf" --iface wa --format S32_LE --rate 48000 --seconds 8 \
+        --status-socket "$D/tx.sock" > "$D/tx.err" 2>&1 &
+    txp=$!
+    python3 -c 'import json, socket, sys, time
+def ask(c):
+    s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(c.encode() + b"\n")
+    b = b""
+    while not b.endswith(b"\n"):
+        k = s.recv(65536)
+        if not k: break
+        b += k
+    return json.loads(b)
+time.sleep(3)
+st = ask("status")
+assert st["state"] == "STREAMING", "not streaming before the SET: %s" % st["state"]
+g0 = st["generation"]
+assert ask("rx pair " + "0" * 32)["ok"]
+refused = False
+for _ in range(20):   # 2 s: the same stream all along
+    time.sleep(0.1)
+    st = ask("status")
+    if st["state"] != "STREAMING" or st["generation"] != g0:
+        print("the refused SET stopped the stream: %s, generation %d -> %d" % (st["state"], g0, st["generation"])); sys.exit(1)
+    refused = refused or "refused" in (st.get("last_error") or "")
+if not refused: print("no BAD_SETTING reported in last_error"); sys.exit(1)
+print("refused SET: stream %d played on" % g0)' "$D/tx.sock" > "$D/tx.out" 2>&1
+    rc=$?
+    wait "$txp" || rc=1
+    wait "$rxp" || rc=1
+    grep -q 'verify: PASS' "$D/rx.out" || rc=1
+    cat "$D/tx.out" >> "$D/rx.out"
+    report ref S32_LE 48000 1500 "$rc"
+    rm -f "$D/tx.sock"
+    ip link del wa
+}
+
+for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs reopen refuse}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
@@ -457,6 +503,7 @@ for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs 
         group) group_pass ;;
         dacs) dacs_pass ;;
         reopen) reopen_pass ;;
+        refuse) refuse_pass ;;
     esac
 done
 [ "$fail" -eq 0 ] && echo "all runs bit-perfect" || echo "FAILED"
