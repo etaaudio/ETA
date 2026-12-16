@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-15
+
 - **Mac disk image opens laid out again:** the release build now arranges its window (the background, ETA Player, the arrow and Applications) without Finder, so downloaded `.dmg` files show it, not just ones built on a Mac.
 
 ## [0.4.1] - 2026-12-15
