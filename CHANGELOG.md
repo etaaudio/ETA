@@ -4,6 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-16
+
+- **Mac: no click between videos.** Switching YouTube videos in Chrome (or anything else that stops its audio for a moment) no longer glitches. ETA used to end the stream as soon as an app stopped playing and open a new one on the next sound, so the receiver restarted its DAC just as the new sound began. It now keeps the stream for up to 3 seconds after an app stops, sending silence, so the next sound simply carries on. The first sound after a longer quiet still opens a new stream. With several receivers playing together, the stream still ends at once.
 - **Fixed (Linux and Windows senders): a refused receiver setting no longer stops the music.** When the receiver turned down an `rx pair`, `rx output` or `rx buffer` (ERROR BAD_SETTING: a sender it never heard of, an unknown DAC, a level out of range), eta-send dropped the receiver and started over, cutting what was playing. It now keeps playing and shows why in `last_error`, as SPEC 7.4 says and as the Mac's etad already did. Test: `ci_loopback.sh`'s refuse pass.
 
 ## [0.4.2] - 2026-12-15
