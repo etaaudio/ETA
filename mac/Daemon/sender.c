@@ -104,6 +104,11 @@ void sender_cycle(uint64_t now)
     if (!cap) return;
     int64_t due = target - (int64_t)st.read_pos;
     if (due < 0) due = 0;
+    if (p.hold) {   /* IO stopped a moment ago: silence at the timeline's pace keeps the stream and its positions */
+        if ((uint64_t)due > cap) due = (int64_t)cap;
+        memset(phys_buf, 0, (size_t)due * p.bpf_phys);   /* all-zero is silence in every PCM format the plug-in writes */
+        goto convert;
+    }
     uint64_t wp = atomic_load_explicit(&shm->write_pos, memory_order_acquire);
     /* Overrun: frames older than the ring holds behind the writer are gone. Skip to the
      * timeline; the wire position jumps too, so the receiver plays silence (design: Timeline). */
@@ -122,12 +127,13 @@ void sender_cycle(uint64_t now)
         atomic_fetch_add_explicit(&W.underruns, 1, memory_order_relaxed);
     }
     if ((uint64_t)due > cap) due = (int64_t)cap;
-    uint32_t f = (uint32_t)due;
-    for (uint32_t done = 0; done < f;) {   /* copy out of the ring, across its wrap */
-        uint32_t at = (uint32_t)((st.read_pos + done) % rf), k = rf - at < f - done ? rf - at : f - done;
+    for (uint32_t done = 0; done < (uint32_t)due;) {   /* copy out of the ring, across its wrap */
+        uint32_t f = (uint32_t)due, at = (uint32_t)((st.read_pos + done) % rf), k = rf - at < f - done ? rf - at : f - done;
         memcpy(phys_buf + (size_t)done * p.bpf_phys, shm->ring + (size_t)at * p.bpf_phys, (size_t)k * p.bpf_phys);
         done += k;
     }
+convert:;
+    uint32_t f = (uint32_t)due;
     if (f) eta_convert(phys_of(p.phys), p.wire, phys_buf, wire_buf, f);
     /* A member new to the stream starts at wire position 0 here (SPEC 11.4: base) */
     uint32_t n[ETAD_MAX_MEMBERS][255], off[ETAD_MAX_MEMBERS] = { 0 }, most = 0, sent = 0;
