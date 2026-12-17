@@ -79,6 +79,7 @@ static struct {
     /* IO thread (and StartIO while IO is stopped) */
     eta_lap cur, next;
     int64_t cur_ppb;
+    uint64_t stop_ns;                  /* when IO last stopped (StartIO/StopIO); 0 never */
 } g = { .mu = PTHREAD_MUTEX_INITIALIZER, .active = true, .vol = 1.0f };
 
 static float vol_db(float v) { return v <= 0 ? VOL_MIN_DB : fmaxf(VOL_MIN_DB, 40.0f * log10f(v)); }
@@ -627,10 +628,19 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt32 
 {
     (void)d; (void)dev; (void)client;
     if (atomic_fetch_add(&g.io_clients, 1) == 0) {
-        pthread_mutex_lock(&g.mu);
-        timeline_reset();   /* sample 0 now; keeps the current offset, so no rate jump */
-        pthread_mutex_unlock(&g.mu);
         eta_shm *s = atomic_load(&g.shm);
+        pthread_mutex_lock(&g.mu);
+        uint32_t rf = atomic_load(&g.ring_frames);
+        /* A short stop (Chrome between videos): the timeline runs on, so the stream etad held
+         * through the stop carries on at the same positions. Otherwise sample 0 now; both keep
+         * the current offset, so no rate jump. */
+        if (g.stop_ns && now_ns() - g.stop_ns < ETA_IO_KEEP_NS && g.cur.frame_rate == g.rate && g.cur.ring_frames == rf)
+            timeline_advance(NOW_TICKS());
+        else
+            timeline_reset();
+        /* what was written before the stop must not play again where the new audio hasn't landed yet */
+        if (s && !atomic_load(&s->source_override)) memset(s->ring, 0, (size_t)rf * atomic_load(&g.bpf));
+        pthread_mutex_unlock(&g.mu);
         if (s) atomic_store(&s->io_running, 1);
     }
     return 0;
@@ -640,6 +650,7 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt32 c
 {
     (void)d; (void)dev; (void)client;
     if (atomic_load(&g.io_clients) && atomic_fetch_sub(&g.io_clients, 1) == 1) {
+        g.stop_ns = now_ns();
         eta_shm *s = atomic_load(&g.shm);
         if (s) atomic_store(&s->io_running, 0);
     }
