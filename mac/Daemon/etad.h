@@ -146,6 +146,7 @@ typedef struct {
     uint16_t bpf_phys, bpf_wire;
     uint32_t ppc, cap_frames;
     uint32_t cycle_us;         /* SPEC 1.6: the send cycle, 250..4000 us */
+    bool hold;                 /* the plug-in's IO stopped a moment ago: send silence on the timeline (ETA_IO_HOLD_NS) */
     /* revision 1.9, a group (SPEC 11.4): gen, peer, ppc and cap_frames above are the first receiver's */
     bool out0;                 /* the first receiver isn't in the stream now; the others play on */
     uint8_t n_more;
