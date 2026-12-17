@@ -32,6 +32,11 @@
 #define ETA_STATUS_TIMEOUT_NS    500000000ull   /* clock freezes */
 #define ETA_RX_IDLE_TIMEOUT_NS   2000000000ull  /* SPEC 12.3 T_IDLE */
 #define ETA_LIVENESS_GRACE_S     60
+/* Mac: an app that stops and restarts its audio within ETA_IO_HOLD_NS (Chrome between videos)
+ * keeps the stream; etad sends silence meanwhile, so the receiver never closes and reopens its DAC.
+ * The plug-in keeps its timeline running for ETA_IO_KEEP_NS, which must be longer. */
+#define ETA_IO_HOLD_NS           3000000000ull
+#define ETA_IO_KEEP_NS           10000000000ull
 
 /* How much of a buffer level sits in the DAC driver's queue: 20 ms normally; for small
  * buffers half the level (at least 3 ms), so the rest still covers network jitter. */

@@ -55,6 +55,7 @@ static int64_t target_at(uint64_t now)
 }
 
 /* ---- fake transport ---- */
+static uint32_t silent;
 static struct {
     uint32_t next_seq, packets, in_cycle;
     uint64_t next_pos, frames, cycles;
@@ -86,6 +87,7 @@ static int fake_send(const uint8_t dst[6], const void *buf, size_t len)
         memcpy(&l, s + i * 8, 4);
         memcpy(&r, s + i * 8 + 4, 4);
         uint64_t mac = base + h.pos + i;
+        if (!l && !r) { silent++; continue; }   /* a held stream's silence */
         if (l != (int32_t)((uint32_t)(uint16_t)L(mac) << 16) || r != (int32_t)((uint32_t)(uint16_t)R(mac) << 16)) {
             if (tx.fails++ < 3) printf("FAIL sample at mac pos %llu\n", (unsigned long long)mac);
         }
@@ -152,19 +154,34 @@ static void stream_test(void)
     assert(atomic_load(&W.sent_wire_pos) > before + 14000);
     printf("ok   sender stall: overrun skipped once, wire position jumped, data exact after\n");
 
+    /* held (the plug-in's IO stopped a moment ago): silence on the timeline, positions run on,
+     * no gap and no underrun counted; then the ring again where the writer picks up */
+    uint64_t gaps = atomic_load(&W.gaps), under = atomic_load(&W.underruns), wire = atomic_load(&W.sent_wire_pos);
+    p.hold = true;
+    stream_publish(&p);
+    silent = 0;
+    run(8000, 8400, 480, false, true);   /* 200 ms, writer stopped */
+    assert(silent > 9000 && atomic_load(&W.sent_wire_pos) - wire > 9500);
+    assert(atomic_load(&W.gaps) == gaps && atomic_load(&W.underruns) == under && tx.fails == 0);
+    p.hold = false;
+    stream_publish(&p);
+    run(8400, 8600, 480, true, true);   /* the writer starts again at the timeline */
+    assert(atomic_load(&W.gaps) == gaps && tx.fails == 0);
+    printf("ok   held stream: %u silent frames, positions continuous, then audio again\n", silent);
+
     /* new stream epoch: positions start over at 0 */
     p = params(2);
     stream_publish(&p);
     tx.have = false;
     tx.next_seq = 0;
-    run(8000, 8010, 480, true, true);
+    run(8600, 8610, 480, true, true);
     assert(tx.next_seq == 10 * p.ppc && tx.fails == 0);
     printf("ok   new stream: sequence and wire position restart\n");
 
     /* shared memory is input: a ring length past ring[] sends nothing instead of reading past it */
     shm->ring_frames = 0xffffffffu;
     uint32_t sent = tx.packets;
-    run(8010, 8020, 480, false, true);
+    run(8610, 8620, 480, false, true);
     assert(tx.packets == sent);
     shm->ring_frames = RF;
     printf("ok   bad ring length: ignored, no read past the ring\n");
@@ -174,7 +191,7 @@ static void stream_test(void)
     stream_publish(&p);
     uint32_t pk = tx.packets;
     uint64_t hb = atomic_load(&shm->daemon_heartbeat);
-    run(8020, 8030, 480, true, true);
+    run(8620, 8630, 480, true, true);
     assert(tx.packets == pk && atomic_load(&shm->daemon_heartbeat) == hb + 10);
     printf("ok   idle: no packets, heartbeat every cycle\n");
 }

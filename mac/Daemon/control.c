@@ -44,6 +44,7 @@ static struct {
     uint64_t busy_until;   /* BUSY: another sender has the receiver; open again after this */
     uint64_t last_sound, sound_pos;   /* SPEC 1.7: when the ring last had a non-zero sample; scanned up to here */
     uint64_t sound_since;             /* start of the current run of sound (gaps under 300 ms don't break it) */
+    uint64_t want_at;                 /* last tick the stream was wanted: a stop shorter than ETA_IO_HOLD_NS keeps it */
     bool yielded;                     /* TAKEN_OVER: no TAKEOVER until our audio starts anew */
     bool status_armed, noted_unsupported;
     stream_params sp;
@@ -769,6 +770,7 @@ static void begin_streaming(uint64_t now)
     eta_clock_set_target(&c.clk, c.buffer_ms ? c.buffer_ms : ETA_TARGET_MS);   /* SPEC 10.2: the receiver's level */
     c.yielded = false;   /* we hold the receiver again */
     c.sp.live = true;
+    c.sp.hold = false;
     c.sp.epoch++;
     stream_publish(&c.sp);
     c.stream_start = now;
@@ -1644,8 +1646,11 @@ static void tick(void)
     uint64_t now = etad_now_ns();
     adapters_changed(now);
     bool want = wants_stream();
-    if (want) listen_ring(now);
-    else { c.last_sound = 0; c.yielded = false; }   /* IO stopped: the next start is new audio */
+    /* The plug-in's IO stopped a moment ago (Chrome between videos): one receiver alone keeps its
+     * stream, silent, for ETA_IO_HOLD_NS. Closing and reopening restarts the receiver's DAC: a glitch. */
+    bool held = !want && c.st == STREAMING && ng == 1 && !play_active() && now - c.want_at < ETA_IO_HOLD_NS;
+    if (want) { c.want_at = now; listen_ring(now); }
+    else if (!held) { c.last_sound = 0; c.yielded = false; }   /* IO stopped: the next start is new audio */
     if (c.yielded && (!c.last_sound || now - c.last_sound > QUIET_ANEW_NS)) c.yielded = false;
     for (int i = 1; i < ng; i++)
         if (!c.last_sound || now - c.last_sound > QUIET_ANEW_NS) g[i].yielded = false;
@@ -1700,7 +1705,11 @@ static void tick(void)
             c.next_hello = now + 2000 * MS;
         }
         if (ng > 1) break;   /* a group: group_tick() looks after the stream */
-        if (!want) {   /* IO stopped: CLOSE */
+        if (held != c.sp.hold) {   /* the sender sends silence while held, the ring again once IO is back */
+            c.sp.hold = held;
+            stream_publish(&c.sp);
+        }
+        if (!want && !held) {   /* IO stopped for good: CLOSE */
             stop_stream(now, true);
         } else if (!c.last_sound || now - c.last_sound > SILENCE_RELEASE_NS) {   /* SPEC 11: an idle Mac lets go */
             fprintf(stderr, "etad: only silence for 5 s; giving the receiver back until sound returns\n");
