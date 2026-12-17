@@ -182,9 +182,23 @@ int main(void)
     atomic_store(&s->source_override, 0);
     printf("ok   discard while the link is down or eta play runs\n");
 
-    /* ---- timeline: laps, anchors, slew toward rate_offset_ppb ---- */
+    /* ---- a short stop (Chrome between videos): the timeline runs on, stale frames are cleared ---- */
     assert((*D)->StopIO(D, 2, 0) == 0 && atomic_load(&s->io_running) == 0);
+    eta_anchor_val before = eta_anchor_read(&s->anchor);
+    fake_now += (uint64_t)2000000000 * tb.denom / tb.numer;   /* 2 s: 8 laps of 250 ms */
+    assert((*D)->StartIO(D, 2, 0) == 0 && atomic_load(&s->io_running) == 1);
+    av = eta_anchor_read(&s->anchor);
+    assert(av.sample >= before.sample + 8 * 24000 && av.host <= fake_now);   /* caught up, not back at 0 */
+    static const uint8_t zero[512 * 6];
+    assert(!memcmp(s->ring + 100 * 6, zero, sizeof zero) && !memcmp(s->ring + 5000 * 6, zero, sizeof zero));
+    printf("ok   short IO stop: timeline continues, old frames cleared from the ring\n");
+
+    /* ---- timeline: laps, anchors, slew toward rate_offset_ppb (a long stop starts it over) ---- */
+    assert((*D)->StopIO(D, 2, 0) == 0 && atomic_load(&s->io_running) == 0);
+    fake_now += (uint64_t)(ETA_IO_KEEP_NS / 1000000) * 1000000 * tb.denom / tb.numer;
     assert((*D)->StartIO(D, 2, 0) == 0);
+    av = eta_anchor_read(&s->anchor);
+    assert(av.sample == 0 && av.host == fake_now);
     eta_lap ref, nxt;
     eta_lap_init(&ref, fake_now, 24000, 96000, tb);
     int64_t ref_ppb = 0;
