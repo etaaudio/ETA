@@ -8,6 +8,7 @@ LONG EtaPpb(void);
 void EtaStreamFormat(const WAVEFORMATEX *f);
 void EtaStreamState(BOOLEAN running, BOOLEAN stopped);
 void EtaWrite(const UCHAR *dma, ULONG dma_size, ULONG off, ULONG n);
+void EtaRewrite(const UCHAR *dma, ULONG dma_size, ULONG end, ULONG n);
 NTSTATUS EtaProperty(PPCPROPERTY_REQUEST r);
 BOOLEAN EtaIsPropset(const GUID *set);
 
