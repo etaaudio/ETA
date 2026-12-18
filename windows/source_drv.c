@@ -197,3 +197,14 @@ void drv_set_ppb(int64_t ppb)
 }
 
 drv_stats drv_get_stats(void) { return st; }
+
+/* DIAG BUILD: the driver's ETA_D_* counters; 0, or -1 if it has none. */
+int drv_diag(long *out, int n)
+{
+    ksprop in = { ETA_SET, ETA_PROP_DIAG, KSPROPERTY_TYPE_GET_ };
+    LONG v[ETA_D_N] = { 0 };
+    DWORD got = 0;
+    if (h == INVALID_HANDLE_VALUE || !DeviceIoControl(h, IOCTL_KS_PROPERTY_, &in, sizeof in, v, sizeof v, &got, NULL) || got < sizeof v) return -1;
+    for (int i = 0; i < n && i < ETA_D_N; i++) out[i] = v[i];
+    return 0;
+}

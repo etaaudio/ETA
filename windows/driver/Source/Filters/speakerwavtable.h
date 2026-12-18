@@ -252,6 +252,12 @@ PCPROPERTY_ITEM PropertiesSpeakerWaveFilter[] =
         ETA_PROP_PPB,
         KSPROPERTY_TYPE_SET,
         PropertyHandler_WaveFilter
+    },
+    {
+        &EtaPropsetGuid,
+        ETA_PROP_DIAG,
+        KSPROPERTY_TYPE_GET,
+        PropertyHandler_WaveFilter
     }
 };
 
