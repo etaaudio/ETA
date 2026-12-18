@@ -1388,6 +1388,25 @@ VOID CMiniportWaveRTStream::UpdatePosition
 
         // ETA: hand what was just played to eta-send.
         EtaWrite(m_pDmaBuffer, m_ulDmaBufferSize, (ULONG)(m_ullLinearPosition % m_ulDmaBufferSize), ByteDisplacement);
+
+        // ETA (issue #52): some event-mode players (foobar2000) fill the packet
+        // that is already playing, up to one 1 ms tick after it started, so its
+        // first frames went to eta-send as the stale audio from one buffer earlier.
+        // For the first 3 ms of each packet, hand over again what has been handed
+        // over of it so far: a late write is then picked up on the next update.
+        // eta-send reads further behind than that. A player that writes ahead never
+        // touches the playing packet, so for it this copies the same bytes again.
+        if (m_ulNotificationsPerBuffer && m_pDmaBuffer)
+        {
+            ULONG packetSize = m_ulDmaBufferSize / m_ulNotificationsPerBuffer;
+            ULONGLONG end = m_ullLinearPosition + ByteDisplacement;
+            ULONG into = packetSize ? (ULONG)(end % packetSize) : 0;
+            ULONG cap = (m_pWfExt->Format.nSamplesPerSec * 3 / 1000) * m_pWfExt->Format.nBlockAlign;
+            if (into && into <= cap)
+            {
+                EtaRewrite(m_pDmaBuffer, m_ulDmaBufferSize, (ULONG)(end % m_ulDmaBufferSize), into);
+            }
+        }
     }
     
     // Increment the DMA position by the number of bytes displaced since the last
