@@ -4,7 +4,8 @@
  * create its device node; Windows' pnputil can't, and devcon isn't
  * redistributable. Run as administrator:
  *   eta-driver install <path\to\inf>   create ROOT\ETA (once) and install the driver on it
- *   eta-driver remove                  remove every ROOT\ETA device */
+ *   eta-driver remove                  remove every ROOT\ETA device
+ * Exit 0: done; 3: installed, but Windows must restart before the device starts; else failed. */
 #include <windows.h>
 #include <setupapi.h>
 #include <newdev.h>
@@ -76,7 +77,7 @@ static int install(const wchar_t *inf)
     }
     if (reboot && each_device(restart_one) && restarted_ok) reboot = FALSE;   /* in use: restart the device instead of Windows */
     printf("eta-driver: Speakers (ETA) installed%s\n", reboot ? "; restart Windows to finish" : "");
-    return 0;
+    return reboot ? 3 : 0;   /* 3: installed, Windows must restart before the device starts */
 }
 
 int wmain(int argc, wchar_t **argv)

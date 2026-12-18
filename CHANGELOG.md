@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Windows installer: asks to restart when Speakers (ETA) needs it.** When Windows can't start the device until a restart (a reinstall over a device in use, or after removing an old WaveField device), it showed as an error in Device Manager and setup said nothing. eta-driver now exits 3 in that case, install.ps1 says so and exits 3, and setup offers Restart now on its last page (never in a silent install).
+
 ## [0.4.3] - 2026-12-16
 
 - **Mac: no click between videos.** Switching YouTube videos in Chrome (or anything else that stops its audio for a moment) no longer glitches. ETA used to end the stream as soon as an app stopped playing and open a new one on the next sound, so the receiver restarted its DAC just as the new sound began. It now keeps the stream for up to 3 seconds after an app stops, sending silence, so the next sound simply carries on. The first sound after a longer quiet still opens a new stream. With several receivers playing together, the stream still ends at once.

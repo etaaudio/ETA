@@ -49,6 +49,7 @@ Get-Process wft-send -ErrorAction SilentlyContinue | Stop-Process -Force
 $old = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'ROOT\WaveField' }
 foreach ($d in $old) { pnputil /remove-device $d.InstanceId | Out-Null }
 if ($old) { Write-Host '    removed an older WaveField device: restart Windows to finish' }
+$oldGone = [bool]$old
 $cer = Join-Path $dest 'driver\package.cer'
 # Each build's test certificate is a machine-wide trusted root: trust only the current one.
 # HKLM\SOFTWARE\ETA DriverCert names what we added, so an update or uninstall can take it out.
@@ -76,7 +77,9 @@ New-Item -Force -Path 'HKLM:\SOFTWARE\ASIO\ETA Direct' | Out-Null
 Set-ItemProperty -Path 'HKLM:\SOFTWARE\ASIO\ETA Direct' -Name CLSID -Value $direct
 Set-ItemProperty -Path 'HKLM:\SOFTWARE\ASIO\ETA Direct' -Name Description -Value 'ETA Direct'
 & (Join-Path $dest 'eta-driver.exe') install (Join-Path $dest 'driver\SimpleAudioSample.inf')
-if ($LASTEXITCODE) { throw 'driver install failed' }
+$code = $LASTEXITCODE
+if ($code -and $code -ne 3) { throw 'driver install failed' }
+$restart = $code -eq 3 -or $oldGone   # 3: installed; the device starts after a restart
 
 Write-Host "4/5 starting eta-send at logon (interface $Interface)"
 $action = New-ScheduledTaskAction -Execute (Join-Path $dest 'eta-send.exe') -Argument "--iface `"$Interface`" --driver" -WorkingDirectory $dest
@@ -100,3 +103,8 @@ Write-Host ''
 Write-Host 'Done. Choose Speakers (ETA) as the output, or ETA Direct in a DAW (ASIO driver type), and play, or play files bit-perfect in ETA Player (Start menu).'
 Write-Host 'ETA Player also shows the receiver, lets other computers pair (Allow) and has the settings; so does the ETA tab (Win+R mmsys.cpl > Speakers (ETA) > Properties) and eta-tui.'
 Write-Host 'If the receiver is paired with another computer, choose Allow in ETA Player there, or use eta-tui on the receiver (key p).'
+if ($restart) {
+    Write-Host ''
+    Write-Host 'Restart Windows to finish: Speakers (ETA) starts after the restart.'
+    exit 3   # eta-setup.exe offers the restart
+}
