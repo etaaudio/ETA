@@ -131,7 +131,7 @@ static struct {
     uint16_t epoch, next_gen;
     bool finished;
     uint8_t my_id[ETA_DEVID_LEN];
-    bool have_my_id;             /* ours is loaded (not yet on Windows) */
+    bool have_my_id;             /* ours is loaded */
     uint64_t next_hello, next_report, give_up, next_sync;
     /* the group stream: one source, one cycle, one clock */
     bool streaming;              /* the cycle runs */
@@ -1592,7 +1592,39 @@ static void parse_args(int argc, char **argv)
 
 /* This sender's DEVICE_ID (SPEC 11.1): read from the file, or made from 16
  * random bytes and saved there the first time. */
-#ifndef _WIN32   /* ponytail: Windows sends no DEVICE_ID yet (no eta_conf.c there); matched by address, as in 1.2 */
+#ifdef _WIN32
+/* Windows has no eta_conf.c: the same file, %LOCALAPPDATA%\ETA\device_id (next to the status
+ * socket and the saved settings), written to a temporary file and renamed into place. */
+static int device_id(const char *path, uint8_t id[ETA_DEVID_LEN])
+{
+    char def[1024], tmp[1040];
+    if (!path) {
+        const char *base = getenv("LOCALAPPDATA");
+        if (!base || !*base) { fprintf(stderr, "eta-send: LOCALAPPDATA is not set\n"); return -1; }
+        snprintf(def, sizeof def, "%s\\ETA", base);
+        CreateDirectoryA(def, NULL);   /* fails harmlessly when it exists */
+        snprintf(def, sizeof def, "%s\\ETA\\device_id", base);
+        path = def;
+    }
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        size_t n = fread(id, 1, ETA_DEVID_LEN, f);
+        fclose(f);
+        if (n == ETA_DEVID_LEN) return 0;
+    }
+    if (plat_entropy(id, ETA_DEVID_LEN)) { fprintf(stderr, "eta-send: no randomness for the DEVICE_ID\n"); return -1; }
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    f = fopen(tmp, "wb");
+    bool ok = f && fwrite(id, 1, ETA_DEVID_LEN, f) == ETA_DEVID_LEN;
+    if (f && fclose(f)) ok = false;
+    if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+        fprintf(stderr, "eta-send: can't save %s (%lu)\n", path, GetLastError());
+        DeleteFileA(tmp);
+        return -1;
+    }
+    return 0;
+}
+#else
 static int device_id(const char *path, uint8_t id[ETA_DEVID_LEN])
 {
     char def[1024];
@@ -1650,10 +1682,8 @@ static uint64_t open_wav(FILE *f)
 int main(int argc, char **argv)
 {
     parse_args(argc, argv);
-#ifndef _WIN32
     if (device_id(cfg.device_id_file, s.my_id)) quit(1, "can't read or save this sender's DEVICE_ID (--device-id-file sets where)");
     s.have_my_id = true;
-#endif
     uint64_t wav_frames = 0;
     if (cfg.file) {
         if (!(s.src = fopen(cfg.file, "rb"))) { perror(cfg.file); return 1; }
