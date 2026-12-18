@@ -2,7 +2,8 @@
 # Run in an administrator PowerShell from the unzipped folder:
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Interface "Ethernet 2"
 # -Interface: the network adapter facing the receiver (eta-send.exe --list-interfaces lists them).
-# Installs to C:\Program Files\ETA, adds Speakers (ETA), and starts eta-send at logon.
+# Installs to C:\Program Files\ETA, adds ETA Direct (ASIO), and starts eta-send at logon.
+# Speakers (ETA) is added only with test signing on: its driver is test-signed until it is attestation-signed.
 param([Parameter(Mandatory = $true)][string]$Interface)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -12,11 +13,11 @@ $task = 'ETA sender'
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this from an administrator PowerShell.'
 }
-# The driver is test-signed until it is attestation- or WHQL-signed.
-if (-not ((bcdedit /enum '{current}') -match 'testsigning\s+Yes')) {
-    Write-Host 'Test signing is off, so Windows will not load the test-signed ETA driver.'
-    Write-Host 'Make a restore point, then (Secure Boot must be off):  bcdedit /set testsigning on   and restart.'
-    throw 'test signing is off'
+# The driver is test-signed until it is attestation- or WHQL-signed: without test signing, ETA Direct only.
+$speaker = (bcdedit /enum '{current}') -match 'testsigning\s+Yes'
+if (-not $speaker) {
+    Write-Host 'Test signing is off: installing ETA Direct (ASIO) only, without Speakers (ETA).'
+    Write-Host 'For Speakers (ETA): make a restore point, turn Secure Boot off, bcdedit /set testsigning on, restart, and run this again.'
 }
 # The interface must exist (eta-send would exit straight away otherwise).
 $ifs = & (Join-Path $here 'eta-send.exe') --list-interfaces 2>&1 | Out-String
@@ -42,26 +43,28 @@ foreach ($f in Get-ChildItem $dest -Filter '*.dll' -ErrorAction SilentlyContinue
 }
 Copy-Item -Recurse -Force (Join-Path $here '*') $dest
 
-Write-Host '3/5 trusting the driver certificate and adding Speakers (ETA)'
+Write-Host '3/5 adding ETA Direct, and Speakers (ETA) with test signing on'
 # A pre-rename WaveField build uses the same driver: its device would keep ETA's from starting (code 10).
 Get-ScheduledTask -TaskName 'WaveField sender' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
 Get-Process wft-send -ErrorAction SilentlyContinue | Stop-Process -Force
 $old = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'ROOT\WaveField' }
 foreach ($d in $old) { pnputil /remove-device $d.InstanceId | Out-Null }
 if ($old) { Write-Host '    removed an older WaveField device: restart Windows to finish' }
-$cer = Join-Path $dest 'driver\package.cer'
-# Each build's test certificate is a machine-wide trusted root: trust only the current one.
-# HKLM\SOFTWARE\ETA DriverCert names what we added, so an update or uninstall can take it out.
-$reg = 'HKLM:\SOFTWARE\ETA'
-$thumb = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 $cer).Thumbprint
-$prev = (Get-ItemProperty -Path $reg -Name DriverCert -ErrorAction SilentlyContinue).DriverCert
-if ($prev -and $prev -ne $thumb) {
-    foreach ($store in 'Root', 'TrustedPublisher') { Remove-Item "Cert:\LocalMachine\$store\$prev" -ErrorAction SilentlyContinue }
+if ($speaker) {
+    $cer = Join-Path $dest 'driver\package.cer'
+    # Each build's test certificate is a machine-wide trusted root: trust only the current one.
+    # HKLM\SOFTWARE\ETA DriverCert names what we added, so an update or uninstall can take it out.
+    $reg = 'HKLM:\SOFTWARE\ETA'
+    $thumb = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 $cer).Thumbprint
+    $prev = (Get-ItemProperty -Path $reg -Name DriverCert -ErrorAction SilentlyContinue).DriverCert
+    if ($prev -and $prev -ne $thumb) {
+        foreach ($store in 'Root', 'TrustedPublisher') { Remove-Item "Cert:\LocalMachine\$store\$prev" -ErrorAction SilentlyContinue }
 }
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
 New-Item -Force -Path $reg | Out-Null
 Set-ItemProperty -Path $reg -Name DriverCert -Value $thumb
+}
 # The ETA tab in Speakers (ETA) > Properties: the INF names this CLSID as the endpoint's page provider.
 $clsid = 'HKLM:\SOFTWARE\Classes\CLSID\{2E943831-5106-43A6-9038-58D7650886F2}'
 New-Item -Force -Path "$clsid\InprocServer32" -Value (Join-Path $dest 'eta-proppage.dll') | Out-Null
@@ -75,8 +78,10 @@ Set-ItemProperty -Path "HKLM:\SOFTWARE\Classes\CLSID\$direct" -Name '(default)' 
 New-Item -Force -Path 'HKLM:\SOFTWARE\ASIO\ETA Direct' | Out-Null
 Set-ItemProperty -Path 'HKLM:\SOFTWARE\ASIO\ETA Direct' -Name CLSID -Value $direct
 Set-ItemProperty -Path 'HKLM:\SOFTWARE\ASIO\ETA Direct' -Name Description -Value 'ETA Direct'
-& (Join-Path $dest 'eta-driver.exe') install (Join-Path $dest 'driver\SimpleAudioSample.inf')
-if ($LASTEXITCODE) { throw 'driver install failed' }
+if ($speaker) {
+    & (Join-Path $dest 'eta-driver.exe') install (Join-Path $dest 'driver\SimpleAudioSample.inf')
+    if ($LASTEXITCODE) { throw 'driver install failed' }
+}
 
 Write-Host "4/5 starting eta-send at logon (interface $Interface)"
 $action = New-ScheduledTaskAction -Execute (Join-Path $dest 'eta-send.exe') -Argument "--iface `"$Interface`" --driver" -WorkingDirectory $dest
@@ -97,6 +102,7 @@ $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 if (($path -split ';') -notcontains $dest) { [Environment]::SetEnvironmentVariable('Path', "$path;$dest", 'Machine') }
 
 Write-Host ''
-Write-Host 'Done. Choose Speakers (ETA) as the output, or ETA Direct in a DAW (ASIO driver type), and play, or play files bit-perfect in ETA Player (Start menu).'
+if ($speaker) { Write-Host 'Done. Choose Speakers (ETA) as the output, or ETA Direct in a DAW (ASIO driver type), and play, or play files bit-perfect in ETA Player (Start menu).' }
+else { Write-Host 'Done. Choose ETA Direct in a DAW or player (ASIO output), or play files bit-perfect in ETA Player (Start menu).' }
 Write-Host 'ETA Player also shows the receiver, lets other computers pair (Allow) and has the settings; so does the ETA tab (Win+R mmsys.cpl > Speakers (ETA) > Properties) and eta-tui.'
 Write-Host 'If the receiver is paired with another computer, choose Allow in ETA Player there, or use eta-tui on the receiver (key p).'
