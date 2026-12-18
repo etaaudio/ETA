@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Fixed (Windows): a stuck buzz after an ASIO program let go of ETA Direct.** If the program's audio process was killed or hung while playing (switching its output device can do it, as can a crash), ETA Direct's ring stayed marked as playing, and since that flag lives in a file it survived restarts. eta-send then replayed the last 8 ms over and over (hundreds of `resyncs` a second) and kept the stream, so ETA Player couldn't take it back. eta-send now treats the ring as stopped once no new audio has arrived for 500 ms. Test: `direct-check` stops ETA Direct's clock with the flag set and requires eta-send to see the stream stopped.
+
 ## [0.4.3] - 2026-12-16
 
 - **Mac: no click between videos.** Switching YouTube videos in Chrome (or anything else that stops its audio for a moment) no longer glitches. ETA used to end the stream as soon as an app stopped playing and open a new one on the next sound, so the receiver restarted its DAC just as the new sound began. It now keeps the stream for up to 3 seconds after an app stops, sending silence, so the next sound simply carries on. The first sound after a longer quiet still opens a new stream. With several receivers playing together, the stream still ends at once.

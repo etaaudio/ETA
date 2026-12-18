@@ -23,6 +23,7 @@ typedef struct { GUID set; ULONG id, flags; } ksprop;
 #define LOW_MS    2.0
 #define HIGH_MS   40.0
 #define MAX_READ  (1u << 20)
+#define STALE_MS  500   /* "running" with no new audio this long: the writer is gone (ETA Direct's largest buffer is 186 ms) */
 
 static HANDLE h = INVALID_HANDLE_VALUE;
 static uint8_t buf[sizeof(eta_drv_read) + MAX_READ];
@@ -33,6 +34,16 @@ static drv_stats st;
 static drv_format cur;
 static eta_direct_shm *shm;
 static uint64_t kernel_retry;   /* GetTickCount64 ms of the next try at the speaker */
+static uint64_t seen_wp = UINT64_MAX, seen_at;   /* the last write_pos and when it moved */
+
+/* A DAW whose ASIO process was killed or hung while playing leaves the Direct ring's running set (it
+ * lives in a file, so even across restarts): read as running it replays its last 8 ms forever. */
+static bool live(const eta_drv_read *r)
+{
+    uint64_t now = GetTickCount64();
+    if (r->write_pos != seen_wp) { seen_wp = r->write_pos; seen_at = now; }
+    return r->running && now - seen_at < STALE_MS;
+}
 
 /* The Direct ring, served like an ETA_PROP_READ reply. */
 static const eta_drv_read *read_shm(uint64_t from, uint32_t want_bytes)
@@ -77,7 +88,7 @@ static void open_shm(void)
 static const eta_drv_read *read_prop(uint64_t from, uint32_t want_bytes)
 {
     if (want_bytes > MAX_READ) want_bytes = MAX_READ;
-    if (shm && (shm->hdr.running || h == INVALID_HANDLE_VALUE)) return read_shm(from, want_bytes);
+    if (shm && ((shm->hdr.running && live(&shm->hdr)) || h == INVALID_HANDLE_VALUE)) return read_shm(from, want_bytes);
     if (h == INVALID_HANDLE_VALUE) return NULL;
     struct { ksprop p; uint64_t from; } in = { { ETA_SET, ETA_PROP_READ, KSPROPERTY_TYPE_GET_ }, from };
     DWORD got = 0;
@@ -101,7 +112,7 @@ static bool phys_of(const eta_drv_read *r, eta_phys *p)
 static void note_format(const eta_drv_read *r)
 {
     eta_phys p;
-    cur.running = r->running;
+    cur.running = r->gen & 0x80000000u ? live(r) : r->running;   /* bit 31: the Direct ring; the speaker's clock never hangs */
     if (r->rate && phys_of(r, &p)) { cur.rate = r->rate; cur.phys = p; cur.known = true; }
 }
 
@@ -166,7 +177,7 @@ void drv_read(eta_format w, uint8_t *out, uint32_t frames)
     double bytes_per_ms = (double)ba * r->rate / 1000.0;
     if (r->gen != gen) { gen = r->gen; rpos = UINT64_MAX; }
     double level = rpos <= r->write_pos ? (double)(r->write_pos - rpos) / bytes_per_ms : -1;
-    if (r->running && (rpos == UINT64_MAX || level < LOW_MS || level > HIGH_MS)) {
+    if (cur.running && (rpos == UINT64_MAX || level < LOW_MS || level > HIGH_MS)) {
         uint64_t back = (uint64_t)(TARGET_MS * bytes_per_ms) / ba * ba;
         uint64_t np = r->write_pos > back ? r->write_pos - back : 0;
         if (rpos != UINT64_MAX) st.resyncs++;

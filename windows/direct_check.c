@@ -99,10 +99,20 @@ int main(int argc, char **argv)
             checked++;
         }
     }
+    drv_stats after = drv_get_stats();
+    /* A host killed while playing: its clock stops and the ring's running stays set. eta-send must read it as stopped. */
+    eta->running = 0;
+    WaitForSingleObject(eta->thread, INFINITE);
+    CloseHandle(eta->thread);
+    eta->thread = NULL;
+    drv_get_format();
+    Sleep(700);
+    bool stale_seen = !drv_get_format().running;
+    eta->shm->hdr.running = 0;   /* don't leave the file saying so */
     eta->vt->disposeBuffers(eta);
     eta->vt->Release(eta);
-    drv_stats after = drv_get_stats();
     printf("direct-check: %u frames checked, %u wrong; %llu resyncs, %llu silent (start-up and Sleep jitter)\n",
            checked, bad, (unsigned long long)(after.resyncs - before.resyncs), (unsigned long long)(after.silent - before.silent));
-    return bad || checked < chunk * 100 ? 1 : 0;
+    printf("direct-check: a stopped clock with running set reads as %s\n", stale_seen ? "stopped (ok)" : "RUNNING (bad)");
+    return bad || checked < chunk * 100 || !stale_seen ? 1 : 0;
 }
