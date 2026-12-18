@@ -2,7 +2,8 @@
 ; Built by packaging/windows-setup.sh (iscc /DVersion=<v> /DPayload=<the zip's folder>).
 ; It runs the zip's own install.ps1 and, to remove, uninstall.ps1: one way to install ETA, not two.
 ; Before anything is copied it checks test signing (the driver is test-signed until it is
-; attestation-signed) and asks which network adapter faces the receiver.
+; attestation-signed: without test signing, install.ps1 adds ETA Direct (ASIO) only, no
+; Speakers (ETA)) and asks which network adapter faces the receiver.
 ; Unattended:  ETA-<v>-windows-setup.exe /VERYSILENT /IFACE="Ethernet 2"   (/IFACE names the adapter)
 
 #ifndef Version
@@ -65,16 +66,15 @@ begin
       if (Pos('testsigning', Lowercase(Lines[I])) > 0) and (Pos('yes', Lowercase(Lines[I])) > 0) then Result := True;
 end;
 
+{ Without test signing: ETA Direct (ASIO) only. A silent install goes ahead. }
 function InitializeSetup(): Boolean;
 begin
-  Result := TestSigningOn();
-  if not Result then
-    SuppressibleMsgBox('ETA''s Windows driver is test-signed (beta), so Windows only loads it in test-signing mode.' + #13#10#13#10 +
-           '1. Make a restore point.' + #13#10 +
-           '2. Turn Secure Boot off in your PC''s firmware settings.' + #13#10 +
-           '3. In an administrator Command Prompt:  bcdedit /set testsigning on' + #13#10 +
-           '4. Restart, then run this installer again.' + #13#10#13#10 +
-           'Nothing has been changed.', mbInformation, MB_OK, IDOK);
+  Result := TestSigningOn() or
+    (SuppressibleMsgBox('Windows is not in test-signing mode, so ETA installs ETA Direct only: choose it as the ASIO output in a DAW ' +
+           'or player, or play files in ETA Player. Speakers (ETA), for the rest of Windows, needs ETA''s test-signed driver (beta).' + #13#10#13#10 +
+           'To add Speakers (ETA) later: make a restore point, turn Secure Boot off in your PC''s firmware settings, ' +
+           'run  bcdedit /set testsigning on  in an administrator Command Prompt, restart, and run this installer again.' + #13#10#13#10 +
+           'Install ETA Direct now?', mbConfirmation, MB_OKCANCEL, IDOK) = IDOK);
 end;
 
 { The adapters eta-send can use: the name before " index " on each line of --list-interfaces. }
@@ -123,7 +123,7 @@ begin
   end;
 end;
 
-{ install.ps1 from the extracted zip: copies to C:\Program Files\ETA, adds Speakers (ETA), starts eta-send at logon. }
+{ install.ps1 from the extracted zip: copies to C:\Program Files\ETA, adds ETA Direct and (test signing on) Speakers (ETA), starts eta-send at logon. }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code: Integer;
@@ -135,7 +135,7 @@ begin
     Exit;
   end;
   Iface := Ifaces[IfacePage.SelectedValueIndex];
-  WizardForm.StatusLabel.Caption := 'Adding Speakers (ETA) and starting eta-send...';
+  WizardForm.StatusLabel.Caption := 'Adding ETA''s audio devices and starting eta-send...';
   if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\eta\install.ps1') +
               '" -Interface "' + Iface + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
     SuppressibleMsgBox('install.ps1 stopped (exit ' + IntToStr(Code) + '). To see why, run it in an administrator PowerShell:' + #13#10 +
