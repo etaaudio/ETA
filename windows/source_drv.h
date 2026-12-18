@@ -39,5 +39,6 @@ void drv_read(eta_format w, uint8_t *out, uint32_t frames);
 void drv_set_ppb(int64_t ppb);
 
 drv_stats drv_get_stats(void);
+int drv_diag(long *out, int n);   /* DIAG BUILD */
 
 #endif

@@ -20,6 +20,10 @@
 #define ETA_DRV_PROPSET 0x5a1f6e3c, 0x9b0d, 0x4e57, { 0xa2, 0xc1, 0x7d, 0x3b, 0x9e, 0x0f, 0x4a, 0x61 }
 #define ETA_PROP_READ 1
 #define ETA_PROP_PPB  2
+#define ETA_PROP_DIAG 3   /* DIAG BUILD: GET, ETA_D_N LONG counters for the current stream */
+enum { ETA_D_TICK, ETA_D_RUN, ETA_D_STOP, ETA_D_NPB, ETA_D_DMA, ETA_D_SW, ETA_D_SW_OK, ETA_D_SW_LATE,
+       ETA_D_SW_OVER, ETA_D_SW_NOTRUN, ETA_D_SW_SAME, ETA_D_SW_NEXT, ETA_D_LASTDELTA, ETA_D_FIRST_PKT,
+       ETA_D_FIRST_CNT, ETA_D_INTO_MIN, ETA_D_INTO_MAX, ETA_D_GPC, ETA_D_EVT, ETA_D_POS, ETA_D_N };
 
 #define ETA_DRV_RING_BYTES (8u << 20)   /* power of two: 0.74 s at 1,411.2 kHz x 8 bytes */
 #define ETA_DRV_PPB_CAP    500000

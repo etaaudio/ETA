@@ -24,6 +24,8 @@ static struct {
     volatile LONG ppb;
 } g;
 
+volatile LONG EtaD[ETA_D_N];   /* DIAG BUILD */
+
 #pragma code_seg("PAGE")
 NTSTATUS EtaInit(void)
 {
@@ -50,6 +52,9 @@ void EtaStreamFormat(const WAVEFORMATEX *f)
     g.gen++;
     g.wpos = 0;
     g.running = 0;
+    for (int i = 0; i < ETA_D_N; i++) EtaD[i] = 0;
+    EtaD[ETA_D_INTO_MIN] = 0x7fffffff;
+    EtaD[ETA_D_FIRST_PKT] = EtaD[ETA_D_FIRST_CNT] = -1;
     g.rate = f->nSamplesPerSec;
     g.channels = f->nChannels;
     g.block_align = f->nBlockAlign;
@@ -153,6 +158,12 @@ NTSTATUS EtaProperty(PPCPROPERTY_REQUEST r)
         InterlockedExchange(&g.ppb, v);
         return STATUS_SUCCESS;
     }
+    case ETA_PROP_DIAG:
+        if (!(r->Verb & KSPROPERTY_TYPE_GET)) return STATUS_INVALID_DEVICE_REQUEST;
+        if (r->ValueSize < sizeof(LONG) * ETA_D_N || !r->Value) { r->ValueSize = sizeof(LONG) * ETA_D_N; return STATUS_BUFFER_OVERFLOW; }
+        RtlCopyMemory(r->Value, (const void *)EtaD, sizeof(LONG) * ETA_D_N);
+        r->ValueSize = sizeof(LONG) * ETA_D_N;
+        return STATUS_SUCCESS;
     }
     return STATUS_INVALID_DEVICE_REQUEST;
 }

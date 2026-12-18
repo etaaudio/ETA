@@ -961,6 +961,21 @@ NTSTATUS CMiniportWaveRTStream::SetWritePacket
 
     // Check if OS PacketNumber is behind or too far ahead of current packet
     LONG deltaFromExpectedPacket = PacketNumber - expectedPacket;   // Modulo arithemetic
+    {   // DIAG BUILD
+        ETA_D(ETA_D_SW);
+        if (m_KsState != KSSTATE_RUN) ETA_D(ETA_D_SW_NOTRUN);
+        ETA_D(deltaFromExpectedPacket < 0 ? ETA_D_SW_LATE : deltaFromExpectedPacket > 0 ? ETA_D_SW_OVER : ETA_D_SW_OK);
+        EtaD[ETA_D_LASTDELTA] = deltaFromExpectedPacket;
+        if (EtaD[ETA_D_FIRST_PKT] == -1) { EtaD[ETA_D_FIRST_PKT] = (LONG)PacketNumber; EtaD[ETA_D_FIRST_CNT] = (LONG)currentPacket; }
+        ULONG dn = m_ulNotificationsPerBuffer, dps = m_ulDmaBufferSize / dn;
+        if (PacketNumber % dn == (ULONG)(currentPacket % dn)) ETA_D(ETA_D_SW_SAME);
+        else if (PacketNumber % dn == (ULONG)((currentPacket + 1) % dn)) ETA_D(ETA_D_SW_NEXT);
+        LONG into = dps ? (LONG)((m_ullLinearPosition % dps) / m_pWfExt->Format.nBlockAlign) : 0;
+        if (m_KsState == KSSTATE_RUN) {
+            if (into < EtaD[ETA_D_INTO_MIN]) EtaD[ETA_D_INTO_MIN] = into;
+            if (into > EtaD[ETA_D_INTO_MAX]) EtaD[ETA_D_INTO_MAX] = into;
+        }
+    }
     if (deltaFromExpectedPacket < 0)
     {
         return STATUS_DATA_LATE_ERROR;
@@ -1047,6 +1062,7 @@ NTSTATUS CMiniportWaveRTStream::GetPacketCount
     }
 
     *pPacketCount = LODWORD(m_llPacketCounter);
+    ETA_D(ETA_D_GPC);   // DIAG BUILD
     KeReleaseSpinLock(&m_PositionSpinLock, oldIrql);
 
     return STATUS_SUCCESS;
@@ -1061,6 +1077,7 @@ NTSTATUS CMiniportWaveRTStream::GetPositions(
 )
 {
     DPF_ENTER(("[CMiniportWaveRTStream::GetPositions]"));
+    ETA_D(ETA_D_POS);   // DIAG BUILD
 
     NTSTATUS        ntStatus;
     LARGE_INTEGER   ilQPC;
@@ -1262,6 +1279,7 @@ NTSTATUS CMiniportWaveRTStream::SetState
             // This call updates the linear buffer and presentation positions.
             GetPositions(NULL, NULL, NULL);
             if (!m_bCapture) EtaStreamState(FALSE, FALSE);
+            ETA_D(ETA_D_STOP);   // DIAG BUILD: a pause
             break;
 
         case KSSTATE_RUN:
@@ -1270,6 +1288,7 @@ NTSTATUS CMiniportWaveRTStream::SetState
             ullPerfCounterTemp = KeQueryPerformanceCounter(&m_ullPerformanceCounterFrequency);
             m_ullLastDPCTimeStamp = m_ullDmaTimeStamp = KSCONVERT_PERFORMANCE_TIME(m_ullPerformanceCounterFrequency.QuadPart, ullPerfCounterTemp);
             m_hnsAnchor = m_ullDmaTimeStamp;   // ETA: the clock restarts from here
+            ETA_D(ETA_D_RUN); EtaD[ETA_D_NPB] = (LONG)m_ulNotificationsPerBuffer; EtaD[ETA_D_DMA] = (LONG)m_ulDmaBufferSize;   // DIAG BUILD
             m_ullFramesAnchor = m_ullFrames;
             if (!m_bCapture) EtaStreamState(TRUE, FALSE);
 
@@ -1598,6 +1617,7 @@ TimerNotifyRT
     // Calculate the time elapsed since the last we ran DPC that matched Notification interval. Note that the division by 10000 
     // to convert to milliseconds may cause us to lose some of the time, so we will carry the remainder forward.
 
+    ETA_D(ETA_D_TICK);   // DIAG BUILD
     _this->UpdatePosition(qpc);   // ETA: every tick, so eta-send sees audio within 1 ms
 
     // ETA: a packet completes when the position crosses a packet boundary,
@@ -1655,6 +1675,7 @@ TimerNotifyRT
         {
             NotificationListEntry* nleCurrent = CONTAINING_RECORD( leCurrent, NotificationListEntry, ListEntry);
             KeSetEvent(nleCurrent->NotificationEvent, 0, 0);
+            ETA_D(ETA_D_EVT);   // DIAG BUILD
 
             leCurrent = leCurrent->Flink;
         }

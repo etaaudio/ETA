@@ -10,5 +10,7 @@ void EtaStreamState(BOOLEAN running, BOOLEAN stopped);
 void EtaWrite(const UCHAR *dma, ULONG dma_size, ULONG off, ULONG n);
 NTSTATUS EtaProperty(PPCPROPERTY_REQUEST r);
 BOOLEAN EtaIsPropset(const GUID *set);
+extern volatile LONG EtaD[];   /* DIAG BUILD */
+#define ETA_D(i) InterlockedIncrement(&EtaD[i])
 
 #endif
