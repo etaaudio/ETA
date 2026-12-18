@@ -41,7 +41,7 @@ jobs:
       - name: Decoder (FLAC, WAV, AIFF, DSD) against the reference flac
         run: sh tests/decode_test.sh
       - name: eta-setup and get-eta.sh (fake machines)
-        run: sudo apt-get install -y shellcheck && shellcheck -s sh linux/eta-setup packaging/get-eta.sh packaging/release-sums.sh && sh tests/setup_test.sh && sh tests/get_test.sh
+        run: sudo apt-get install -y shellcheck && shellcheck -s sh linux/eta-setup linux/eta-tune tests/tune_test.sh packaging/get-eta.sh packaging/release-sums.sh && sh tests/setup_test.sh && sh tests/tune_test.sh && sh tests/get_test.sh
       # Three groups at once, each in its own network namespace (the passes share nothing else): about
       # 2 min instead of 5.5. ponytail: groups balanced by hand from a run's timings; rebalance if one grows.
       - name: Loopback test (every format and the file player, verified bit-perfect)
