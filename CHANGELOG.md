@@ -5,6 +5,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 ## [Unreleased]
 
 - **Windows without test signing: ETA Direct (ASIO).** The installer no longer stops when test signing is off. It installs ETA Direct (for DAWs and players with ASIO output), eta-send and ETA Player, and leaves out Speakers (ETA), whose driver is still test-signed. Nothing needs Secure Boot off. With test signing on, Speakers (ETA) is added as before; turn it on and run the installer again to add it later.
+- **Fixed (Mac): exclusive-mode players no longer distort.** ETA offered its integer formats as "non-mixable", an old integer mode real Mac DACs no longer use. Players built on Apple's standard output unit (Infinity Player among them) still hand over float samples, so in exclusive mode their floats reached the DAC read as integers: harsh distortion. The same flag left other apps locked out ("ETA is unmixable") after such a player stopped. The integer formats are now mixable, as on Apple's DACs: macOS converts the float to integer, which is exact for 16- and 24-bit music at 100% volume. Test: an AUHAL player in hog mode passes `eta-rx --verify`.
 
 ## [0.4.3] - 2026-12-16
 
