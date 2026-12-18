@@ -50,6 +50,7 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Fil
 var
   IfacePage: TInputOptionWizardPage;
   Ifaces: TArrayOfString;
+  RestartNeeded: Boolean;   { install.ps1 exit 3: Speakers (ETA) starts after a restart }
 
 function TestSigningOn(): Boolean;
 var
@@ -136,11 +137,19 @@ begin
   end;
   Iface := Ifaces[IfacePage.SelectedValueIndex];
   WizardForm.StatusLabel.Caption := 'Adding Speakers (ETA) and starting eta-send...';
-  if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\eta\install.ps1') +
-              '" -Interface "' + Iface + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+  if Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\eta\install.ps1') +
+          '" -Interface "' + Iface + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 3) then
+    RestartNeeded := True
+  else if Code <> 0 then
     SuppressibleMsgBox('install.ps1 stopped (exit ' + IntToStr(Code) + '). To see why, run it in an administrator PowerShell:' + #13#10 +
            'powershell -ExecutionPolicy Bypass -File install.ps1 -Interface "' + Iface + '"' + #13#10 +
            'from the zip of this release.', mbError, MB_OK, IDOK);
+end;
+
+{ The Finished page offers to restart. Never in a silent install: the one-command install must not reboot anyone's PC. }
+function NeedRestart(): Boolean;
+begin
+  Result := RestartNeeded and not WizardSilent();
 end;
 
 { After uninstall: test signing lets any test-signed driver load, so offer to turn it back off.
