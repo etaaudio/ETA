@@ -54,6 +54,7 @@ More commands (controls) will be added here. A client must check `"ok"` and show
   "uptime_s": 123.4,
   "state": "STREAMING",
   "name": "eta-rx",
+  "mode": "auto", "realtime": true, "realtime_reason": "",
   "interface": "eth0",
   "mtu": 1500,
   "peer": { "mac": "aa:bb:cc:dd:ee:ff", "name": "Studio-Mac-mini" },
@@ -86,6 +87,9 @@ More commands (controls) will be added here. A client must check `"ok"` and show
 *   `state`: `UNPAIRED`, `IDLE`, `STREAMING` or `NO_DAC`.
 *   `buffer_ms` (receiver): the buffer level in use (the target `stream.buffered_ms` is held near).
 *   `buffer_ms` (sender): the receiver's level from its last CAPS (50 if it sent none): the target `level_ms` is held near, and the latency the Mac's device reports.
+*   `mode` (receiver): the configured mode, `busy`, `sleep` or `auto` (busy when the real-time setup is complete, otherwise sleep).
+*   `realtime` (receiver): `true` while busy mode runs (the polling thread at SCHED_FIFO on `poll_cpu`).
+*   `realtime_reason` (receiver): why busy mode is not running under `auto`: the first failed check, `not PREEMPT_RT`, `rt throttling on`, `poll_cpu not isolated` or `fair server`, or `SCHED_FIFO` if the thread could not be made real-time. Empty while busy mode runs and with `mode = sleep`.
 *   `udp` (receiver): `true` if the IPv6 link-local UDP binding (SPEC 2.5) is listening on port 47111 next to raw Ethernet.
 *   `binding` (receiver): how the paired sender talks to it, `raw` or `udp`; `null` when unpaired.
 *   `senders` (receiver): every paired sender, `[{"id", "name", "active"}]`; `peer` is the active one (streaming, or the last to open). Only one streams at a time; the others are told BUSY and wait (SPEC 11).
