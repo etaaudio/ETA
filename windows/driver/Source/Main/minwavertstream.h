@@ -95,7 +95,8 @@ protected:
     ULONGLONG                   m_ullWritePosition;
     ULONGLONG                   m_ullLinearPosition;
     ULONGLONG                   m_ullFrames;          // ETA: frames played, on the ppb-adjusted clock
-    ULONGLONG                   m_ullFramesAnchor;    // m_ullFrames at m_hnsAnchor
+    ULONGLONG                   m_ullClockAnchor;     // clock at m_hnsAnchor, in 1/ETA_CLK_UNIT frames
+    ULONGLONG                   m_ullClock;           // clock at the last update, same units
     LONGLONG                    m_hnsAnchor;          // clock anchor: QPC time in 100 ns
     LONG                        m_lPpb;               // offset in force since the anchor
     ULONGLONG                   m_ullPresentationPosition;
