@@ -34,14 +34,14 @@ static drv_stats st;
 static drv_format cur;
 static eta_direct_shm *shm;
 static uint64_t kernel_retry;   /* GetTickCount64 ms of the next try at the speaker */
-static uint64_t seen_wp = UINT64_MAX, seen_at;   /* the last write_pos and when it moved */
+static uint64_t seen_wp = UINT64_MAX, seen_at;   /* the last write_pos and when it moved (0: not since we started) */
 
 /* A DAW whose ASIO process was killed or hung while playing leaves the Direct ring's running set (it
  * lives in a file, so even across restarts): read as running it replays its last 8 ms forever. */
 static bool live(const eta_drv_read *r)
 {
     uint64_t now = GetTickCount64();
-    if (r->write_pos != seen_wp) { seen_wp = r->write_pos; seen_at = now; }
+    if (r->write_pos != seen_wp) { seen_at = seen_wp == UINT64_MAX ? 0 : now; seen_wp = r->write_pos; }   /* first look: not moving yet */
     return r->running && now - seen_at < STALE_MS;
 }
 
