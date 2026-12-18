@@ -13,7 +13,8 @@ $CC -O2 common/eta_sync.c tests/test_sync.c -o "$OUT/test_sync" -lm
 $CC common/eta_proto.c common/eta_format.c tests/test_format.c -o "$OUT/test_format"
 $CC common/eta_proto.c common/eta_format.c common/eta_testsignal.c tests/test_testsignal.c -o "$OUT/test_testsignal"
 $CC common/eta_conf.c tests/test_conf.c -o "$OUT/test_conf"
+$CC -O2 tests/test_drv_clock.c -o "$OUT/test_drv_clock" -lm
 $CC -D_GNU_SOURCE common/eta_proto.c linux/eta-rx/peers.c tests/test_rx_peers.c -o "$OUT/test_rx_peers"
 $CC -D_GNU_SOURCE common/eta_proto.c common/eta_format.c linux/eta-rx/ring.c tests/test_ring.c -o "$OUT/test_ring"
 ${CC%% *} -std=c11 -Wall -Wextra -Werror -I common -fsanitize=thread -g -O1 common/eta_histo.c tests/test_histo.c -o "$OUT/test_histo" -lpthread
-for t in proto timeline clock sync format testsignal histo conf rx_peers ring; do echo "== $t"; "$OUT/test_$t"; done
+for t in proto timeline clock sync format testsignal histo conf drv_clock rx_peers ring; do echo "== $t"; "$OUT/test_$t"; done

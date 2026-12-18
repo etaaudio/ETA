@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Fixed (Windows): Speakers (ETA) no longer drifts behind the receiver.** eta-send sets the driver's clock to the DAC's pace several times a second, and each change dropped a fraction of a frame, about 0.1 ms a second in all. eta-send's lead on the driver shrank until it had to jump to catch up, a small glitch about once a minute. The driver's clock now keeps sub-frame time across changes. Test: `tests/test_drv_clock.c`.
+
 ## [0.4.3] - 2026-12-16
 
 - **Mac: no click between videos.** Switching YouTube videos in Chrome (or anything else that stops its audio for a moment) no longer glitches. ETA used to end the stream as soon as an app stopped playing and open a new one on the next sound, so the receiver restarted its DAC just as the new sound began. It now keeps the stream for up to 3 seconds after an app stops, sending silence, so the next sound simply carries on. The first sound after a longer quiet still opens a new stream. With several receivers playing together, the stream still ends at once.
