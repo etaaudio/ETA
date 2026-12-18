@@ -101,7 +101,10 @@ static AudioStreamBasicDescription asbd(uint32_t phys, uint32_t rate)
     AudioStreamBasicDescription d = { .mSampleRate = rate, .mFormatID = kAudioFormatLinearPCM, .mFramesPerPacket = 1,
                                       .mChannelsPerFrame = 2, .mBytesPerFrame = phys_bpf(phys) };
     d.mBytesPerPacket = d.mBytesPerFrame;
-    UInt32 integer = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsNonMixable;   /* hog mode only: bit-perfect */
+    /* Mixable, as Apple's own DACs: AUHAL (most players) always writes float and the HAL converts it.
+     * Non-mixable made AUHAL's floats land in the ring as integers (loud noise) and locked out
+     * every other app. Float to integer is exact for 16- and 24-bit samples at 100% volume. */
+    UInt32 integer = kAudioFormatFlagIsSignedInteger;
     switch (phys) {
     case ETA_SHM_PHYS_S16:   d.mBitsPerChannel = 16; d.mFormatFlags = integer | kAudioFormatFlagIsPacked; break;
     case ETA_SHM_PHYS_S24_3: d.mBitsPerChannel = 24; d.mFormatFlags = integer | kAudioFormatFlagIsPacked; break;

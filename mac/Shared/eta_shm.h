@@ -71,7 +71,7 @@ typedef struct {
     uint32_t bytes_per_frame;
     uint32_t ring_frames;                 /* frames of ring[] in use = one timeline lap = ZeroTimeStampPeriod:
                                            * rate x 250 ms (ETA_MAC_RING_MS). eta play may use more of ring[]. */
-    _Atomic uint32_t bit_perfect;         /* 1: integer, non-mixable format (hog mode) */
+    _Atomic uint32_t bit_perfect;         /* 1: integer physical format */
 
     /* ---- plug-in: timeline anchor (eta_anchor_publish / eta_anchor_read) ---- */
     _Alignas(ETA_SHM_LINE) eta_anchor anchor;
