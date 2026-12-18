@@ -1,9 +1,16 @@
 #!/bin/sh
 # eta-receiver: after unpacking. Moves a pre-rename install over, writes a starting config on
-# a fresh install (wired port, first USB DAC, sleep mode), and starts the receiver.
+# a fresh install (wired port, first USB DAC, mode from the measured-board list: sleep on an
+# unmeasured board), and starts the receiver. In a chroot (the ETA image build) it only enables
+# the receiver: first boot writes the config.
 set -e
 [ "$1" = configure ] || exit 0
 sh /usr/lib/eta/migrate.sh
+if ischroot; then
+    systemctl enable eta-rx.service
+    echo "eta-receiver: installed in a chroot; first boot configures it"
+    exit 0
+fi
 sh /usr/lib/eta/first-config.sh
 # The person installing can watch and pair without sudo.
 U=${SUDO_USER:-}
