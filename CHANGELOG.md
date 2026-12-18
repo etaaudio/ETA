@@ -4,6 +4,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Receiver: `mode = auto`.** Busy (real-time) mode when the real-time setup is complete, otherwise sleep mode, with the reason in the log, instead of refusing to start. `mode = busy` still refuses. `eta-rx --status` gains `mode`, `realtime` and `realtime_reason`. On kernel 6.12+, eta-tune now records the fair-server value in `/run/eta-rx/fair_server` for eta-rx's check, since eta-rx can't read debugfs.
+- **eta-setup picks the mode from a list of measured boards** (`/usr/share/eta/measured-boards`): `auto` on a listed board, `sleep` on any other board and on Wi-Fi. The list is empty until a board has passed a 12-hour measurement. `eta-setup check` now shows whether the kernel is PREEMPT_RT, whether `poll_cpu` is isolated, and the mode the receiver is running.
+- **For the coming Raspberry Pi image:** `eta-setup receiver --firstboot` and `eta-firstboot.service` set a receiver up with no one at the keyboard (eth0, a USB DAC or HAT, a missing HiFiBerry Digi overlay added with one reboot, the login user added to group `eta`). Packages install the unit but never enable it. `eta-rx.service` now starts only once `/etc/eta-rx.conf` exists, and the `.deb` installed in a chroot only enables the receiver.
+
 ## [0.4.3] - 2026-12-16
 
 - **Mac: no click between videos.** Switching YouTube videos in Chrome (or anything else that stops its audio for a moment) no longer glitches. ETA used to end the stream as soon as an app stopped playing and open a new one on the next sound, so the receiver restarted its DAC just as the new sound began. It now keeps the stream for up to 3 seconds after an app stops, sending silence, so the next sound simply carries on. The first sound after a longer quiet still opens a new stream. With several receivers playing together, the stream still ends at once.

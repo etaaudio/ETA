@@ -33,6 +33,7 @@ install -D -m 0755 root/usr/bin/eta-setup /usr/bin/eta-setup
 [ ! -e root/usr/bin/eta-tui ] || install -D -m 0755 root/usr/bin/eta-tui /usr/bin/eta-tui
 for f in eta-tune eta-hwstamp migrate.sh first-config.sh; do install -D -m 0755 root/usr/lib/eta/$f /usr/lib/eta/$f; done
 install -D -m 0644 root/usr/share/eta/eta-rx.conf /usr/share/eta/eta-rx.conf
+install -D -m 0644 root/usr/share/eta/measured-boards /usr/share/eta/measured-boards
 install -D -m 0755 root/usr/share/eta/eta-rx.openrc /usr/share/eta/eta-rx.openrc
 sh /usr/lib/eta/migrate.sh        # the eta user and group; moves a pre-rename install over
 U=${SUDO_USER:-}
