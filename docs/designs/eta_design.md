@@ -125,10 +125,10 @@ Goals are in priority order. When two goals conflict, the higher one wins.
     *   No sample conversion on the receiver at all: the Mac sends samples already in the exact ALSA format the DAC accepts.
     *   The receiver's polling core runs at 100% by design (Goal 1 ranks higher). The CPU limit in Goal 8 applies to the other cores.
 3.  **System-wide output.** A macOS output device any CoreAudio app can select. Apple Silicon only. Stereo only.
-4.  **Bit-perfect PCM.** In hog mode, sample values reach the DAC unchanged. Padding a sample with zero bits to fit the DAC's container (for example, 16-bit into `S32_LE`) counts as unchanged. This is verified by a test signal played through a real player.
+4.  **Bit-perfect PCM.** With an integer physical format and the volume at 100%, sample values reach the DAC unchanged, whether the player writes integers or float (the HAL's float-to-integer conversion is exact for 16- and 24-bit samples). Padding a sample with zero bits to fit the DAC's container (for example, 16-bit into `S32_LE`) counts as unchanged. This is verified by a test signal played through a real player.
     *   **Primary:** 16-bit/44.1 kHz.
     *   **Also:** 16- and 24-bit at 48, 88.2, 96, 176.4, 192, 352.8, 384, 705.6, 768 and 1,411.2 kHz (32× 44.1), as far as the DAC accepts them.
-    *   **Best effort:** 32-bit integer. It is exact only when the player writes integers directly in hog mode.
+    *   **Best effort:** 32-bit integer. Through float it keeps 24 bits; the low 8 bits are exact only when the player writes integers itself.
 5.  **DSD (optional feature).**
     *   **Native DSD:** where the DAC supports native DSD in Linux at a rate, `etad` removes the DoP markers and sends native DSD in the DAC's layout.
     *   **DoP-only DACs:** DoP passes through as ordinary PCM.
@@ -621,7 +621,7 @@ All further communication is through shared memory:
 | `rate_offset_ppb` | etad | Clock correction (signed 64-bit) |
 | `read_pos`, `stream_base` | etad | Frames read; Mac position of wire position 0 |
 | `io_running`, `format_epoch`, `format`, `bytes_per_frame`, `ring_frames` | plug-in | IO state and current physical format. The plug-in writes the format fields, then increments `format_epoch`. |
-| `bit_perfect` | plug-in | 1 when the current physical format is integer and non-mixable (hog mode) |
+| `bit_perfect` | plug-in | 1 when the current physical format is integer |
 | `anchor` (sequence, sample, host, ppb) | plug-in | The timeline, written once per lap |
 | `write_pos`, `plugin_heartbeat`, `late_io` | plug-in | Frames written; incremented each IO cycle; count of IO cycles that missed the HAL deadline |
 | sample ring | plug-in | 250 ms at the current rate (at least the HAL's largest IO buffer) |
@@ -658,7 +658,7 @@ All further communication is through shared memory:
 **The plug-in advertises:**
 
 *   float formats for mixing
-*   integer, non-mixable formats (16-bit, 24-bit packed, 24-in-32 low-aligned, 32-bit), only at depths and rates the DAC can carry without loss
+*   integer formats (16-bit, 24-bit packed, 24-in-32 low-aligned, 32-bit), only at depths and rates the DAC can carry without loss. They are mixable, as on Apple's own DACs: players built on AUHAL always write float, and a non-mixable integer format would put those floats in the stream as integers.
 
 Clients choose the physical format; the HAL owns hog mode.
 
