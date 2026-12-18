@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-18
+
 - **Receiver: `mode = auto`.** Busy (real-time) mode when the real-time setup is complete, otherwise sleep mode, with the reason in the log, instead of refusing to start. `mode = busy` still refuses. `eta-rx --status` gains `mode`, `realtime` and `realtime_reason`. On kernel 6.12+, eta-tune now records the fair-server value in `/run/eta-rx/fair_server` for eta-rx's check, since eta-rx can't read debugfs.
 - **eta-setup picks the mode from a list of measured boards** (`/usr/share/eta/measured-boards`): `auto` on a listed board, `sleep` on any other board and on Wi-Fi. It lists the Raspberry Pi 4 and 5, so they run busy mode on a real-time kernel with `poll_cpu` isolated; their 12-hour measurements are still to come. `eta-setup check` now shows whether the kernel is PREEMPT_RT, whether `poll_cpu` is isolated, and the mode the receiver is running.
 - **For the coming Raspberry Pi image:** `eta-setup receiver --firstboot` and `eta-firstboot.service` set a receiver up with no one at the keyboard (eth0, a USB DAC or HAT, a missing HiFiBerry Digi overlay added with one reboot, the login user added to group `eta`). Packages install the unit but never enable it. `eta-rx.service` now starts only once `/etc/eta-rx.conf` exists, and the `.deb` installed in a chroot only enables the receiver.
