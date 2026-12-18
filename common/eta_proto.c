@@ -176,6 +176,8 @@ void eta_devid_hex(const uint8_t id[ETA_DEVID_LEN], char out[2 * ETA_DEVID_LEN +
 #include <unistd.h>   /* gethostuuid */
 #elif defined(__linux__)
 #include <stdio.h>
+#elif defined(_WIN32)
+#include <windows.h>   /* RegGetValueA: the MachineGuid Windows sets at install */
 #endif
 
 /* ponytail: FNV-1a, not a cryptographic hash. The id only has to be the same for every sender on one
@@ -197,6 +199,13 @@ int eta_host_id(uint8_t out[ETA_DEVID_LEN])
     fclose(f);
     if (k < 32) return -1;
     n += k;
+#elif defined(_WIN32)
+    char g[40];
+    DWORD sz = sizeof g;   /* 36 characters and the NUL; the 64-bit view, also from a 32-bit build */
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Cryptography", "MachineGuid",
+                     RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, g, &sz) != ERROR_SUCCESS || sz < 2) return -1;
+    memcpy(src + n, g, sz - 1);
+    n += sz - 1;
 #else
     (void)n;
     return -1;
