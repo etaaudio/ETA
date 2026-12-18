@@ -123,11 +123,11 @@ int main(void)
     assert((*D)->GetPropertyDataSize(D, kAudioObjectPlugInObject, 0, &probe, 0, NULL, &size) == 0 && size == sizeof(AudioObjectID));
     printf("ok   objects, caps, name, rates, formats\n");
 
-    /* ---- format change: hog-mode 24-bit at 96 kHz ---- */
+    /* ---- format change: integer 24-bit at 96 kHz ---- */
     uint32_t epoch = atomic_load(&s->format_epoch);
     for (uint32_t i = 0; i < 12; i++)
         if (fm[i].mFormat.mBitsPerChannel == 24 && fm[i].mFormat.mSampleRate == 96000) f = fm[i].mFormat;
-    assert(f.mFormatFlags & kAudioFormatFlagIsNonMixable);
+    assert(!(f.mFormatFlags & kAudioFormatFlagIsNonMixable));   /* mixable: AUHAL players write float */
     assert(set(3, kAudioStreamPropertyPhysicalFormat, &f, sizeof f) == 0);
     assert(s->phys == ETA_SHM_PHYS_S24_3 && s->rate == 96000 && s->bytes_per_frame == 6 && s->ring_frames == 24000);
     assert(atomic_load(&s->format_epoch) > epoch && atomic_load(&s->bit_perfect) == 1);
