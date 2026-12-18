@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Fixed (Windows): no crunch from players in WASAPI exclusive push mode.** Speakers (ETA) only moved its play position when such a player (foobar2000's exclusive output among them) asked where it was, about every 10 ms, so eta-send ran out of audio for ~3 ms of every 10 and sent silence in its place. The driver now moves every 1 ms in every mode, as it already did for event-mode players.
+
 ## [0.4.3] - 2026-12-16
 
 - **Mac: no click between videos.** Switching YouTube videos in Chrome (or anything else that stops its audio for a moment) no longer glitches. ETA used to end the stream as soon as an app stopped playing and open a new one on the next sound, so the receiver restarted its DAC just as the new sound began. It now keeps the stream for up to 3 seconds after an app stops, sending silence, so the next sound simply carries on. The first sound after a longer quiet still opens a new stream. With several receivers playing together, the stream still ends at once.

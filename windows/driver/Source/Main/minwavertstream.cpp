@@ -1238,7 +1238,7 @@ NTSTATUS CMiniportWaveRTStream::SetState
                 //
 
                 // Pause DMA
-                if (m_ulNotificationIntervalMs > 0)
+                // ETA: the timer runs in every mode now (see KSSTATE_RUN)
                 {
                     ExCancelTimer(m_pNotificationTimer, NULL);
                     KeFlushQueuedDpcs(); 
@@ -1273,7 +1273,10 @@ NTSTATUS CMiniportWaveRTStream::SetState
             m_ullFramesAnchor = m_ullFrames;
             if (!m_bCapture) EtaStreamState(TRUE, FALSE);
 
-            if (m_ulNotificationIntervalMs > 0)
+            // ETA: in every mode, not only with notifications. A push-mode player
+            // (no events) moves the position only when it polls, ~10 ms apart, so
+            // eta-send, reading 8 ms behind, ran dry for the rest of each poll and
+            // sent silence: a crunch. The tick hands eta-send audio every 1 ms.
             {
                 // Set timer for 1 ms. This will cause DPC to run every 1 ms but driver will send out 
                 // notification events only after notification interval. This timer is used by Simple Audio Sample to 
