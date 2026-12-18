@@ -10,7 +10,8 @@
 #        "group" = one sender, two receivers in sync within 100 us (revision 1.9);
 #        "dacs" = one receiver playing two DACs in sync within 100 us (revision 1.10);
 #        "reopen" = the receiver ending a stream mid-play, as `output` and `buffer` do: the sender opens a new one at once;
-#        "refuse" = a SET the receiver refuses (ERROR BAD_SETTING) mid-stream: the stream plays on, SPEC 7.4).
+#        "refuse" = a SET the receiver refuses (ERROR BAD_SETTING) mid-stream: the stream plays on, SPEC 7.4;
+#        "auto" = mode = auto on a kernel without PREEMPT_RT: sleep mode with the reason in status, and mode = busy refused).
 set -u
 if [ "$(id -u)" != 0 ] && [ -z "${ETA_IN_NS:-}" ]; then
     exec env ETA_IN_NS=1 unshare -rn sh "$0" "$@"
@@ -238,6 +239,37 @@ buffer_pass() {
     echo "buffer level at the end: ${lvl:-?} ms (target 200)" >> "$D/rx.out"
     case ${lvl%.*} in 1[89][0-9]|2[01][0-9]) ;; *) rc=1 ;; esac
     report buf S32_LE 48000 1500 "$rc"
+    ip link del wa
+}
+
+# mode = auto (Pi receiver design, item 21): the CI kernel isn't PREEMPT_RT, so the receiver falls
+# back to sleep mode, says why in status, and still plays bit-perfect. mode = busy refuses to start.
+auto_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
+    printf 'interface = wb\nmode = auto\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds $((SECS + 10)) --status-socket "$D/s.sock" \
+        > "$D/rx.out" 2> "$D/rx.err" &
+    rxp=$!
+    sleep 0.3
+    ./eta-send/eta-send --device-id-file "$D/id.tx" --iface wa --format S32_LE --rate 48000 --seconds "$SECS" > "$D/tx.err" 2>&1 &
+    txp=$!
+    sleep 2
+    st=$(./eta-rx/eta-rx --status --status-socket "$D/s.sock")
+    wait "$txp"
+    wait "$rxp"
+    rc=$?
+    for want in '"mode":"auto"' '"realtime":false' '"realtime_reason":"not PREEMPT_RT"'; do
+        case $st in *"$want"*) ;; *) echo "status lacks $want: $st" >> "$D/rx.out"; rc=1 ;; esac
+    done
+    [ "$(grep -c 'running sleep mode' "$D/rx.err")" -eq 1 ] || { echo "want one 'running sleep mode' line" >> "$D/rx.out"; rc=1; }
+    ! grep -q 'refusing busy mode' "$D/rx.err" || { echo "auto refused busy mode" >> "$D/rx.out"; rc=1; }
+    sed -i 's/^mode = auto/mode = busy/' "$D/rx.conf"
+    if ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 1 2> "$D/busy.err"; then
+        echo "mode = busy started on a kernel without PREEMPT_RT" >> "$D/rx.out"; rc=1
+    elif ! grep -q 'refusing busy mode' "$D/busy.err"; then
+        echo "mode = busy: no 'refusing busy mode' line" >> "$D/rx.out"; rc=1
+    fi
+    report auto S32_LE 48000 1500 "$rc"
     ip link del wa
 }
 
@@ -489,7 +521,7 @@ print("refused SET: stream %d played on" % g0)' "$D/tx.sock" > "$D/tx.out" 2>&1
     ip link del wa
 }
 
-for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs reopen refuse}; do
+for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs reopen refuse auto}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
@@ -504,6 +536,7 @@ for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs 
         dacs) dacs_pass ;;
         reopen) reopen_pass ;;
         refuse) refuse_pass ;;
+        auto) auto_pass ;;
     esac
 done
 [ "$fail" -eq 0 ] && echo "all runs bit-perfect" || echo "FAILED"
