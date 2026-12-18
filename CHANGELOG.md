@@ -4,6 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Fixed (ETA Player for Windows): leftover pieces of old controls in the side panel.** When the panel moved (the Waiting to pair box appearing or going, a resize, a DPI change), the old pixels of the Receivers list, its note and Unpair stayed inside the group boxes, so Unpair showed twice and old text sat over the list. The group boxes now erase their insides, and the panel is repainted after each move.
+- **ETA Player for Windows: Allow stays put.** A computer asking to pair can drop out of the receiver's list between polls, and the Waiting to pair box came and went with it, moving Allow and the whole panel from under the pointer. The box now stays for 30 s after the last request, with Allow still working, and goes once Allow is used. With one request waiting, Allow works without selecting it first.
+
 ## [0.4.5] - 2026-12-18
 
 - **Receiver: `mode = auto`.** Busy (real-time) mode when the real-time setup is complete, otherwise sleep mode, with the reason in the log, instead of refusing to start. `mode = busy` still refuses. `eta-rx --status` gains `mode`, `realtime` and `realtime_reason`. On kernel 6.12+, eta-tune now records the fair-server value in `/run/eta-rx/fair_server` for eta-rx's check, since eta-rx can't read debugfs.
