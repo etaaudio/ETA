@@ -100,6 +100,32 @@ void EtaWrite(const UCHAR *dma, ULONG dma_size, ULONG off, ULONG n)
     KeReleaseSpinLock(&g.lock, irql);
 }
 
+/* The client wrote the last `n` bytes the device played only after they were
+ * played (issue #52: event-mode players that fill the playing packet). Copy them
+ * again from the DMA buffer, where they end at `end`, over what EtaWrite put in
+ * the ring. eta-send reads several ms behind the ring's end, so it hasn't read
+ * them yet. Call with the stream's position lock held, so no EtaWrite runs between. */
+void EtaRewrite(const UCHAR *dma, ULONG dma_size, ULONG end, ULONG n)
+{
+    KIRQL irql;
+    if (!g.ring || !dma_size || n > dma_size || n > ETA_DRV_RING_BYTES) return;
+    KeAcquireSpinLock(&g.lock, &irql);
+    if (n <= g.wpos) {
+        ULONGLONG pos = g.wpos - n;
+        ULONG off = (end + dma_size - n) % dma_size;
+        while (n) {
+            ULONG run = min(n, dma_size - off);
+            ULONG w = (ULONG)(pos & (ETA_DRV_RING_BYTES - 1)), k = min(run, ETA_DRV_RING_BYTES - w);
+            RtlCopyMemory(g.ring + w, dma + off, k);
+            if (k < run) RtlCopyMemory(g.ring, dma + off + k, run - k);
+            pos += run;
+            off = (off + run) % dma_size;
+            n -= run;
+        }
+    }
+    KeReleaseSpinLock(&g.lock, irql);
+}
+
 static NTSTATUS Read(PPCPROPERTY_REQUEST r)
 {
     if (r->ValueSize < sizeof(eta_drv_read) || !r->Value) {
