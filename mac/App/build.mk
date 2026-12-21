@@ -14,6 +14,7 @@ app: $(OUT)/eta-player $(OUT)/etad $(OUT)/eta $(OUT)/ETA.driver
 	cp -R $(OUT)/ETA.driver "$(APP)/Contents/Resources/Install/"
 	cp $(OUT)/etad $(OUT)/eta Installer/install.sh Installer/uninstall.sh Installer/com.etaaudio.etad.plist "$(APP)/Contents/Resources/Install/"
 	cp Daemon/etad.conf "$(APP)/Contents/Resources/Install/etad.conf"
+	cp ../man/eta.1 ../man/eta-tui.1 ../man/etad.8 "$(APP)/Contents/Resources/Install/"
 	[ -z "$(TUI)" ] || cp "$(TUI)" "$(APP)/Contents/Resources/Install/eta-tui"
 	date +%s > "$(APP)/Contents/Resources/Install/build"   # which parts are newer: ETA Player never installs older ones
 	codesign -s - -f "$(APP)"
