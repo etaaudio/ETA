@@ -206,8 +206,11 @@ extern const char *const dsd_names[3];          /* "auto", "native", "dop" */
 int  dsd_parse(const char *s);                  /* DSD_* or -1 */
 int  control_set_dsd(int mode);                 /* DSD files: native, DoP or auto; persisted; 0 or -errno */
 bool control_dsd_use_dop(uint32_t word_rate);   /* for a DSD file at this word rate (any thread but control's) */
-bool control_standby(void);
-void control_set_standby(bool on);                     /* `standby on|off`: close and stay closed */
+enum { SENDER_PRIORITY, SENDER_NORMAL, SENDER_STANDBY };
+extern const char *const sender_modes[3];
+int control_sender_mode(void);
+extern _Atomic bool sender_priority;   /* sender.c's thread: every cycle even with no stream */
+int control_set_sender_mode(const char *name, const char **err);   /* `sender priority|normal|standby` */
 int  control_set_cycle(uint32_t us, const char **err);   /* SPEC 1.6; persisted; restarts a running stream */
 /* SPEC 7.4: ask the paired receiver for a buffer level (0 = leave it) and/or a device (NULL = leave it). */
 int  control_rx_set(uint32_t buffer_ms, const char *output_id, const char **err);

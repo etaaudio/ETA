@@ -293,7 +293,7 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
 
     init() {
         add(urls: (UserDefaults.standard.stringArray(forKey: "playlist") ?? []).map { URL(fileURLWithPath: $0) }, save: false)
-        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
         }
     }
@@ -306,10 +306,11 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
     }
 
     func poll() {
+        // Each status redraws the whole window, track table included: once a second (the clock shows
+        // seconds), and not at all while no window of ours can be seen.
+        guard NSApp.windows.contains(where: { $0.isVisible && $0.occlusionState.contains(.visible) }) else { return }
         ticks += 1
-        let standby = status["standby"] as? Bool == true
-        if standby && ticks % 4 != 1 { return }   // sender stopped: status once a second
-        let slow = ticks % 8 == 1   // pairing and network lists: every 2 s
+        let slow = ticks % 2 == 1   // pairing and network lists: every 2 s
         Task.detached {
             let s = Etad.ask("status")
             let p = slow ? Etad.ask("peers") : nil, i = slow ? Etad.ask("interfaces") : nil
@@ -566,7 +567,7 @@ struct EtaPanel: View {
 
     var verdict: (String, Color) {
         if p.status["ok"] as? Bool == false { return (p.status["error"] as? String ?? "etad isn't answering", .red) }
-        if p.status["standby"] as? Bool == true { return ("Sender stopped: nothing is sent", .secondary) }
+        if p.status["sender_mode"] as? String == "standby" { return ("Standby: nothing is sent", .secondary) }
         let problems = ["gaps", "underruns"].compactMap { rx[$0] as? Int }.reduce(0, +)
         switch s("state") {
         case "STREAMING" where rx["output_running"] as? Bool == true:
@@ -752,8 +753,13 @@ struct EtaPanel: View {
                 ProgressView(value: min(n("level_ms") ?? 0, target * 2), total: target * 2)
                 LabeledContent("Clock") { Text(n("ppm").map { String(format: "%+.1f ppm vs the DAC", $0) } ?? "—").monospacedDigit() }
                 LabeledContent("Glitches", value: "gaps \(rx["gaps"] ?? 0) · underruns \(rx["underruns"] ?? 0) · late \(p.status["late_cycles"] ?? 0)")
-                let standby = p.status["standby"] as? Bool == true
-                Button(standby ? "Start Sender" : "Stop Sender") { p.run(standby ? "standby off" : "standby on") }
+                Picker("Sender", selection: Binding(get: { p.status["sender_mode"] as? String ?? "normal" }, set: { p.run("sender \($0)") })) {
+                    Text("Priority").tag("priority")
+                    Text("Normal").tag("normal")
+                    Text("Standby").tag("standby")
+                }.pickerStyle(.segmented)
+                Text("Priority: always ready, starts instantly, uses more CPU. Normal: idles when silent. Standby: sends nothing, frees the receiver.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Settings") {
                 Picker("Send cycle", selection: Binding(get: { p.status["cycle_setting_us"] as? Int ?? 500 }, set: { p.run("cycle \($0)") })) {
