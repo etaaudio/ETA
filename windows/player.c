@@ -44,7 +44,7 @@
 enum {
     ID_PREV = 100, ID_PLAY, ID_STOP, ID_NEXT, ID_TITLE, ID_FORMAT, ID_POS, ID_SEEK, ID_DUR, ID_LIST,
     ID_G_RX, ID_VERDICT, ID_INFO, ID_LEVEL, ID_G_WAIT, ID_WAIT, ID_ALLOW, ID_G_SET, ID_L_CYCLE, ID_CYCLE,
-    ID_L_BUF, ID_BUFFER, ID_L_DSD, ID_DSD, ID_L_NET, ID_NET, ID_G_PAIR, ID_RXLIST, ID_UNPAIR, ID_PAIRNOTE,
+    ID_L_BUF, ID_BUFFER, ID_L_DSD, ID_DSD, ID_L_NET, ID_NET, ID_G_PAIR, ID_RXLIST, ID_UNPAIR, ID_PAIRNOTE, ID_STANDBY,
     IDM_ADD_FILES = 200, IDM_ADD_FOLDER, IDM_TRAY, IDM_UNINSTALL, IDM_EXIT, IDM_OPEN, IDM_PLAY_ROW, IDM_REMOVE, IDM_UNPAIR,
 };
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_ERROR, WM_APP_TRAY, WM_APP_PEERS };
@@ -236,16 +236,22 @@ static void run(const char *fmt, ...)
 static DWORD WINAPI poller(void *arg)
 {
     (void)arg;
+    static char last[16384];   /* the status last posted: an unchanged one isn't redrawn */
     for (unsigned tick = 0;; tick++) {
         char *s = malloc(16384);
         if (s && ask("status", s, 16384)) { free(s); s = NULL; }   /* NULL: eta-send isn't running */
-        if (!PostMessageW(win, WM_APP_STATUS, 0, (LPARAM)s)) free(s);
+        bool standby = s && strstr(s, "\"standby\":true");
+        if (s && !strcmp(s, last)) free(s);
+        else {
+            snprintf(last, sizeof last, "%s", s ? s : "");
+            if (!PostMessageW(win, WM_APP_STATUS, 0, (LPARAM)s)) free(s);
+        }
         if (tick % 8 == 0) {   /* the receivers heard: every 2 s, as on the Mac */
             char *p = malloc(8192);
             if (p && ask("peers", p, 8192)) p[0] = 0;
             if (p && !PostMessageW(win, WM_APP_PEERS, 0, (LPARAM)p)) free(p);
         }
-        Sleep(250);
+        Sleep(standby ? 1000 : 250);   /* sender stopped: once a second */
     }
     return 0;
 }
@@ -937,6 +943,8 @@ static void rx_toggle(int i, bool on)
     r->check = -1;   /* the tick follows eta-send: the next status sets it, or puts it back if refused */
 }
 
+static bool standby;   /* eta-send's `standby`: the Stop/Start Sender button's state */
+
 static void on_status(const char *j)
 {
     wchar_t v[300], st[32], rx[100], dac[100], ifc[100], err[200], info[700], name[64];
@@ -950,7 +958,11 @@ static void on_status(const char *j)
     jstr(j, "dac", dac, N(dac));
     jstr(j, "interface", ifc, N(ifc));
     jstr(j, "last_error", err, N(err));
+    standby = up && jbool(j, "standby");
+    set_text(ID_STANDBY, standby ? L"Start Sender" : L"Stop Sender");
+    EnableWindow(item(ID_STANDBY), up);
     if (!up) { wcscpy(v, L"eta-send isn't running. It starts at logon: Task Scheduler, \"ETA sender\"."); color = red; }
+    else if (standby) wcscpy(v, L"Sender stopped: nothing is sent");
     else if (!wcscmp(st, L"STREAMING") && jbool(sub, "output_running")) {
         if (problems == 0) { wcscpy(v, L"Playing, no dropouts"); color = green; }
         else { swprintf(v, N(v), L"Playing, %g glitch(es) this stream", problems); color = orange; }
@@ -1093,11 +1105,12 @@ static void layout(void)
         PUT(ID_ALLOW, x + w - in - S(90), y + S(86), S(90), S(28));
         y += S(132);
     }
-    PUT(ID_G_RX, x, y, w, S(196));
+    PUT(ID_G_RX, x, y, w, S(230));
     PUT(ID_VERDICT, x + in, y + S(22), iw, S(36));
     PUT(ID_INFO, x + in, y + S(60), iw, S(104));
     PUT(ID_LEVEL, x + in, y + S(170), iw, S(10));
-    y += S(204);
+    PUT(ID_STANDBY, x + w - in - S(110), y + S(190), S(110), S(28));
+    y += S(238);
     PUT(ID_G_SET, x, y, w, S(156));
     PUT(ID_L_CYCLE, x + in, y + S(28), S(100), S(20));
     PUT(ID_CYCLE, x + in + S(104), y + S(24), iw - S(104), S(240));
@@ -1156,6 +1169,7 @@ static void create(void)
     add(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, ID_VERDICT);
     add(L"EDIT", L"", ES_MULTILINE | ES_READONLY, ID_INFO);   /* an edit control for its tab stops */
     add(PROGRESS_CLASSW, L"", 0, ID_LEVEL);
+    add(L"BUTTON", L"Stop Sender", BS_PUSHBUTTON | WS_TABSTOP, ID_STANDBY);
     add(L"BUTTON", L"Waiting to pair", BS_GROUPBOX, ID_G_WAIT);
     add(L"LISTBOX", L"", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_TABSTOP, ID_WAIT);
     add(L"BUTTON", L"Allow", BS_PUSHBUTTON | WS_TABSTOP, ID_ALLOW);
@@ -1406,6 +1420,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case ID_PREV: run("play prev"); break;
         case ID_STOP: run("play stop"); break;
+        case ID_STANDBY: run(standby ? "standby off" : "standby on"); break;
         case ID_NEXT: run("play next"); break;
         case ID_ALLOW: {
             int i = (int)SendMessageW(item(ID_WAIT), LB_GETCURSEL, 0, 0);
