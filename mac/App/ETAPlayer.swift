@@ -307,14 +307,17 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
 
     func poll() {
         ticks += 1
+        let standby = status["standby"] as? Bool == true
+        if standby && ticks % 4 != 1 { return }   // sender stopped: status once a second
         let slow = ticks % 8 == 1   // pairing and network lists: every 2 s
         Task.detached {
             let s = Etad.ask("status")
             let p = slow ? Etad.ask("peers") : nil, i = slow ? Etad.ask("interfaces") : nil
             await MainActor.run {
-                self.status = s
-                if let p { self.peers = p }
-                if let i { self.interfaces = i }
+                // redraw only on a change: an idle status is the same poll after poll
+                if !(s as NSDictionary).isEqual(to: self.status) { self.status = s }
+                if let p, !(p as NSDictionary).isEqual(to: self.peers) { self.peers = p }
+                if let i, !(i as NSDictionary).isEqual(to: self.interfaces) { self.interfaces = i }
             }
         }
     }
@@ -563,6 +566,7 @@ struct EtaPanel: View {
 
     var verdict: (String, Color) {
         if p.status["ok"] as? Bool == false { return (p.status["error"] as? String ?? "etad isn't answering", .red) }
+        if p.status["standby"] as? Bool == true { return ("Sender stopped: nothing is sent", .secondary) }
         let problems = ["gaps", "underruns"].compactMap { rx[$0] as? Int }.reduce(0, +)
         switch s("state") {
         case "STREAMING" where rx["output_running"] as? Bool == true:
@@ -748,6 +752,8 @@ struct EtaPanel: View {
                 ProgressView(value: min(n("level_ms") ?? 0, target * 2), total: target * 2)
                 LabeledContent("Clock") { Text(n("ppm").map { String(format: "%+.1f ppm vs the DAC", $0) } ?? "—").monospacedDigit() }
                 LabeledContent("Glitches", value: "gaps \(rx["gaps"] ?? 0) · underruns \(rx["underruns"] ?? 0) · late \(p.status["late_cycles"] ?? 0)")
+                let standby = p.status["standby"] as? Bool == true
+                Button(standby ? "Start Sender" : "Stop Sender") { p.run(standby ? "standby off" : "standby on") }
             }
             Section("Settings") {
                 Picker("Send cycle", selection: Binding(get: { p.status["cycle_setting_us"] as? Int ?? 500 }, set: { p.run("cycle \($0)") })) {

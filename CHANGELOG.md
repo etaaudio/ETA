@@ -4,6 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Stop Sender / Start Sender** in ETA Player (Mac and Windows) and `s` in eta-tui: the sender's new `standby on|off` socket command. Standby closes the stream and opens none until it's off; the sender's loops sleep instead of spinning, and the players poll once a second. Measured on a Mac: etad 5.7% → 1.8% CPU, ETA Player 16% → 1.8%. Not saved: a restart comes back out of standby.
+- **ETA Player (Mac and Windows) redraws only when the status changes**, not on every poll.
+
 ## [0.4.5] - 2026-12-18
 
 - **Receiver: `mode = auto`.** Busy (real-time) mode when the real-time setup is complete, otherwise sleep mode, with the reason in the log, instead of refusing to start. `mode = busy` still refuses. `eta-rx --status` gains `mode`, `realtime` and `realtime_reason`. On kernel 6.12+, eta-tune now records the fair-server value in `/run/eta-rx/fair_server` for eta-rx's check, since eta-rx can't read debugfs.
