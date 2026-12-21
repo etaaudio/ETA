@@ -177,7 +177,7 @@ convert:;
     atomic_store_explicit(&W.sent_wire_pos, st.wire_pos, memory_order_release);
 }
 
-_Atomic bool sender_standby;   /* control.c: `standby on`, the thread sleeps 20 ms with no stream */
+_Atomic int sender_pace = SENDER_NORMAL;   /* control.c's `sender` mode: how the thread paces with no stream */
 
 static void *thread_main(void *arg)
 {
@@ -196,6 +196,7 @@ static void *thread_main(void *arg)
     uint64_t cycle = etad_ns_to_ticks(ETA_CYCLE_NS), early = etad_ns_to_ticks(ETA_SEND_EARLY_WAKE_NS);
     uint32_t cycle_us = ETA_CYCLE_US;
     uint64_t deadline = mach_absolute_time();
+    bool idle = false;   /* no stream to pace: sleep to the deadline, no early wake and spin */
     for (;;) {
         uint32_t want = stream_read().cycle_us;   /* SPEC 1.6: the stream's cycle (500 between streams) */
         if (!eta_cycle_ok(want)) want = ETA_CYCLE_US;
@@ -206,16 +207,22 @@ static void *thread_main(void *arg)
             pol.constraint = (uint32_t)(cycle * 4 / 5);
             thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&pol, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
         }
-        if (deadline > early) mach_wait_until(deadline - early);
-        while (mach_absolute_time() < deadline) {}
+        if (idle) mach_wait_until(deadline);
+        else {
+            if (deadline > early) mach_wait_until(deadline - early);
+            while (mach_absolute_time() < deadline) {}
+        }
         uint64_t now = mach_absolute_time();
-        if (now - deadline >= cycle) {   /* woke a cycle late or more: skip, never burst */
+        if (!idle && now - deadline >= cycle) {   /* woke a cycle late or more: skip, never burst */
             atomic_fetch_add_explicit(&W.late_cycles, 1, memory_order_relaxed);
             deadline += (now - deadline) / cycle * cycle;
         }
         sender_cycle(now);
-        /* standby: no stream to pace, so sleep 20 ms, not a cycle (the plug-in calls the heartbeat stale after 200 ms) */
-        deadline += atomic_load(&sender_standby) && !stream_read().live ? etad_ns_to_ticks(20000000) : cycle;
+        /* No stream to pace: normal sleeps 20 ms (new sound waits at most that), standby 100 ms (nothing to start;
+         * the plug-in calls the heartbeat stale after 200 ms). Priority paces every cycle. */
+        int pace = atomic_load(&sender_pace);
+        idle = pace != SENDER_PRIORITY && !stream_read().live;
+        deadline = idle ? now + etad_ns_to_ticks(pace == SENDER_STANDBY ? 100000000 : 20000000) : deadline + cycle;
     }
     return NULL;
 }

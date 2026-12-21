@@ -4,8 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-- **Stop Sender / Start Sender** in ETA Player (Mac and Windows) and `s` in eta-tui: the sender's new `standby on|off` socket command. Standby closes the stream and opens none until it's off; the sender's loops sleep instead of spinning, and the players poll once a second. Measured on a Mac: etad 5.7% → 1.8% CPU, ETA Player 16% → 1.8%. Not saved: a restart comes back out of standby.
-- **ETA Player (Mac and Windows) redraws only when the status changes**, not on every poll.
+- **Sender mode: Priority, Normal or Standby** in ETA Player (Mac and Windows) and `s` in eta-tui, with the socket command `sender priority|normal|standby`. **Normal**, the new default, idles the sender while nothing streams: eta-send and etad's sender thread wake every 20 ms instead of every cycle and etad's control loop every 50 ms, so new sound takes up to 20–50 ms longer to start. **Priority** keeps the old always-ready behaviour. **Standby** sends nothing and frees the receiver, and the sender sleeps 100 ms at a time; on the Mac the output shows as "ETA (standby)". The mode is saved: a restart or reboot keeps it, Standby included.
+- **ETA Player uses less CPU:** it polls once a second instead of 4 times (the clock shows seconds), skips polling while its window is minimized or covered (Mac), and redraws only when the status changes.
 
 ## [0.4.5] - 2026-12-18
 
