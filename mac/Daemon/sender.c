@@ -212,7 +212,8 @@ static void *thread_main(void *arg)
             deadline += (now - deadline) / cycle * cycle;
         }
         sender_cycle(now);
-        deadline += cycle;
+        /* standby: no stream to pace, so sleep 20 ms, not a cycle (the plug-in calls the heartbeat stale after 200 ms) */
+        deadline += control_standby() && !stream_read().live ? etad_ns_to_ticks(20000000) : cycle;
     }
     return NULL;
 }

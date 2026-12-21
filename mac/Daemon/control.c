@@ -501,8 +501,27 @@ static bool plugin_io_running(void)
     return atomic_load_explicit(&W.shm->io_running, memory_order_acquire) && now - last_change < 200000000ull;
 }
 
+static _Atomic bool standby;   /* `standby on`: no stream. ponytail: not saved, a restart comes back out of it */
+static dispatch_source_t ticker;   /* tick(): every 2 ms, every 50 ms in standby (packets have their own read sources) */
+
+static void set_tick(bool slow)
+{
+    if (ticker) dispatch_source_set_timer(ticker, DISPATCH_TIME_NOW, slow ? 50 * NSEC_PER_MSEC : 2 * NSEC_PER_MSEC,
+                                          slow ? 10 * NSEC_PER_MSEC : 500 * NSEC_PER_USEC);
+}
+
+bool control_standby(void) { return atomic_load(&standby); }
+
+void control_set_standby(bool on)
+{
+    if (atomic_exchange(&standby, on) == on) return;
+    fprintf(stderr, "etad: standby %s\n", on ? "on" : "off");
+    dispatch_async(q, ^{ set_tick(on); });
+}
+
 static bool wants_stream(void)
 {
+    if (atomic_load(&standby)) return false;
     /* eta play paused: close the stream, reopen on resume. Before its first format is published (the file
      * still loading into RAM) nothing opens: the device's old format would open a stream for nothing. */
     if (play_active()) return play_ready() && !play_paused();
@@ -1648,7 +1667,7 @@ static void tick(void)
     bool want = wants_stream();
     /* The plug-in's IO stopped a moment ago (Chrome between videos): one receiver alone keeps its
      * stream, silent, for ETA_IO_HOLD_NS. Closing and reopening restarts the receiver's DAC: a glitch. */
-    bool held = !want && c.st == STREAMING && ng == 1 && !play_active() && now - c.want_at < ETA_IO_HOLD_NS;
+    bool held = !want && !atomic_load(&standby) && c.st == STREAMING && ng == 1 && !play_active() && now - c.want_at < ETA_IO_HOLD_NS;
     if (want) { c.want_at = now; listen_ring(now); }
     else if (!held) { c.last_sound = 0; c.yielded = false; }   /* IO stopped: the next start is new audio */
     if (c.yielded && (!c.last_sound || now - c.last_sound > QUIET_ANEW_NS)) c.yielded = false;
@@ -1830,10 +1849,10 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
         dispatch_resume(s);
     }
     if (dnssd_start(q)) fprintf(stderr, "etad: DNS-SD browsing unavailable (mDNSResponder not running?)\n");
-    dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
-    dispatch_source_set_timer(t, DISPATCH_TIME_NOW, 2 * NSEC_PER_MSEC, 500 * NSEC_PER_USEC);
-    dispatch_source_set_event_handler(t, ^{ tick(); });
-    dispatch_resume(t);
+    ticker = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
+    set_tick(atomic_load(&standby));
+    dispatch_source_set_event_handler(ticker, ^{ tick(); });
+    dispatch_resume(ticker);
 }
 
 void control_stop_and_exit(void)
@@ -2417,12 +2436,12 @@ char *control_status_json(void)
         if (!grs) { free(o); return; }
         int n = snprintf(o, cap,
             "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
-            "\"device_format\":\"%s\",\"rate\":%u,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
+            "\"device_format\":\"%s\",\"rate\":%u,\"standby\":%s,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
             "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
             "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"group\":%s,\"rx\":",
             stname[c.st], pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, c.pr.paired ? "true" : "false", c.pr.mac[0], c.pr.mac[1], c.pr.mac[2], c.pr.mac[3],
-            c.pr.mac[4], c.pr.mac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], paths, b, a, phys_name(phys), rate,
+            c.pr.mac[4], c.pr.mac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], paths, b, a, phys_name(phys), rate, atomic_load(&standby) ? "true" : "false",
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
             atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 ? "true" : "false",
             live ? wire_name(c.sp.wire) : "", live ? c.max_packet : 0, live ? c.sp.ppc : 0, live ? c.sp.gen : 0,
