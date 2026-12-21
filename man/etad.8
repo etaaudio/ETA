@@ -1,0 +1,70 @@
+.\" SPDX-License-Identifier: MIT
+.TH ETAD 8 "2026-12-21" "ETA 0.4.6" "ETA"
+.SH NAME
+etad \- ETA sender daemon for macOS
+.SH SYNOPSIS
+.B etad
+.RB [ \-\-config
+.IR path ]
+.RB [ \-\-state\-dir
+.IR dir ]
+.RB [ \-\-interface
+.BR auto | \fIenX\fR ]
+.RB [ \-\-foreground ]
+.SH DESCRIPTION
+.B etad
+takes what the Mac plays to the
+.B ETA
+output (the ETA driver) and streams it, bit-perfect, to an ETA receiver over a direct network
+link.
+launchd starts it as root
+.RI ( com.etaaudio.etad );
+it opens the network ports, then runs as user
+.BR _eta .
+Control it with
+.BR eta (1)
+or
+.BR eta-tui (1).
+.SH OPTIONS
+.TP
+.BI \-\-config " path"
+Default
+.IR "/Library/Application Support/ETA/etad.conf" .
+.TP
+.BI \-\-state\-dir " dir"
+Pairing and DEVICE_ID.
+Default
+.IR "/Library/Application Support/ETA/state" .
+.TP
+.BR \-\-interface " auto|\fIenX\fR"
+Overrides the configuration's
+.BR interface .
+.B auto
+says HELLO on every active wired port and keeps the one the receiver answers on.
+.TP
+.B \-\-foreground
+Accepted; etad always runs in the foreground.
+.SH FILES
+.TP
+.I /Library/Application Support/ETA/etad.conf
+.BI "interface = " auto | enX
+.TP
+.I /Library/Logs/ETA
+Logs.
+.TP
+.I /var/run/eta/etad.sock
+Status socket, group admin.
+.TP
+.I /Library/LaunchDaemons/com.etaaudio.etad.plist
+The launchd job.
+.TP
+.I /Library/Application Support/ETA/uninstall.sh
+Removes ETA:
+.B sudo sh "/Library/Application Support/ETA/uninstall.sh"
+.SH EXAMPLES
+.nf
+sudo launchctl kickstart \-k system/com.etaaudio.etad    # restart it
+.fi
+.SH SEE ALSO
+.BR eta (1),
+.BR eta-tui (1)

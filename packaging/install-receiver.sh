@@ -35,6 +35,9 @@ for f in eta-tune eta-hwstamp migrate.sh first-config.sh; do install -D -m 0755 
 install -D -m 0644 root/usr/share/eta/eta-rx.conf /usr/share/eta/eta-rx.conf
 install -D -m 0644 root/usr/share/eta/measured-boards /usr/share/eta/measured-boards
 install -D -m 0755 root/usr/share/eta/eta-rx.openrc /usr/share/eta/eta-rx.openrc
+for f in man8/eta-rx.8 man8/eta-setup.8 man5/eta-rx.conf.5 man1/eta-tui.1; do
+    [ ! -e root/usr/share/man/$f ] || install -D -m 0644 root/usr/share/man/$f /usr/share/man/$f
+done
 sh /usr/lib/eta/migrate.sh        # the eta user and group; moves a pre-rename install over
 U=${SUDO_USER:-}
 if [ -n "$U" ] && [ "$U" != root ]; then usermod -aG eta "$U" && echo "added $U to group eta (log in again for eta-tui)"; fi
