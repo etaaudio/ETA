@@ -509,13 +509,12 @@ static void publish_caps(void);
 const char *const sender_modes[3] = { "priority", "normal", "standby" };
 static _Atomic int smode = SENDER_NORMAL, saved_smode = SENDER_NORMAL;
 static dispatch_source_t ticker;   /* tick() (packets have their own read sources) */
-static bool slow_tick;
+static uint64_t tick_ms;   /* 2, 50 with no stream in normal, 250 with none in standby */
 
-static void set_tick(bool slow)
+static void set_tick(uint64_t ms)
 {
-    slow_tick = slow;
-    if (ticker) dispatch_source_set_timer(ticker, DISPATCH_TIME_NOW, slow ? 50 * NSEC_PER_MSEC : 2 * NSEC_PER_MSEC,
-                                          slow ? 10 * NSEC_PER_MSEC : 500 * NSEC_PER_USEC);
+    tick_ms = ms;
+    if (ticker) dispatch_source_set_timer(ticker, DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC, ms > 2 ? ms * NSEC_PER_MSEC / 5 : 500 * NSEC_PER_USEC);
 }
 
 int control_sender_mode(void) { return atomic_load(&smode); }
@@ -528,7 +527,7 @@ int control_set_sender_mode(const char *name, const char **err)
     int was = atomic_exchange(&smode, m);
     if (was != m) fprintf(stderr, "etad: sender %s\n", name);
     if ((was == SENDER_STANDBY) != (m == SENDER_STANDBY)) dispatch_async(q, ^{ if (c.caps.n || ng > 1) publish_caps(); });   /* "ETA (standby)" */
-    atomic_store(&sender_priority, m == SENDER_PRIORITY);
+    atomic_store(&sender_pace, m);
     if (m == SENDER_STANDBY || atomic_exchange(&saved_smode, m) == m) return 0;
     __block int r;
     dispatch_sync(q, ^{
@@ -1828,7 +1827,7 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
     fprintf(stderr, "etad: send cycle %u us\n", c.cycle_us);
     char sm[16] = { 0 };
     path(p, sizeof p, "sender_mode");
-    if (eta_state_load(p, sm, sizeof sm - 1) > 0 && !strcmp(sm, "priority")) atomic_store(&smode, SENDER_PRIORITY), atomic_store(&saved_smode, SENDER_PRIORITY), atomic_store(&sender_priority, true);
+    if (eta_state_load(p, sm, sizeof sm - 1) > 0 && !strcmp(sm, "priority")) atomic_store(&smode, SENDER_PRIORITY), atomic_store(&saved_smode, SENDER_PRIORITY), atomic_store(&sender_pace, SENDER_PRIORITY);
     fprintf(stderr, "etad: sender %s\n", sender_modes[atomic_load(&smode)]);
     char fo[8] = { 0 };
     path(p, sizeof p, "failover");
@@ -1875,7 +1874,7 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
     }
     if (dnssd_start(q)) fprintf(stderr, "etad: DNS-SD browsing unavailable (mDNSResponder not running?)\n");
     ticker = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
-    set_tick(false);
+    set_tick(2);
     dispatch_source_set_event_handler(ticker, ^{
         tick();
         bool busy = c.sp.live || grp.first_ok;   /* a stream or a group starting */
@@ -1883,8 +1882,9 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
             enum st st = mstate(i);
             busy |= st == PROBING || st == OPENING || st == STREAMING || st == CLOSING;
         }
-        bool slow = atomic_load(&smode) != SENDER_PRIORITY && !busy;
-        if (slow != slow_tick) set_tick(slow);
+        int m = atomic_load(&smode);
+        uint64_t ms = m == SENDER_PRIORITY || busy ? 2 : m == SENDER_STANDBY ? 250 : 50;
+        if (ms != tick_ms) set_tick(ms);
     });
     dispatch_resume(ticker);
 }
