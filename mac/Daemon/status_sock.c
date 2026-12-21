@@ -99,6 +99,9 @@ static char *reply_for(char *cmd)
         if (control_set_cycle((uint32_t)strtoul(cmd + 6, NULL, 10), &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strcmp(cmd, "group") || !strncmp(cmd, "group ", 6)) {   /* revision 1.9: the receivers to play to; bare: one */
         if (control_set_group(cmd[5] ? cmd + 6 : "", &err) == 0) return strdup("{\"ok\":true}\n");
+    } else if (!strcmp(cmd, "standby on") || !strcmp(cmd, "standby off")) {
+        control_set_standby(cmd[9] == 'n');
+        return strdup("{\"ok\":true}\n");
     } else if (!strcmp(cmd, "unpair")) {
         if (control_pair_reset() == 0) return strdup("{\"ok\":true}\n");
         err = "could not remove the pairing file";
