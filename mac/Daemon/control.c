@@ -503,11 +503,10 @@ static bool plugin_io_running(void)
 
 /* `sender priority|normal|standby`. Priority: always ready, every tick 2 ms and the sender thread every cycle.
  * Normal: with no stream opening, playing or closing, tick every 50 ms and the sender thread every 20 ms; new
- * sound waits that long. Standby: no stream at all. Priority and normal are saved; standby is not, so a
- * restart comes back in the saved one. */
+ * sound waits that long. Standby: no stream at all. Saved: a restart keeps the mode. */
 static void publish_caps(void);
 const char *const sender_modes[3] = { "priority", "normal", "standby" };
-static _Atomic int smode = SENDER_NORMAL, saved_smode = SENDER_NORMAL;
+static _Atomic int smode = SENDER_NORMAL;
 static dispatch_source_t ticker;   /* tick() (packets have their own read sources) */
 static uint64_t tick_ms;   /* 2, 50 with no stream in normal, 250 with none in standby */
 
@@ -528,7 +527,7 @@ int control_set_sender_mode(const char *name, const char **err)
     if (was != m) fprintf(stderr, "etad: sender %s\n", name);
     if ((was == SENDER_STANDBY) != (m == SENDER_STANDBY)) dispatch_async(q, ^{ if (c.caps.n || ng > 1) publish_caps(); });   /* "ETA (standby)" */
     atomic_store(&sender_pace, m);
-    if (m == SENDER_STANDBY || atomic_exchange(&saved_smode, m) == m) return 0;
+    if (was == m) return 0;
     __block int r;
     dispatch_sync(q, ^{
         char p[512];
@@ -1827,7 +1826,8 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
     fprintf(stderr, "etad: send cycle %u us\n", c.cycle_us);
     char sm[16] = { 0 };
     path(p, sizeof p, "sender_mode");
-    if (eta_state_load(p, sm, sizeof sm - 1) > 0 && !strcmp(sm, "priority")) atomic_store(&smode, SENDER_PRIORITY), atomic_store(&saved_smode, SENDER_PRIORITY), atomic_store(&sender_pace, SENDER_PRIORITY);
+    if (eta_state_load(p, sm, sizeof sm - 1) > 0)
+        for (int i = 0; i < 3; i++) if (!strcmp(sm, sender_modes[i])) atomic_store(&smode, i), atomic_store(&sender_pace, i);
     fprintf(stderr, "etad: sender %s\n", sender_modes[atomic_load(&smode)]);
     char fo[8] = { 0 };
     path(p, sizeof p, "failover");

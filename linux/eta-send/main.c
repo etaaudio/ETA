@@ -1482,13 +1482,11 @@ static void timers(uint64_t now)
     int dsd = status_take_dsd();
     if (dsd >= 0) set_dsd(dsd);
     int sm = status_take_mode();
-    if (sm >= 0 && sm != s.mode) {   /* priority and normal are saved; standby isn't: a restart comes back in the saved one */
+    if (sm >= 0 && sm != s.mode) {   /* saved: a restart keeps it */
         s.mode = sm;
         if (sm == MODE_STANDBY) stop_group(now, true);
-        else {
-            FILE *f = fopen(state_path("sender_mode"), "w");
-            if (f) { fprintf(f, "%s\n", mode_names[sm]); fclose(f); }
-        }
+        FILE *f = fopen(state_path("sender_mode"), "w");
+        if (f) { fprintf(f, "%s\n", mode_names[sm]); fclose(f); }
         fprintf(stderr, "eta-send: sender %s\n", mode_names[sm]);
     }
     char hex[2 * ETA_DEVID_LEN + 1];
@@ -1737,7 +1735,8 @@ int main(int argc, char **argv)
     }
     FILE *mf = fopen(state_path("sender_mode"), "r");
     char mn[16] = "";
-    if (mf && fscanf(mf, "%15s", mn) == 1 && !strcmp(mn, "priority")) s.mode = MODE_PRIORITY;
+    if (mf && fscanf(mf, "%15s", mn) == 1)
+        for (int i = 0; i < 3; i++) if (!strcmp(mn, mode_names[i])) s.mode = i;
     if (mf) fclose(mf);
     FILE *df = fopen(state_path("dsd"), "r");
     char dm[16] = "";
