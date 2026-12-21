@@ -177,6 +177,8 @@ convert:;
     atomic_store_explicit(&W.sent_wire_pos, st.wire_pos, memory_order_release);
 }
 
+_Atomic bool sender_standby;   /* control.c: `standby on`, the thread sleeps 20 ms with no stream */
+
 static void *thread_main(void *arg)
 {
     (void)arg;
@@ -213,7 +215,7 @@ static void *thread_main(void *arg)
         }
         sender_cycle(now);
         /* standby: no stream to pace, so sleep 20 ms, not a cycle (the plug-in calls the heartbeat stale after 200 ms) */
-        deadline += control_standby() && !stream_read().live ? etad_ns_to_ticks(20000000) : cycle;
+        deadline += atomic_load(&sender_standby) && !stream_read().live ? etad_ns_to_ticks(20000000) : cycle;
     }
     return NULL;
 }

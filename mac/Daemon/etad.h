@@ -207,6 +207,7 @@ int  dsd_parse(const char *s);                  /* DSD_* or -1 */
 int  control_set_dsd(int mode);                 /* DSD files: native, DoP or auto; persisted; 0 or -errno */
 bool control_dsd_use_dop(uint32_t word_rate);   /* for a DSD file at this word rate (any thread but control's) */
 bool control_standby(void);
+extern _Atomic bool sender_standby;   /* sender.c's thread: set with control_set_standby() */
 void control_set_standby(bool on);                     /* `standby on|off`: close and stay closed */
 int  control_set_cycle(uint32_t us, const char **err);   /* SPEC 1.6; persisted; restarts a running stream */
 /* SPEC 7.4: ask the paired receiver for a buffer level (0 = leave it) and/or a device (NULL = leave it). */

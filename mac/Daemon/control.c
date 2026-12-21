@@ -515,6 +515,7 @@ bool control_standby(void) { return atomic_load(&standby); }
 void control_set_standby(bool on)
 {
     if (atomic_exchange(&standby, on) == on) return;
+    atomic_store(&sender_standby, on);
     fprintf(stderr, "etad: standby %s\n", on ? "on" : "off");
     dispatch_async(q, ^{ set_tick(on); });
 }
