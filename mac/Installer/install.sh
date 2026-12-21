@@ -46,6 +46,9 @@ install -o root -g wheel -m 0644 "$src/build" "$SUPPORT/build"
 install -o root -g wheel -m 0644 "$src/com.etaaudio.etad.plist" "$PLIST"
 install -o root -g wheel -m 0755 "$src/eta" /usr/local/bin/eta
 [ ! -e "$src/eta-tui" ] || install -o root -g wheel -m 0755 "$src/eta-tui" /usr/local/bin/eta-tui
+for m in eta.1 eta-tui.1 etad.8; do   # man eta: /usr/local/share/man is on macOS's default man path
+    [ ! -e "$src/$m" ] || { mkdir -p "/usr/local/share/man/man${m##*.}"; install -o root -g wheel -m 0644 "$src/$m" "/usr/local/share/man/man${m##*.}/$m"; }
+done
 # Core Audio only loads the driver, so it restarts only when the driver changed: every restart makes apps
 # that use sound stall while they reconnect (seen at 64% CPU for over 2 minutes on macOS 27), and
 # macOS allows no gentler restart than killing it (launchctl kickstart is refused under SIP).
