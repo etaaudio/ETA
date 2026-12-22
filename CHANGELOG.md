@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Fixed: busy mode could freeze a system whose polling core is `nohz_full`.** eta-tune raised the core's kernel threads (`rcuc`, `ktimers`, `irq_work`) above the polling thread only on kernels without `nohz_full`. With it they rarely run, but when `ktimers` was starved inside an RCU section, RCU stalled and every command that waits for it hung for good: stopping services, remounting, saving settings (seen on a Raspberry Pi 4, kernel 6.18 PREEMPT_RT). They are now always raised, and eta-rx refuses busy mode unless they were.
+
 ## [0.4.6] - 2026-12-20
 
 - **Sender mode: Priority, Normal or Standby** in ETA Player (Mac and Windows) and `s` in eta-tui, with the socket command `sender priority|normal|standby`. **Normal**, the new default, idles the sender while nothing streams: eta-send and etad's sender thread wake every 20 ms instead of every cycle and etad's control loop every 50 ms, so new sound takes up to 20–50 ms longer to start. **Priority** keeps the old always-ready behaviour. **Standby** sends nothing and frees the receiver, and the sender sleeps 100 ms at a time; on the Mac the output shows as "ETA (standby)". The mode is saved: a restart or reboot keeps it, Standby included.
