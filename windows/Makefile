@@ -15,7 +15,7 @@ eta-send.exe: $(SRC) $(wildcard *.h) $(wildcard ../linux/eta-send/*.h) driver/So
 	$(CC) $(CFLAGS) $(SRC) -o $@ $(LIBS)
 
 # Bit-perfect check of the ETA speaker driver (windows/driver): exclusive-mode test signal in, ring out.
-drv-check.exe: drv_check.c source_drv.c source_drv.h driver/Source/Inc/eta_drv.h $(COMMON)/eta_testsignal.c $(COMMON)/eta_format.c $(COMMON)/eta_proto.c
+drv-check.exe: drv_check.c source_drv.c source_drv.h drv_point.h driver/Source/Inc/eta_drv.h $(COMMON)/eta_testsignal.c $(COMMON)/eta_format.c $(COMMON)/eta_proto.c
 	$(CC) $(CFLAGS) drv_check.c source_drv.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_format.c $(COMMON)/eta_proto.c -o $@ -lole32 -luuid -lwinmm -lsetupapi -static
 
 # Adds or removes the root-enumerated ETA device (devcon isn't redistributable).
@@ -39,7 +39,7 @@ eta-direct.dll: eta_direct.c eta_direct.h win_plat.h driver/Source/Inc/eta_drv.h
 	$(CC) $(CFLAGS) -shared eta_direct.c -o $@ -Wl,--kill-at -lole32 -luuid -lavrt -lwinmm -lbcrypt -static
 
 # Bit-perfect check of eta-direct.dll: a host writing a counter, read back as eta-send reads it.
-direct-check.exe: direct_check.c eta_direct.c eta_direct.h source_drv.c source_drv.h win_plat.h $(COMMON)/eta_format.c $(COMMON)/eta_proto.c $(COMMON)/eta_testsignal.c
+direct-check.exe: direct_check.c eta_direct.c eta_direct.h source_drv.c source_drv.h drv_point.h win_plat.h $(COMMON)/eta_format.c $(COMMON)/eta_proto.c $(COMMON)/eta_testsignal.c
 	$(CC) $(CFLAGS) direct_check.c source_drv.c $(COMMON)/eta_format.c $(COMMON)/eta_proto.c $(COMMON)/eta_testsignal.c -o $@ -lole32 -luuid -lavrt -lwinmm -lbcrypt -lsetupapi -static
 
 clean:

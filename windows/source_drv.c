@@ -8,6 +8,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "source_drv.h"
+#include "drv_point.h"
 #include "driver/Source/Inc/eta_drv.h"
 #include "eta_direct.h"
 
@@ -19,9 +20,6 @@ static const GUID ETA_SET = { ETA_DRV_PROPSET };
 #define KSPROPERTY_TYPE_SET_ 2
 typedef struct { GUID set; ULONG id, flags; } ksprop;
 
-#define TARGET_MS 8.0   /* how far behind the driver's write point we read: its position moves in 1 ms ticks */
-#define LOW_MS    2.0
-#define HIGH_MS   40.0
 #define MAX_READ  (1u << 20)
 
 static HANDLE h = INVALID_HANDLE_VALUE;
@@ -153,7 +151,7 @@ drv_format drv_get_format(void)
     return cur;
 }
 
-void drv_read(eta_format w, uint8_t *out, uint32_t frames)
+void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed)
 {
     uint32_t wbpf = eta_bytes_per_frame(w);
     memset(out, 0, (size_t)frames * wbpf);
@@ -166,11 +164,13 @@ void drv_read(eta_format w, uint8_t *out, uint32_t frames)
     double bytes_per_ms = (double)ba * r->rate / 1000.0;
     if (r->gen != gen) { gen = r->gen; rpos = UINT64_MAX; }
     double level = rpos <= r->write_pos ? (double)(r->write_pos - rpos) / bytes_per_ms : -1;
-    if (r->running && (rpos == UINT64_MAX || level < LOW_MS || level > HIGH_MS)) {
-        uint64_t back = (uint64_t)(TARGET_MS * bytes_per_ms) / ba * ba;
-        uint64_t np = r->write_pos > back ? r->write_pos - back : 0;
+    double back_ms;
+    if (r->running && drv_jump(level, owed * 1000.0 / r->rate, r->block * 1000.0 / r->rate, &back_ms)) {
+        uint64_t back = (uint64_t)(back_ms * bytes_per_ms) / ba * ba;
         if (rpos != UINT64_MAX) st.resyncs++;
-        rpos = np;
+        rpos = UINT64_MAX;
+        if (r->write_pos < back) { st.level_ms = 0; st.silent += frames; return; }   /* just started: wait for that much */
+        rpos = r->write_pos - back;
         level = (double)(r->write_pos - rpos) / bytes_per_ms;
     }
     st.level_ms = level < 0 ? 0 : level;
