@@ -504,7 +504,7 @@ static void listen_source(uint64_t now)
     s.peek_last += (uint64_t)f * 1000000000ull / cfg.rate;
     while (f) {
         uint32_t k = f < 4096 ? f : 4096;
-        drv_read(cfg.fmt, buf, k);
+        drv_read(cfg.fmt, buf, k, f - k);
         if (has_sound(buf, (size_t)k * s.bpf)) heard(now);
         f -= k;
     }
@@ -533,9 +533,15 @@ static void send_cycle(uint64_t now)
     int64_t due = eta_target_pos(&a, now, cfg.rate, &s.cur.tb) - (int64_t)s.pos;
     if (due < 0) due = 0;
     if (s.limit && due > (int64_t)(s.limit - s.pos)) due = (int64_t)(s.limit - s.pos);
+#if HAVE_DRV
+    int64_t all = due;
+#endif
     for (int i = 0; i < ng; i++)   /* what every member can carry this cycle; the rest waits for the next */
         if (g[i].st == STREAMING && due > (int64_t)g[i].ppc * g[i].cap_frames) due = (int64_t)g[i].ppc * g[i].cap_frames;
     uint32_t f = (uint32_t)due;
+#if HAVE_DRV
+    uint32_t owed = (uint32_t)(all - due > cfg.rate ? cfg.rate : all - due);   /* after a late wake-up: the backlog the next cycles send */
+#endif
     bool eof = false;
     if (!f) {
 #if HAVE_DRV
@@ -553,7 +559,7 @@ static void send_cycle(uint64_t now)
 #endif
 #if HAVE_DRV
     } else if (cfg.driver) {
-        drv_read(cfg.fmt, gbuf, f);
+        drv_read(cfg.fmt, gbuf, f, owed);
         if (has_sound(gbuf, (size_t)f * s.bpf)) heard(now);
 #endif
     } else {
@@ -990,6 +996,9 @@ static bool driver_playing(uint64_t now)
                 s.bpf = eta_bytes_per_frame(w);
                 s.fmt_wait = false;
                 check_members(now);
+            } else if (!w && !s.fmt_wait) {   /* after the player's stream, too: never the device's sound in another format */
+                s.fmt_wait = true;
+                check_members(now);
             }
         }
     }
@@ -1290,6 +1299,7 @@ static bool player_pick(uint64_t now)
         cfg.rate = r;
         s.bpf = eta_bytes_per_frame(w);
         s.pfmt = ph;
+        s.fmt_wait = false;   /* the track's format counts now, not the device's */
         check_members(now);
         return true;
     }
@@ -1307,7 +1317,7 @@ static bool want_audio(uint64_t now)
     if (s.playing) return true;
     if (cfg.player_only) return false;
     if (cfg.driver) {   /* open only for sound: an idle or silent computer leaves the receiver free */
-        if (!driver_playing(now)) { s.last_sound = 0; s.peek_last = 0; unyield_all(); return false; }
+        if (!driver_playing(now) || s.fmt_wait) { s.last_sound = 0; s.peek_last = 0; unyield_all(); return false; }
         listen_source(now);
         if (!s.last_sound || now - s.last_sound > QUIET_ANEW_NS) unyield_all();   /* quiet, then new audio */
         if (!s.last_sound || now - s.last_sound > 200 * MS) return false;
@@ -1464,7 +1474,9 @@ static void timers(uint64_t now)
     } else {
         if (s.finished && !closing) exit(0);
         bool ready = false;
-        for (int i = 0; i < ng; i++) ready |= g[i].st == READY && g[i].pair_ok;
+        /* fmt_wait: the device is at a rate the DAC doesn't take. want_audio() still has to look: the player
+         * may have a track the DAC does take, and the device may be at another rate by now. */
+        for (int i = 0; i < ng; i++) ready |= g[i].st == READY && (g[i].pair_ok || (s.fmt_wait && s.caps.n));
         if ((ready || waiting) && !s.finished && s.mode != MODE_STANDBY) want = want_audio(now);
         /* the cycle starts once every member asked has answered OPEN, or after GROUP_WAIT_NS */
         if (waiting && !want) stop_group(now, true);
