@@ -12,6 +12,7 @@
 *   **Revision 1.8 (2026-12-14):** pairing without the receiver's console (Section 11.3). A sender MAY send HOST_ID (tag `0x1E`) in HELLO; a new sender with the HOST_ID of a paired peer is paired on its own. A receiver MAY list senders waiting to pair in CAPS (WAITING, tag `0x22`), and a paired sender MAY pair one with SET PAIR_ID (tag `0x1F`). Earlier devices ignore the new tags; pairing then works as in revision 1.7.
 *   **Revision 1.9 (2026-12-15):** groups: one sender plays one stream to several receivers that play in sync (Sections 10.3, 11.4). A receiver reports its lag in STATUS (SYNC_LAG, tag `0x23`); the sender tells the others to hold the first receiver's lag with the new message SYNC (type `0x18`, TARGET_LAG, tag `0x24`). A receiver before 1.9 drops SYNC as an unknown type and plays the group's stream unsynced; nothing changes for one receiver.
 *   **Revision 1.10 (2026-12-15):** several DACs on one receiver (Section 10.1). A receiver MAY play a stream to up to 4 playback devices at once; the first leads, and every STATUS value comes from it. OUTPUTS flags gain bit 1 (the leader), and SET MAY carry OUTPUT_ID up to 4 times, in order, the first to lead (Section 7.4). A receiver before 1.10 uses the last OUTPUT_ID and plays that device alone; a sender before 1.10 sees several devices marked in use.
+*   **Revision 1.11 (2026-12-22):** a sender follows a receiver that was set up again and has a new DEVICE_ID, when the same NAME answers at the same address (Section 11.1). Nothing on the wire changes.
 *   **License:** CC BY 4.0 (see `docs/LICENSE-SPEC`)
 *   **Design document:** `docs/designs/eta_design.md` (revision 3). Where the two disagree on wire behavior, this document wins.
 
@@ -478,6 +479,7 @@ A group's receivers each follow their own DAC, and a sender's rate can follow on
 *   **What pairing stores:** the peer's DEVICE_ID if it sent one, else its address (as in revision 1.2). It also stores the peer's last address and binding, to send to.
 *   **Recognising a peer:** a HELLO (at a receiver) or CAPS (at a sender) whose DEVICE_ID matches a paired peer comes from that peer, whatever its source address, interface or binding.
 *   **Moving:** when that address or binding differs from the stored one, the device updates the stored address, answers there, and from then on accepts the peer's other messages only at the new address (Section 2.5). A receiver streaming to that peer ends the old stream as if T_IDLE had expired; the sender opens a new one on the new path with a new generation. Moving is how a sender that changed interface (by user choice or failover) keeps its pairing.
+*   **A receiver set up again (revision 1.11):** a CAPS from the paired receiver's address and binding with another DEVICE_ID. If its NAME is the paired receiver's, a sender SHOULD store the new DEVICE_ID and go on: the receiver was reinstalled or lost its state. Otherwise it is another device: the sender MUST NOT take it for the paired one, and SHOULD tell the user.
 *   **Messages without DEVICE_ID** (from revision 1.2 peers) are matched by address only and never move a peer.
 
 ### 11.2 Paths and failover (optional)

@@ -922,7 +922,21 @@ static void on_packet(const uint8_t *b, int len, const net_addr *src, uint64_t n
     if (m && !net_addr_same(src, &m->peer)) move_peer(m, src, now);
     for (int i = 0; i < ng && !m; i++)
         if (g[i].paired && net_addr_same(src, &g[i].peer)) {
-            if (caps_id && g[i].have_peer_id) { s.dropped++; return; }   /* another device now answers at that address */
+            if (caps_id && g[i].have_peer_id) {
+                /* its address with another DEVICE_ID. The same NAME: the receiver was set up again (a new card, a
+                 * lost state directory), so take the new ID (SPEC 11.1). Another name: another device lives there now. */
+                size_t nl = has(&t, ETA_TAG_NAME, 0) ? t.n[ETA_TAG_NAME] : 0;
+                if (nl && nl < sizeof g[i].rx_name && strlen(g[i].rx_name) == nl && !memcmp(g[i].rx_name, t.v[ETA_TAG_NAME], nl)) {
+                    fprintf(stderr, "%s: %s was set up again: paired with its new identity\n", who(&g[i]), g[i].rx_name);
+                    g[i].have_peer_id = false;   /* on_caps stores the new one */
+                } else {
+                    static const char why[] = "another receiver answers at the paired one's address: unpair, then pair again";
+                    if (strcmp(g[i].last_error, why)) fprintf(stderr, "%s: %s\n", who(&g[i]), why);
+                    snprintf(g[i].last_error, sizeof g[i].last_error, "%s", why);   /* until the CAPS that pairs it */
+                    s.dropped++;
+                    return;
+                }
+            }
             m = &g[i];
         }
     if (!m && h.type == ETA_T_CAPS) {   /* a receiver answering HELLO: the first member waiting for one like it */
