@@ -5,6 +5,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 ## [Unreleased]
 
 - **Fixed: a late wake-up no longer costs sound (Windows and Linux app audio).** When the system held eta-send up for more than about 30 ms, it still had that sound to send, but took the filled-up driver ring as having fallen behind and jumped past it: missing and repeated sound, and a few more jumps while it caught up. It now keeps what is still due, up to half a second.
+- **Fixed: ETA (ASIO) with a large buffer.** With an ASIO buffer of 2,048 samples or more at 44.1 kHz, eta-send jumped around in the ring many times a second; with 512 or 1,024, a few times at the start. It now allows for the size of the buffer.
 
 ## [0.4.7] - 2026-12-22
 

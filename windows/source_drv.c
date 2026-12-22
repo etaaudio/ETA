@@ -165,11 +165,12 @@ void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed)
     if (r->gen != gen) { gen = r->gen; rpos = UINT64_MAX; }
     double level = rpos <= r->write_pos ? (double)(r->write_pos - rpos) / bytes_per_ms : -1;
     double back_ms;
-    if (r->running && drv_jump(level, owed * 1000.0 / r->rate, &back_ms)) {
+    if (r->running && drv_jump(level, owed * 1000.0 / r->rate, r->block * 1000.0 / r->rate, &back_ms)) {
         uint64_t back = (uint64_t)(back_ms * bytes_per_ms) / ba * ba;
-        uint64_t np = r->write_pos > back ? r->write_pos - back : 0;
         if (rpos != UINT64_MAX) st.resyncs++;
-        rpos = np;
+        rpos = UINT64_MAX;
+        if (r->write_pos < back) { st.level_ms = 0; st.silent += frames; return; }   /* just started: wait for that much */
+        rpos = r->write_pos - back;
         level = (double)(r->write_pos - rpos) / bytes_per_ms;
     }
     st.level_ms = level < 0 ? 0 : level;

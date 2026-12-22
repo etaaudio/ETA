@@ -30,7 +30,8 @@ typedef struct {
     unsigned int gen;               /* changes when a stream is created or stopped */
     unsigned int running;           /* 1 while Windows is playing */
     unsigned int rate;
-    unsigned short channels, block_align, bits, valid_bits, is_float, pad;
+    unsigned short channels, block_align, bits, valid_bits, is_float;
+    unsigned short block;           /* frames write_pos moves at a time (ETA Direct: the ASIO buffer); 0 = about 1 ms */
     unsigned int bytes;             /* data bytes that follow */
 } eta_drv_read;
 
