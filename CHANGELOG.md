@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **The receiver's helper thread wakes about 100 times a second instead of 1,000,** idle or playing. On a Raspberry Pi 4 it was the busiest waker on the cores beside the polling one. For a second after a control packet it still looks every 2 ms.
+
 ## [0.4.7] - 2026-12-22
 
 - **Senders follow a receiver that was set up again.** A new card or a lost state directory gives a receiver a new DEVICE_ID, and a sender paired with the old one ignored everything it announced without a word: ETA Player stayed on "loading" until it was unpaired. eta-send (Linux, Windows) now takes the new DEVICE_ID when the same name answers at the same address. With another name it still doesn't, but says why in `last_error`, shown in ETA Player and eta-tui (SPEC 11.1).
