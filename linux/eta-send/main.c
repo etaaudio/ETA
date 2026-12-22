@@ -504,7 +504,7 @@ static void listen_source(uint64_t now)
     s.peek_last += (uint64_t)f * 1000000000ull / cfg.rate;
     while (f) {
         uint32_t k = f < 4096 ? f : 4096;
-        drv_read(cfg.fmt, buf, k);
+        drv_read(cfg.fmt, buf, k, f - k);
         if (has_sound(buf, (size_t)k * s.bpf)) heard(now);
         f -= k;
     }
@@ -533,9 +533,15 @@ static void send_cycle(uint64_t now)
     int64_t due = eta_target_pos(&a, now, cfg.rate, &s.cur.tb) - (int64_t)s.pos;
     if (due < 0) due = 0;
     if (s.limit && due > (int64_t)(s.limit - s.pos)) due = (int64_t)(s.limit - s.pos);
+#if HAVE_DRV
+    int64_t all = due;
+#endif
     for (int i = 0; i < ng; i++)   /* what every member can carry this cycle; the rest waits for the next */
         if (g[i].st == STREAMING && due > (int64_t)g[i].ppc * g[i].cap_frames) due = (int64_t)g[i].ppc * g[i].cap_frames;
     uint32_t f = (uint32_t)due;
+#if HAVE_DRV
+    uint32_t owed = (uint32_t)(all - due > cfg.rate ? cfg.rate : all - due);   /* after a late wake-up: the backlog the next cycles send */
+#endif
     bool eof = false;
     if (!f) {
 #if HAVE_DRV
@@ -553,7 +559,7 @@ static void send_cycle(uint64_t now)
 #endif
 #if HAVE_DRV
     } else if (cfg.driver) {
-        drv_read(cfg.fmt, gbuf, f);
+        drv_read(cfg.fmt, gbuf, f, owed);
         if (has_sound(gbuf, (size_t)f * s.bpf)) heard(now);
 #endif
     } else {

@@ -113,7 +113,7 @@ static bool open_pcm(drv_format f)
     return true;
 }
 
-void drv_read(eta_format w, uint8_t *out, uint32_t frames)
+void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed)
 {
     static uint8_t in[16384 * 8];
     uint32_t bpf = eta_bytes_per_frame(w), got = 0;
@@ -124,8 +124,8 @@ void drv_read(eta_format w, uint8_t *out, uint32_t frames)
         if (av == -EPIPE) { snd_pcm_prepare(A.pcm); snd_pcm_start(A.pcm); A.primed = false; A.st.resyncs++; av = 0; }
         uint32_t margin = A.open_as.rate * MARGIN_MS / 1000;
         if (!A.primed && av >= (snd_pcm_sframes_t)margin) A.primed = true;   /* start reading with a margin queued */
-        if (A.primed && av > (snd_pcm_sframes_t)(margin * 4)) {   /* far ahead (a stall on our side): drop back to the margin */
-            snd_pcm_forward(A.pcm, (snd_pcm_uframes_t)(av - margin));
+        if (A.primed && av > (snd_pcm_sframes_t)(margin * 4 + owed)) {   /* far ahead of what is still due: drop back to the margin */
+            snd_pcm_forward(A.pcm, (snd_pcm_uframes_t)(av - margin - owed));
             A.st.resyncs++;
         }
         if (A.primed) {

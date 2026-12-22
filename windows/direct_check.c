@@ -86,7 +86,7 @@ int main(int argc, char **argv)
     for (int t = 0; t < 300; t++) {   /* 3 s in 10 ms reads, roughly eta-send's pace */
         Sleep(10);
         drv_stats s0 = drv_get_stats();
-        drv_read(ETA_FMT_S32_LE, out, chunk);
+        drv_read(ETA_FMT_S32_LE, out, chunk, 0);
         drv_stats s1 = drv_get_stats();
         if (s1.resyncs != s0.resyncs || s1.silent != s0.silent) { synced = false; continue; }   /* a jump: pick up again */
         for (uint32_t i = 0; i < chunk; i++) {
