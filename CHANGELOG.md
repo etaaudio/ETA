@@ -4,6 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **The receiver shares its DAC.** eta-rx now lets go of the DAC 5 seconds after a stream ends, so another player on the same machine (AirPlay, Roon, UPnP...) can use it without switching ETA off. `hog = on` in `/etc/eta-rx.conf` keeps the old behaviour: the DAC stays with ETA from the first stream on.
+- **Fixed: senders recover when the DAC was in use.** Playing to a receiver whose DAC another program held left the sender waiting for good. The receiver now reports NO_DAC, looks for the DAC every second and tells its senders when it is free again (SPEC 12.2).
+
 ## [0.4.6] - 2026-12-20
 
 - **Sender mode: Priority, Normal or Standby** in ETA Player (Mac and Windows) and `s` in eta-tui, with the socket command `sender priority|normal|standby`. **Normal**, the new default, idles the sender while nothing streams: eta-send and etad's sender thread wake every 20 ms instead of every cycle and etad's control loop every 50 ms, so new sound takes up to 20–50 ms longer to start. **Priority** keeps the old always-ready behaviour. **Standby** sends nothing and frees the receiver, and the sender sleeps 100 ms at a time; on the Mac the output shows as "ETA (standby)". The mode is saved: a restart or reboot keeps it, Standby included.
