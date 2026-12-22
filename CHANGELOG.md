@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Fixed: ETA Player stayed on "loading" while the computer's own output was at a rate the DAC doesn't take (Windows and Linux).** eta-send waited for the ETA speaker to change rate before it looked at the player's queue, and nothing could change it: a Windows speaker at 384 kHz with a 192 kHz DAC blocked every file. The player's track now goes by its own rate, and the speaker is looked at again while waiting.
+
 ## [0.4.7] - 2026-12-22
 
 - **Senders follow a receiver that was set up again.** A new card or a lost state directory gives a receiver a new DEVICE_ID, and a sender paired with the old one ignored everything it announced without a word: ETA Player stayed on "loading" until it was unpaired. eta-send (Linux, Windows) now takes the new DEVICE_ID when the same name answers at the same address. With another name it still doesn't, but says why in `last_error`, shown in ETA Player and eta-tui (SPEC 11.1).
