@@ -4,7 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-- **Senders follow a receiver that was set up again.** A new card or a lost state directory gives a receiver a new DEVICE_ID, and a sender paired with the old one ignored everything it announced without a word: ETA Player stayed on "loading" until it was unpaired. A sender now takes the new DEVICE_ID when the same name answers at the same address. With another name it still doesn't, but says why in `last_error`, shown in ETA Player and eta-tui (SPEC 11.1).
+- **Senders follow a receiver that was set up again.** A new card or a lost state directory gives a receiver a new DEVICE_ID, and a sender paired with the old one ignored everything it announced without a word: ETA Player stayed on "loading" until it was unpaired. eta-send (Linux, Windows) now takes the new DEVICE_ID when the same name answers at the same address. With another name it still doesn't, but says why in `last_error`, shown in ETA Player and eta-tui (SPEC 11.1).
+- **The receiver shares its DAC.** eta-rx now lets go of the DAC 5 seconds after a stream ends, so another player on the same machine (AirPlay, Roon, UPnP...) can use it without switching ETA off. `hog = on` in `/etc/eta-rx.conf` keeps the old behaviour: the DAC stays with ETA from the first stream on.
+- **Fixed: senders recover when the DAC was in use.** Playing to a receiver whose DAC another program held left the sender waiting for good. The receiver now reports NO_DAC, looks for the DAC every second and tells its senders when it is free again (SPEC 12.2).
 - **Fixed: busy mode could freeze a system whose polling core is `nohz_full`.** eta-tune raised the core's kernel threads (`rcuc`, `ktimers`, `irq_work`) above the polling thread only on kernels without `nohz_full`. With it they rarely run, but when `ktimers` was starved inside an RCU section, RCU stalled and every command that waits for it hung for good: stopping services, remounting, saving settings (seen on a Raspberry Pi 4, kernel 6.18 PREEMPT_RT). They are now always raised, and eta-rx refuses busy mode unless they were.
 
 ## [0.4.6] - 2026-12-20

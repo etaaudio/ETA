@@ -1169,16 +1169,6 @@ static void note_seen(int ifi, const uint8_t *b, int len, const uint8_t src[6], 
         char nm[64] = { 0 }, dac[64] = { 0 };
         if (t.v[ETA_TAG_NAME]) memcpy(nm, t.v[ETA_TAG_NAME], t.n[ETA_TAG_NAME] < 63 ? t.n[ETA_TAG_NAME] : 63);
         if (t.v[ETA_TAG_DAC_NAME]) memcpy(dac, t.v[ETA_TAG_DAC_NAME], t.n[ETA_TAG_DAC_NAME] < 63 ? t.n[ETA_TAG_DAC_NAME] : 63);
-        if (peer && !ours) {   /* its address, another DEVICE_ID (SPEC 11.1) */
-            if (nm[0] && !strcmp(nm, c.rx_name)) {   /* the same receiver, set up again: take its new ID */
-                fprintf(stderr, "etad: %s was set up again: paired with its new identity\n", nm);
-                memcpy(c.pr.id, devid, ETA_DEVID_LEN);
-                save_pair();
-                ours = true;
-            } else {
-                set_error("another receiver answers at %s, the paired one's address: unpair, then pair again", src);
-            }
-        }
         peers_note(&c.seen, src, devid, ours ? PEER_PAIRED : PEER_AVAILABLE, nm, dac, ifi, now);
         if (ours) {
             memcpy(c.mac_on[ifi], src, 6);

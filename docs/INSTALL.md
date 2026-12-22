@@ -85,6 +85,7 @@ This section is for the machine with the DAC. For a Linux machine that **sends**
 | `alsa_device` | `hw:0` | The DAC; `aplay -l` lists cards (card 1 → `hw:1`). Up to 4, space-separated, play in sync; the first leads (SPEC 10.1) |
 | `mode` | `busy` | `busy`: real-time polling (needs `PREEMPT_RT` and an isolated core). `sleep`: runs on any kernel, for trying it out |
 | `dac_label` | unset | The name senders show for the DAC, for one Linux can't see (behind an S/PDIF output). Applies while `alsa_device` is in use |
+| `hog` | `off` | `on` keeps the DAC open between streams, so no other player on the receiver can take it. `off` lets go 5 seconds after a stream ends |
 | `remote_control` | `on` | `off` stops paired senders changing `buffer_ms` and the DAC over the network (SPEC 7.4) |
 | `buffer_ms` | `50` | Buffer level, 10–500 ms. Larger rides out network stalls (Wi-Fi: 200), smaller lowers latency; below about 30 needs `mode = busy` on a `PREEMPT_RT` kernel. `eta-tui` → `b` changes it live |
 | `name` | hostname | Shown on the sender if the DAC has no name |
