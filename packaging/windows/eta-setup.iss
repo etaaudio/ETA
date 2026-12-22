@@ -137,7 +137,11 @@ begin
   Iface := Ifaces[IfacePage.SelectedValueIndex];
   WizardForm.StatusLabel.Caption := 'Adding ETA''s audio devices and starting eta-send...';
   if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\eta\install.ps1') +
-              '" -Interface "' + Iface + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+              '" -Interface "' + Iface + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then Code := 1;
+  if Code = 2 then
+    SuppressibleMsgBox('ETA was not updated: eta-tui, its status screen in a terminal window, is open.' + #13#10 +
+           'Close it, then run this installer again.', mbError, MB_OK, IDOK)
+  else if Code <> 0 then
     SuppressibleMsgBox('install.ps1 stopped (exit ' + IntToStr(Code) + '). To see why, run it in an administrator PowerShell:' + #13#10 +
            'powershell -ExecutionPolicy Bypass -File install.ps1 -Interface "' + Iface + '"' + #13#10 +
            'from the zip of this release.', mbError, MB_OK, IDOK);

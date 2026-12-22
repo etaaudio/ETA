@@ -44,4 +44,5 @@ cat > "$stage/dist.xml" <<EOF
 </installer-gui-script>
 EOF
 productbuild --distribution "$stage/dist.xml" --package-path "$stage" "$out/$name.pkg" >/dev/null
+python3 -I packaging/pkg-owner.py "$out/$name.pkg"   # its table of contents names the building user as the files' owner
 echo "$out/$name.pkg"
