@@ -10,6 +10,7 @@
 #        "group" = one sender, two receivers in sync within 100 us (revision 1.9);
 #        "dacs" = one receiver playing two DACs in sync within 100 us (revision 1.10);
 #        "reopen" = the receiver ending a stream mid-play, as `output` and `buffer` do: the sender opens a new one at once;
+#        "idle" = the DAC is released 5 s after a stream ends, and the next stream opens it again; with hog = on it is kept;
 #        "refuse" = a SET the receiver refuses (ERROR BAD_SETTING) mid-stream: the stream plays on, SPEC 7.4;
 #        "auto" = mode = auto on a kernel without PREEMPT_RT: sleep mode with the reason in status, and mode = busy refused).
 set -u
@@ -476,6 +477,28 @@ print("the sender never opened a new stream (generation %s)" % g0); sys.exit(1)'
     ip link del wa
 }
 
+# Between streams the receiver lets go of the DAC, for other players on the machine: not in the gap
+# between two tracks (2 s here), but after 5 s; the next stream opens it again.
+idle_pass() {   # idle_pass <hog> <what the log must show>
+    ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\nhog = %s\n' "$D" "$1" > "$D/rx.conf"
+    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 16 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    rxp=$!
+    sleep 0.3
+    : > "$D/tx.err"
+    rc=0
+    for gap in 2 7 0; do
+        ./eta-send/eta-send --device-id-file "$D/id.i" --iface wa --format S32_LE --rate 48000 --seconds 2 >> "$D/tx.err" 2>&1 || rc=1
+        sleep "$gap"
+    done
+    wait "$rxp" || rc=1
+    seen=$(sed -n 's/.*eta-rx: stream .*/open/p; s/.*DAC released.*/release/p' "$D/rx.err" | tr '\n' ' ')
+    [ "$seen" = "$2 " ] || rc=1
+    echo "hog $1: $seen" > "$D/rx.out"
+    report idl S32_LE 48000 1500 "$rc"
+    ip link del wa
+}
+
 # A SET the receiver refuses changes nothing (SPEC 7.4): `rx pair` with a sender it never heard gets ERROR
 # BAD_SETTING, and the sender must keep the same stream playing (no FAULT, no new generation), saying why in
 # last_error. Still bit-perfect.
@@ -521,7 +544,7 @@ print("refused SET: stream %d played on" % g0)' "$D/tx.sock" > "$D/tx.out" 2>&1
     ip link del wa
 }
 
-for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs reopen refuse auto}; do
+for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs reopen idle refuse auto}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
@@ -535,6 +558,7 @@ for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs 
         group) group_pass ;;
         dacs) dacs_pass ;;
         reopen) reopen_pass ;;
+        idle) idle_pass off "open open release open"; idle_pass on "open open open" ;;
         refuse) refuse_pass ;;
         auto) auto_pass ;;
     esac
