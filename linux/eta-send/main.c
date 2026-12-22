@@ -990,6 +990,9 @@ static bool driver_playing(uint64_t now)
                 s.bpf = eta_bytes_per_frame(w);
                 s.fmt_wait = false;
                 check_members(now);
+            } else if (!w && !s.fmt_wait) {   /* after the player's stream, too: never the device's sound in another format */
+                s.fmt_wait = true;
+                check_members(now);
             }
         }
     }
@@ -1290,6 +1293,7 @@ static bool player_pick(uint64_t now)
         cfg.rate = r;
         s.bpf = eta_bytes_per_frame(w);
         s.pfmt = ph;
+        s.fmt_wait = false;   /* the track's format counts now, not the device's */
         check_members(now);
         return true;
     }
@@ -1307,7 +1311,7 @@ static bool want_audio(uint64_t now)
     if (s.playing) return true;
     if (cfg.player_only) return false;
     if (cfg.driver) {   /* open only for sound: an idle or silent computer leaves the receiver free */
-        if (!driver_playing(now)) { s.last_sound = 0; s.peek_last = 0; unyield_all(); return false; }
+        if (!driver_playing(now) || s.fmt_wait) { s.last_sound = 0; s.peek_last = 0; unyield_all(); return false; }
         listen_source(now);
         if (!s.last_sound || now - s.last_sound > QUIET_ANEW_NS) unyield_all();   /* quiet, then new audio */
         if (!s.last_sound || now - s.last_sound > 200 * MS) return false;
@@ -1464,7 +1468,9 @@ static void timers(uint64_t now)
     } else {
         if (s.finished && !closing) exit(0);
         bool ready = false;
-        for (int i = 0; i < ng; i++) ready |= g[i].st == READY && g[i].pair_ok;
+        /* fmt_wait: the device is at a rate the DAC doesn't take. want_audio() still has to look: the player
+         * may have a track the DAC does take, and the device may be at another rate by now. */
+        for (int i = 0; i < ng; i++) ready |= g[i].st == READY && (g[i].pair_ok || (s.fmt_wait && s.caps.n));
         if ((ready || waiting) && !s.finished && s.mode != MODE_STANDBY) want = want_audio(now);
         /* the cycle starts once every member asked has answered OPEN, or after GROUP_WAIT_NS */
         if (waiting && !want) stop_group(now, true);
