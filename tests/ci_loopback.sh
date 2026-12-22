@@ -12,6 +12,7 @@
 #        "reopen" = the receiver ending a stream mid-play, as `output` and `buffer` do: the sender opens a new one at once;
 #        "idle" = the DAC is released 5 s after a stream ends, and the next stream opens it again; with hog = on it is kept;
 #        "identity" = a receiver set up again (new DEVICE_ID, same address): the sender follows it, but not another one there;
+#        "rate" = the sound device at a rate the DAC doesn't take: a file still plays, and the device once it is at another rate;
 #        "refuse" = a SET the receiver refuses (ERROR BAD_SETTING) mid-stream: the stream plays on, SPEC 7.4;
 #        "auto" = mode = auto on a kernel without PREEMPT_RT: sleep mode with the reason in status, and mode = busy refused).
 set -u
@@ -594,7 +595,43 @@ print("refused SET: stream %d played on" % g0)' "$D/tx.sock" > "$D/tx.out" 2>&1
     ip link del wa
 }
 
-for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs reopen idle identity refuse auto}; do
+# The sound device (tests/stub_drv.c) sits at a rate no DAC takes, with nothing playing to it, as
+# Windows' may after ETA is installed: a file sent to the player must play all the same, every
+# sample checked. Then an app plays at that rate (nothing to send), and at 48 kHz (sent).
+rate_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa mtu 9000 && ip link set wb mtu 9000 &&
+        ip link set wa up && ip link set wb up || exit 1
+    make -s eta-send/eta-send-stub || exit 1
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    ../tools/eta-mkfile --format S16 --rate 44100 --seconds 3 --seed 1 --out "$D/t.wav" || exit 1
+    echo "12345 0" > "$D/dev"
+    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds 12 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    rxp=$!
+    STUB_DRV="$D/dev" ./eta-send/eta-send-stub --device-id-file "$D/id.tx" --iface wa --driver --status-socket "$D/tx.sock" > "$D/tx.err" 2>&1 &
+    txp=$!
+    i=0; while [ ! -S "$D/tx.sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    sleep 1   # paired and READY
+    ask() { python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall((sys.argv[2] + "\n").encode()); print(s.recv(65536).decode().strip())' "$D/tx.sock" "$1"; }
+    ask "$(printf 'play files 0\t%s' "$D/t.wav")" >> "$D/tx.err"
+    wait "$rxp"
+    rc=$?
+    n=$(sed -n 's/^verify: PASS: \([0-9]*\) frames.*/\1/p' "$D/rx.out")
+    [ -n "$n" ] && [ "$n" -ge $((44100 * 5 / 2)) ] || rc=1
+    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 10 --status-socket "$D/s.sock" > /dev/null 2>> "$D/rx.err" &
+    rxp=$!
+    sleep 3
+    echo "12345 1" > "$D/dev"; sleep 1.5
+    ask status | grep -q '"state":"READY"' || { rc=1; echo "device at 12,345 Hz: not READY"; } >> "$D/rx.out"
+    echo "48000 1" > "$D/dev"; sleep 1.5
+    ask status | grep -q '"state":"STREAMING"' || { rc=1; echo "device at 48 kHz: not STREAMING"; } >> "$D/rx.out"
+    kill "$txp" "$rxp" 2>/dev/null; wait "$txp" "$rxp" 2>/dev/null
+    report rat S16_LE 44100 9000 "$rc"
+    rm -f "$D/tx.sock"
+    ip link del wa
+}
+
+for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs reopen idle identity rate refuse auto}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
@@ -610,6 +647,7 @@ for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs 
         reopen) reopen_pass ;;
         idle) idle_pass off "open open release open"; idle_pass on "open open open" ;;
         identity) identity_pass ;;
+        rate) rate_pass ;;
         refuse) refuse_pass ;;
         auto) auto_pass ;;
     esac
