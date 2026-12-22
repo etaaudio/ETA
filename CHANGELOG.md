@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-22
+
 - **Senders follow a receiver that was set up again.** A new card or a lost state directory gives a receiver a new DEVICE_ID, and a sender paired with the old one ignored everything it announced without a word: ETA Player stayed on "loading" until it was unpaired. eta-send (Linux, Windows) now takes the new DEVICE_ID when the same name answers at the same address. With another name it still doesn't, but says why in `last_error`, shown in ETA Player and eta-tui (SPEC 11.1).
 - **The receiver shares its DAC.** eta-rx now lets go of the DAC 5 seconds after a stream ends, so another player on the same machine (AirPlay, Roon, UPnP...) can use it without switching ETA off. `hog = on` in `/etc/eta-rx.conf` keeps the old behaviour: the DAC stays with ETA from the first stream on.
 - **Fixed: senders recover when the DAC was in use.** Playing to a receiver whose DAC another program held left the sender waiting for good. The receiver now reports NO_DAC, looks for the DAC every second and tells its senders when it is free again (SPEC 12.2).
