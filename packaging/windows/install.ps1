@@ -24,7 +24,10 @@ $ifs = & (Join-Path $here 'eta-send.exe') --list-interfaces 2>&1 | Out-String
 if ($ifs -notmatch [regex]::Escape($Interface)) { Write-Host $ifs; throw "No interface named '$Interface'." }
 
 # Windows can't replace a running eta-tui.exe: stop before touching anything.
-if (Get-Process eta-tui -ErrorAction SilentlyContinue) { throw 'Close eta-tui first, then run this again.' }
+if (Get-Process eta-tui -ErrorAction SilentlyContinue) {
+    Write-Host 'Close eta-tui first, then run this again.' -ForegroundColor Red
+    exit 2   # eta-setup.iss says the same in its own window
+}
 $startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\ETA Player.lnk'
 
 Write-Host '1/5 stopping an older copy'
