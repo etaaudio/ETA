@@ -94,6 +94,7 @@ static void new_gen(Eta *e, bool running)
     MemoryBarrier();
     h->rate = (unsigned)e->rate;
     h->channels = 2; h->bits = h->valid_bits = 32; h->block_align = 8; h->is_float = 0;
+    h->block = (unsigned short)e->frames;   /* at most MAX_FRAMES */
     h->write_pos = 0;
     h->gen = 0x80000000u | ((h->gen + 1) & 0x7fffffffu);
     MemoryBarrier();
@@ -215,11 +216,11 @@ static ASIOError a_stop(Eta *e)
 
 static ASIOError a_channels(Eta *e, long *in, long *out) { (void)e; *in = 0; *out = 2; return ASE_OK; }
 
-/* ponytail: one buffer of ours plus eta-send's read point (8 ms); the receiver's buffer comes on top, unknown here */
+/* ponytail: one buffer of ours plus eta-send's read point (8 ms and up to one more buffer, drv_point.h); the receiver's buffer comes on top, unknown here */
 static ASIOError a_latencies(Eta *e, long *in, long *out)
 {
     *in = 0;
-    *out = (e->frames ? e->frames : PREF_FRAMES) + (long)(e->rate * 0.008);
+    *out = 2 * (e->frames ? e->frames : PREF_FRAMES) + (long)(e->rate * 0.008);
     return ASE_OK;
 }
 
