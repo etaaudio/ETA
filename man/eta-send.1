@@ -1,0 +1,138 @@
+.\" SPDX-License-Identifier: MIT
+.TH ETA-SEND 1 "2026-12-21" "ETA 0.4.6" "ETA"
+.SH NAME
+eta-send \- ETA sender for Linux: streams audio to an ETA receiver
+.SH SYNOPSIS
+.B eta-send \-\-iface
+.I if
+.B \-\-driver
+.RI [ options ]
+.br
+.B eta-send \-\-iface
+.I if
+.B \-\-player
+.RI [ options ]
+.br
+.B eta-send \-\-iface
+.I if
+.RB [ \-\-file
+.IR wav ]
+.RB [ \-\-format
+.IR fmt
+.B \-\-rate
+.IR Hz ]
+.RI [ options ]
+.SH DESCRIPTION
+.B eta-send
+streams stereo PCM over a direct network link to an ETA receiver
+.RB ( eta-rx (8)),
+bit-perfect, following the receiver's DAC clock.
+Its source is one of:
+.TP
+.B \-\-driver
+What apps play to the
+.B eta
+ALSA device (the ETA loopback card, snd-aloop id=ETA).
+Bit-perfect for integer formats.
+This is what the
+.B eta-send
+service runs.
+.TP
+.B \-\-player
+Nothing but what
+.BR eta-tui (1)
+plays through it
+.RB ( "eta-tui play" ).
+.TP
+.BI \-\-file " path"
+A stereo PCM WAV (format and rate come from it), or headerless interleaved stereo in the
+.B \-\-format
+and
+.B \-\-rate
+given.
+.TP
+.BI \-\-testsignal " seed"
+A test signal (the default, seed 1).
+.PP
+The service reads
+.I /etc/default/eta-send
+.RB ( ETA_IFACE ,
+.BR ETA_ARGS ).
+Enable it with
+.BR "sudo systemctl enable \-\-now eta-send" ,
+or let
+.B eta-setup sender
+do it.
+.SH OPTIONS
+.TP
+.BI \-\-iface " if"
+Network interface toward the receiver.
+Required.
+.TP
+.BI \-\-format " fmt"
+.BR S16_LE ,
+.BR S24_3LE ,
+.B S24_LE
+or
+.BR S32_LE .
+.TP
+.BI \-\-rate " Hz"
+Sample rate.
+.TP
+.BI \-\-cycle " us"
+Send cycle, 250 to 4000 \(mcs in steps of 250 (default 500).
+Longer means fewer, bigger packets.
+Without it, the cycle last chosen in
+.BR eta-tui (1)
+is used.
+.TP
+.B \-\-udp
+Use the IPv6 link-local UDP binding (no privileges) instead of raw Ethernet.
+.TP
+.BI \-\-max\-packet " bytes"
+Largest packet to send.
+.TP
+.BI \-\-receivers " name|id" ,...
+Play to these receivers in sync (up to 8), the first leading the clock: a receiver NAME, or
+8 or more hex digits of its DEVICE_ID.
+Default: the saved group, else the first receiver to answer.
+.TP
+.BI \-\-seconds " n"
+Stop after
+.I n
+seconds.
+.TP
+.BI \-\-device\-id\-file " path"
+Where this sender keeps its DEVICE_ID, made on first use.
+Default
+.IR $XDG_STATE_HOME/eta/device_id .
+.TP
+.BI \-\-status\-socket " path"
+Where
+.BR eta-tui (1)
+finds this sender.
+Default
+.I /run/eta-send/eta-send.sock
+for the service,
+.I $XDG_RUNTIME_DIR/eta-send.sock
+otherwise.
+.SH FILES
+.TP
+.I /etc/default/eta-send
+Service settings; template in
+.IR /usr/share/eta/eta-send.default .
+.TP
+.I /var/lib/eta-send
+The service's DEVICE_ID, group and cycle.
+.SH EXAMPLES
+.nf
+sudo eta-setup sender                         # the usual way
+eta-send \-\-iface eth0 \-\-udp \-\-file song.wav
+eta-send \-\-iface eth0 \-\-udp \-\-receivers Kitchen,Den \-\-player
+.fi
+.SH EXIT STATUS
+0 on success, 1 on a runtime error, 2 on a usage error.
+.SH SEE ALSO
+.BR eta-tui (1),
+.BR eta-setup (8),
+.BR eta-rx (8)
