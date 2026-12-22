@@ -997,7 +997,7 @@ static void on_status(const char *j)
     swprintf(info, N(info), L"Receiver:\t%ls\r\nDAC:\t%ls\r\nNetwork:\t%ls\r\nBuffer:\t%ls\r\nClock:\t%ls\r\nGlitches:\tgaps %g \u00b7 underruns %g \u00b7 late %g",
              paired ? (rx[0] ? rx : L"connected") : L"not paired", dac[0] ? dac : L"\u2014", ifc[0] ? ifc : L"\u2014", buf, clk,
              isfinite(jnum(sub, "gaps")) ? jnum(sub, "gaps") : 0, isfinite(jnum(sub, "underruns")) ? jnum(sub, "underruns") : 0,
-             isfinite(jnum(j, "late_cycles")) ? jnum(j, "late_cycles") : 0);
+             isfinite(jnum(sub, "late")) ? jnum(sub, "late") : 0);   /* packets too late to play; not eta-send's late wake-ups, which it makes up for */
     set_text(ID_INFO, info);
     SendMessageW(item(ID_LEVEL), PBM_SETRANGE32, 0, (LPARAM)(tgt * 20));
     SendMessageW(item(ID_LEVEL), PBM_SETPOS, up && isfinite(lvl) ? (WPARAM)(lvl * 10) : 0, 0);
