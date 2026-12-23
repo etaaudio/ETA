@@ -67,9 +67,9 @@ jobs:
     strategy:
       matrix:
         include:
-          # Intel only: Apple Silicon runners often found no runner in 15 min. The Apple Silicon
-          # package is built here (cross-compiled); its tests run on a developer's Apple Silicon Mac.
-          - { arch: x86_64, runner: macos-15-intel }
+          # Apple Silicon only: since December 2026 no Intel runner was free within 15 min. The Intel
+          # package is built here (cross-compiled), not run.
+          - { arch: arm64, runner: macos-15 }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
@@ -90,8 +90,8 @@ jobs:
       - name: Build eta-tui
         run: cargo build --release --locked
         working-directory: tools/eta-tui
-      - name: Apple Silicon package (cross-compiled)
-        run: rustup target add aarch64-apple-darwin && ARCH=arm64 sh packaging/macos-pkg.sh dist
+      - name: Intel package (cross-compiled)
+        run: rustup target add x86_64-apple-darwin && ARCH=x86_64 sh packaging/macos-pkg.sh dist
 
   windows:
     name: Windows
