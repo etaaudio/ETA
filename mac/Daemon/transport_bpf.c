@@ -1,9 +1,10 @@
-/* Design item 42: raw Ethernet through BPF. SPDX-License-Identifier: MIT
+/* Design item 42: raw Ethernet through BPF, and the UDP binding beside it. SPDX-License-Identifier: MIT
  * From linux/eta-send/net_tx_bpf.c (tested Mac -> Pi). One descriptor per
  * interface does both directions: BPF writes are single syscalls, so the
  * sender thread and the control queue can both write to it.
  * ponytail: one descriptor, not the design's tx/rx pair; split it if M0 shows
  * reads delaying writes. */
+#define __APPLE_USE_RFC_3542   /* IPV6_DONTFRAG */
 #include "etad.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -13,6 +14,7 @@
 #include <net/if_dl.h>
 #include <net/if_media.h>
 #include <net/if_types.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,10 +63,88 @@ static int set_filter(bpf_if *t, const uint8_t *peer)
     return ioctl(t->fd, BIOCSETF, &prog) < 0 ? fail(t, "BIOCSETF") : 0;
 }
 
+/* ---- UDP: IPv6 link-local, for receivers that don't take raw Ethernet (SPEC 2.5) ---- */
+#define UDP_PORT 47111
+
+void udp_key(const struct in6_addr *ip, uint8_t key[6])
+{
+    if (!eui64_mac(ip, key)) memcpy(key, ip->s6_addr + 10, 6);
+    key[0] |= 1;
+}
+
+bool udp_wanted(bpf_if *t, uint64_t now)
+{
+    if (now - t->last_bcast > 3000000000ull) t->bcasts = 0;
+    t->last_bcast = now;
+    return ++t->bcasts > 3;   /* raw Ethernet had three tries */
+}
+
+void udp_open(bpf_if *t)   /* without it, raw Ethernet still works */
+{
+    int one = 1, zero = 0, hops = 1;
+    t->ifindex = if_nametoindex(t->name);
+    t->ufd = socket(AF_INET6, SOCK_DGRAM, 0);
+    struct sockaddr_in6 me = { .sin6_len = sizeof me, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_ANY_INIT };   /* any free port */
+    if (t->ufd >= 0 && t->ifindex &&
+        !setsockopt(t->ufd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one) &&
+        !setsockopt(t->ufd, IPPROTO_IPV6, IPV6_BOUND_IF, &t->ifindex, sizeof t->ifindex) &&
+        !setsockopt(t->ufd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &t->ifindex, sizeof t->ifindex) &&
+        !setsockopt(t->ufd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &hops, sizeof hops) &&
+        !setsockopt(t->ufd, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, &zero, sizeof zero) &&
+        !setsockopt(t->ufd, IPPROTO_IPV6, IPV6_DONTFRAG, &one, sizeof one) &&
+        !bind(t->ufd, (struct sockaddr *)&me, sizeof me) && fcntl(t->ufd, F_SETFL, O_NONBLOCK) >= 0) return;
+    fprintf(stderr, "etad: %s: no UDP: %s\n", t->name, strerror(errno));
+    if (t->ufd >= 0) close(t->ufd);
+    t->ufd = -1;
+}
+
+static int udp_send(bpf_if *t, const struct in6_addr *ip, const void *buf, size_t len)
+{
+    struct sockaddr_in6 to = { .sin6_len = sizeof to, .sin6_family = AF_INET6, .sin6_port = htons(UDP_PORT), .sin6_addr = *ip, .sin6_scope_id = t->ifindex };
+    for (;;) {
+        if (sendto(t->ufd, buf, len, 0, (struct sockaddr *)&to, sizeof to) == (ssize_t)len) return 0;
+        if (errno != EINTR) return -errno;
+    }
+}
+
+static int udp_send_key(bpf_if *t, const uint8_t key[6], const void *buf, size_t len)
+{
+    if (t->ufd < 0) return -ENETDOWN;
+    unsigned n = t->udp_n < 8 ? t->udp_n : 8;
+    for (unsigned i = 0; i < n; i++)
+        if (!memcmp(t->udp[i].key, key, 6)) return udp_send(t, &t->udp[i].ip, buf, len);
+    /* Saved from before a restart: its address, if that was made from its MAC, as Linux's are. Otherwise the broadcast finds it. */
+    struct in6_addr ip = { .s6_addr = { 0xfe, 0x80, 0, 0, 0, 0, 0, 0, (uint8_t)((key[0] & 0xfe) ^ 2), key[1], key[2], 0xff, 0xfe, key[3], key[4], key[5] } };
+    return udp_send(t, &ip, buf, len);
+}
+
+static int udp_recv(bpf_if *t, uint8_t *buf, size_t cap, uint8_t src[6])   /* >0 len, 0 none */
+{
+    while (t->ufd >= 0) {
+        struct sockaddr_in6 a;
+        socklen_t l = sizeof a;
+        ssize_t r = recvfrom(t->ufd, buf, cap, 0, (struct sockaddr *)&a, &l);
+        if (r < 0) return 0;   /* a lost interface shows on the raw side */
+        if (!r || !IN6_IS_ADDR_LINKLOCAL(&a.sin6_addr) || ntohs(a.sin6_port) != UDP_PORT) continue;
+        udp_key(&a.sin6_addr, src);
+        unsigned n = t->udp_n < 8 ? t->udp_n : 8, i = 0;
+        while (i < n && memcmp(t->udp[i].key, src, 6)) i++;
+        if (i == n) {   /* ponytail: the sender thread reads this table unlocked; a slot is rewritten only for a 9th receiver on one cable */
+            i = t->udp_n % 8;
+            memcpy(t->udp[i].key, src, 6);
+            t->udp[i].ip = a.sin6_addr;
+            t->udp[i].ip.s6_addr[2] = t->udp[i].ip.s6_addr[3] = 0;   /* macOS may keep the interface number in there */
+            t->udp_n++;
+        }
+        return (int)r;
+    }
+    return 0;
+}
+
 int bpf_open(const char *ifname, bpf_if *t)
 {
     memset(t, 0, sizeof *t);
-    t->fd = -1;
+    t->fd = t->ufd = -1;
     struct ifreq ifr = { 0 };
     if (strlen(ifname) >= sizeof ifr.ifr_name) return -ENAMETOOLONG;
     strcpy(ifr.ifr_name, ifname);
@@ -101,6 +181,7 @@ int bpf_open(const char *ifname, bpf_if *t)
     if (!found) { errno = ENXIO; return fail(t, "MAC address"); }
     t->rcap = BUF_LEN;
     t->rbuf = malloc(t->rcap);
+    udp_open(t);
     return t->rbuf ? 0 : -ENOMEM;
 }
 
@@ -110,6 +191,10 @@ int bpf_send(bpf_if *t, const uint8_t dst[6], const void *buf, size_t len)
 {
     uint8_t f[14 + ETA_MAX_PACKET];
     if (len > ETA_MAX_PACKET) return -EMSGSIZE;
+    if (!memcmp(dst, etad_broadcast, 6)) {
+        static const struct in6_addr all = { .s6_addr = { 0xff, 0x02, [15] = 1 } };
+        if (t->ufd >= 0 && udp_wanted(t, clock_gettime_nsec_np(CLOCK_UPTIME_RAW))) udp_send(t, &all, buf, len);
+    } else if (is_udp(dst)) return udp_send_key(t, dst, buf, len);
     memcpy(f, dst, 6);
     memcpy(f + 6, t->mac, 6);
     f[12] = ETA_ETHERTYPE >> 8;
@@ -128,8 +213,8 @@ int bpf_recv(bpf_if *t, uint8_t *buf, size_t cap, uint8_t src[6])
     for (;;) {
         if (t->roff >= t->rlen) {
             ssize_t r = read(t->fd, t->rbuf, t->rcap);   /* BPF reads use the full buffer size */
-            if (r < 0) return errno == EAGAIN || errno == EINTR ? 0 : -errno;
-            if (r == 0) return 0;
+            if (r < 0 && errno != EAGAIN && errno != EINTR) return -errno;
+            if (r <= 0) return udp_recv(t, buf, cap, src);
             t->rlen = (size_t)r;
             t->roff = 0;
         }
@@ -148,8 +233,9 @@ int bpf_recv(bpf_if *t, uint8_t *buf, size_t cap, uint8_t src[6])
 void bpf_close(bpf_if *t)
 {
     if (t->fd >= 0) close(t->fd);
+    if (t->ufd >= 0) close(t->ufd);
     free(t->rbuf);
-    t->fd = -1;
+    t->fd = t->ufd = -1;
     t->rbuf = NULL;
 }
 
