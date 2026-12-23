@@ -84,7 +84,8 @@ void eta_clock_underrun(eta_clock *c)
 void eta_clock_save(const eta_clock *c, int64_t *ppb, double *integral)
 {
     *ppb = c->ppb;
-    *integral = c->integral;
+    /* always in the ordinary gain's units: that is how init reads it */
+    *integral = c->integral * (c->target_ms < ETA_BUFFER_MIN_MS ? ETA_KI_TIGHT / ETA_KI_PPM_PER_MS_S : 1);
 }
 
 void eta_clock_set_target(eta_clock *c, uint32_t ms)
