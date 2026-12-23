@@ -34,8 +34,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { arch: arm64, runner: macos-15-intel }   # cross-compiled: Apple Silicon runners often found none in 15 min
-          - { arch: x86_64, runner: macos-15-intel }   # Intel Macs
+          - { arch: arm64, runner: macos-15 }
+          - { arch: x86_64, runner: macos-15 }   # Intel Macs: cross-compiled, no Intel runner was free within 15 min
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
