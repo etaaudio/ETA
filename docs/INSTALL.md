@@ -168,13 +168,13 @@ Test: `sh tests/aloop_test.sh` on a Linux box with sudo (aplay → ETA card → 
 
 ## 3. Pairing
 
-The first sender a receiver hears pairs with it, and the first receiver a sender hears pairs with it, so a single cable needs no setup. To change it:
+A receiver pairs with every sender it hears, up to 8, and a sender with the first receiver it hears, so a single cable needs no setup. **On a network you share,** put `pair_all = off` in `/etc/eta-rx.conf` and restart eta-rx: then only the first sender pairs by itself. Senders already paired stay paired until you unpair them. To change it:
 
 *   **TUI:** press `p` on either end, pick the device, Enter. A device paired elsewhere must be unpaired on its own end too.
 *   **Mac:** `eta peers`, `eta pair <id>`, `eta pair --reset`.
-*   **Receiver:** `sudo eta-rx --unpair` (the next sender to say hello pairs).
+*   **Receiver:** `sudo eta-rx --unpair` (the next sender to say hello pairs again).
 
-**Several senders (a Mac and a Windows PC, say):** a receiver keeps up to 8 paired senders. Pair the extra ones once from the receiver's TUI (`p`, pick the sender, Enter); after that there's nothing to switch. Whichever sender starts playing first has the DAC until it stops; the other waits and takes over within about a second of the first one stopping. In the receiver's pairing popup, Enter on a paired sender unpairs just that one, and `u` unpairs them all.
+**Several senders (a Mac and a Windows PC, say):** a receiver keeps up to 8 paired senders, and there's nothing to switch. With `pair_all = off`, pair the extra ones once from the receiver's TUI (`p`, pick the sender, Enter). Whichever sender starts playing first has the DAC until it stops; the other waits and takes over within about a second of the first one stopping. In the receiver's pairing popup, Enter on a paired sender unpairs just that one, and `u` unpairs them all.
 
 Pairing currently follows **MAC addresses**: a different Ethernet adapter, or switching between cable and Wi-Fi, means pairing again. Key-based pairing that removes this is planned.
 
