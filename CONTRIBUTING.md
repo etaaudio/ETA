@@ -2,14 +2,20 @@
 
 Thanks for helping. Read [PROVENANCE.md](PROVENANCE.md) first: the clean-room rules apply to every contribution.
 
+## Where a change goes
+
+ETA links to its parts, so most changes belong in one of them: [eta-protocol](https://github.com/etaaudio/eta-protocol) (the protocol, shared code), [eta-sender](https://github.com/etaaudio/eta-sender) or [eta-receiver](https://github.com/etaaudio/eta-receiver) (with `eta-tui`). Here: ETA Player, installers, packages and the tests that need both ends.
+
 ## Build
+
+`git clone --recurse-submodules https://github.com/etaaudio/ETA`; in an older clone: `git submodule update --init --recursive`.
 
 | What | Command | Needs |
 |---|---|---|
 | Linux receiver, test sender, tools | `make -C linux` | gcc or clang, `libasound2-dev` |
 | Mac plug-in, `etad`, `eta` | `make -C mac` | Xcode or Command Line Tools |
 | macOS test sender | `make -C linux eta-send-mac` | Xcode |
-| `eta-tui` | `cargo build --release` in `tools/eta-tui` | Rust 1.85+ |
+| `eta-tui` | `cargo build --release` in `eta-receiver/tools/eta-tui` | Rust 1.85+ |
 
 ## Test
 
@@ -23,10 +29,10 @@ CI runs all of these on every push and pull request ([.github/workflows/ci.yml](
 
 ## Style
 
-*   **C11**, `-Wall -Wextra -Werror`, no compiler extensions beyond what the build already uses. `common/` stays dependency-free and portable.
+*   **C11**, `-Wall -Wextra -Werror`, no compiler extensions beyond what the build already uses. eta-protocol's `common/` stays dependency-free and portable.
 *   **Minimal code.** Prefer the standard library and the platform before new code, and new code before new dependencies. No abstraction with one implementation, no options nobody needs yet. Mark deliberate simplifications with a `ponytail:` comment naming the limit and the upgrade path.
 *   **Real-time paths** (the receiver's polling thread, the Mac sender thread and plug-in IO) never block, allocate or take locks; the receiver's polling thread makes no system calls in busy mode.
-*   **Protocol changes start in `docs/SPEC.md`** (and the design), then code. Wire behaviour must match the spec.
+*   **Protocol changes start in eta-protocol's `docs/SPEC.md`** (and the design), then code. Wire behaviour must match the spec.
 *   Non-trivial logic leaves one runnable check behind (a test in `tests/`).
 *   Comments say why, not what. Keep line length reasonable (the code uses ~120).
 

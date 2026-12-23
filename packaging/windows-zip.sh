@@ -5,6 +5,7 @@
 # Output: dist/eta-windows-<version>.zip with install.ps1 / uninstall.ps1.
 set -eu
 VERSION=$(cat VERSION)
+TX=eta-sender/windows
 # Any Visual Studio 2022 edition (Community here, Enterprise on GitHub's runners): vswhere finds it.
 VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
 # The 64-bit MSBuild: the Driver Kit loads the InfVerif.dll matching MSBuild's own bitness, and WDK
@@ -12,16 +13,16 @@ VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
 MSBUILD=$(cygpath -u "$("$VSWHERE" -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\amd64\MSBuild.exe' | head -n 1 | tr -d '\r')")
 OUT=dist/eta-windows-$VERSION
 
-make -C windows eta-send.exe drv-check.exe direct-check.exe eta-driver.exe eta-proppage.dll eta-direct.dll eta-player.exe
-(cd tools/eta-tui && cargo build --release)
-(cd windows/driver && "$MSBUILD" SimpleAudioSample.sln -p:Configuration=Release -p:Platform=x64 -m -v:minimal -nologo)
+make -C windows
+(cd eta-receiver/tools/eta-tui && cargo build --release)
+(cd $TX/driver && "$MSBUILD" SimpleAudioSample.sln -p:Configuration=Release -p:Platform=x64 -m -v:minimal -nologo)
 
 rm -rf "$OUT" "$OUT.zip"
 mkdir -p "$OUT/driver"
-cp windows/eta-send.exe windows/eta-player.exe windows/drv-check.exe windows/direct-check.exe windows/eta-driver.exe windows/eta-proppage.dll windows/eta-direct.dll tools/eta-tui/target/release/eta-tui.exe "$OUT/"
-cp windows/driver/x64/Release/package/* "$OUT/driver/"
-cp windows/driver/x64/Release/package.cer windows/driver/LICENSE-MS-PL "$OUT/driver/"
+cp $TX/eta-send.exe windows/eta-player.exe $TX/drv-check.exe $TX/direct-check.exe $TX/eta-driver.exe $TX/eta-proppage.dll $TX/eta-direct.dll eta-receiver/tools/eta-tui/target/release/eta-tui.exe "$OUT/"
+cp $TX/driver/x64/Release/package/* "$OUT/driver/"
+cp $TX/driver/x64/Release/package.cer $TX/driver/LICENSE-MS-PL "$OUT/driver/"
 cp packaging/windows/install.ps1 packaging/windows/uninstall.ps1 LICENSE "$OUT/"
-cp windows/driver/README.md "$OUT/README-driver.md"
+cp $TX/driver/README.md "$OUT/README-driver.md"
 powershell -NoProfile -Command "Compress-Archive -Path '$(cygpath -w "$OUT")\\*' -DestinationPath '$(cygpath -w "$OUT").zip'"
 echo "built $OUT.zip"

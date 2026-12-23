@@ -19,10 +19,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
+        with: { submodules: recursive }
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libavahi-compat-libdnssd-dev
       - name: Build eta-tui (included in the package)
         run: cargo build --release --locked
-        working-directory: tools/eta-tui
+        working-directory: eta-receiver/tools/eta-tui
       - run: sh packaging/deb.sh dist
       - uses: actions/upload-artifact@v4
         with:
@@ -39,6 +40,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
+        with: { submodules: recursive }
       # TODO(release): sign and notarize with an Apple Developer ID; see packaging/macos-pkg.sh.
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: sh packaging/macos-pkg.sh dist   # builds eta-tui too
@@ -78,6 +80,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with: { submodules: recursive }
       - uses: actions/download-artifact@v4
         with:
           path: dist
