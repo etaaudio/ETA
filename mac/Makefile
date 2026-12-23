@@ -9,7 +9,7 @@ SENDER  := ../eta-sender/mac
 all: app
 
 # The plug-in, etad and eta come from eta-sender, built into this folder's $(OUT).
-driver daemon cli test-driver test-etad test-panel:
+driver daemon cli test-driver test-etad test-panel test-host:
 	sh ../packaging/check-parts.sh
 	$(MAKE) -C $(SENDER) ARCH=$(ARCH) OUT=../../mac/$(OUT) RELEASE=$(RELEASE) $@
 
@@ -18,4 +18,4 @@ include App/build.mk
 clean:
 	rm -rf $(OUT)
 
-.PHONY: all clean driver daemon cli test-driver test-etad test-panel
+.PHONY: all clean driver daemon cli test-driver test-etad test-panel test-host
