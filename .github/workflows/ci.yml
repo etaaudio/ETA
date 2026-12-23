@@ -78,25 +78,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive, ref: '${{ inputs.ref }}' }
-      - name: Build plug-in, etad and eta
-        run: make -C mac ARCH=${{ matrix.arch }}
-      - name: Plug-in and etad tests
-        run: make -C mac ARCH=${{ matrix.arch }} test-driver test-etad test-panel test-host
+      - name: Build and test everything, both packages included
+        run: brew install flac && rustup target add x86_64-apple-darwin && sh tests/mac.sh
       - name: Install the .pkg, check it runs, uninstall
-        run: sh packaging/macos-pkg.sh dist && sudo sh tests/mac_install_test.sh dist/ETA-*.pkg
-        env:
-          ARCH: ${{ matrix.arch }}
-      - name: Decoder (FLAC, WAV, AIFF, DSD) against the reference flac
-        run: brew install flac && sh eta-sender/eta-protocol/tests/decode_test.sh
-      - name: Build the macOS test sender
-        run: make -C linux eta-send-mac
-      - name: Unit tests (ASan, UBSan, TSan)
-        run: sh tests/run.sh
-      - name: Build eta-tui
-        run: cargo build --release --locked
-        working-directory: eta-receiver/tools/eta-tui
-      - name: Intel package (cross-compiled)
-        run: rustup target add x86_64-apple-darwin && ARCH=x86_64 sh packaging/macos-pkg.sh dist
+        run: sudo sh tests/mac_install_test.sh dist/ETA-*-macOS.pkg
 
   windows:
     name: Windows
