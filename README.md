@@ -92,7 +92,7 @@ Settings live where Windows keeps audio settings: **Win+R → `mmsys.cpl` → Sp
 
 ### Pairing and switching
 
-The first time, pair them: a receiver pairs with the first sender it hears. More senders (up to 8) need no SSH: another sender on the **same computer** pairs by itself, and one on **another computer** shows in ETA Player under **Waiting to pair** (click **Allow**), or press `p` in `eta-tui` on the receiver. Pairing follows each device, so a sender can move between its Ethernet adapters and Wi-Fi without pairing again.
+The first time, pair them: a receiver pairs with every sender it hears, up to 8. On a network you share with others, set `pair_all = off` in `/etc/eta-rx.conf`: then only the first pairs by itself. More need no SSH: another sender on the **same computer** pairs by itself, and one on **another computer** shows in ETA Player under **Waiting to pair** (click **Allow**), or press `p` in `eta-tui` on the receiver. Pairing follows each device, so a sender can move between its Ethernet adapters and Wi-Fi without pairing again.
 
 With several senders paired, **the newest music wins**: start playing on the PC while the Mac plays, and after a second and a half of sound the receiver switches to the PC; when the PC stops, the Mac carries on. A notification sound doesn't interrupt, and a computer that is only sending silence (an app holding its audio device open) lets the receiver go after 5 seconds.
 

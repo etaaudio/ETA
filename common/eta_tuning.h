@@ -9,6 +9,8 @@
 /* Clock loop (design: Clock following). */
 #define ETA_KP_PPM_PER_MS        28.0
 #define ETA_KI_PPM_PER_MS_S      0.4
+#define ETA_KP_TIGHT             300.0       /* the same two for buffers under 10 ms */
+#define ETA_KI_TIGHT             10.0
 #define ETA_PPB_CAP              500000      /* ±500 ppm */
 #define ETA_SLEW_PPB_PER_S       20000       /* 20 ppm/s */
 #define ETA_LEVEL_AVG_N          10          /* STATUS reports averaged (1 s) */
@@ -17,6 +19,7 @@
 /* Buffer levels. */
 #define ETA_TARGET_MS            50          /* default buffer level; the receiver's buffer_ms overrides it (SPEC 1.4) */
 #define ETA_BUFFER_MIN_MS        10          /* below ~30 needs a real-time receiver (busy mode, PREEMPT_RT) */
+#define ETA_BUFFER_MIN_US        250         /* revision 1.12: what BUFFER_US can say; each receiver names its own smallest */
 #define ETA_BUFFER_MAX_MS        500
 #define ETA_ALSA_FILL_MS         20          /* queued to the DAC driver; less for small buffers: eta_alsa_fill_ms() */
 #define ETA_LOW_LATENCY_MS       40          /* buffers below this use 1 ms ALSA periods */
@@ -44,6 +47,14 @@ static inline unsigned eta_alsa_fill_ms(unsigned buffer_ms)
 {
     unsigned f = buffer_ms / 2;
     return f > ETA_ALSA_FILL_MS ? ETA_ALSA_FILL_MS : f < 3 ? 3 : f;
+}
+
+/* The same in us. Under 10 ms: half, or all but one 250 us cycle up to 750 us; busy mode tops it up all the time. */
+static inline unsigned eta_alsa_fill_us(unsigned buffer_us)
+{
+    if (buffer_us >= ETA_BUFFER_MIN_MS * 1000) return eta_alsa_fill_ms(buffer_us / 1000) * 1000;
+    unsigned spare = buffer_us > 500 ? buffer_us - 250 : buffer_us / 2;
+    return buffer_us / 2 > 750 ? buffer_us / 2 : spare < 750 ? spare : 750;
 }
 
 #endif
