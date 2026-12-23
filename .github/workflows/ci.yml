@@ -78,7 +78,7 @@ jobs:
       - name: Build plug-in, etad and eta
         run: make -C mac ARCH=${{ matrix.arch }}
       - name: Plug-in and etad tests
-        run: make -C mac ARCH=${{ matrix.arch }} test-driver test-etad
+        run: make -C mac ARCH=${{ matrix.arch }} test-driver test-etad test-panel
       - name: Install the .pkg, check it runs, uninstall
         run: sh packaging/macos-pkg.sh dist && sudo sh tests/mac_install_test.sh dist/ETA-*.pkg
         env:
