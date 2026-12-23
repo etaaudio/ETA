@@ -24,7 +24,7 @@ test-etad:
 	    $(COMMON)/eta_format.c $(COMMON)/eta_histo.c -o $(OUT)/test_etad_group
 	$(OUT)/test_etad_group
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon \
-	    ../tests/test_etad_ifaces.c Daemon/transport_bpf.c Daemon/json.c \
+	    ../tests/test_etad_ifaces.c Daemon/transport_bpf.c Daemon/json.c Daemon/dnssd.c \
 	    -framework CoreFoundation -framework SystemConfiguration -o $(OUT)/test_etad_ifaces
 	$(OUT)/test_etad_ifaces
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon \
