@@ -19,8 +19,8 @@ app: $(OUT)/eta-player driver daemon cli
 	date +%s > "$(APP)/Contents/Resources/Install/build"   # which parts are newer: ETA Player never installs older ones
 	codesign -s - -f "$(APP)"
 
-$(OUT)/eta-player: App/ETAPlayer.swift App/Install.swift App/Info.plist App/ETAPlayer.icns
+$(OUT)/eta-player: App/ETAPlayer.swift App/Install.swift $(SENDER)/App/EtaPanel.swift App/Info.plist App/ETAPlayer.icns
 	@mkdir -p $(OUT)
-	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/ETAPlayer.swift App/Install.swift -o $@
+	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/ETAPlayer.swift App/Install.swift $(SENDER)/App/EtaPanel.swift -o $@
 
 .PHONY: app
