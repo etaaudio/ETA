@@ -24,8 +24,8 @@ static HINSTANCE hinst;
 static volatile LONG locks;
 
 /* The same choices as eta-tui's pickers. */
-static const unsigned CYCLES[] = { 250, 500, 1000, 2000, 3000, 4000 };
-static const unsigned BUFFERS[] = { 10, 20, 30, 50, 100, 150, 200, 300, 500 };
+static const unsigned CYCLES[] = { 125, 250, 500, 1000, 2000, 3000, 4000 };
+static const unsigned BUFFERS[] = { 350, 400, 500, 750, 1000, 1500, 2000, 3000, 6000, 10000, 12000, 20000, 24000, 30000, 48000, 50000, 96000, 100000, 150000, 200000, 300000, 500000 };   /* us */
 #define N(a) (sizeof a / sizeof a[0])
 
 /* ---- eta-send's status socket ---- */
@@ -65,6 +65,16 @@ static unsigned jnum(const char *j, const char *key)
     return p ? (unsigned)strtoul(p + strlen(k), NULL, 10) : 0;
 }
 
+/* A level in ms, "1.5", as us. */
+static unsigned jms(const char *j, const char *key, double def)
+{
+    char k[64];
+    snprintf(k, sizeof k, "\"%s\":", key);
+    const char *p = strstr(j, k);
+    double v = p ? strtod(p + strlen(k), NULL) : 0;
+    return (unsigned)((v > 0 ? v : def) * 1000 + 0.5);
+}
+
 static void jstr(const char *j, const char *key, char *out, size_t cap)
 {
     char k[64];
@@ -80,6 +90,7 @@ static void jstr(const char *j, const char *key, char *out, size_t cap)
 
 /* ---- the page ---- */
 
+static size_t buf_first;   /* the smallest BUFFERS entry listed: what the receiver and the cycle allow */
 static unsigned cur_cycle, cur_buffer;   /* what eta-send reported when the page opened */
 
 static int pick(HWND d, int id, const unsigned *v, size_t n)
@@ -92,8 +103,10 @@ static void fill(HWND d, int id, const unsigned *v, size_t n, unsigned cur, cons
 {
     size_t sel = 0;
     for (size_t i = 0; i < n; i++) {
-        char t[32];
-        snprintf(t, sizeof t, "%u %s%s", v[i], unit, (id == IDC_CYCLE ? v[i] == 500 : v[i] == 50) ? " (default)" : "");
+        char t[80];
+        bool cyc = id == IDC_CYCLE;   /* and its samples at 44.1 and 48 kHz, as in eta-tui */
+        snprintf(t, sizeof t, "%g %s: %u / %u samples%s", cyc ? v[i] : v[i] / 1000.0, unit, (v[i] * 441 + 5000) / 10000, (v[i] * 48 + 500) / 1000,
+                 v[i] == (cyc ? 500 : 50000) ? " (default)" : !cyc && v[i] < 10000 ? ", may click" : "");
         SendDlgItemMessageA(d, id, CB_ADDSTRING, 0, (LPARAM)t);
         if (v[i] <= cur) sel = i;
     }
@@ -112,9 +125,12 @@ static void load(HWND d)
         return;
     }
     cur_cycle = jnum(j, "cycle_setting_us");
-    cur_buffer = jnum(j, "buffer_ms");
+    cur_buffer = jms(j, "buffer_ms", 50);
+    unsigned min = jms(j, "buffer_min_ms", 10);
+    if (min < 2 * cur_cycle) min = 2 * cur_cycle;
+    for (buf_first = 0; BUFFERS[buf_first] < min && BUFFERS[buf_first] < cur_buffer && buf_first < N(BUFFERS) - 1;) buf_first++;
     fill(d, IDC_CYCLE, CYCLES, N(CYCLES), cur_cycle ? cur_cycle : 500, "\xb5s");
-    fill(d, IDC_BUFFER, BUFFERS, N(BUFFERS), cur_buffer ? cur_buffer : 50, "ms");
+    fill(d, IDC_BUFFER, BUFFERS + buf_first, N(BUFFERS) - buf_first, cur_buffer, "ms");
     bool paired = strstr(j, "\"paired\":true") != NULL;
     jstr(j, "receiver", rx, sizeof rx);
     jstr(j, "dac", dac, sizeof dac);
@@ -129,11 +145,11 @@ static void load(HWND d)
 static bool apply(HWND d)
 {
     char r[512], cmd[64];
-    unsigned c = (unsigned)pick(d, IDC_CYCLE, CYCLES, N(CYCLES)), b = (unsigned)pick(d, IDC_BUFFER, BUFFERS, N(BUFFERS));
-    struct { unsigned v, *cur; const char *fmt; } set[] = { { c, &cur_cycle, "cycle %u" }, { b, &cur_buffer, "rx buffer %u" } };
+    unsigned c = (unsigned)pick(d, IDC_CYCLE, CYCLES, N(CYCLES)), b = (unsigned)pick(d, IDC_BUFFER, BUFFERS + buf_first, N(BUFFERS) - buf_first);
+    struct { unsigned v, *cur; const char *fmt; double unit; } set[] = { { c, &cur_cycle, "cycle %g", 1 }, { b, &cur_buffer, "rx buffer %g", 1000 } };
     for (size_t i = 0; i < N(set); i++) {
         if (!set[i].v || set[i].v == *set[i].cur) continue;
-        snprintf(cmd, sizeof cmd, set[i].fmt, set[i].v);
+        snprintf(cmd, sizeof cmd, set[i].fmt, set[i].v / set[i].unit);
         if (ask(cmd, r, sizeof r) || !strstr(r, "\"ok\":true")) {
             char e[200], m[300];
             jstr(r, "error", e, sizeof e);

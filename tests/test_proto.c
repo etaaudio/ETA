@@ -264,8 +264,30 @@ static void utf8(void)
     printf("ok   UTF-8 names: kept when valid (é ’ 🎵), refused when stray, truncated, overlong or a surrogate\n");
 }
 
+/* Revision 1.12: levels as people type them, in CAPS (an older receiver's too), and as SET sends them. */
+static void buffer_levels(void)
+{
+    assert(eta_buffer_parse("1.5") == 1500 && eta_buffer_parse("20") == 20000 && eta_buffer_parse("500") == 500000 && eta_buffer_parse("0.25") == 250);
+    assert(!eta_buffer_parse("") && !eta_buffer_parse("20x") && !eta_buffer_parse("0.2") && !eta_buffer_parse("501") && !eta_buffer_parse("10.5") && !eta_buffer_parse("nan") && !eta_buffer_parse("-3"));
+    uint8_t ms[2], us[8], v[4], tag;
+    uint32_t least;
+    eta_put16(ms, 10);
+    eta_put32(us, 1500);
+    eta_put32(us + 4, 1000);
+    assert(eta_buffer_caps(ms, 2, us, 8, &least) == 1500 && least == 1000);
+    assert(eta_buffer_caps(ms, 2, NULL, 0, &least) == 10000 && least == 10000);
+    assert(eta_buffer_caps(NULL, 0, NULL, 0, &least) == 50000 && least == 10000);
+    assert(eta_buffer_caps(ms, 2, us, 4, &least) == 10000 && least == 10000);   /* not CAPS's length: ignored */
+    eta_put32(us, 0);
+    assert(eta_buffer_caps(ms, 2, us, 8, &least) == 10000 && least == 10000);
+    assert(eta_buffer_set(1500, v, &tag) == 4 && tag == ETA_TAG_BUFFER_US && eta_get32(v) == 1500);
+    assert(eta_buffer_set(20000, v, &tag) == 2 && tag == ETA_TAG_BUFFER_MS && eta_get16(v) == 20);
+    printf("ok   buffer levels: typed, in CAPS old and new, in SET\n");
+}
+
 int main(void)
 {
+    buffer_levels();
     utf8();
     spec_examples();
     round_trips();

@@ -123,6 +123,7 @@ static void pacing_table(void)
     /* revision 1.6 cycles: 4 ms at 768 kHz S32 needs 3073 frames x 8 bytes = 17 packets of 1476; 250 us at 44.1 kHz, 1 */
     assert(eta_packets_per_cycle(768000, 8, 1476, 4000) == 17 && eta_packets_per_cycle(44100, 8, 1476, 250) == 1);
     assert(eta_packets_per_cycle(44100, 8, 1476, 2000) == 1 && eta_packets_per_cycle(44100, 8, 1476, 4000) == 1);   /* 178 frames x 8 = 1424 bytes */
+    assert(eta_cycle_ok(125) && !eta_cycle_ok(375) && eta_packets_per_cycle(44100, 8, 1476, 125) == 1 && eta_packets_per_cycle(768000, 8, 1476, 125) == 1);
     assert(eta_cycle_ok(250) && eta_cycle_ok(4000) && !eta_cycle_ok(300) && !eta_cycle_ok(4250) && !eta_cycle_ok(0));
 }
 

@@ -75,12 +75,11 @@ static char *reply_for(char *cmd, const player_who *who)
     if (!strcmp(cmd, "unpair")) { req = &unpair_req; v = 1; }
     else if (!strncmp(cmd, "cycle ", 6)) {
         long us = strtol(cmd + 6, NULL, 10);
-        if (us < 250 || us > 4000 || us % 250) bad = "cycle must be 250..4000 us in steps of 250";
+        if (!eta_cycle_ok((unsigned)us)) bad = "cycle must be 125 us, or 250..4000 in steps of 250";
         else { req = &cycle_req; v = (uint32_t)us; }
     } else if (!strncmp(cmd, "rx buffer ", 10)) {
-        long ms = strtol(cmd + 10, NULL, 10);
-        if (ms < 10 || ms > 500) bad = "buffer must be 10..500 ms";
-        else { req = &rxbuf_req; v = (uint32_t)ms; }
+        if (!(v = eta_buffer_parse(cmd + 10))) bad = "buffer must be 10..500 ms, or less if the receiver can (1.5)";
+        else req = &rxbuf_req;   /* us */
     } else if (!strncmp(cmd, "rx output ", 10)) {   /* SPEC 7.4; several DACs in sync: revision 1.10 */
         const char *l = cmd + 10;
         int n = 0;

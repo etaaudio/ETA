@@ -9,12 +9,12 @@ FONT 8, "MS Shell Dlg"
 BEGIN
     GROUPBOX        "This PC (sender)", -1, 7, 7, 238, 58
     LTEXT           "Send cycle:", -1, 15, 23, 70, 8
-    COMBOBOX        IDC_CYCLE, 90, 21, 80, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_CYCLE, 90, 21, 147, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "Shorter: steadier on a quiet wired link. Longer: fewer packets (Wi-Fi). A playing stream restarts.", -1, 15, 39, 222, 20
     GROUPBOX        "Receiver", -1, 7, 72, 238, 58
     LTEXT           "Buffer:", -1, 15, 88, 70, 8
-    COMBOBOX        IDC_BUFFER, 90, 86, 80, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Larger rides out a busy network or Wi-Fi; smaller is less delay. The stream restarts.", -1, 15, 104, 222, 20
+    COMBOBOX        IDC_BUFFER, 90, 86, 147, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Larger rides out a busy network or Wi-Fi; smaller is less delay. The stream restarts. Samples: at 44.1 / 48 kHz.", -1, 15, 104, 222, 20
     LTEXT           "", IDC_STATE, 7, 140, 238, 28
     PUSHBUTTON      "Refresh", IDC_REFRESH, 195, 172, 50, 14
 END

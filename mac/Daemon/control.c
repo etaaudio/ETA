@@ -50,7 +50,7 @@ static struct {
     stream_params sp;
     uint32_t stream_fmt_epoch;
     eta_format refused_fmt;
-    uint32_t buffer_ms;               /* the receiver's buffer level, CAPS BUFFER_MS (SPEC 1.4) */
+    uint32_t buffer_us, buffer_min_us;   /* the receiver's buffer level, CAPS BUFFER_MS or BUFFER_US (SPEC 1.4, 1.12), and its smallest */
     struct { char id[65], name[41]; bool cur, leader; } rx_out[8];   /* its playback devices, CAPS OUTPUTS (SPEC 1.5; leader: 1.10) */
     int n_rx_out;
     struct { char id[2 * ETA_DEVID_LEN + 1], name[41]; } rx_wait[4];   /* senders waiting to pair, CAPS WAITING (revision 1.8) */
@@ -94,7 +94,7 @@ typedef struct {
     uint8_t mac[6], id[ETA_DEVID_LEN];
     int ifi;
     uint16_t peer_epoch, gen;
-    uint32_t caps_max_packet, max_packet, probe_size, ppc, cap_frames, buffer_ms;
+    uint32_t caps_max_packet, max_packet, probe_size, ppc, cap_frames, buffer_us, buffer_min_us;
     int tries;
     uint64_t timer, next_hello, last_status, busy_until, join_at;
     eta_caps caps;
@@ -605,13 +605,21 @@ static int pick_leader(void)
 }
 
 /* SPEC 10.2, 11.4: the leader holds the largest buffer level any member asked for. */
-static uint32_t group_buffer_ms(void)
+static uint32_t group_buffer_us(void)
 {
-    if (ng == 1) return c.buffer_ms ? c.buffer_ms : ETA_TARGET_MS;
-    uint32_t ms = c.pr.paired && c.buffer_ms ? c.buffer_ms : 0;
+    if (ng == 1) return c.buffer_us ? c.buffer_us : ETA_TARGET_MS * 1000;
+    uint32_t us = c.pr.paired && c.buffer_us ? c.buffer_us : 0;
     for (int i = 1; i < ng; i++)
-        if (g[i].paired && g[i].buffer_ms > ms) ms = g[i].buffer_ms;
-    return ms ? ms : ETA_TARGET_MS;
+        if (g[i].paired && g[i].buffer_us > us) us = g[i].buffer_us;
+    return us ? us : ETA_TARGET_MS * 1000;
+}
+
+/* The smallest level the receiver, or every member, can do (revision 1.12). */
+static uint32_t group_min_us(void)
+{
+    uint32_t us = c.pr.paired ? c.buffer_min_us : 0;
+    for (int i = 1; i < ng; i++) if (g[i].paired && g[i].buffer_min_us > us) us = g[i].buffer_min_us;
+    return us ? us : ETA_BUFFER_MIN_MS * 1000;
 }
 
 /* The formats every member with a DAC lists: a group plays one stream format. Alone: the receiver's. */
@@ -694,7 +702,7 @@ static void group_left(uint64_t now)
     if (l != grp.leader) {
         fprintf(stderr, "etad: %s now leads the group's clock\n", l == 0 ? (c.rx_name[0] ? c.rx_name : "the first receiver") : mname(&g[l]));
         grp.leader = l;
-        eta_clock_set_target(&c.clk, group_buffer_ms());
+        eta_clock_set_target_us(&c.clk, group_buffer_us());
     }
     group_publish();
 }
@@ -806,7 +814,7 @@ static void begin_streaming(uint64_t now)
         return;
     }
     eta_clock_init(&c.clk, c.sp.rate, c.saved_ppb, c.saved_integral);
-    eta_clock_set_target(&c.clk, c.buffer_ms ? c.buffer_ms : ETA_TARGET_MS);   /* SPEC 10.2: the receiver's level */
+    eta_clock_set_target_us(&c.clk, c.buffer_us ? c.buffer_us : ETA_TARGET_MS * 1000);   /* SPEC 10.2: the receiver's level */
     c.yielded = false;   /* we hold the receiver again */
     c.sp.live = true;
     c.sp.hold = false;
@@ -1000,13 +1008,13 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
         i += ETA_DEVID_LEN + 1 + nl;
     }
     /* SPEC 1.4: the level to aim for; the Core Audio device reports it as latency */
-    uint32_t bm = t->v[ETA_TAG_BUFFER_MS] && t->n[ETA_TAG_BUFFER_MS] == 2 ? eta_get16(t->v[ETA_TAG_BUFFER_MS]) : ETA_TARGET_MS;
-    if (bm != c.buffer_ms) {
-        c.buffer_ms = bm;
-        uint32_t gb = ng > 1 ? group_buffer_ms() : bm;   /* a group: the largest level any member asked for (SPEC 11.4) */
-        eta_clock_set_target(&c.clk, gb);
-        if (W.shm) atomic_store_explicit(&W.shm->buffer_ms, gb, memory_order_release);
-        fprintf(stderr, "etad: receiver buffer %u ms\n", bm);
+    uint32_t bm = eta_buffer_caps(t->v[ETA_TAG_BUFFER_MS], t->n[ETA_TAG_BUFFER_MS], t->v[ETA_TAG_BUFFER_US], t->n[ETA_TAG_BUFFER_US], &c.buffer_min_us);
+    if (bm != c.buffer_us) {
+        c.buffer_us = bm;
+        uint32_t gb = ng > 1 ? group_buffer_us() : bm;   /* a group: the largest level any member asked for (SPEC 11.4) */
+        eta_clock_set_target_us(&c.clk, gb);
+        if (W.shm) atomic_store_explicit(&W.shm->buffer_ms, (gb + 999) / 1000, memory_order_release);
+        fprintf(stderr, "etad: receiver buffer %g ms\n", bm / 1000.0);
     }
     eta_caps nc = { 0 };
     for (int i = 0; i + 5 <= nf && nc.n < ETA_CAPS_MAX; i += 5) nc.e[nc.n++] = (eta_cap_entry){ fm[i], eta_get32(fm + i + 1) };
@@ -1035,6 +1043,13 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
     } else if (c.st == DISCOVERING || c.st == FAULT) {
         go(READY);
     }
+}
+
+/* The position sent, evened out over the cycle for the clock (eta_clock_sent). */
+static uint64_t sent_smooth(uint64_t now)
+{
+    uint64_t pos = atomic_load_explicit(&W.sent_wire_pos, memory_order_acquire);
+    return eta_clock_sent(&c.clk, pos, atomic_load_explicit(&W.sent_ns, memory_order_relaxed), now, c.sp.cycle_us);
 }
 
 static void on_status(const eta_tlv_index *t, uint16_t epoch, uint64_t now)
@@ -1093,7 +1108,7 @@ static void on_status(const eta_tlv_index *t, uint16_t epoch, uint64_t now)
         c.rx_underruns_seen = c.rx.counters[3];
         eta_clock_underrun(&c.clk);
     }
-    int64_t ppb = eta_clock_on_status(&c.clk, atomic_load_explicit(&W.sent_wire_pos, memory_order_acquire) - base, c.rx.played,
+    int64_t ppb = eta_clock_on_status(&c.clk, sent_smooth(now) - base, c.rx.played,
                                       c.rx.running, now);
     atomic_store_explicit(&W.shm->rate_offset_ppb, ppb, memory_order_release);
 #undef HAS
@@ -1277,14 +1292,14 @@ static void mcaps(member *m, const uint8_t *b, size_t len, const eta_tlv_index *
     if (t->v[ETA_TAG_DAC_NAME]) memcpy(m->dac_name, t->v[ETA_TAG_DAC_NAME], t->n[ETA_TAG_DAC_NAME] < 63 ? t->n[ETA_TAG_DAC_NAME] : 63);
     m->last_error[0] = 0;
     m->caps_max_packet = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
-    m->buffer_ms = t->v[ETA_TAG_BUFFER_MS] && t->n[ETA_TAG_BUFFER_MS] == 2 ? eta_get16(t->v[ETA_TAG_BUFFER_MS]) : ETA_TARGET_MS;
+    m->buffer_us = eta_buffer_caps(t->v[ETA_TAG_BUFFER_MS], t->n[ETA_TAG_BUFFER_MS], t->v[ETA_TAG_BUFFER_US], t->n[ETA_TAG_BUFFER_US], &m->buffer_min_us);
     eta_caps nc = { 0 };
     for (int i = 0; i + 5 <= nf && nc.n < ETA_CAPS_MAX; i += 5) nc.e[nc.n++] = (eta_cap_entry){ fm[i], eta_get32(fm + i + 1) };
     bool changed = memcmp(&nc, &m->caps, sizeof nc) != 0;
     m->caps = nc;
     if (changed) publish_caps();   /* the Mac's device offers what every member takes */
-    eta_clock_set_target(&c.clk, group_buffer_ms());   /* SPEC 10.2, 11.4: the largest level asked */
-    if (W.shm) atomic_store_explicit(&W.shm->buffer_ms, group_buffer_ms(), memory_order_release);
+    eta_clock_set_target_us(&c.clk, group_buffer_us());   /* SPEC 10.2, 11.4: the largest level asked */
+    if (W.shm) atomic_store_explicit(&W.shm->buffer_ms, (group_buffer_us() + 999) / 1000, memory_order_release);
     if (!m->caps.n) snprintf(m->last_error, sizeof m->last_error, "receiver has no DAC");
     m->last_status = now;   /* CAPS re-arms T_STATUS like STATUS */
     bool lost = m->st == STREAMING && !lists(&m->caps, c.sp.wire, c.sp.rate);
@@ -1339,7 +1354,7 @@ static void mstatus(member *m, const eta_tlv_index *t, uint16_t epoch, uint64_t 
         m->underruns_seen = m->counters[3];
         eta_clock_underrun(&c.clk);
     }
-    int64_t ppb = eta_clock_on_status(&c.clk, atomic_load_explicit(&W.sent_wire_pos, memory_order_acquire) - base,
+    int64_t ppb = eta_clock_on_status(&c.clk, sent_smooth(now) - base,
                                       eta_get64(t->v[ETA_TAG_PLAYED_POS]), m->running, now);
     atomic_store_explicit(&W.shm->rate_offset_ppb, ppb, memory_order_release);
 #undef HAS
@@ -1649,7 +1664,7 @@ static void group_tick(uint64_t now, bool want, bool sound)
             stop_stream(now, true);
         } else if (waiting && (!starting || now - grp.first_ok > GROUP_WAIT_NS)) {
             eta_clock_init(&c.clk, c.sp.rate, c.saved_ppb, c.saved_integral);
-            eta_clock_set_target(&c.clk, group_buffer_ms());
+            eta_clock_set_target_us(&c.clk, group_buffer_us());
             c.sp.live = true;
             c.sp.epoch++;
             c.stream_start = now;
@@ -2132,8 +2147,8 @@ static void apply_group(char sel[][65], int k, uint64_t now)
     int pin = atomic_load(&c.pinned);   /* a group hears every member on the pinned interface */
     if (pin >= 0 && c.pr.paired && c.st != FAULT) bpf_set_peer(&c.ifs[pin], ng > 1 ? NULL : c.pr.mac);
     if (c.caps.n || ng > 1) publish_caps();
-    eta_clock_set_target(&c.clk, group_buffer_ms());
-    if (W.shm) atomic_store_explicit(&W.shm->buffer_ms, group_buffer_ms(), memory_order_release);
+    eta_clock_set_target_us(&c.clk, group_buffer_us());
+    if (W.shm) atomic_store_explicit(&W.shm->buffer_ms, (group_buffer_us() + 999) / 1000, memory_order_release);
     fprintf(stderr, "etad: %s", ng > 1 ? "group:" : "one receiver");
     for (int i = 0; i < ng; i++) fprintf(stderr, "%s %s", i ? "," : "", g[i].sel);
     fprintf(stderr, "\n");
@@ -2161,13 +2176,14 @@ int control_set_group(const char *list, const char **err)
 /* ---- path selection (docs/status-socket.md: interfaces, interface, failover) ---- */
 
 /* SPEC 11.2: failover works within `interface auto`; a pinned interface is the only path. */
-int control_rx_set(uint32_t buffer_ms, const char *output_id, const char **err)
+int control_rx_set(uint32_t buffer_us, const char *output_id, const char **err)
 {
     __block int r = 0;
     __block const char *e = NULL;
     dispatch_sync(q, ^{
         if (!c.pr.paired || atomic_load(&c.pinned) < 0) { e = "no receiver connected"; r = -1; return; }
-        if (buffer_ms && (buffer_ms < ETA_BUFFER_MIN_MS || buffer_ms > ETA_BUFFER_MAX_MS)) { e = "buffer must be 10..500 ms"; r = -1; return; }
+        if (buffer_us && buffer_us < c.buffer_min_us) { e = "smaller than this receiver can do (buffer_min_ms)"; r = -1; return; }
+        if (buffer_us && buffer_us < 2 * c.cycle_us) { e = "that buffer needs a send cycle of half its size or less"; r = -1; return; }
         /* revision 1.10: up to 4 ids, space-separated, the first leading; one OUTPUT_ID TLV each, in order */
         char ids[4][65];
         int n = 0;
@@ -2181,14 +2197,13 @@ int control_rx_set(uint32_t buffer_ms, const char *output_id, const char **err)
             s += l;
         }
         if (output_id && !n) { e = "bad output id"; r = -1; return; }
-        uint8_t bm[2];
-        eta_put16(bm, (uint16_t)buffer_ms);
+        uint8_t bv[4], tag, bn = (uint8_t)eta_buffer_set(buffer_us, bv, &tag);
         eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, c.epoch);
-        if (buffer_ms) ADD(ETA_TAG_BUFFER_MS, bm, 2);
+        if (buffer_us) ADD(tag, bv, bn);
         for (int i = 0; i < n; i++) ADD(ETA_TAG_OUTPUT_ID, ids[i], (uint8_t)strlen(ids[i]));
         send_ctrl(c.pr.mac);   /* the reply is a CAPS with the new settings, or ERROR BAD_SETTING */
-        fprintf(stderr, "etad: asked the receiver for%s%s%s\n", buffer_ms ? " a new buffer level" : "",
-                buffer_ms && output_id ? " and" : "", !output_id ? "" : n > 1 ? " several outputs" : " another output");
+        fprintf(stderr, "etad: asked the receiver for%s%s%s\n", buffer_us ? " a new buffer level" : "",
+                buffer_us && output_id ? " and" : "", !output_id ? "" : n > 1 ? " several outputs" : " another output");
     });
     *err = e;
     return r;
@@ -2220,9 +2235,11 @@ int control_rx_pair(const char *hex, const char **err)
 
 int control_set_cycle(uint32_t us, const char **err)
 {
-    if (!eta_cycle_ok(us)) { *err = "cycle must be 250..4000 us in steps of 250"; return -1; }
+    if (!eta_cycle_ok(us)) { *err = "cycle must be 125 us, or 250..4000 in steps of 250"; return -1; }
     __block int r = 0;
+    __block bool small = false;
     dispatch_sync(q, ^{
+        if ((small = us * 2 > group_buffer_us())) return;
         char v[16], p[512];
         int n = snprintf(v, sizeof v, "%u\n", us);
         path(p, sizeof p, "cycle_us");
@@ -2236,8 +2253,8 @@ int control_set_cycle(uint32_t us, const char **err)
             stop_stream(etad_now_ns(), true);
         }
     });
-    *err = r ? "could not save the cycle setting" : NULL;
-    return r;
+    *err = small ? "the buffer is too small for that cycle: it needs two at least" : r ? "could not save the cycle setting" : NULL;
+    return small ? -1 : r;
 }
 
 const char *const dsd_names[3] = { "auto", "native", "dop" };
@@ -2479,14 +2496,14 @@ char *control_status_json(void)
             "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
             "\"device_format\":\"%s\",\"rate\":%u,\"sender_mode\":\"%s\",\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
-            "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
+            "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
             "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"group\":%s,\"rx\":",
             stname[c.st], pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, c.pr.paired ? "true" : "false", c.pr.mac[0], c.pr.mac[1], c.pr.mac[2], c.pr.mac[3],
             c.pr.mac[4], c.pr.mac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)],
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
             atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 ? "true" : "false",
             live ? wire_name(c.sp.wire) : "", live ? c.max_packet : 0, live ? c.sp.ppc : 0, live ? c.sp.gen : 0,
-            atomic_load(&s->rate_offset_ppb) / 1000.0, level, c.buffer_ms ? c.buffer_ms : ETA_TARGET_MS,
+            atomic_load(&s->rate_offset_ppb) / 1000.0, level, (c.buffer_us ? c.buffer_us : ETA_TARGET_MS * 1000) / 1000.0, group_min_us() / 1000.0,
             live ? c.sp.cycle_us : (c.cycle_fallback ? ETA_CYCLE_US : c.cycle_us), c.cycle_us, (unsigned long long)atomic_load(&W.gaps),
             (unsigned long long)atomic_load(&W.late_cycles), (unsigned long long)atomic_load(&W.underruns),
             (unsigned long long)atomic_load(&W.packets), (unsigned long long)atomic_load(&s->overwrites),

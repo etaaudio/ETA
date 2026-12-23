@@ -86,8 +86,9 @@ This section is for the machine with the DAC. For a Linux machine that **sends**
 | `mode` | `busy` | `busy`: real-time polling (needs `PREEMPT_RT` and an isolated core). `sleep`: runs on any kernel, for trying it out |
 | `dac_label` | unset | The name senders show for the DAC, for one Linux can't see (behind an S/PDIF output). Applies while `alsa_device` is in use |
 | `hog` | `off` | `on` keeps the DAC open between streams, so no other player on the receiver can take it. `off` lets go 5 seconds after a stream ends |
+| `pair_all` | `on` | Every sender on the network that asks pairs, up to 8. `off`: only the first, and the others wait until you let them in; safer on a network you share |
 | `remote_control` | `on` | `off` stops paired senders changing `buffer_ms` and the DAC over the network (SPEC 7.4) |
-| `buffer_ms` | `50` | Buffer level, 10–500 ms. Larger rides out network stalls (Wi-Fi: 200), smaller lowers latency; below about 30 needs `mode = busy` on a `PREEMPT_RT` kernel. `eta-tui` → `b` changes it live |
+| `buffer_ms` | `50` | Buffer level, 10–500 ms. Larger rides out network stalls (Wi-Fi: 200), smaller lowers latency; below about 30 needs `mode = busy` on a `PREEMPT_RT` kernel, which also allows 1 to 10 (`1.5`). `eta-tui` → `b` changes it live |
 | `name` | hostname | Shown on the sender if the DAC has no name |
 | `poll_cpu`, `irq_cpu` | 3, 2 | Busy mode: the core the polling thread owns, and the core network interrupts go to |
 | `fair_server_ns` | unset | Kernel 6.12+ busy mode: fair-server runtime on `poll_cpu` |

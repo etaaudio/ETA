@@ -21,7 +21,7 @@ static void usage(void)
         "       eta interface <name|auto>        (choose the path to the receiver; Wi-Fi is experimental)\n"
         "       eta failover on|off               (with interface auto: switch to another wired path if this one dies)\n"
         "       eta dsd auto|native|dop           (DSD files, beta: native DSD, DoP, or auto: native if the DAC takes it, else DoP)\n"
-        "       eta cycle <us>                    (send cycle 250..4000 us, default 500: longer = fewer, bigger packets)\n"
+        "       eta cycle <us>                    (send cycle 125..4000 us, default 500: longer = fewer, bigger packets)\n"
         "       eta rx output                     (the receiver's DACs; * in use, L the leader)\n"
         "       eta rx output <id> [<id>...]      (play on these DACs, up to 4, in sync; the first leads)\n"
         "       eta histo --dump <file.csv>\n"
