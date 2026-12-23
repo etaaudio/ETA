@@ -82,6 +82,8 @@ static int ntracks, cap_tracks;
 static int queue_lo = -1, queue_n, cur_row = -1;   /* the rows eta-send's queue came from; the playing row */
 static bool player_on, paused, seeking;
 static unsigned shown_cycle, shown_buffer, shown_dsd = 99;
+static play_track track;
+static int play_level;   /* the picture's colour: buffer_fit.h */
 static unsigned view_min = 10000;      /* the receiver's smallest buffer, for the picture (draw_sizes) */
 static size_t buf_first = N(BUFFERS);   /* the smallest BUFFERS entry listed: what the receiver (`buffer_min_ms`) and the cycle allow */
 static char waiting_ids[4][33], shown_waiting[200], told_waiting[200];
@@ -710,6 +712,7 @@ static void draw_sizes(const DRAWITEMSTRUCT *di)
     unsigned us = shown_buffer, cyc = shown_cycle;
     FillRect(dc, &r, GetSysColorBrush(COLOR_WINDOW));
     if (!us || !cyc) return;
+    static const COLORREF PLAY[] = { RGB(63, 153, 110), RGB(251, 179, 21), RGB(241, 138, 89), RGB(220, 60, 61) };
     int w = r.right - r.left, bar = S(20), row = S(16);
     bool full = r.bottom - r.top >= S(100), even = us % cyc == 0, small = us < 2 * cyc;
     unsigned k = fit_block(us, cyc), block = k * cyc, n = (us + block - 1) / block;
@@ -730,7 +733,7 @@ static void draw_sizes(const DRAWITEMSTRUCT *di)
         int gap = S(2) > 2 ? 2 : 1;
         RECT b = { r.left + (int)((double)i * block / us * w), r.top, r.left + (int)((double)(i + 1) * block / us * w) - gap, r.top + bar };
         if (b.right > r.right) b.right = r.right;
-        SetDCBrushColor(dc, small ? RGB(196, 43, 28) : (i + 1) * block <= us ? RGB(63, 153, 110) : RGB(226, 135, 30));
+        SetDCBrushColor(dc, PLAY[play_level]);
         FillRect(dc, &b, GetStockObject(DC_BRUSH));
     }
     r.top += bar + S(3);
@@ -1142,8 +1145,10 @@ static void on_status(const char *j)
         if (min > tgt * 1000) min = tgt * 1000;
         list_buffers(min);
         pick(ID_BUFFER, BUFFERS + buf_first, N(BUFFERS) - buf_first, (unsigned)(tgt * 1000 + 0.5), &shown_buffer);
-        static unsigned drawn[3];
-        if (drawn[0] != shown_buffer || drawn[1] != shown_cycle || drawn[2] != view_min) {
+        play_level = play_update(&track, shown_buffer, shown_cycle, !wcscmp(st, L"STREAMING") && jbool(sub, "output_running"), problems, GetTickCount64() / 1000.0);
+        static unsigned drawn[4];
+        if (drawn[0] != shown_buffer || drawn[1] != shown_cycle || drawn[2] != view_min || drawn[3] != (unsigned)play_level) {
+            drawn[3] = (unsigned)play_level;
             drawn[0] = shown_buffer;
             drawn[1] = shown_cycle;
             drawn[2] = view_min;
