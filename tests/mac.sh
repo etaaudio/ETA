@@ -1,0 +1,14 @@
+#!/bin/sh
+# Everything ETA's Mac check does except installing: GitHub does that afterwards, on a machine of its own.
+# Also run on the owner's Mac by packaging/mac-updates.sh. Needs flac and Rust's x86_64-apple-darwin target.
+set -eux
+cd "$(dirname "$0")/.."
+make -C mac ARCH=arm64
+make -C mac ARCH=arm64 test-driver test-etad test-panel test-host
+sh eta-sender/eta-protocol/tests/decode_test.sh
+make -C linux eta-send-mac
+sh tests/run.sh
+(cd eta-receiver/tools/eta-tui && cargo build --release --locked)
+rm -rf dist
+ARCH=x86_64 sh packaging/macos-pkg.sh dist   # cross-compiled, not run
+ARCH=arm64 sh packaging/macos-pkg.sh dist
