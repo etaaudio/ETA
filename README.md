@@ -11,7 +11,7 @@ ETA is an open protocol and a set of small programs. A **sender** (a Mac, a Linu
 
 ![The sender's view in eta-tui: a FLAC album playing bit-perfect at 24-bit/96 kHz, no dropouts](docs/images/tui-sender.png)
 
-> **Status: 0.5.0, pre-release.** Works end to end on the hardware in [docs/HARDWARE.md](docs/HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](SECURITY.md)): use it on a direct cable or a home network you trust.
+> **Status: 0.5.1, pre-release.** Works end to end on the hardware in [docs/HARDWARE.md](docs/HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](SECURITY.md)): use it on a direct cable or a home network you trust.
 
 ## The ETA system
 
@@ -24,7 +24,7 @@ ETA puts the parts together: installers, packages and ETA Player. The parts have
 | Network | [The ETA protocol](https://github.com/etaaudio/eta-protocol/blob/main/docs/SPEC.md) | nothing: it's what they all speak |
 | Receive, on your own Linux | **ETA** (this one) | [The receiver](https://github.com/etaaudio/ETA/releases/latest) |
 | Receive, a whole system | [ODE](https://github.com/etaaudio/open-design-endpoint-gentoo) | [An SD card image](https://github.com/etaaudio/open-design-endpoint-gentoo/releases): ETA, AirPlay and others, with a web page |
-| Receive, ETA only | [Lyte OS](https://github.com/etaaudio/lyte-os) (experimental) | [SD card images](https://github.com/etaaudio/lyte-os#readme) for a Raspberry Pi 4 and a direct cable |
+| Receive, ETA only | [Lyte OS](https://github.com/etaaudio/lyte-os) (experimental) | [SD card images](https://github.com/etaaudio/lyte-os/releases) for a Raspberry Pi 4 and a direct cable |
 
 What each is built from (every arrow is a link in that repository, at an exact version):
 

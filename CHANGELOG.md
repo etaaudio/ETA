@@ -4,6 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-23
+
+- **The squares show how a setting plays.** In ETA Player (Mac and Windows) and eta-tui the buffer's squares are green when it plays clear, yellow for rare gaps, orange for gaps and red when it doesn't play. Before there is music it is a forecast, measured on one Raspberry Pi 4 with one USB DAC over a cable; after 20 seconds of music the receiver's own gaps and dry moments decide.
 - **ETA is built from three repositories of its own:** [eta-protocol](https://github.com/etaaudio/eta-protocol), [eta-sender](https://github.com/etaaudio/eta-sender) and [eta-receiver](https://github.com/etaaudio/eta-receiver), linked at exact versions. The programs, installers and download names are the same. To build from source, clone with `--recurse-submodules`, or download `ETA-<version>-source.tar.gz` from the release: GitHub's own "Source code" files leave the parts out.
 
 ## [0.5.0] - 2026-12-23
