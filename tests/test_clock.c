@@ -117,10 +117,72 @@ static void buffer_target(void)
     printf("ok   buffer target: holds 200 ms against an 80 ppm DAC; clamped to 10..500\n");
 }
 
+/* STATUS comes about every 100 ms by the receiver's clock, so against a cycle that fits 100 ms evenly it slides slowly.
+ * The buffer may not wander with it, whatever the cycle. */
+static void cycle_and_status(void)
+{
+    static const uint32_t cycles[] = { 250, 1000, 2000, 3000, 4000 };
+    for (int i = 0; i < 5; i++) {
+        eta_clock c;
+        const double rate = 44100, dac = 1 + 12e-6, C = cycles[i] * 1e-6;
+        eta_clock_init(&c, (uint32_t)rate, 0, 0);
+        eta_clock_set_target(&c, 24);
+        double sent = rate * .024, at = .0503, lo = 1e9, hi = -1e9;
+        int64_t ppb = 0;
+        for (long k = 1; k * C < 3600; k++) {
+            double t = k * C;   /* the next cycle leaves at t; the last one left at t - C */
+            for (; at <= t; at += .1 * (1 - 9e-6))
+                ppb = eta_clock_on_status(&c, eta_clock_sent(&c, (uint64_t)sent, (uint64_t)((t - C) * 1e9), (uint64_t)(at * 1e9), cycles[i]),
+                                          (uint64_t)(at * rate * dac), true, (uint64_t)(at * 1e9));
+            double level = (sent - t * rate * dac) * 1000 / rate;
+            if (t > 900) { lo = fmin(lo, level); hi = fmax(hi, level); }
+            sent += rate * C * (1 + ppb * 1e-9);
+        }
+        assert(hi - lo < .2);
+        assert(fabs((hi + lo) / 2 - (24 - cycles[i] / 2000.)) < .3);   /* the average is the target: half a cycle less just before a send */
+    }
+    printf("ok   the buffer holds within 0.2 ms at cycles of 0.25 to 4 ms\n");
+}
+
+/* Revision 1.12: under 10 ms, from the start of a stream, at 1.5 ms with a DAC whose offset isn't known yet. */
+static void small_buffer(void)
+{
+    static const double dacs[] = { 0, 40, -80 };
+    for (int i = 0; i < 3; i++) {
+        eta_clock c;
+        const double rate = 44100, dac = 1 + dacs[i] * 1e-6, C = 250e-6;
+        eta_clock_init(&c, (uint32_t)rate, 0, 0);
+        eta_clock_set_target_us(&c, 1500);
+        double sent = rate * .0015, at = .0503, lo = 1e9, hi = -1e9;
+        int64_t ppb = 0;
+        for (long k = 1; k * C < 600; k++) {
+            double t = k * C;
+            for (; at <= t; at += .1)
+                ppb = eta_clock_on_status(&c, eta_clock_sent(&c, (uint64_t)sent, (uint64_t)((t - C) * 1e9), (uint64_t)(at * 1e9), 250),
+                                          (uint64_t)(at * rate * dac), true, (uint64_t)(at * 1e9));
+            double level = (sent - t * rate * dac) * 1000 / rate;   /* its lowest, just before a send */
+            lo = fmin(lo, level);
+            hi = fmax(hi, level);
+            sent += rate * C * (1 + ppb * 1e-9);
+        }
+        assert(lo > 1.0 && hi < 2.0);
+    }
+    eta_clock c;
+    eta_clock_init(&c, 44100, 50000, 0);
+    c.integral = -50 / ETA_KI_PPM_PER_MS_S;
+    eta_clock_set_target_us(&c, 1500);
+    assert(fabs(c.integral * ETA_KI_TIGHT + 50) < 1e-9);   /* the learned offset survives the change */
+    eta_clock_set_target_us(&c, 20000);
+    assert(fabs(c.integral * ETA_KI_PPM_PER_MS_S + 50) < 1e-9 && c.target_ms == 20);
+    printf("ok   small buffer: 1.5 ms held within 0.5 ms from the start, DACs 80 ppm off included\n");
+}
+
 int main(void)
 {
     freeze_and_pause();
     buffer_target();
+    cycle_and_status();
+    small_buffer();
     static const double dacs[] = { -300, -80, 0, 80, 300 };
     printf("     DAC ppm  start   peak level error   offset settles (±2 ppm)   applied jitter\n");
     for (int s = 0; s < 2; s++)

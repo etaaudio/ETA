@@ -71,7 +71,7 @@ static struct {
     const char *iface, *file;
     eta_format fmt;
     uint32_t rate, max_packet;   /* max_packet 0 = interface MTU */
-    uint32_t cycle_us;           /* --cycle (SPEC 1.6): 250..4000 us, default 500 */
+    uint32_t cycle_us;           /* --cycle (SPEC 1.6): 125..4000 us, default 500 */
     uint32_t cycle_set;          /* the chosen cycle; cycle_us falls back to 500 for an older receiver */
     int dsd;                     /* DSD files: 0 auto (native if the DAC lists it, else DoP), 1 native, 2 DoP */
     double seconds;
@@ -118,7 +118,7 @@ typedef struct {
     uint32_t slips;
     uint64_t lag_at;
     eta_caps caps;               /* its last CAPS formats */
-    uint32_t buffer_ms;          /* CAPS BUFFER_MS (SPEC 1.4); 0 = 50 */
+    uint32_t buffer_us, buffer_min_us;   /* CAPS BUFFER_MS or BUFFER_US (SPEC 1.4, 1.12), and the smallest it can do; 0 = 50 ms */
     char rx_name[64], dac_name[64], last_error[96];
     struct { char id[65], name[41]; uint8_t flags; } rx_out[8];   /* CAPS OUTPUTS (SPEC 1.5): bit 0 in use, bit 1 leader (1.10) */
     int n_rx_out;
@@ -144,6 +144,7 @@ static struct {
     uint32_t cycles;             /* turns the send order (SPEC 11.4) */
     uint16_t bpf;
     uint64_t pos, limit;         /* group positions */
+    uint64_t sent_ns;            /* when the frames before pos left */
     eta_ts ts;
     eta_lap cur, next;
     int64_t cur_ppb, saved_ppb;
@@ -342,15 +343,23 @@ static int pick_leader(void)
     return -1;
 }
 
-/* SPEC 11.4: the leader holds the largest buffer level any member asked for. */
-static uint32_t group_buffer_ms(void)
+/* The smallest level every paired receiver can do (revision 1.12). */
+static uint32_t group_min_us(void)
 {
-    uint32_t ms = 0;
+    uint32_t us = 0;
+    for (int i = 0; i < ng; i++) if (g[i].paired && g[i].buffer_min_us > us) us = g[i].buffer_min_us;
+    return us ? us : ETA_BUFFER_MIN_MS * 1000;
+}
+
+/* SPEC 11.4: the leader holds the largest buffer level any member asked for. */
+static uint32_t group_buffer_us(void)
+{
+    uint32_t us = 0;
     for (int i = 0; i < ng; i++) {
-        uint32_t b = g[i].buffer_ms ? g[i].buffer_ms : ETA_TARGET_MS;
-        if (g[i].paired && b > ms) ms = b;
+        uint32_t b = g[i].buffer_us ? g[i].buffer_us : ETA_TARGET_MS * 1000;
+        if (g[i].paired && b > us) us = b;
     }
-    return ms ? ms : ETA_TARGET_MS;
+    return us ? us : ETA_TARGET_MS * 1000;
 }
 
 /* Formats every member with a DAC lists (a group plays one stream format). */
@@ -409,8 +418,9 @@ static void start_open(member *m, uint64_t now)
 static void start_group(uint64_t now)
 {
     s.pos = 0;
+    s.sent_ns = now;
     eta_clock_init(&s.clk, cfg.rate, s.saved_ppb, s.saved_integral);
-    eta_clock_set_target(&s.clk, group_buffer_ms());
+    eta_clock_set_target_us(&s.clk, group_buffer_us());
     eta_lap_init(&s.cur, now, cfg.rate * ETA_MAC_RING_MS / 1000, cfg.rate, (eta_timebase){ 1, 1 });
     s.cur_ppb = s.clk.ppb;
     s.next = s.cur;
@@ -472,7 +482,7 @@ static void member_stop(member *m, uint64_t now, enum st next)
     } else if (l != s.leader) {
         fprintf(stderr, "eta-send: %s now leads the group's clock\n", g[l].rx_name[0] ? g[l].rx_name : "the next receiver");
         s.leader = l;
-        eta_clock_set_target(&s.clk, group_buffer_ms());
+        eta_clock_set_target_us(&s.clk, group_buffer_us());
     }
 }
 
@@ -588,6 +598,7 @@ static void send_cycle(uint64_t now)
         }
     s.cycles++;
     s.pos += f;
+    s.sent_ns = now;
     if ((eof && !s.playing) || (s.limit && s.pos >= s.limit) || stop) {
         s.finished = true;
         stop_group(now, true);
@@ -751,8 +762,8 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
     m->last_error[0] = 0;
     bool restarted = new_epoch(m, epoch);
     m->caps_max_packet = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
-    m->buffer_ms = t->v[ETA_TAG_BUFFER_MS] && t->n[ETA_TAG_BUFFER_MS] == 2 ? eta_get16(t->v[ETA_TAG_BUFFER_MS]) : ETA_TARGET_MS;
-    eta_clock_set_target(&s.clk, group_buffer_ms());   /* SPEC 10.2, 11.4: aim for the largest level asked */
+    m->buffer_us = eta_buffer_caps(t->v[ETA_TAG_BUFFER_MS], t->n[ETA_TAG_BUFFER_MS], t->v[ETA_TAG_BUFFER_US], t->n[ETA_TAG_BUFFER_US], &m->buffer_min_us);
+    eta_clock_set_target_us(&s.clk, group_buffer_us());   /* SPEC 10.2, 11.4: aim for the largest level asked */
     m->n_rx_wait = 0;   /* revision 1.8: senders waiting to pair, for ETA Player's Allow (`rx pair <id>`) */
     for (size_t i = 0; i + ETA_DEVID_LEN + 1 <= t->nlist[2] && m->n_rx_wait < 4;) {
         size_t nl = t->list[2][i + ETA_DEVID_LEN];
@@ -832,7 +843,7 @@ static void on_status(member *m, const tlvs *t, uint16_t epoch, uint64_t now)
         m->underruns_seen = m->counters[3];
         eta_clock_underrun(&s.clk);
     }
-    eta_clock_on_status(&s.clk, s.pos - m->base, eta_get64(t->v[ETA_TAG_PLAYED_POS]), m->rx_running, now);
+    eta_clock_on_status(&s.clk, eta_clock_sent(&s.clk, s.pos, s.sent_ns, now, cfg.cycle_us) - m->base, eta_get64(t->v[ETA_TAG_PLAYED_POS]), m->rx_running, now);
 }
 
 static void on_error(member *m, const tlvs *t, uint64_t now)
@@ -1047,10 +1058,10 @@ static void publish_status(uint64_t now)
         s.playing || (cfg.driver && df.known && df.phys != ETA_PHYS_F32) ? "true" : "false",
         s.playing ? "ETA player" : cfg.driver ? (df.running ? HOST " (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
     n += snprintf(st + n, sizeof st - (size_t)n,
-        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%u,"
+        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,"
         "\"gaps\":%u,\"late_cycles\":%llu,\"underruns\":%u,\"packets\":%llu,\"overwrites\":0,\"late_io\":0,\"dropped\":%llu,",
         cfg.cycle_us, cfg.cycle_set, dsd_names[cfg.dsd], streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", m->max_packet, streaming ? m->ppc : 0, m->gen,
-        s.clk.ppb / 1000.0, streaming ? eta_clock_level_ms(&s.clk) : 0.0, group_buffer_ms(), m->counters[0], (unsigned long long)s.late_cycles,
+        s.clk.ppb / 1000.0, streaming ? eta_clock_level_ms(&s.clk) : 0.0, group_buffer_us() / 1000.0, group_min_us() / 1000.0, m->counters[0], (unsigned long long)s.late_cycles,
         m->counters[3], (unsigned long long)s.packets, (unsigned long long)s.dropped);
     const char *err = s.last_error[0] ? s.last_error : m->last_error;
     if (err[0]) n += snprintf(st + n, sizeof st - (size_t)n, "\"last_error\":%s,", jstr(err, a, sizeof a));
@@ -1215,6 +1226,8 @@ static int set_group(const char *list, uint64_t now)
 /* `cycle <us>` from eta-tui or the ETA tab: saved; a stream reopens at it (fixed per stream, SPEC 8.2). */
 static void set_cycle(uint64_t now, uint32_t us)
 {
+    if (us * 2 > group_buffer_us()) { snprintf(s.last_error, sizeof s.last_error, "cycle: the %g ms buffer needs half that or less", group_buffer_us() / 1000.0); return; }
+    s.last_error[0] = 0;
     FILE *f = fopen(state_path("cycle_us"), "w");
     if (f) { fprintf(f, "%u\n", us); fclose(f); }
     bool changed = us != cfg.cycle_us;
@@ -1224,21 +1237,23 @@ static void set_cycle(uint64_t now, uint32_t us)
 }
 
 /* `rx buffer <ms>`: SET to every paired receiver (SPEC 7.4); each answers with CAPS or ERROR BAD_SETTING. */
-static void rx_set_buffer(uint32_t ms)
+static void rx_set_buffer(uint32_t us)
 {
     bool any = false;
-    uint8_t bm[2];
-    eta_put16(bm, (uint16_t)ms);
+    uint8_t bv[4], tag;
+    uint8_t bn = (uint8_t)eta_buffer_set(us, bv, &tag);
+    if (us < group_min_us()) { snprintf(s.last_error, sizeof s.last_error, "rx buffer: the receiver's smallest is %g ms", group_min_us() / 1000.0); return; }
+    if (us < 2 * cfg.cycle_us) { snprintf(s.last_error, sizeof s.last_error, "rx buffer: %g ms needs a send cycle of half that or less", us / 1000.0); return; }
     for (int i = 0; i < ng; i++) {
         if (!g[i].paired) continue;
         eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, s.epoch);
-        ADD(ETA_TAG_BUFFER_MS, bm, 2);
+        ADD(tag, bv, bn);
         send_ctrl(&g[i].peer);
         any = true;
     }
     if (!any) { snprintf(s.last_error, sizeof s.last_error, "rx buffer: no receiver connected"); return; }
     s.last_error[0] = 0;
-    fprintf(stderr, "eta-send: asked for a %u ms buffer\n", ms);
+    fprintf(stderr, "eta-send: asked for a %g ms buffer\n", us / 1000.0);
 }
 
 /* `rx output <id> [<id>...]`: SET with one OUTPUT_ID each, in order, to the first receiver (SPEC 7.4):
@@ -1502,9 +1517,9 @@ static void timers(uint64_t now)
         }
         fprintf(stderr, "eta-send: unpaired from the status socket\n");
     }
-    uint32_t us = status_take_cycle(), ms = status_take_rx_buffer();
+    uint32_t us = status_take_cycle(), bus = status_take_rx_buffer();
     if (us) set_cycle(now, us);
-    if (ms) rx_set_buffer(ms);
+    if (bus) rx_set_buffer(bus);
     int dsd = status_take_dsd();
     if (dsd >= 0) set_dsd(dsd);
     int sm = status_take_mode();
@@ -1586,7 +1601,7 @@ static void parse_args(int argc, char **argv)
         case 'm': cfg.max_packet = (uint32_t)strtoul(optarg, NULL, 10); break;
         case 'c':
             cfg.cycle_us = (uint32_t)strtoul(optarg, NULL, 10);
-            if (!eta_cycle_ok(cfg.cycle_us)) { fprintf(stderr, "eta-send: --cycle must be 250..4000 us in steps of 250\n"); exit(2); }
+            if (!eta_cycle_ok(cfg.cycle_us)) { fprintf(stderr, "eta-send: --cycle must be 125 us, or 250..4000 in steps of 250\n"); exit(2); }
             cfg.cycle_set = cfg.cycle_us;
             break;
         case 's': cfg.seconds = strtod(optarg, NULL); break;
