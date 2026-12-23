@@ -1,10 +1,15 @@
 /* etad interface enumeration and JSON builders, no root and no BPF. SPDX-License-Identifier: MIT
  * Build: make -C mac test-etad */
 #include "etad.h"
+#include <poll.h>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <net/if.h>
+#include <unistd.h>
 
 static void escaping(void)
 {
@@ -59,8 +64,55 @@ static void scan(void)
     printf("ok   scanned %d interface(s), %d Wi-Fi\n", n, wifi);
 }
 
+/* The UDP binding over the loopback interface, against a socket standing in for a receiver. */
+static void udp(void)
+{
+    struct in6_addr a;
+    uint8_t k[6], k2[6];
+    assert(inet_pton(AF_INET6, "fe80::211:22ff:fe33:4455", &a) == 1);
+    udp_key(&a, k);
+    assert(is_udp(k) && !memcmp(k + 1, "\x11\x22\x33\x44\x55", 5) && (k[0] & 0xfe) == 0);   /* a MAC's address */
+    assert(inet_pton(AF_INET6, "fe80::a1b2:c3d4:e5f6:789", &a) == 1);
+    udp_key(&a, k2);
+    assert(is_udp(k2) && memcmp(k, k2, 6) && !is_udp((const uint8_t *)"\x02\x11\x22\x33\x44\x55"));
+
+    bpf_if t = { .fd = -1, .ufd = -1, .name = "lo0" };
+    int p[2];
+    assert(!pipe(p) && !fcntl(p[0], F_SETFL, O_NONBLOCK));
+    t.fd = p[0];   /* a raw side that never hears anything */
+    t.rcap = 4096;
+    t.rbuf = malloc(t.rcap);
+    udp_open(&t);
+    int rx = socket(AF_INET6, SOCK_DGRAM, 0);
+    struct sockaddr_in6 me = { .sin6_len = sizeof me, .sin6_family = AF_INET6, .sin6_port = htons(47111), .sin6_scope_id = if_nametoindex("lo0") }, from;
+    assert(t.rbuf && t.ufd >= 0 && inet_pton(AF_INET6, "fe80::1", &me.sin6_addr) == 1);
+    if (bind(rx, (struct sockaddr *)&me, sizeof me)) { printf("skip UDP over loopback: port 47111 is taken\n"); return; }
+    /* it says something first, as a receiver's CAPS answers a HELLO: from then on its key reaches it */
+    socklen_t l = sizeof from;
+    assert(!getsockname(t.ufd, (struct sockaddr *)&from, &l));
+    from.sin6_addr = me.sin6_addr;
+    from.sin6_scope_id = me.sin6_scope_id;
+    assert(sendto(rx, "caps", 4, 0, (struct sockaddr *)&from, sizeof from) == 4);
+    uint8_t b[64], src[6];
+    struct pollfd in = { .fd = t.ufd, .events = POLLIN };   /* loopback delivers a moment later */
+    assert(poll(&in, 1, 2000) == 1 && bpf_recv(&t, b, sizeof b, src) == 4 && !memcmp(b, "caps", 4) && is_udp(src));
+    assert(!bpf_recv(&t, b, sizeof b, src));
+    assert(!bpf_send(&t, src, "audio", 5) && recv(rx, b, sizeof b, 0) == 5 && !memcmp(b, "audio", 5));
+    int other = socket(AF_INET6, SOCK_DGRAM, 0);   /* not from the ETA port: ignored */
+    assert(sendto(other, "x", 1, 0, (struct sockaddr *)&from, sizeof from) == 1 && poll(&in, 1, 2000) == 1 && !bpf_recv(&t, b, sizeof b, src));
+    close(other); close(rx); close(p[1]);
+    bpf_close(&t);
+
+    bpf_if w = { 0 };   /* raw Ethernet gets three tries, then UDP joins in; after a pause raw is first again */
+    uint64_t s = 1000000000ull;
+    assert(!udp_wanted(&w, 100 * s) && !udp_wanted(&w, 101 * s) && !udp_wanted(&w, 102 * s) && udp_wanted(&w, 103 * s));
+    assert(udp_wanted(&w, 104 * s) && !udp_wanted(&w, 120 * s));
+    printf("ok   UDP: keys, both ways over loopback, raw tried first\n");
+}
+
 int main(void)
 {
+    udp();
     escaping();
     interfaces_json();
     scan();

@@ -33,7 +33,20 @@ typedef struct {
     uint32_t mtu;
     uint8_t *rbuf;
     size_t rcap, rlen, roff;
+    /* the UDP binding (SPEC 2.5) on the same interface */
+    int ufd;                  /* -1: none */
+    uint32_t ifindex;
+    int bcasts;               /* HELLO broadcasts in a row that found nobody to stay with */
+    uint64_t last_bcast;
+    struct { uint8_t key[6]; struct in6_addr ip; } udp[8];   /* receivers heard over UDP; udp_n counts on, the oldest goes */
+    unsigned udp_n;
 } bpf_if;
+/* A receiver on UDP goes by a 6-byte key wherever a raw one goes by its MAC: the last 6 bytes that identify its
+ * link-local address, with the group bit set. No MAC a frame comes from has that bit, so the two can't be mixed up. */
+static inline bool is_udp(const uint8_t key[6]) { return key[0] & 1; }
+void udp_key(const struct in6_addr *ip, uint8_t key[6]);
+void udp_open(bpf_if *t);                                          /* bpf_open does it; apart for the test */
+bool udp_wanted(bpf_if *t, uint64_t now);   /* at each HELLO broadcast: also over UDP? (raw Ethernet answers first: SPEC 11.2) */
 
 /* An Ethernet-type BSD interface (en*): wired or Wi-Fi. No root needed. */
 typedef struct {
@@ -89,7 +102,7 @@ typedef struct {
     uint8_t id[ETA_DEVID_LEN];   /* the receiver's DEVICE_ID, if it sent one */
     uint8_t mac[6];           /* its last address */
     char ifname[16];          /* the interface it was last reached on; "" from a revision 1.2 file */
-    uint8_t binding;          /* BIND_RAW (etad has no UDP binding yet) */
+    uint8_t binding;          /* BIND_RAW, or BIND_UDP: mac is then its key (is_udp) */
 } pair_rec;
 #define PAIR_FILE_LEN 41
 size_t pair_encode(const pair_rec *p, uint8_t out[PAIR_FILE_LEN]);
