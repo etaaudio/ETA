@@ -174,6 +174,7 @@ convert:;
     eta_histo_add(&W.send_h, (uint32_t)((now - st.last_send) * tb.numer / tb.denom / 1000));
     st.last_send = now;
     atomic_store_explicit(&shm->read_pos, st.read_pos, memory_order_release);
+    atomic_store_explicit(&W.sent_ns, now * tb.numer / tb.denom, memory_order_relaxed);
     atomic_store_explicit(&W.sent_wire_pos, st.wire_pos, memory_order_release);
 }
 

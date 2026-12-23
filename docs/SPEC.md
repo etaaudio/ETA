@@ -13,6 +13,7 @@
 *   **Revision 1.9 (2026-12-15):** groups: one sender plays one stream to several receivers that play in sync (Sections 10.3, 11.4). A receiver reports its lag in STATUS (SYNC_LAG, tag `0x23`); the sender tells the others to hold the first receiver's lag with the new message SYNC (type `0x18`, TARGET_LAG, tag `0x24`). A receiver before 1.9 drops SYNC as an unknown type and plays the group's stream unsynced; nothing changes for one receiver.
 *   **Revision 1.10 (2026-12-15):** several DACs on one receiver (Section 10.1). A receiver MAY play a stream to up to 4 playback devices at once; the first leads, and every STATUS value comes from it. OUTPUTS flags gain bit 1 (the leader), and SET MAY carry OUTPUT_ID up to 4 times, in order, the first to lead (Section 7.4). A receiver before 1.10 uses the last OUTPUT_ID and plays that device alone; a sender before 1.10 sees several devices marked in use.
 *   **Revision 1.11 (2026-12-22):** a sender follows a receiver that was set up again and has a new DEVICE_ID, when the same NAME answers at the same address (Section 11.1). Nothing on the wire changes.
+*   **Revision 1.12 (2026-12-23):** buffer levels under 10 ms. CAPS carries BUFFER_US (tag `0x25`): the level and the smallest the receiver can do, in µs; SET may ask for one. Beside a level under 10 ms, BUFFER_MS says 10, which is what an earlier sender then holds. The smallest is what the receiver can play from, not a promise that a given sender and network keep it filled. The cycle may also be 125 µs (OPEN CYCLE_US): a receiver that doesn't take it answers as for revision 1.6. A receiver MAY pair every sender that says HELLO, up to its limit (Section 11.3); eta-rx does unless `pair_all = off`.
 *   **License:** CC BY 4.0 (see `docs/LICENSE-SPEC`)
 *   **Design document:** `docs/designs/eta_design.md` (revision 3). Where the two disagree on wire behavior, this document wins.
 
@@ -20,7 +21,7 @@
 
 ETA (ETA) carries stereo audio from one sender (an Apple Silicon Mac) to one receiver (a Linux computer driving a DAC) over one direct Ethernet cable.
 
-*   **What travels:** audio packets go out on a fixed cycle, 500 µs by default (250 µs to 4 ms, the sender's choice).
+*   **What travels:** audio packets go out on a fixed cycle, 500 µs by default (125 µs to 4 ms, the sender's choice).
 *   **Who sets the speed:** the receiver reports how far the DAC has played, and the sender adjusts its rate so the DAC's clock sets the speed.
 *   **What arrives:** samples reach the DAC unchanged.
 
@@ -42,7 +43,7 @@ The words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as defined in RFC 
 | Term | Meaning |
 |---|---|
 | **Audio frame** | One sample for each of the two channels. For native DSD, one 32-bit DSD word for each channel. |
-| **Cycle** | A fixed period, 500 µs unless the sender chose another (250–4,000 µs). The sender sends a fixed number of audio packets every cycle. |
+| **Cycle** | A fixed period, 500 µs unless the sender chose another (125–4,000 µs). The sender sends a fixed number of audio packets every cycle. |
 | **Wire position** | A 64-bit count of audio frames since the stream opened. The first frame of a stream is position 0. |
 | **Stream** | The audio sent between one OPEN and the next CLOSE or OPEN. |
 | **Generation** | A 16-bit stream identifier chosen by the sender for each stream. |
@@ -245,7 +246,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x08` | FORMAT | 1 byte format code | single |
 | `0x09` | RATE | 4 bytes, meaning per Section 5.1 | single |
 | `0x0A` | PACKETS_PER_CYCLE | 1 byte, 1–255 | single |
-| `0x0B` | CYCLE_US | 2 bytes: the cycle in µs, 250–4,000, a multiple of 250 (500 before revision 1.6) | single |
+| `0x0B` | CYCLE_US | 2 bytes: the cycle in µs: 250–4,000, a multiple of 250, or 125 since revision 1.12 (only 500 before revision 1.6) | single |
 | `0x0C` | ALSA_BUFFER | 4 bytes: receiver output buffer size in frames | single |
 | `0x0D` | ALSA_PERIOD | 4 bytes: receiver output period in frames | single |
 | `0x10` | PLAYED_POS | 8 bytes: wire position of the next frame the DAC will play (Section 10) | single |
@@ -269,6 +270,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | `0x22` | WAITING | a sender waiting to pair: DEVICE_ID (16 bytes), name length (1), name (UTF-8, cut to 40 bytes); one TLV per sender, at most 4 (Section 11.3) | single, repeated |
 | `0x23` | SYNC_LAG | 8 bytes: the receiver's lag in ns (signed, 4 bytes), then slips since OPEN (4 bytes) (Section 10.3) | single |
 | `0x24` | TARGET_LAG | 4 bytes: in SYNC, the lag in ns a follower holds (signed; 1 to 1,000,000,000) (Section 10.3) | single |
+| `0x25` | BUFFER_US | revision 1.12. In CAPS 8 bytes: the buffer level, then the smallest the receiver can do; in SET 4 bytes: the level. µs, 250–500,000 | single |
 
 ## 7. Messages
 
@@ -295,8 +297,8 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 | Message | Required | Optional |
 |---|---|---|
 | HELLO | VERSIONS | NAME, DEVICE_ID, HOST_ID |
-| CAPS | VERSIONS (the one chosen version), NAME, FORMATS, MAX_PACKET, STATE | DAC_NAME, DEVICE_ID, BUFFER_MS, OUTPUTS, WAITING |
-| SET | at least one of BUFFER_MS, OUTPUT_ID, PAIR_ID | — |
+| CAPS | VERSIONS (the one chosen version), NAME, FORMATS, MAX_PACKET, STATE | DAC_NAME, DEVICE_ID, BUFFER_MS, BUFFER_US, OUTPUTS, WAITING |
+| SET | at least one of BUFFER_MS, BUFFER_US, OUTPUT_ID, PAIR_ID | — |
 | SYNC | GENERATION, TARGET_LAG | — |
 | OPEN | GENERATION, FORMAT, RATE, MAX_PACKET, PACKETS_PER_CYCLE, CYCLE_US | TAKEOVER |
 | OPEN_OK | GENERATION | ALSA_BUFFER, ALSA_PERIOD |
@@ -338,6 +340,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 
 *   **Who:** only a paired sender (Section 11). A receiver MUST ignore SET from anyone else, and MAY ignore all SET by local configuration.
 *   **BUFFER_MS:** the receiver changes its buffer level (10–500 ms) exactly as a local change would (Section 10.2): it ends a running stream and sends CAPS to its paired senders.
+*   **BUFFER_US (revision 1.12):** the same in µs, for a level under 10 ms; it goes before a BUFFER_MS beside it. A sender MUST NOT send it below the smallest level in the receiver's CAPS, nor below two of its send cycles. A receiver answers a level it can't do with ERROR `BAD_SETTING`.
 *   **PAIR_ID:** the receiver pairs the waiting sender with that DEVICE_ID (Section 11.3).
 *   **OUTPUT_ID:** the receiver switches to that playback device (an id from its latest OUTPUTS): it stops a running stream, opens the device, and sends CAPS with the new formats.
 *   **Several OUTPUT_IDs (revision 1.10):** a receiver that plays several DACs (Section 10.1) takes up to 4, in order: the first leads. More than it supports, an unknown id or one listed twice gets ERROR `BAD_SETTING`. A receiver before 1.10 keeps only the last and plays that device alone (Appendix A.17).
@@ -355,7 +358,7 @@ Other codes are reserved. A receiver MUST reject an OPEN with an unknown format 
 3.  The receiver checks the request, prepares its output and answers OPEN_OK. If it can't, it answers ERROR (`UNSUPPORTED_FORMAT`, `BAD_PACKET_SIZE` or `NO_DAC`).
 4.  After OPEN_OK, the sender starts the cycle at wire position 0, sequence 0.
 
-**Starting playback.** A receiver MUST NOT start playback until it has buffered at least 10 ms of audio. It SHOULD start once it holds its buffer level (the BUFFER_MS it sent in CAPS, else 50 ms), counting frames queued to the DAC driver plus frames received and not yet written.
+**Starting playback.** A receiver MUST NOT start playback until it has buffered at least 10 ms of audio, or its BUFFER_US level when that is lower (revision 1.12). It SHOULD start once it holds its buffer level (the BUFFER_MS it sent in CAPS, else 50 ms), counting frames queued to the DAC driver plus frames received and not yet written.
 
 **Changing format.** A sender MUST send a new OPEN, with a new generation, for any change of format or rate.
 
@@ -438,7 +441,7 @@ These are the minimum rules that let any sender follow any receiver's DAC clock.
 *   **No resampling:** the sender MUST follow the DAC by changing its frame rate, never by resampling.
 *   **Limits:** it MUST NOT change its rate offset by more than 20 ppm per second, and MUST NOT let the offset exceed ±500 ppm of nominal.
 *   **Lost STATUS:** if no STATUS arrives for 500 ms, the sender MUST hold its rate offset where it is.
-*   **Target level:** the sender aims for the receiver's BUFFER_MS from its latest CAPS, or 50 ms if CAPS had none. A larger level rides out longer network stalls (Wi-Fi); a smaller one lowers latency. A sender that reports output latency to its audio system SHOULD include the level.
+*   **Target level:** the sender aims for the receiver's BUFFER_MS from its latest CAPS, or 50 ms if CAPS had none; a sender that knows BUFFER_US takes the level from it instead. A larger level rides out longer network stalls (Wi-Fi); a smaller one lowers latency. A sender that reports output latency to its audio system SHOULD include the level.
 *   **Changing the level:** a receiver that changes its BUFFER_MS sends CAPS to its paired senders and ends a running stream as if T_IDLE had expired, so the next stream starts at the new level.
 
 ### 10.3 Group sync (revision 1.9)
@@ -495,7 +498,8 @@ A group's receivers each follow their own DAC, and a sender's rate can follow on
 *   **Same computer:** a sender MAY send HOST_ID in HELLO: 16 bytes derived from the computer's own identifier, the same for every sender on it, and not that identifier itself. A paired receiver stores each peer's HOST_ID with its pairing. A HELLO with a DEVICE_ID no peer has and the HOST_ID of a paired peer is paired at once, as if the user had paired it.
 *   **Waiting senders:** a paired receiver lists, in CAPS to its peers, senders that said HELLO in the last 60 s with a DEVICE_ID and aren't paired (WAITING, at most 4). It sends CAPS to every peer when a sender starts waiting (new, or not heard for 60 s) and when one is paired.
 *   **Letting one in:** a paired sender pairs a waiting sender with SET PAIR_ID. The receiver answers with CAPS to every peer, the new one included; an unknown DEVICE_ID or a full list gets ERROR `BAD_SETTING`. A receiver that ignores SET by local configuration (Section 7.4) ignores PAIR_ID too.
-*   **Trust:** both rules extend trust from a peer the user already paired. Neither adds authentication: HOST_ID can be copied like DEVICE_ID (Section 14).
+*   **Pairing everyone (revision 1.12):** a receiver MAY pair every sender that says HELLO while it has room, by local configuration. A sender the user unpairs there one by one SHOULD stay out until someone lets it in. Any computer on the network can then take over the DAC (Section 7.4 and TAKEOVER included), so a receiver SHOULD offer a way to turn it off.
+*   **Trust:** the first and third rules extend trust from a peer the user already paired; pairing everyone trusts the whole network. None adds authentication: HOST_ID can be copied like DEVICE_ID (Section 14).
 
 ### 11.4 Groups (revision 1.9)
 

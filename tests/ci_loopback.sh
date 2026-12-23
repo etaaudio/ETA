@@ -145,7 +145,7 @@ pair_pass() {
     ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up &&
         ip link add link wa name wa2 type macvlan mode bridge && ip link set wa2 up &&
         ip link add link wa name wa3 type macvlan mode bridge && ip link set wa3 up || exit 1
-    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\npair_all = off\n' "$D" > "$D/rx.conf"
     rm -f "$D/peer"
     mac() { ip -o link show "$1" | sed 's/.*link\/ether \([0-9a-f:]*\).*/\1/'; }
     ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 16 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
@@ -327,7 +327,7 @@ cycle_pass() {
     ip link add name wa type veth peer name wb && ip link set wa mtu 9000 && ip link set wb mtu 9000 &&
         ip link set wa up && ip link set wb up || exit 1
     printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
-    for cyc in 250 4000; do
+    for cyc in 125 250 4000; do
         ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds $((SECS + 10)) --status-socket "$D/s.sock" \
             > "$D/rx.out" 2> "$D/rx.err" &
         rxp=$!
