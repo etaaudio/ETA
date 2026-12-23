@@ -91,7 +91,9 @@ static char *reply_for(char *cmd)
         else { play_seek(strtod(cmd + 10, NULL)); return strdup("{\"ok\":true}\n"); }
     } else if (!strncmp(cmd, "rx buffer ", 10) || !strncmp(cmd, "rx output ", 10)) {   /* SPEC 7.4: the receiver's settings */
         bool buf = cmd[3] == 'b';
-        if (control_rx_set(buf ? (uint32_t)strtoul(cmd + 10, NULL, 10) : 0, buf ? NULL : cmd + 10, &err) == 0)
+        uint32_t us = buf ? eta_buffer_parse(cmd + 10) : 0;
+        if (buf && !us) err = "buffer must be 10..500 ms, or less if the receiver can (1.5)";
+        else if (control_rx_set(us, buf ? NULL : cmd + 10, &err) == 0)
             return strdup("{\"ok\":true}\n");
     } else if (!strncmp(cmd, "rx pair ", 8)) {   /* revision 1.8: let a waiting sender in */
         if (control_rx_pair(cmd + 8, &err) == 0) return strdup("{\"ok\":true}\n");

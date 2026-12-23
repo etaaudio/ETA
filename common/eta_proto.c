@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "eta_proto.h"
+#include <stdlib.h>
 #include <string.h>
 
 static int check_common(const uint8_t *buf, size_t len)
@@ -216,4 +217,32 @@ int eta_host_id(uint8_t out[ETA_DEVID_LEN])
         for (int i = 0; i < 8; i++) out[half * 8 + i] = (uint8_t)(x >> (8 * i));
     }
     return 0;
+}
+
+uint32_t eta_buffer_parse(const char *ms)
+{
+    char *e;
+    double v = strtod(ms, &e);
+    if (e == ms || *e || !(v >= 0.25 && v <= 500)) return 0;
+    uint32_t us = (uint32_t)(v * 1000 + 0.5);
+    return us >= 10000 && us % 1000 ? 0 : us;
+}
+
+uint32_t eta_buffer_caps(const uint8_t *ms, uint8_t ms_len, const uint8_t *us, uint8_t us_len, uint32_t *smallest)
+{
+    *smallest = 10000;
+    if (us && us_len == 8 && eta_get32(us) >= 250 && eta_get32(us) <= 500000 && eta_get32(us + 4) >= 250) {
+        if (eta_get32(us + 4) < 10000) *smallest = eta_get32(us + 4);
+        return eta_get32(us);
+    }
+    uint32_t v = ms && ms_len == 2 ? eta_get16(ms) : 0;
+    return (v ? v : 50) * 1000;   /* the default without BUFFER_MS */
+}
+
+size_t eta_buffer_set(uint32_t us, uint8_t val[4], uint8_t *tag)
+{
+    *tag = us < 10000 ? ETA_TAG_BUFFER_US : ETA_TAG_BUFFER_MS;
+    if (us < 10000) { eta_put32(val, us); return 4; }
+    eta_put16(val, (uint16_t)(us / 1000));
+    return 2;
 }
