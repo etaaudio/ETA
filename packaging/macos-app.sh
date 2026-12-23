@@ -11,5 +11,6 @@ tui=$PWD/tools/eta-tui/target/$rt/release/eta-tui
 [ -x "$tui" ] || (cd tools/eta-tui && RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build" cargo build --release --locked --target "$rt" >/dev/null \
         && /usr/bin/strip -S -x "$tui") \
     || { echo "eta-tui didn't build for $arch: rustup target add $rt" >&2; exit 1; }
-make -C mac ARCH="$arch" OUT="build/$arch" TUI="$tui" app >/dev/null
+# -Wl,-S: nor in the C programs, where the debug map names every object file.
+make -C mac ARCH="$arch" OUT="build/$arch" TUI="$tui" RELEASE=-Wl,-S app >/dev/null
 echo "$PWD/mac/build/$arch/ETA Player.app"
