@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Mac: receivers that only take UDP.** etad now also speaks the IPv6 link-local UDP binding (SPEC 2.5), so it finds, pairs with and plays to a receiver without raw Ethernet. Raw Ethernet gets three tries first and stays preferred. `paths` in the status says `udp` or `raw`.
+
 ## [0.4.8] - 2026-12-22
 
 - **The receiver's helper thread wakes about 100 times a second instead of 1,000,** idle or playing. On a Raspberry Pi 4 it was the busiest waker on the cores beside the polling one. For a second after a control packet it still looks every 2 ms.
