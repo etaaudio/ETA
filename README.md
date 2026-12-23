@@ -65,14 +65,14 @@ Get the file for each machine from the **[latest release](https://github.com/eta
 
 | Machine | Download | Then |
 |---|---|---|
-| **Mac**, Apple Silicon | `ETA-<version>-macOS.dmg` | Drag **ETA Player** to Applications, open it and choose **Install** (macOS 14+) |
-| **Mac**, Intel (beta) | `ETA-<version>-macOS-x86_64.dmg` | The same |
+| **Mac**, Apple Silicon | `ETA-<version>-macOS.pkg` | Open it and follow the steps (macOS 13+; ETA Player needs 14) |
+| **Mac**, Intel (beta) | `ETA-<version>-macOS-x86_64.pkg` | The same |
 | **Raspberry Pi** (64-bit Pi OS), **Debian, Ubuntu** | `eta-receiver_<version>_arm64.deb` (`_amd64` on a PC) | `sudo apt install ./eta-receiver_*.deb`, then `sudo eta-setup` (for a sender: `sudo eta-setup sender`) |
 | **AudioLinux, Arch** | `eta-receiver-<version>-1-<arch>.pkg.tar.*` | `sudo pacman -U eta-receiver-*.pkg.tar.*`, then `sudo eta-setup` |
 | **Gentoo, GentooPlayer, other Linux** | `eta-receiver-<version>-linux-<arch>.tar.gz` | Unpack it and run `sudo sh install.sh`, which runs `eta-setup` ([docs/INSTALL.md](docs/INSTALL.md); Gentoo also has an ebuild) |
 | **Windows 10/11** (beta) | `ETA-<version>-windows-setup.exe` | Run it, or use the one command [below](#or-one-command); Speakers (ETA) needs test signing on ([below](#sender-windows-beta)) |
 
-The Mac files aren't notarized yet: if macOS blocks one, allow it under System Settings → Privacy & Security → **Open Anyway**. A `.pkg` is there too, for macOS 13. Every file's SHA-256 is in `SHA256SUMS`.
+The Mac files aren't notarized yet: if macOS blocks one, allow it under System Settings → Privacy & Security → **Open Anyway**. Some releases also have a `.dmg`: drag **ETA Player** to Applications, open it and choose **Install** (macOS 14+). Every file's SHA-256 is in `SHA256SUMS`.
 
 ### Or one command
 
