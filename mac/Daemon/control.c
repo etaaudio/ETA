@@ -268,7 +268,8 @@ static bool peer_mac_on(int ifi, uint8_t mac[6])
 }
 
 /* Paths to the paired receiver (SPEC 11.2) as interface indices; *cur: the pinned one's
- * position, or -1. etad has only the raw Ethernet binding, so a path is an interface. */
+ * position, or -1. A path is an interface: raw or UDP there follows from
+ * how the receiver answers (is_udp). */
 static int current_paths(int *out, int *cur)
 {
     path_in in[ETAD_MAX_IF];
@@ -716,7 +717,7 @@ static void mleave(member *m, uint64_t now, enum st next)
 static void start_probe(uint64_t now)
 {
     int pin = atomic_load(&c.pinned);
-    uint32_t sz = c.ifs[pin].mtu;
+    uint32_t sz = c.ifs[pin].mtu - (is_udp(c.pr.mac) ? 48 : 0);   /* IPv6 and UDP headers (SPEC 2.5) */
     if (c.caps_max_packet < sz) sz = c.caps_max_packet;
     if (sz > ETA_MAX_PACKET) sz = ETA_MAX_PACKET;
     if (sz < ETA_MIN_PACKET) sz = ETA_MIN_PACKET;   /* the peer's MAX_PACKET is input: 24 would divide by zero */
@@ -917,7 +918,7 @@ static void move_peer(int ifi, const uint8_t src[6], uint64_t now)
     if (pin >= 0) bpf_set_peer(&c.ifs[pin], NULL);
     memcpy(c.pr.mac, src, 6);
     strlcpy(c.pr.ifname, c.ifs[ifi].name, sizeof c.pr.ifname);
-    c.pr.binding = BIND_RAW;
+    c.pr.binding = is_udp(src) ? BIND_UDP : BIND_RAW;
     save_pair();
     atomic_store_explicit(&c.pinned, ifi, memory_order_release);
     bpf_set_peer(&c.ifs[ifi], ng > 1 ? NULL : src);
@@ -941,6 +942,7 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
         memset(&c.pr, 0, sizeof c.pr);
         c.pr.paired = true;
         memcpy(c.pr.mac, src, 6);
+        c.pr.binding = is_udp(src) ? BIND_UDP : BIND_RAW;
         if (devid) { c.pr.has_id = true; memcpy(c.pr.id, devid, ETA_DEVID_LEN); }
         strlcpy(c.pr.ifname, c.ifs[ifi].name, sizeof c.pr.ifname);
         save_pair();
@@ -1170,7 +1172,7 @@ static void note_seen(int ifi, const uint8_t *b, int len, const uint8_t src[6], 
         if (t.v[ETA_TAG_NAME]) memcpy(nm, t.v[ETA_TAG_NAME], t.n[ETA_TAG_NAME] < 63 ? t.n[ETA_TAG_NAME] : 63);
         if (t.v[ETA_TAG_DAC_NAME]) memcpy(dac, t.v[ETA_TAG_DAC_NAME], t.n[ETA_TAG_DAC_NAME] < 63 ? t.n[ETA_TAG_DAC_NAME] : 63);
         peers_note(&c.seen, src, devid, ours ? PEER_PAIRED : PEER_AVAILABLE, nm, dac, ifi, now);
-        if (ours) {
+        if (ours && !(is_udp(src) && c.mac_on_ok[ifi] && !is_udp(c.mac_on[ifi]))) {   /* raw is preferred */
             memcpy(c.mac_on[ifi], src, 6);
             c.mac_on_ok[ifi] = true;
         }
@@ -1188,7 +1190,7 @@ static int midx(const member *m) { return (int)(m - g); }
 
 static void mprobe(member *m, uint64_t now)
 {
-    uint32_t sz = c.ifs[m->ifi].mtu;
+    uint32_t sz = c.ifs[m->ifi].mtu - (is_udp(m->mac) ? 48 : 0);
     if (m->caps_max_packet < sz) sz = m->caps_max_packet;
     if (sz > ETA_MAX_PACKET) sz = ETA_MAX_PACKET;
     if (sz < ETA_MIN_PACKET) sz = ETA_MIN_PACKET;   /* the peer's MAX_PACKET is input, as in start_probe */
@@ -1405,6 +1407,7 @@ static int member_of(int ifi, const eta_ctrl_hdr *h, const eta_tlv_index *t, con
         if (!m->paired) continue;
         if (devid && m->has_id) {
             if (memcmp(devid, m->id, ETA_DEVID_LEN)) continue;
+            if (is_udp(src) && !is_udp(m->mac) && ifi == m->ifi && m->st != DISCOVERING && m->st != FAULT) return i;   /* answered both ways: raw stays */
             if (memcmp(src, m->mac, 6) || ifi != m->ifi) move_member(m, ifi, src, now);
             return i;
         }
@@ -1487,6 +1490,7 @@ static void on_packet(int ifi, const uint8_t *b, int len, const uint8_t src[6], 
         /* SPEC 11.1: a CAPS with the paired DEVICE_ID is the paired receiver, moved */
         int m = pair_match(&c.pr, src, c.ifs[ifi].name, caps_devid(&t));
         if (m == PM_MOVE && !move_ok(ifi)) return;
+        if (m == PM_MOVE && is_udp(src) && !is_udp(c.pr.mac) && ifi == pinned && c.st != FAULT) return;   /* answered both ways: raw stays (SPEC 11.2) */
         if (!on_path && m != PM_MOVE) return;   /* another path answers only to move there */
         if (m == PM_STRANGER) {
             if (on_path && ng == 1)   /* e.g. a revision 1.2 receiver on another interface: its MAC differs */
@@ -1584,8 +1588,8 @@ static void member_tick(member *m, uint64_t now, bool open)
     case PROBING:
         if (now < m->timer) break;
         if (m->tries < 3) { m->tries++; send_mprobe(m, now); break; }
-        fprintf(stderr, "etad [%s]: no PROBE_OK at %u bytes; using 1500\n", mname(m), m->probe_size);
-        m->max_packet = 1500;
+        fprintf(stderr, "etad [%s]: no PROBE_OK at %u bytes\n", mname(m), m->probe_size);
+        m->max_packet = m->probe_size < 1500 ? m->probe_size : 1500;   /* UDP: 1452 at most */
         if (!mopen(m, now)) mgo(m, READY);
         break;
     case OPENING:
@@ -1726,8 +1730,8 @@ static void tick(void)
     case PROBING:
         if (now < c.timer) break;
         if (c.tries < 3) { c.tries++; send_probe(now); break; }
-        fprintf(stderr, "etad: no PROBE_OK at %u bytes; using 1500\n", c.probe_size);
-        c.max_packet = 1500;
+        fprintf(stderr, "etad: no PROBE_OK at %u bytes\n", c.probe_size);
+        c.max_packet = c.probe_size < 1500 ? c.probe_size : 1500;
         if (!start_open(now)) go(READY);
         break;
     case OPENING:
@@ -1856,9 +1860,10 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
         else fprintf(stderr, "etad: ignoring the saved group in %s\n", p);
     }
     go(DISCOVERING);
-    for (int i = 0; i < nifs; i++) {
-        dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)ifs[i].fd, 0, q);
-        int ifi = i;
+    for (int k = 0; k < 2 * nifs; k++) {   /* raw, then UDP: bpf_recv reads both */
+        int ifi = k / 2, fd = k % 2 ? ifs[ifi].ufd : ifs[ifi].fd;
+        if (fd < 0) continue;
+        dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, q);
         dispatch_source_set_event_handler(s, ^{
             static uint8_t buf[ETA_MAX_PACKET + 64];
             uint8_t src[6];
@@ -2038,6 +2043,7 @@ static void pair_with(const peer_seen *d, const char *id, uint64_t now)
     memset(&c.pr, 0, sizeof c.pr);
     memset(c.mac_on_ok, 0, sizeof c.mac_on_ok);
     memcpy(c.pr.mac, mac, 6);
+    c.pr.binding = is_udp(mac) ? BIND_UDP : BIND_RAW;
     c.pr.paired = true;
     c.pr.has_id = has_id;
     memcpy(c.pr.id, devid, ETA_DEVID_LEN);
@@ -2422,11 +2428,12 @@ char *control_status_json(void)
         char mine[2 * ETA_DEVID_LEN + 1], pid[2 * ETA_DEVID_LEN + 3] = "null", paths[ETAD_MAX_IF * 64 + 8];
         eta_devid_hex(c.devid, mine);
         if (c.pr.paired && c.pr.has_id) { pid[0] = '"'; eta_devid_hex(c.pr.id, pid + 1); strcat(pid, "\""); }
+        uint8_t pm[6];
         int pl[ETAD_MAX_IF], pcur, np = current_paths(pl, &pcur);
         size_t pk = (size_t)snprintf(paths, sizeof paths, "[");
         for (int i = 0; i < np; i++)
-            pk += (size_t)snprintf(paths + pk, sizeof paths - pk, "%s{\"interface\":\"%s\",\"binding\":\"raw\",\"current\":%s}", i ? "," : "",
-                                   c.ifs[pl[i]].name, i == pcur ? "true" : "false");
+            pk += (size_t)snprintf(paths + pk, sizeof paths - pk, "%s{\"interface\":\"%s\",\"binding\":\"%s\",\"current\":%s}", i ? "," : "",
+                                   c.ifs[pl[i]].name, peer_mac_on(pl[i], pm) && is_udp(pm) ? "udp" : "raw", i == pcur ? "true" : "false");
         snprintf(paths + pk, sizeof paths - pk, "]");
         char le[400];
         if (json_str(a, sizeof a, c.dac_name, true) < 0) strcpy(a, "\"\"");
