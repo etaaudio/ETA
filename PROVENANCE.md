@@ -16,7 +16,7 @@ Design item 3. Where the ideas in ETA came from, and the rules that keep it a cl
 | BlackHole (GPL-3.0) | That a HAL plug-in can follow an outside clock by changing timestamp spacing in `GetZeroTimeStamp`; a ring indexed by sample time; the late-write check; testing a plug-in without `coreaudiod`; installer permissions |
 | AES67, AVB/IEEE 1722, Dante, RAAT, NAA, squeezelite, UPnP | Considered and rejected (see the design's Alternatives); no protocol elements reused |
 | libpcap `pcap-bpf.c` | How BPF descriptors are set up on macOS |
-| Microsoft SimpleAudioSample (MS-PL) | **Code, not just ideas:** the Windows driver in `windows/driver/` is built from it and stays under the MS-PL with Microsoft's notices |
+| Microsoft SimpleAudioSample (MS-PL) | **Code, not just ideas:** the Windows driver in `windows/driver/` (in eta-sender) is built from it and stays under the MS-PL with Microsoft's notices |
 | Linux `tools/testing/selftests/net/psock_tpacket.c` | How a TPACKET_V2 ring is set up and walked |
 
 ## Sources consulted

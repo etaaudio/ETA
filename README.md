@@ -15,16 +15,28 @@ ETA is an open protocol and a set of small programs. A **sender** (a Mac, a Linu
 
 ## The ETA system
 
-ETA is the shared part. The others import a named ETA version, so each release says which ETA is inside.
+ETA puts the parts together: installers, packages and ETA Player. The parts have their own repositories, which the other projects use too.
 
 | Step | Project | What you download |
 |---|---|---|
 | Play and send | **ETA** (this one) | [ETA for Mac and Windows](https://github.com/etaaudio/ETA/releases/latest), with ETA Player |
 | Play and send, with tone controls | [BAE Sender](https://github.com/etaaudio/bae-sender) | [BAE for Mac](https://github.com/etaaudio/bae-sender/releases/latest), next to ETA |
-| Network | [The ETA protocol](docs/SPEC.md) | nothing: it's what they all speak |
+| Network | [The ETA protocol](https://github.com/etaaudio/eta-protocol/blob/main/docs/SPEC.md) | nothing: it's what they all speak |
 | Receive, on your own Linux | **ETA** (this one) | [The receiver](https://github.com/etaaudio/ETA/releases/latest) |
 | Receive, a whole system | [ODE](https://github.com/etaaudio/open-design-endpoint-gentoo) | [An SD card image](https://github.com/etaaudio/open-design-endpoint-gentoo/releases): ETA, AirPlay and others, with a web page |
 | Receive, ETA only | [Lyte OS](https://github.com/etaaudio/lyte-os) (experimental) | [SD card images](https://github.com/etaaudio/lyte-os#readme) for a Raspberry Pi 4 and a direct cable |
+
+What each is built from (every arrow is a link in that repository, at an exact version):
+
+```
+eta-protocol ─▶ eta-sender ───▶ ETA, BAE Sender
+     ├────────▶ eta-receiver ─▶ ETA, ODE
+     └────────▶ Lyte OS
+```
+
+- [eta-protocol](https://github.com/etaaudio/eta-protocol): the protocol and the code every program shares
+- [eta-sender](https://github.com/etaaudio/eta-sender): the Mac, Windows and Linux senders
+- [eta-receiver](https://github.com/etaaudio/eta-receiver): the receiver, `eta-setup` and `eta-tui`
 
 ## Platforms
 
@@ -35,7 +47,7 @@ ETA is the shared part. The others import a named ETA version, so each release s
 | **Linux** (Raspberry Pi, x86-64, ARM64) | ✅ Working: an **ETA** output for ALSA apps (PipeWire: untested) | ✅ Working: `.deb`, Arch, Gentoo, portable tarball |
 | **Windows** 10/11 | 🧪 **Beta**: ETA Direct (ASIO) on any PC; Speakers (ETA) with test signing only | — |
 
-Sender and receiver talk over wired Ethernet (Wi-Fi works, experimentally). The protocol is open ([docs/SPEC.md](docs/SPEC.md)), so other senders and receivers can join.
+Sender and receiver talk over wired Ethernet (Wi-Fi works, experimentally). The protocol is open ([docs/SPEC.md](https://github.com/etaaudio/eta-protocol/blob/main/docs/SPEC.md)), so other senders and receivers can join.
 
 ## Install
 
@@ -93,11 +105,11 @@ It downloads the latest `ETA-<version>-windows-setup.exe`, checks its SHA-256 ag
 *   **Mac sender:** choose **ETA** in System Settings → Sound → Output (it appears once the receiver answers), then play. `eta status` and `eta-tui` show the link.
 *   **Linux sender:** play to **ETA** (PipeWire / sound settings) or the `eta` ALSA device (MPD, squeezelite, `aplay -D eta`).
 
-From source: `cd linux && sudo sh setup-receiver.sh` (receiver), `make -C mac && sudo sh mac/dev_install.sh` (Mac sender). Details, Wi-Fi and troubleshooting: [docs/INSTALL.md](docs/INSTALL.md).
+From source: `git clone --recurse-submodules https://github.com/etaaudio/ETA`, then `cd linux && sudo sh setup-receiver.sh` (receiver), `make -C mac && sudo sh mac/dev_install.sh` (Mac sender). Details, Wi-Fi and troubleshooting: [docs/INSTALL.md](docs/INSTALL.md).
 
 ### Sender: Windows (beta)
 
-`eta-send.exe` with the **Speakers (ETA)** driver: bit-perfect for players in exclusive mode. The driver isn't signed by Microsoft yet, so it only installs on PCs with test signing turned on: try it on a development machine, not your everyday PC. **ETA Direct** (`eta-direct.dll`) is for DAWs and players that bypass the Windows mixer: choose the ASIO driver type in their audio settings, then **ETA Direct**. Same clocking, bit-perfect for 16/24/32-bit integer audio. It is a plain DLL, not a kernel driver, so it installs on any PC: with test signing off the installer adds ETA Direct and ETA Player without Speakers (ETA). Install with the [one command](#or-one-command) or `ETA-<version>-windows-setup.exe` from the [latest release](https://github.com/etaaudio/ETA/releases/latest); building it yourself: [windows/driver/README.md](windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
+`eta-send.exe` with the **Speakers (ETA)** driver: bit-perfect for players in exclusive mode. The driver isn't signed by Microsoft yet, so it only installs on PCs with test signing turned on: try it on a development machine, not your everyday PC. **ETA Direct** (`eta-direct.dll`) is for DAWs and players that bypass the Windows mixer: choose the ASIO driver type in their audio settings, then **ETA Direct**. Same clocking, bit-perfect for 16/24/32-bit integer audio. It is a plain DLL, not a kernel driver, so it installs on any PC: with test signing off the installer adds ETA Direct and ETA Player without Speakers (ETA). Install with the [one command](#or-one-command) or `ETA-<version>-windows-setup.exe` from the [latest release](https://github.com/etaaudio/ETA/releases/latest); building it yourself: [windows/driver/README.md](https://github.com/etaaudio/eta-sender/blob/main/windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
 
 **ETA Player** (Start menu) plays files bit-perfect from a drag-and-drop playlist (and MP3, AAC, WMA and Apple Lossless, decoded by Windows) and shows the receiver, other computers waiting to pair (**Allow**) and the settings, like the Mac's ETA Player. **ETA → Keep in notification area** starts it with Windows, in the tray.
 
@@ -206,7 +218,7 @@ Keys: `b` buffer level (10–500 ms, from 1 ms in busy mode; smaller is lower la
 | **Adjustable buffer** (10–500 ms, from 1 ms in busy mode, on the receiver; the sender follows it and reports it as latency) | Working; 10 ms tested on a Raspberry Pi 4 with a USB DAC |
 | **Wi-Fi** | Experimental: plays, with occasional dropouts |
 | **Linux sender**: an `eta` ALSA device (snd-aloop) sent by `eta-send.service`, clocked by the DAC | Working, verified bit-exact on a Raspberry Pi 4; the PipeWire output is untested |
-| **Windows sender** `eta-send.exe`: the **Speakers (ETA)** driver (bit-perfect in exclusive mode), with an ETA settings tab in Sound properties | **Beta**: test-signed, development machines only; Microsoft signing in progress ([windows/driver](windows/driver/README.md)) |
+| **Windows sender** `eta-send.exe`: the **Speakers (ETA)** driver (bit-perfect in exclusive mode), with an ETA settings tab in Sound properties | **Beta**: test-signed, development machines only; Microsoft signing in progress ([windows/driver](https://github.com/etaaudio/eta-sender/blob/main/windows/driver/README.md)) |
 | **File player on Linux and Windows**: `eta-tui play`, or `f` in eta-tui; FLAC, WAV, AIFF, DSF, DFF | 🧪 **Beta**: verified bit-perfect end to end in loopback tests (FLAC, WAV, AIFF); not yet tried on real hardware |
 | **Multi-receiver**: one sender plays to up to 8 receivers in sync (`eta group`, `group` on eta-send's status socket, **Play together** in ETA Player, `g` in eta-tui) | 🧪 **Beta**: receivers held within 29.7 µs of each other in CI's simulation (100 ppm apart); not yet measured on real DACs |
 | **Real-time `busy` mode** (`PREEMPT_RT`, isolated core) | Written, not yet tested |
@@ -214,22 +226,20 @@ Keys: `b` buffer level (10–500 ms, from 1 ms in busy mode; smaller is lower la
 
 ## How it works
 
-*   [docs/SPEC.md](docs/SPEC.md): the ETA version 1 wire protocol (CC BY 4.0).
+*   [docs/SPEC.md](https://github.com/etaaudio/eta-protocol/blob/main/docs/SPEC.md): the ETA version 1 wire protocol (CC BY 4.0).
 *   [docs/designs/eta_design.md](docs/designs/eta_design.md): architecture, clock loop, pacing, receiver, Mac plug-in contract.
-*   [docs/status-socket.md](docs/status-socket.md): the status/control socket both ends serve (used by `eta-tui`).
+*   [docs/status-socket.md](https://github.com/etaaudio/eta-protocol/blob/main/docs/status-socket.md): the status/control socket both ends serve (used by `eta-tui`).
 *   [docs/spikes/M0.md](docs/spikes/M0.md): feasibility measurements (including Wi-Fi).
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `common/` | Protocol, timeline, clock loop, format conversion, test signal, histograms, config (plain C11, no dependencies) |
-| `linux/` | Receiver `eta-rx`, sender `eta-send` (and its ETA device), `eta-tune`, `eta-hwstamp`, `setup-receiver.sh` |
-| `mac/` | Core Audio plug-in, `etad`, `eta`, `dev_install.sh`, `eta-play.sh` |
-| `windows/` | `eta-send.exe` (MSYS2), `eta-player.exe` (ETA Player, `player.c`), `drv-check.exe`, `eta-direct.dll` (ETA Direct) and `direct-check.exe`, and `driver/`: the ETA speaker driver (MS-PL, from Microsoft's SimpleAudioSample) |
-| `tools/` | `eta-mkfile` (test-signal WAVs), `eta-tui` (status TUI, Rust) |
-| `tests/` | Unit tests (`run.sh`) and the loopback test (`ci_loopback.sh`) |
-| `packaging/` | Release packaging scripts |
+| `eta-sender/` | Link to [eta-sender](https://github.com/etaaudio/eta-sender): `eta-send`, the Mac plug-in, `etad` and `eta`, the Windows sender, driver and ETA Direct. Holds `eta-protocol/` |
+| `eta-receiver/` | Link to [eta-receiver](https://github.com/etaaudio/eta-receiver): `eta-rx`, `eta-setup`, `eta-tune`, `eta-tui`. Holds the same `eta-protocol/` |
+| `linux/`, `mac/`, `windows/` | Build the parts for each system; ETA Player for Mac (`mac/App`) and Windows (`windows/player.c`), the Mac installer |
+| `tests/` | Tests that need both ends (`ci_loopback.sh`), and `run.sh`, which runs every part's own |
+| `packaging/` | Installers, packages and the release's source file |
 
 ## Contributing, testing, provenance
 
@@ -239,4 +249,4 @@ Keys: `b` buffer level (10–500 ms, from 1 ms in busy mode; smaller is lower la
 
 ## License
 
-Code: MIT ([LICENSE](LICENSE)), except `windows/driver/`, which is derived from a Microsoft sample and stays under the MS-PL ([windows/driver/LICENSE-MS-PL](windows/driver/LICENSE-MS-PL)). Protocol specification: CC BY 4.0 ([docs/LICENSE-SPEC](docs/LICENSE-SPEC)).
+Code: MIT ([LICENSE](LICENSE)), except the Windows driver in eta-sender, which is derived from a Microsoft sample and stays under the MS-PL ([windows/driver/LICENSE-MS-PL](https://github.com/etaaudio/eta-sender/blob/main/windows/driver/LICENSE-MS-PL)). Protocol specification: CC BY 4.0 ([docs/LICENSE-SPEC](https://github.com/etaaudio/eta-protocol/blob/main/docs/LICENSE-SPEC)).
