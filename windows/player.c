@@ -1244,6 +1244,7 @@ static void layout(void)
     ListView_SetColumnWidth(rl, 1, iw - iw * 55 / 100 - GetSystemMetrics(SM_CXVSCROLL) - S(4));
     int tabs[] = { 64 };   /* dialog units: the info lines' values line up */
     SendMessageW(item(ID_INFO), EM_SETTABSTOPS, 1, (LPARAM)tabs);
+    InvalidateRect(item(ID_SIZES), NULL, FALSE);   /* tall and low pictures differ: never keep half of the old one */
 }
 
 static HWND add(const wchar_t *cls, const wchar_t *text, DWORD style, int id)
