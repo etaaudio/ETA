@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **ETA is built from three repositories of its own:** [eta-protocol](https://github.com/etaaudio/eta-protocol), [eta-sender](https://github.com/etaaudio/eta-sender) and [eta-receiver](https://github.com/etaaudio/eta-receiver), linked at exact versions. The programs, installers and download names are the same. To build from source, clone with `--recurse-submodules`, or download `ETA-<version>-source.tar.gz` from the release: GitHub's own "Source code" files leave the parts out.
+
 ## [0.5.0] - 2026-12-23
 
 - **Buffers under 10 ms, for receivers in busy mode.** A receiver now tells its senders the smallest buffer it can do (SPEC 1.12), and the menus list sizes down to that: 1, 1.5 (64 samples), 2, 3 (128) and 6 ms (256). A send cycle of 125 µs (8,000 a second) makes 0.4 and 0.35 ms possible with a receiver that can; an older receiver gets the 500 µs cycle instead. They are marked "may click": one send later than the buffer is long is heard. eta-rx offers them from 1 ms, only in busy mode; the sender holds them with a faster speed control. The buffer must hold two send cycles. After a stall such a buffer goes back to its size, dropping what came late, instead of staying longer for minutes. Older senders and receivers go on as before, at 10 ms or more.
