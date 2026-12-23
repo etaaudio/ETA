@@ -172,6 +172,10 @@ static void small_buffer(void)
     c.integral = -50 / ETA_KI_PPM_PER_MS_S;
     eta_clock_set_target_us(&c, 1500);
     assert(fabs(c.integral * ETA_KI_TIGHT + 50) < 1e-9);   /* the learned offset survives the change */
+    int64_t ppb;
+    double saved;
+    eta_clock_save(&c, &ppb, &saved);
+    assert(fabs(saved * ETA_KI_PPM_PER_MS_S + 50) < 1e-9);   /* and a restart */
     eta_clock_set_target_us(&c, 20000);
     assert(fabs(c.integral * ETA_KI_PPM_PER_MS_S + 50) < 1e-9 && c.target_ms == 20);
     printf("ok   small buffer: 1.5 ms held within 0.5 ms from the start, DACs 80 ppm off included\n");
