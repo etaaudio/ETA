@@ -1,12 +1,12 @@
 name: CI
 
-# Docs-only changes don't run it; docs/SPEC.md does (test_proto checks the code against it).
+# Docs-only changes don't run it.
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'docs/**', '!docs/SPEC.md']
+    paths-ignore: ['**.md', 'docs/**']
   pull_request:
-    paths-ignore: ['**.md', 'docs/**', '!docs/SPEC.md']
+    paths-ignore: ['**.md', 'docs/**']
 
 permissions:
   contents: read
@@ -30,6 +30,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
+        with: { submodules: recursive }
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libavahi-compat-libdnssd-dev clang flac
       - name: Build receiver, test sender and tools
@@ -39,9 +40,9 @@ jobs:
       - name: Unit tests (ASan, UBSan, TSan)
         run: CC="clang --rtlib=compiler-rt --unwindlib=libgcc" sh tests/run.sh
       - name: Decoder (FLAC, WAV, AIFF, DSD) against the reference flac
-        run: sh tests/decode_test.sh
+        run: sh eta-sender/eta-protocol/tests/decode_test.sh
       - name: eta-setup and get-eta.sh (fake machines)
-        run: sudo apt-get install -y shellcheck && shellcheck -s sh linux/eta-setup linux/eta-tune tests/tune_test.sh packaging/get-eta.sh packaging/release-sums.sh && sh tests/setup_test.sh && sh tests/tune_test.sh && sh tests/get_test.sh
+        run: sudo apt-get install -y shellcheck && shellcheck -s sh eta-receiver/linux/eta-setup eta-receiver/linux/eta-tune eta-receiver/tests/tune_test.sh packaging/check-parts.sh packaging/source-tarball.sh packaging/get-eta.sh packaging/release-sums.sh && sh eta-receiver/tests/setup_test.sh && sh eta-receiver/tests/tune_test.sh && sh tests/get_test.sh
       # Three groups at once, each in its own network namespace (the passes share nothing else): about
       # 2 min instead of 5.5. ponytail: groups balanced by hand from a run's timings; rebalance if one grows.
       - name: Loopback test (every format and the file player, verified bit-perfect)
@@ -60,7 +61,7 @@ jobs:
           exit $rc
       - name: Build eta-tui
         run: cargo build --release --locked
-        working-directory: tools/eta-tui
+        working-directory: eta-receiver/tools/eta-tui
 
   macos:
     name: macOS (${{ matrix.arch }})
@@ -73,6 +74,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
+        with: { submodules: recursive }
       - name: Build plug-in, etad and eta
         run: make -C mac ARCH=${{ matrix.arch }}
       - name: Plug-in and etad tests
@@ -82,14 +84,14 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
       - name: Decoder (FLAC, WAV, AIFF, DSD) against the reference flac
-        run: brew install flac && sh tests/decode_test.sh
+        run: brew install flac && sh eta-sender/eta-protocol/tests/decode_test.sh
       - name: Build the macOS test sender
         run: make -C linux eta-send-mac
       - name: Unit tests (ASan, UBSan, TSan)
         run: sh tests/run.sh
       - name: Build eta-tui
         run: cargo build --release --locked
-        working-directory: tools/eta-tui
+        working-directory: eta-receiver/tools/eta-tui
       - name: Intel package (cross-compiled)
         run: rustup target add x86_64-apple-darwin && ARCH=x86_64 sh packaging/macos-pkg.sh dist
 
@@ -101,6 +103,7 @@ jobs:
         shell: msys2 {0}
     steps:
       - uses: actions/checkout@v5
+        with: { submodules: recursive }
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -108,16 +111,8 @@ jobs:
       - name: Build the Windows sender
         run: make -C windows
       - name: Smoke test
-        run: windows/eta-send.exe --list-interfaces
-      - name: Shared-code unit tests (portable suites)
-        run: |
-          for t in proto:eta_proto timeline:eta_timeline clock:eta_clock format:eta_proto,eta_format \
-                   testsignal:eta_proto,eta_format,eta_testsignal histo:eta_histo; do
-            n=${t%%:*}; srcs=$(echo ${t#*:} | tr , '\n' | sed 's|^|common/|; s|$|.c|' | tr '\n' ' ')
-            gcc -std=c11 -Wall -Wextra -Werror -O2 -Icommon $srcs tests/test_$n.c -o test_$n.exe -lm
-            ./test_$n.exe
-          done
+        run: eta-sender/windows/eta-send.exe --list-interfaces
       - uses: actions/upload-artifact@v4
         with:
           name: eta-send-windows-x86_64
-          path: windows/eta-send.exe
+          path: eta-sender/windows/eta-send.exe

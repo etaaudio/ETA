@@ -16,7 +16,7 @@ arch=${ARCH:-$( [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && echo arm
 case $arch in arm64) rt=aarch64-apple-darwin ;; x86_64) rt=x86_64-apple-darwin ;; *) echo "ARCH must be arm64 or x86_64"; exit 1 ;; esac
 name="eta-mac-$ver-$arch"
 b=build/$arch
-tui=tools/eta-tui/target/$rt/release/eta-tui
+tui=eta-receiver/tools/eta-tui/target/$rt/release/eta-tui
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 d="$stage/$name"
