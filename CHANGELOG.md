@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
 - **Buffers under 10 ms, for receivers in busy mode.** A receiver now tells its senders the smallest buffer it can do (SPEC 1.12), and the menus list sizes down to that: 1, 1.5 (64 samples), 2, 3 (128) and 6 ms (256). A send cycle of 125 µs (8,000 a second) makes 0.4 and 0.35 ms possible with a receiver that can; an older receiver gets the 500 µs cycle instead. They are marked "may click": one send later than the buffer is long is heard. eta-rx offers them from 1 ms, only in busy mode; the sender holds them with a faster speed control. The buffer must hold two send cycles. After a stall such a buffer goes back to its size, dropping what came late, instead of staying longer for minutes. Older senders and receivers go on as before, at 10 ms or more.
 - **See how the buffer and the send cycle fit.** eta-tui (`b`, `c`) and ETA Player on Mac and Windows draw the buffer as a row of sends with its samples in both families, and warn when the last send is cut (with the nearest sizes that fit) or when the buffer is too small for the cycle.
 - **Receivers pair every sender by default,** up to 8, not only the first. `pair_all = off` in `/etc/eta-rx.conf` brings back asking first, which is safer on a shared network: any computer with ETA there can otherwise interrupt the music. A sender you unpair by itself stays out until you let it in or eta-rx restarts.
