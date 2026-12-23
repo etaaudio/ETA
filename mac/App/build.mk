@@ -3,24 +3,24 @@
 # The app carries ETA's system parts in Contents/Resources/Install and installs them itself
 # (Installer/install.sh, with an administrator's password), so the DMG is drag-to-Applications.
 # TUI=<path to eta-tui> adds eta-tui to them: by default a local cargo build, if there is one.
-TUI ?= $(wildcard ../tools/eta-tui/target/release/eta-tui)
+TUI ?= $(wildcard ../eta-receiver/tools/eta-tui/target/release/eta-tui)
 APP := $(OUT)/ETA Player.app
 
-app: $(OUT)/eta-player $(OUT)/etad $(OUT)/eta $(OUT)/ETA.driver
+app: $(OUT)/eta-player driver daemon cli
 	rm -rf "$(APP)" && mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources/Install"
 	cp App/Info.plist "$(APP)/Contents/Info.plist"
 	cp App/ETAPlayer.icns "$(APP)/Contents/Resources/"
 	cp $(OUT)/eta-player "$(APP)/Contents/MacOS/ETA Player"
 	cp -R $(OUT)/ETA.driver "$(APP)/Contents/Resources/Install/"
 	cp $(OUT)/etad $(OUT)/eta Installer/install.sh Installer/uninstall.sh Installer/com.etaaudio.etad.plist "$(APP)/Contents/Resources/Install/"
-	cp Daemon/etad.conf "$(APP)/Contents/Resources/Install/etad.conf"
-	cp ../man/eta.1 ../man/eta-tui.1 ../man/etad.8 "$(APP)/Contents/Resources/Install/"
+	cp $(SENDER)/Daemon/etad.conf "$(APP)/Contents/Resources/Install/etad.conf"
+	cp ../eta-sender/man/eta.1 ../eta-receiver/man/eta-tui.1 ../eta-sender/man/etad.8 "$(APP)/Contents/Resources/Install/"
 	[ -z "$(TUI)" ] || cp "$(TUI)" "$(APP)/Contents/Resources/Install/eta-tui"
 	date +%s > "$(APP)/Contents/Resources/Install/build"   # which parts are newer: ETA Player never installs older ones
 	codesign -s - -f "$(APP)"
 
-$(OUT)/eta-player: App/ETAPlayer.swift App/Install.swift App/Info.plist App/ETAPlayer.icns
+$(OUT)/eta-player: App/ETAPlayer.swift App/Install.swift $(SENDER)/App/EtaPanel.swift App/Info.plist App/ETAPlayer.icns
 	@mkdir -p $(OUT)
-	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/ETAPlayer.swift App/Install.swift -o $@
+	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/ETAPlayer.swift App/Install.swift $(SENDER)/App/EtaPanel.swift -o $@
 
 .PHONY: app

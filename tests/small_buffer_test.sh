@@ -19,10 +19,10 @@ get() { st "$1" status | python3 -c "import json,sys; v=json.load(sys.stdin); pr
 ip link add br9 type bridge; ip link set br9 up
 for n in a b r; do ip link add e$n type veth peer name p$n; ip link set p$n master br9 up; ip link set e$n up; done
 printf 'interface = er\nmode = sleep\ndnssd = off\nbuffer_ms = 20\nstate_dir = %s/rx\npair_all = %s\n' "$D" "${1:-on}" > "$D/rx.conf"; mkdir "$D/rx"
-linux/eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 60 --status-socket "$D/rx.sock" 2> "$D/rx.err" & rx=$!; sleep 0.5
+eta-receiver/linux/eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 60 --status-socket "$D/rx.sock" 2> "$D/rx.err" & rx=$!; sleep 0.5
 send() {   # name: a computer of its own (HOST_ID comes from /etc/machine-id)
     mkdir -p "$D/$1"; echo "$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1$1" > "$D/$1/mid"
-    unshare -m sh -c "mount --bind $D/$1/mid /etc/machine-id; exec linux/eta-send/eta-send --device-id-file $D/$1/id --iface e$1 --format S16_LE --rate 44100 --cycle 250 --seconds 45 --status-socket $D/$1.sock" 2> "$D/$1.err" &
+    unshare -m sh -c "mount --bind $D/$1/mid /etc/machine-id; exec eta-sender/linux/eta-send/eta-send --device-id-file $D/$1/id --iface e$1 --format S16_LE --rate 44100 --cycle 250 --seconds 45 --status-socket $D/$1.sock" 2> "$D/$1.err" &
 }
 send a; sleep 2; send b; sleep 2
 [ "${1:-on}" = on ] && want=2 || want=1

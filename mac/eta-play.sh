@@ -18,7 +18,7 @@ if command -v eta >/dev/null 2>&1 && eta status >/dev/null 2>&1; then
     trap 'exit 130' INT TERM
 else
     mode=send
-    send="$here/../linux/eta-send/eta-send-mac"
+    send="$here/../eta-sender/linux/eta-send/eta-send-mac"
     iface=${ETA_IFACE:-}
     [ -n "$iface" ] || { echo "etad isn't running: set ETA_IFACE to the Mac interface wired to the receiver, e.g. ETA_IFACE=en3 eta-play ..."; exit 2; }
     [ -x "$send" ] || make -C "$here/../linux" eta-send-mac >/dev/null || exit 1

@@ -21,7 +21,7 @@ What is already in place: every length field is checked before reading, control 
 *   **Encrypted, authenticated audio and control:** ChaCha20-Poly1305 per packet, with the sequence number as nonce and replay protection.
 *   The XPC peer code-signing requirement on `etad`'s plug-in service.
 
-These will be specified in `docs/SPEC.md` before they are built, using vetted implementations only.
+These will be specified in eta-protocol's `docs/SPEC.md` before they are built, using vetted implementations only.
 
 ## Reporting a vulnerability
 
