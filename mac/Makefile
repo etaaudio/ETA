@@ -6,7 +6,7 @@
 ARCH    ?= $(if $(filter 1,$(shell sysctl -n hw.optional.arm64 2>/dev/null)),arm64,x86_64)
 CC      := clang -arch $(ARCH)
 COMMON  := ../common
-CFLAGS  := -O2 -g -std=c11 -Wall -Wextra -Werror -mmacosx-version-min=13.0 -I$(COMMON) -IShared
+CFLAGS  := -O2 -g -std=c11 -Wall -Wextra -Werror -mmacosx-version-min=13.0 -I$(COMMON) -IShared $(RELEASE)
 OUT     ?= build
 
 all: driver daemon cli app
