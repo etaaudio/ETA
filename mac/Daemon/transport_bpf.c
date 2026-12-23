@@ -63,7 +63,7 @@ static int set_filter(bpf_if *t, const uint8_t *peer)
     return ioctl(t->fd, BIOCSETF, &prog) < 0 ? fail(t, "BIOCSETF") : 0;
 }
 
-/* ---- UDP: IPv6 link-local, for receivers that don't take raw Ethernet (SPEC 2.5) ---- */
+/* ---- UDP: IPv6 link-local, for receivers that don't take raw Ethernet (SPEC 2.5), such as Lyte OS ---- */
 #define UDP_PORT 47111
 
 void udp_key(const struct in6_addr *ip, uint8_t key[6])

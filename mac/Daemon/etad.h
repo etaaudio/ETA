@@ -158,7 +158,7 @@ typedef struct {
     eta_format wire;
     uint16_t bpf_phys, bpf_wire;
     uint32_t ppc, cap_frames;
-    uint32_t cycle_us;         /* SPEC 1.6: the send cycle, 250..4000 us */
+    uint32_t cycle_us;         /* SPEC 1.6: the send cycle, 125..4000 us */
     bool hold;                 /* the plug-in's IO stopped a moment ago: send silence on the timeline (ETA_IO_HOLD_NS) */
     /* revision 1.9, a group (SPEC 11.4): gen, peer, ppc and cap_frames above are the first receiver's */
     bool out0;                 /* the first receiver isn't in the stream now; the others play on */
@@ -177,6 +177,7 @@ typedef struct {
     stream_params sp;
     /* sender -> control */
     _Atomic uint64_t sent_wire_pos;   /* wire position just past the last frame sent */
+    _Atomic uint64_t sent_ns;         /* when they left, on etad_now_ns's clock */
     _Atomic uint32_t started_epoch;   /* stream epoch whose first cycle has run */
     _Atomic uint64_t gaps, underruns, late_cycles, packets;
     /* revision 1.9 (SPEC 11.4): member i (0 = the first receiver) joined the stream at wire position base[i];
@@ -226,7 +227,7 @@ extern _Atomic int sender_pace;   /* sender.c's thread: the `sender` mode, set b
 int control_set_sender_mode(const char *name, const char **err);   /* `sender priority|normal|standby` */
 int  control_set_cycle(uint32_t us, const char **err);   /* SPEC 1.6; persisted; restarts a running stream */
 /* SPEC 7.4: ask the paired receiver for a buffer level (0 = leave it) and/or a device (NULL = leave it). */
-int  control_rx_set(uint32_t buffer_ms, const char *output_id, const char **err);
+int  control_rx_set(uint32_t buffer_us, const char *output_id, const char **err);
 int  control_rx_pair(const char *device_id_hex, const char **err);   /* revision 1.8: SET PAIR_ID */
 int  control_pair(const char *id, const char **err);   /* 0, or -1 with *err */
 /* Revision 1.9: the receivers to play to, "a,b,..." (NAME or DEVICE_ID hex), the first leading the clock;
