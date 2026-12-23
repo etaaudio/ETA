@@ -24,7 +24,7 @@ ETA is the shared part. The others import a named ETA version, so each release s
 | Network | [The ETA protocol](docs/SPEC.md) | nothing: it's what they all speak |
 | Receive, on your own Linux | **ETA** (this one) | [The receiver](https://github.com/etaaudio/ETA/releases/latest) |
 | Receive, a whole system | [ODE](https://github.com/etaaudio/open-design-endpoint-gentoo) | [An SD card image](https://github.com/etaaudio/open-design-endpoint-gentoo/releases): ETA, AirPlay and others, with a web page |
-| Receive, ETA only | [Lyte OS](https://github.com/etaaudio/lyte-os) (experimental) | [An SD card image](https://github.com/etaaudio/lyte-os/releases) for a Raspberry Pi 4 and a direct cable |
+| Receive, ETA only | [Lyte OS](https://github.com/etaaudio/lyte-os) (experimental) | [SD card images](https://github.com/etaaudio/lyte-os#readme) for a Raspberry Pi 4 and a direct cable |
 
 ## Platforms
 
@@ -105,7 +105,7 @@ Settings live where Windows keeps audio settings: **Win+R → `mmsys.cpl` → Sp
 
 ### Pairing and switching
 
-The first time, pair them: a receiver pairs with every sender it hears, up to 8. On a network you share with others, set `pair_all = off` in `/etc/eta-rx.conf`: then only the first pairs by itself. More need no SSH: another sender on the **same computer** pairs by itself, and one on **another computer** shows in ETA Player under **Waiting to pair** (click **Allow**), or press `p` in `eta-tui` on the receiver. Pairing follows each device, so a sender can move between its Ethernet adapters and Wi-Fi without pairing again.
+The first time, pair them: a receiver pairs with every sender it hears, up to 8. On a network you share with others, set `pair_all = off` in `/etc/eta-rx.conf` and restart eta-rx: then only the first pairs by itself (unpair the ones you don't want). More need no SSH: another sender on the **same computer** pairs by itself, and one on **another computer** shows in ETA Player under **Waiting to pair** (click **Allow**), or press `p` in `eta-tui` on the receiver. Pairing follows each device, so a sender can move between its Ethernet adapters and Wi-Fi without pairing again.
 
 With several senders paired, **the newest music wins**: start playing on the PC while the Mac plays, and after a second and a half of sound the receiver switches to the PC; when the PC stops, the Mac carries on. A notification sound doesn't interrupt, and a computer that is only sending silence (an app holding its audio device open) lets the receiver go after 5 seconds.
 
@@ -142,7 +142,7 @@ ETA decodes the files itself (its own FLAC decoder, checked bit-exact against th
 
 Two settings shape how audio crosses the network. Neither touches the samples: playback is bit-perfect at every setting. They trade **latency, robustness and load**.
 
-### Buffer level (receiver, 10–500 ms, default 50)
+### Buffer level (receiver, 10–500 ms, from 1 ms in busy mode, default 50)
 
 How much audio the receiver holds before the DAC. The DAC plays from this reserve while packets arrive, so it is what rides out a network hiccup.
 
@@ -190,7 +190,7 @@ Change it on the sender: `eta-tui` → `c` (Mac, Windows), `eta cycle <µs>` (Ma
 | **Network path on the sender (`i`)** | **Send cycle on the sender (`c`)** |
 | ![The output path picker](docs/images/tui-picker.png) | ![The send cycle picker](docs/images/tui-cycle.png) |
 
-Keys: `b` buffer level (10–500 ms; smaller is lower latency, bigger rides out network stalls) and `o` output DAC: both work on the receiver and, over the network, from the sender; `p` pairing, `u` unpair, `i` network path (Mac: automatic picks wired first, then Wi-Fi), `c` send cycle (sender: 250 µs–4 ms; longer means fewer, bigger packets), `q` quit.
+Keys: `b` buffer level (10–500 ms, from 1 ms in busy mode; smaller is lower latency, bigger rides out network stalls) and `o` output DAC: both work on the receiver and, over the network, from the sender; `p` pairing, `u` unpair, `i` network path (Mac: automatic picks wired first, then Wi-Fi), `c` send cycle (sender: 250 µs–4 ms; longer means fewer, bigger packets), `q` quit.
 
 ## What works
 
@@ -203,7 +203,7 @@ Keys: `b` buffer level (10–500 ms; smaller is lower latency, bigger rides out 
 | **Adjustable send cycle** (250 µs – 4 ms) | Working; bit-perfect at every cycle in loopback tests |
 | **Moving between networks** (sender: wired first, Wi-Fi when no cable answers, back to the cable when it returns) | Working |
 | **`eta-tui`**: plain-language status, pairing, network, DAC and buffer pickers | Working |
-| **Adjustable buffer** (10–500 ms, on the receiver; the sender follows it and reports it as latency) | Working; 10 ms tested on a Raspberry Pi 4 with a USB DAC |
+| **Adjustable buffer** (10–500 ms, from 1 ms in busy mode, on the receiver; the sender follows it and reports it as latency) | Working; 10 ms tested on a Raspberry Pi 4 with a USB DAC |
 | **Wi-Fi** | Experimental: plays, with occasional dropouts |
 | **Linux sender**: an `eta` ALSA device (snd-aloop) sent by `eta-send.service`, clocked by the DAC | Working, verified bit-exact on a Raspberry Pi 4; the PipeWire output is untested |
 | **Windows sender** `eta-send.exe`: the **Speakers (ETA)** driver (bit-perfect in exclusive mode), with an ETA settings tab in Sound properties | **Beta**: test-signed, development machines only; Microsoft signing in progress ([windows/driver](windows/driver/README.md)) |
