@@ -4,6 +4,13 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.2] - pre-release
+
+1.1.1 with one fix for the Mac. Receivers can stay on 1.1.0.
+
+- **Fixed on the Mac: a click when the music is paused.** ETA threw away the last moment of the music and went straight to silence. It now plays that moment and fades out over 5 ms. The same for a pause, a stop or a skip in ETA Player, and for several receivers together. DSD is left as it is.
+- **Not tried by hand yet:** tested on a Mac with the sender's own code and simulated receivers.
+
 ## [1.1.1] - pre-release
 
 1.1.0 with three fixes in the sender. Receivers can stay on 1.1.0.
