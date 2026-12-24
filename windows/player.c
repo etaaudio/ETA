@@ -61,9 +61,9 @@ _Static_assert(sizeof DEFAULT_NAMES / sizeof *DEFAULT_NAMES == sizeof DEFAULTS /
 static const unsigned CYCLES[] = { 125, 250, 500, 1000, 2000, 3000, 4000 };
 static const wchar_t *const CYCLE_NAMES[] = { L"125 \u00b5s: for buffers under 1 ms", L"250 \u00b5s: steadiest wired", L"500 \u00b5s: default", L"1 ms",
                                               L"2 ms: lighter load", L"3 ms", L"4 ms: Wi-Fi" };
-static const unsigned BUFFERS[] = { 350, 400, 500, 750, 1000, 1500, 2000, 3000, 6000, 10000, 12000, 20000, 24000, 30000, 48000, 50000, 96000, 100000, 150000, 200000, 300000, 500000 };   /* us */
+static const unsigned BUFFERS[] = { 350, 400, 500, 750, 1000, 1500, 2000, 3000, 5000, 6000, 10000, 12000, 20000, 24000, 30000, 48000, 50000, 96000, 100000, 150000, 200000, 300000, 500000 };   /* us */
 static const wchar_t *const BUFFER_NAMES[] = { L"0.35 ms: may click", L"0.4 ms: may click", L"0.5 ms: may click", L"0.75 ms: may click", L"1 ms: may click", L"1.5 ms: may click",
-                                               L"2 ms: may click", L"3 ms: may click", L"6 ms: may click", L"10 ms: real-time kernel", L"12 ms", L"20 ms",
+                                               L"2 ms: may click", L"3 ms: may click", L"5 ms: may click", L"6 ms: may click", L"10 ms: real-time kernel", L"12 ms", L"20 ms",
                                                L"24 ms", L"30 ms: quiet wired", L"48 ms",
                                                L"50 ms: default", L"96 ms", L"100 ms: busy network", L"150 ms", L"200 ms: Wi-Fi", L"300 ms: weak Wi-Fi",
                                                L"500 ms: most robust" };
