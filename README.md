@@ -197,7 +197,7 @@ Change it on the sender: `eta-tui` → `c` (Mac, Windows), `eta cycle <µs>` (Ma
 | **ETA** | 20 ms | 0.5 ms | Live sound over a cable: what we test with. A receiver without a real-time kernel may need more |
 | **Smooth** | 300 ms | 4 ms | The fewest packets, also for a weak network. A third of a second behind |
 
-Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands over several packets at a time. On Lyte OS it makes no difference to the interrupts yet: about 107 a second with either (Raspberry Pi 4, 44.1 and 192 kHz, 2026-12-23). Its buffer is the [ZeeFlow](https://github.com/Comzee/ZeeFlow) player's, its way of sending isn't. Pick any other buffer or send cycle and it is your own setting. A receiver just installed still starts at 50 ms.
+Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands over several packets at a time. On Lyte OS it makes no difference to the interrupts yet: about 107 a second with either (Raspberry Pi 4, 44.1 and 192 kHz, 2026-12-23). Pick any other buffer or send cycle and it is your own setting. A receiver just installed still starts at 50 ms.
 
 ## Watch it
 
