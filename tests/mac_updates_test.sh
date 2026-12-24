@@ -1,0 +1,34 @@
+#!/bin/sh
+# packaging/mac-updates.sh starts an update of the parts once, and only when one is due. Made-up repositories, a made-up gh.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd); d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+export HUB="$d/hub" WORK="$d/work" GIT_CONFIG_GLOBAL="$d/gitconfig" LOCKED=1 RUNNING="$d/running" ASKED="$d/asked"
+git config --global user.name t; git config --global user.email t@example.invalid
+git config --global init.defaultBranch main; git config --global protocol.file.allow always; git config --global advice.detachedHead false
+mkdir "$d/bin" "$HUB"; echo 0 > "$RUNNING"; : > "$ASKED"
+cat > "$d/bin/gh" <<'G'
+#!/bin/sh
+case "$*" in
+    *"workflow run"*) echo x >> "$ASKED" ;;
+    "run list"*) cat "$RUNNING" ;;
+    *"/status "*) echo success ;;
+esac
+G
+chmod +x "$d/bin/gh"
+# mac-updates.sh puts its own folders after PATH, except rustup's cargo
+export PATH="$d/bin:$PATH"
+part() { git -C "$HUB/eta-protocol" commit -q --allow-empty -m "$1"; }
+for r in eta-protocol eta-sender; do git init -q "$HUB/$r"; git -C "$HUB/$r" commit -q --allow-empty -m first; done
+S=$HUB/eta-sender
+git -C "$S" submodule -q add "$HUB/eta-protocol" eta-protocol; git -C "$S" commit -q -m parts
+expect() { sh "$here/packaging/mac-updates.sh" eta-sender > "$d/out" 2>&1 || { cat "$d/out"; exit 1; }
+    n=$(grep -c x "$ASKED" || true); [ "$n" = "$1" ] || { echo "FAIL: $2: asked $n times, not $1"; cat "$d/out"; exit 1; }; echo "ok: $2"; }
+expect 0 "nothing moved"
+part second; echo 1 > "$RUNNING"; expect 0 "an update is running"
+echo 0 > "$RUNNING"; expect 1 "a part moved"
+expect 1 "the same state isn't asked twice"
+part third; new=$(git -C "$HUB/eta-protocol" rev-parse HEAD)
+git -C "$S" checkout -q -b update-parts; git -C "$S" update-index --cacheinfo "160000,$new,eta-protocol"; git -C "$S" commit -q -m "Update parts"; git -C "$S" checkout -q -f main
+expect 1 "this update failed on GitHub"
+part fourth; expect 2 "a newer part after a failed one"
+git -C "$S" commit -q --allow-empty -m "main moved"; expect 3 "main moved, the part is still behind"
