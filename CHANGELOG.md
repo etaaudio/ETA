@@ -4,6 +4,13 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.3] - pre-release
+
+1.1.2 with one more fix for the Mac. Receivers can stay on 1.1.0.
+
+- **Fixed on the Mac: the next song in ETA Player could start late** when another app kept ETA's output open. ETA sent that app's silence after the player stopped, often at another sample rate, so the DAC had to change its rate twice before the next song.
+- **Not tried by hand yet:** tested on a Mac with the sender's own code and simulated receivers.
+
 ## [1.1.2] - pre-release
 
 1.1.1 with one fix for the Mac. Receivers can stay on 1.1.0.
