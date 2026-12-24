@@ -21,10 +21,12 @@ mkdir -p "$r/Applications"
 cp -R "$app" "$r/Applications/"
 
 # ETA Player must land in Applications, not wherever an older copy was moved to: postinstall runs it from there.
+# And whatever version is there: Installer would keep a newer one, and going back would change nothing.
 pkgbuild --analyze --root "$r" "$stage/comp.plist" >/dev/null
 i=0
 while plutil -extract "$i" raw "$stage/comp.plist" >/dev/null 2>&1; do
-    plutil -replace "$i.BundleIsRelocatable" -bool NO "$stage/comp.plist"; i=$((i + 1))
+    plutil -replace "$i.BundleIsRelocatable" -bool NO "$stage/comp.plist"
+    plutil -replace "$i.BundleIsVersionChecked" -bool NO "$stage/comp.plist"; i=$((i + 1))
 done
 pkgbuild --root "$r" --component-plist "$stage/comp.plist" --scripts mac/Installer/scripts \
     --identifier com.etaaudio.pkg --version "$ver" --ownership recommended --install-location / \
