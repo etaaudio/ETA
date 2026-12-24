@@ -11,7 +11,7 @@ ETA is an open protocol and a set of small programs. A **sender** (a Mac, a Linu
 
 ![The sender's view in eta-tui: a FLAC album playing bit-perfect at 24-bit/96 kHz, no dropouts](docs/images/tui-sender.png)
 
-> **Status: 0.5.1, pre-release.** Works end to end on the hardware in [docs/HARDWARE.md](docs/HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](SECURITY.md)): use it on a direct cable or a home network you trust.
+> **Status: 0.5.2, pre-release.** Works end to end on the hardware in [docs/HARDWARE.md](docs/HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](SECURITY.md)): use it on a direct cable or a home network you trust.
 
 ## The ETA system
 
@@ -187,6 +187,17 @@ Shorter cycles even out the flow into the receiver; longer ones cut per-packet o
 Change it on the sender: `eta-tui` → `c` (Mac, Windows), `eta cycle <µs>` (Mac), the Windows ETA tab, or `ETA_ARGS="--cycle <µs>"` in `/etc/default/eta-send` (Linux).
 
 ![The send cycle picker in eta-tui](docs/images/tui-cycle.png)
+
+### Two defaults, or your own
+
+"Defaults" in ETA Player, or `eta-tui` → `d` on the sender, sets the buffer and the send cycle together:
+
+| | Buffer | Send cycle | For |
+|---|---|---|---|
+| **ETA** | 20 ms | 0.5 ms | Live sound over a cable: what we test with. A receiver without a real-time kernel may need more |
+| **Smooth** | 300 ms | 4 ms | The fewest packets, also for a weak network. A third of a second behind |
+
+Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands over several packets at a time. On Lyte OS it makes no difference to the interrupts yet: about 107 a second with either (Raspberry Pi 4, 44.1 and 192 kHz, 2026-12-23). Its buffer is the [ZeeFlow](https://github.com/Comzee/ZeeFlow) player's, its way of sending isn't. Pick any other buffer or send cycle and it is your own setting. A receiver just installed still starts at 50 ms.
 
 ## Watch it
 
