@@ -62,10 +62,10 @@ static const unsigned CYCLES[] = { 125, 250, 500, 1000, 2000, 3000, 4000 };
 static const wchar_t *const CYCLE_NAMES[] = { L"125 \u00b5s: for buffers under 1 ms", L"250 \u00b5s: steadiest wired", L"500 \u00b5s: default", L"1 ms",
                                               L"2 ms: lighter load", L"3 ms", L"4 ms: Wi-Fi" };
 static const unsigned BUFFERS[] = { 350, 400, 500, 750, 1000, 1500, 2000, 3000, 6000, 10000, 12000, 20000, 24000, 30000, 48000, 50000, 96000, 100000, 150000, 200000, 300000, 500000 };   /* us */
-static const wchar_t *const BUFFER_NAMES[] = { L"0.35 ms: may click", L"0.4 ms: may click", L"0.5 ms: may click", L"0.75 ms: 32 samples, may click", L"1 ms: may click", L"1.5 ms: 64 samples, may click",
-                                               L"2 ms: may click", L"3 ms: 128 samples, may click", L"6 ms: 256 samples, may click", L"10 ms: real-time kernel", L"12 ms: 512 samples", L"20 ms",
-                                               L"24 ms: 1,024 samples", L"30 ms: quiet wired", L"48 ms: 2,048 samples",
-                                               L"50 ms: default", L"96 ms: 4,096 samples", L"100 ms: busy network", L"150 ms", L"200 ms: Wi-Fi", L"300 ms: weak Wi-Fi",
+static const wchar_t *const BUFFER_NAMES[] = { L"0.35 ms: may click", L"0.4 ms: may click", L"0.5 ms: may click", L"0.75 ms: may click", L"1 ms: may click", L"1.5 ms: may click",
+                                               L"2 ms: may click", L"3 ms: may click", L"6 ms: may click", L"10 ms: real-time kernel", L"12 ms", L"20 ms",
+                                               L"24 ms", L"30 ms: quiet wired", L"48 ms",
+                                               L"50 ms: default", L"96 ms", L"100 ms: busy network", L"150 ms", L"200 ms: Wi-Fi", L"300 ms: weak Wi-Fi",
                                                L"500 ms: most robust" };
 _Static_assert(sizeof BUFFERS / sizeof *BUFFERS == sizeof BUFFER_NAMES / sizeof *BUFFER_NAMES, "one name per size");
 static const unsigned DSDS[] = { 0, 1, 2 };   /* eta-send's `dsd auto|native|dop` */
@@ -91,6 +91,7 @@ static int want_default = -1;   /* its cycle is set once the receiver holds its 
 static ULONGLONG want_until;
 static play_track track;
 static int play_level;   /* the picture's colour: buffer_fit.h */
+static unsigned shown_rate;            /* the rate sizes are counted at (live_rate); 0: ms only */
 static unsigned view_min = 10000;      /* the receiver's smallest buffer, for the picture (draw_sizes) */
 static size_t buf_first = N(BUFFERS);   /* the smallest BUFFERS entry listed: what the receiver (`buffer_min_ms`) and the cycle allow */
 static char waiting_ids[4][33], shown_waiting[200], told_waiting[200];
@@ -679,12 +680,37 @@ static void mmss(double s, wchar_t *out)
     swprintf(out, 16, L"%d:%02d", t / 60, t % 60);
 }
 
-/* A send cycle or buffer, with its samples at 44.1 and 48 kHz as in eta-tui. */
+/* The rate sizes are counted at, as in eta-tui: what plays, or what the sender is set to while nothing does. 0 for a DSD
+ * file (its bits aren't samples of that kind) and when it isn't known. */
+static unsigned live_rate(const char *j)
+{
+    char pl[2048];
+    jsub(j, "player", pl, sizeof pl);
+    double r = jnum(j, "rate");
+    return (pl[0] == '{' && jnum(pl, "dsd_rate") > 0) || !(r > 0 && r < 1e8) ? 0 : (unsigned)r;
+}
+
+static unsigned samples(unsigned us, unsigned rate) { return (unsigned)(((unsigned long long)us * rate + 500000) / 1000000); }
+
+/* A send cycle or buffer, with its samples at the rate now. */
 static void add_size(HWND combo, const wchar_t *name, unsigned us)
 {
     wchar_t w[80];
-    swprintf(w, N(w), L"%ls  (%u / %u)", name, (us * 441 + 5000) / 10000, (us * 48 + 500) / 1000);
+    if (shown_rate) swprintf(w, N(w), L"%ls  (%u samples)", name, samples(us, shown_rate));
+    else swprintf(w, N(w), L"%ls", name);
     SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)w);
+}
+
+/* Another rate: count again, but never under an open list. The callers of list_buffers and pick fill in the rest. */
+static void show_rate(unsigned rate)
+{
+    HWND c = item(ID_CYCLE);
+    if (rate == shown_rate || SendMessageW(c, CB_GETDROPPEDSTATE, 0, 0) || SendMessageW(item(ID_BUFFER), CB_GETDROPPEDSTATE, 0, 0)) return;
+    shown_rate = rate;
+    SendMessageW(c, CB_RESETCONTENT, 0, 0);
+    for (size_t i = 0; i < N(CYCLES); i++) add_size(c, CYCLE_NAMES[i], CYCLES[i]);
+    shown_cycle = 0;
+    buf_first = N(BUFFERS);
 }
 
 static void list_buffers(double min_us)
@@ -729,7 +755,8 @@ static void draw_sizes(const DRAWITEMSTRUCT *di)
     SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
     if (full) {
         if (k == 1) wcscpy(t, L"one send"); else swprintf(t, N(t), L"%u sends", k);
-        swprintf(t + wcslen(t), N(t) - wcslen(t), L": %u / %u samples", (block * 441 + 5000) / 10000, (block * 48 + 500) / 1000);
+        if (shown_rate) swprintf(t + wcslen(t), N(t) - wcslen(t), L": %u samples at %g kHz", samples(block, shown_rate), shown_rate / 1000.0);
+        else swprintf(t + wcslen(t), N(t) - wcslen(t), L": %g ms", block / 1000.0);
         TextOutW(dc, r.left, r.top, L"Each block is ", 14);
         SIZE z;
         GetTextExtentPoint32W(dc, L"Each block is ", 14, &z);
@@ -744,14 +771,15 @@ static void draw_sizes(const DRAWITEMSTRUCT *di)
         FillRect(dc, &b, GetStockObject(DC_BRUSH));
     }
     r.top += bar + S(3);
-    for (int f = 0; full && f < 2; f++, r.top += row) {
-        TextOutW(dc, r.left, r.top, f ? L"48 family" : L"44.1 family", f ? 9 : 11);
+    if (full && shown_rate) {
+        TextOutW(dc, r.left, r.top, L"Samples", 7);
         SetTextAlign(dc, TA_RIGHT);
         for (unsigned q = 1; q <= 4; q++) {
-            swprintf(t, N(t), L"%u", (unsigned)(((unsigned long long)us * (f ? 48000 : 44100) * q + 2000000) / 4000000));
+            swprintf(t, N(t), L"%u", (unsigned)(((unsigned long long)us * shown_rate * q + 2000000) / 4000000));
             TextOutW(dc, r.left + w * (int)q / 4, r.top, t, (int)wcslen(t));
         }
         SetTextAlign(dc, TA_LEFT);
+        r.top += row;
     }
     unsigned lo = fit_near(us, cyc, view_min, -1), hi = fit_near(us, cyc, view_min, 1);
     if (lo && hi) swprintf(fits, N(fits), L"%g or %g", lo / 1000.0, hi / 1000.0);
@@ -1144,6 +1172,7 @@ static void on_status(const char *j)
 
     if (up) {
         double c = jnum(j, "cycle_setting_us");
+        show_rate(live_rate(j));
         pick(ID_CYCLE, CYCLES, N(CYCLES), isfinite(c) && c > 0 ? (unsigned)c : 500, &shown_cycle);
         double min = jnum(j, "buffer_min_ms");
         min = isfinite(min) && min > 0 ? min * 1000 : 10000;
@@ -1161,8 +1190,9 @@ static void on_status(const char *j)
         while (def < N(DEFAULTS) && (buf != DEFAULTS[def][0] || cyc != DEFAULTS[def][1])) def++;
         pick(ID_DEFAULTS, DEFAULT_ROWS, N(DEFAULT_ROWS), def, &shown_default);
         play_level = play_update(&track, shown_buffer, shown_cycle, !wcscmp(st, L"STREAMING") && jbool(sub, "output_running"), problems, GetTickCount64() / 1000.0);
-        static unsigned drawn[4];
-        if (drawn[0] != shown_buffer || drawn[1] != shown_cycle || drawn[2] != view_min || drawn[3] != (unsigned)play_level) {
+        static unsigned drawn[5];
+        if (drawn[0] != shown_buffer || drawn[1] != shown_cycle || drawn[2] != view_min || drawn[3] != (unsigned)play_level || drawn[4] != shown_rate) {
+            drawn[4] = shown_rate;
             drawn[3] = (unsigned)play_level;
             drawn[0] = shown_buffer;
             drawn[1] = shown_cycle;
