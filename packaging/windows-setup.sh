@@ -4,7 +4,7 @@
 # Builds the zip first (packaging/windows-zip.sh: needs MSYS2 gcc/make/rust and Visual Studio 2022
 # with the Driver Kit), then ETA-<version>-windows-setup.exe from it with Inno Setup 6
 # (packaging/windows/eta-setup.iss). The installer runs the zip's install.ps1 and uninstall.ps1.
-# Beta: the driver is test-signed, so without test signing the installer adds ETA Direct (ASIO) only.
+# The driver is beta and test-signed, so without test signing the installer adds ETA Direct (ASIO) only.
 # SPDX-License-Identifier: MIT
 set -eu
 VERSION=$(cat VERSION)
