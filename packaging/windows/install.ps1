@@ -83,7 +83,9 @@ Set-ItemProperty -Path 'HKLM:\SOFTWARE\ASIO\ETA Direct' -Name CLSID -Value $dire
 Set-ItemProperty -Path 'HKLM:\SOFTWARE\ASIO\ETA Direct' -Name Description -Value 'ETA Direct'
 if ($speaker) {
     & (Join-Path $dest 'eta-driver.exe') install (Join-Path $dest 'driver\SimpleAudioSample.inf')
-    if ($LASTEXITCODE) { throw 'driver install failed' }
+    $code = $LASTEXITCODE
+    if ($code -and $code -ne 3) { throw 'driver install failed' }
+    $restart = $code -eq 3 -or $old   # 3: installed, the device starts after a restart (older eta-driver.exe: 0)
 }
 
 Write-Host "4/5 starting eta-send at logon (interface $Interface)"
@@ -109,3 +111,8 @@ if ($speaker) { Write-Host 'Done. Choose Speakers (ETA) as the output, or ETA Di
 else { Write-Host 'Done. Choose ETA Direct in a DAW or player (ASIO output), or play files bit-perfect in ETA Player (Start menu).' }
 Write-Host 'ETA Player also shows the receiver, lets other computers pair (Allow) and has the settings; so does the ETA tab (Win+R mmsys.cpl > Speakers (ETA) > Properties) and eta-tui.'
 Write-Host 'If the receiver is paired with another computer, choose Allow in ETA Player there, or use eta-tui on the receiver (key p).'
+if ($speaker -and $restart) {
+    Write-Host ''
+    Write-Host 'Restart Windows to finish: Speakers (ETA) starts after the restart.'
+    exit 3   # installed; eta-setup.iss says the same in its own window
+}
