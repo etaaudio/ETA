@@ -38,8 +38,8 @@ update() {   # repository: 0 when there was nothing to do or main moved, 1 when 
     sha=$(git rev-parse -q --verify origin/update-parts-mac) || return 0
     main=$(git rev-parse origin/main)
     [ "$(git rev-parse "$sha^")" = "$main" ] || { echo "$1: main moved since; GitHub makes a new update"; return 0; }
-    # only links to parts may differ from main
-    [ -z "$(git diff --raw "$main" "$sha" | grep -v '^:160000 160000 ')" ] || { echo "$1: the update changes more than links; left alone"; return 1; }
+    # only links to parts, and the release number that comes with them, may differ from main
+    [ -z "$(git diff --raw "$main" "$sha" | grep -v -e '^:160000 160000 ' -e '[[:blank:]]VERSION$')" ] || { echo "$1: the update changes more than links; left alone"; return 1; }
     git checkout -q -f "$sha" && git submodule -q sync && git submodule -q update --init --force || return 1
     for p in $(git config -f .gitmodules --get-regexp '\.path$' | cut -d' ' -f2); do
         git -C "$p" fetch -q origin main && git -C "$p" merge-base --is-ancestor HEAD FETCH_HEAD \
