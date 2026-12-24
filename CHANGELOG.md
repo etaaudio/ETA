@@ -4,6 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Fixed (ETA Player for Windows): leftover pieces of old controls in the side panel.** When the panel moved (the Waiting to pair box appearing or going, a resize, a DPI change), the old pixels of the Receivers list, its note and Unpair stayed inside the group boxes, so Unpair showed twice and old text sat over the list. The group boxes now erase their insides, and the panel is repainted after each move.
+- **ETA Player for Windows: Allow stays put.** A computer asking to pair can drop out of the receiver's list between polls, and the Waiting to pair box came and went with it, moving Allow and the whole panel from under the pointer. The box now stays for 30 s after the last request, with Allow still working, and goes once Allow is used. With one request waiting, Allow works without selecting it first.
+
 ## [1.1.0] - 2026-12-24
 
 From this release all ETA projects share one release number. 1.1.0 is the first one none of them had used, so there is no ETA 1.0.
