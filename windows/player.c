@@ -45,7 +45,7 @@
 enum {
     ID_PREV = 100, ID_PLAY, ID_STOP, ID_NEXT, ID_TITLE, ID_FORMAT, ID_POS, ID_SEEK, ID_DUR, ID_LIST,
     ID_G_RX, ID_VERDICT, ID_INFO, ID_LEVEL, ID_G_WAIT, ID_WAIT, ID_ALLOW, ID_G_SET, ID_L_CYCLE, ID_CYCLE,
-    ID_L_BUF, ID_BUFFER, ID_L_DSD, ID_DSD, ID_L_NET, ID_NET, ID_G_PAIR, ID_RXLIST, ID_UNPAIR, ID_PAIRNOTE, ID_SENDER, ID_SIZES,
+    ID_L_BUF, ID_BUFFER, ID_L_DSD, ID_DSD, ID_L_NET, ID_NET, ID_G_PAIR, ID_RXLIST, ID_UNPAIR, ID_PAIRNOTE, ID_SENDER, ID_SIZES, ID_L_DEFAULTS, ID_DEFAULTS,
     IDM_ADD_FILES = 200, IDM_ADD_FOLDER, IDM_TRAY, IDM_UNINSTALL, IDM_EXIT, IDM_OPEN, IDM_PLAY_ROW, IDM_REMOVE, IDM_UNPAIR,
 };
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_ERROR, WM_APP_TRAY, WM_APP_PEERS };
@@ -53,6 +53,11 @@ enum { WM_APP_STATUS = WM_APP + 1, WM_APP_ERROR, WM_APP_TRAY, WM_APP_PEERS };
 #define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define RUN_VALUE L"ETA Player"
 
+/* Ready-made pairs, buffer and send cycle in us (eta-tui's DEFAULTS). Any other pair is the user's own: the last row. */
+static const unsigned DEFAULTS[][2] = { { 20000, 500 }, { 300000, 4000 } };
+static const wchar_t *const DEFAULT_NAMES[] = { L"ETA: 20 ms buffer, 0.5 ms sends (live)", L"Smooth: 300 ms buffer, 4 ms sends (0.3 s behind)", L"Your own: pick below" };
+static const unsigned DEFAULT_ROWS[] = { 0, 1, 2 };
+_Static_assert(sizeof DEFAULT_NAMES / sizeof *DEFAULT_NAMES == sizeof DEFAULTS / sizeof *DEFAULTS + 1, "a name for each, and the user's own");
 static const unsigned CYCLES[] = { 125, 250, 500, 1000, 2000, 3000, 4000 };
 static const wchar_t *const CYCLE_NAMES[] = { L"125 \u00b5s: for buffers under 1 ms", L"250 \u00b5s: steadiest wired", L"500 \u00b5s: default", L"1 ms",
                                               L"2 ms: lighter load", L"3 ms", L"4 ms: Wi-Fi" };
@@ -81,7 +86,9 @@ static wchar_t **tracks;   /* the playlist: absolute paths */
 static int ntracks, cap_tracks;
 static int queue_lo = -1, queue_n, cur_row = -1;   /* the rows eta-send's queue came from; the playing row */
 static bool player_on, paused, seeking;
-static unsigned shown_cycle, shown_buffer, shown_dsd = 99;
+static unsigned shown_cycle, shown_buffer, shown_dsd = 99, shown_default = 99;
+static int want_default = -1;   /* its cycle is set once the receiver holds its buffer: before, eta-send refuses a long one */
+static ULONGLONG want_until;
 static play_track track;
 static int play_level;   /* the picture's colour: buffer_fit.h */
 static unsigned view_min = 10000;      /* the receiver's smallest buffer, for the picture (draw_sizes) */
@@ -1145,6 +1152,14 @@ static void on_status(const char *j)
         if (min > tgt * 1000) min = tgt * 1000;
         list_buffers(min);
         pick(ID_BUFFER, BUFFERS + buf_first, N(BUFFERS) - buf_first, (unsigned)(tgt * 1000 + 0.5), &shown_buffer);
+        unsigned buf = (unsigned)(tgt * 1000 + 0.5), cyc = isfinite(c) && c > 0 ? (unsigned)c : 500, def = 0;
+        if (want_default >= 0 && GetTickCount64() > want_until) want_default = -1;   /* the receiver never took the buffer */
+        if (want_default >= 0 && buf == DEFAULTS[want_default][0]) {
+            if (cyc != DEFAULTS[want_default][1]) run("cycle %u", DEFAULTS[want_default][1]);
+            want_default = -1;
+        }
+        while (def < N(DEFAULTS) && (buf != DEFAULTS[def][0] || cyc != DEFAULTS[def][1])) def++;
+        pick(ID_DEFAULTS, DEFAULT_ROWS, N(DEFAULT_ROWS), def, &shown_default);
         play_level = play_update(&track, shown_buffer, shown_cycle, !wcscmp(st, L"STREAMING") && jbool(sub, "output_running"), problems, GetTickCount64() / 1000.0);
         static unsigned drawn[4];
         if (drawn[0] != shown_buffer || drawn[1] != shown_cycle || drawn[2] != view_min || drawn[3] != (unsigned)play_level) {
@@ -1163,6 +1178,7 @@ static void on_status(const char *j)
     EnableWindow(item(ID_DSD), mode < N(DSDS));   /* an eta-send from before 0.3.5 has no DSD setting */
     EnableWindow(item(ID_CYCLE), up);
     EnableWindow(item(ID_BUFFER), paired);
+    EnableWindow(item(ID_DEFAULTS), paired);
     EnableWindow(item(ID_UNPAIR), paired);
     on_player(up ? j : NULL);
     snprintf(status_j, sizeof status_j, "%s", up ? j : "");
@@ -1196,7 +1212,7 @@ static void layout(void)
     RECT r;
     GetClientRect(win, &r);
     int W = r.right, H = r.bottom, pad = S(12), top = S(84), R = S(390), rx = W - R, x0 = pad + 4 * S(46) + S(10);
-    HDWP d = BeginDeferWindowPos(40);
+    HDWP d = BeginDeferWindowPos(42);
 #define PUT(id, x, y, w, h) d = DeferWindowPos(d, item(id), NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)
     for (int i = 0; i < 4; i++) PUT(ID_PREV + i, pad + i * S(46), S(22), S(40), S(36));
     PUT(ID_TITLE, x0, S(10), W - x0 - pad, S(24));
@@ -1219,7 +1235,10 @@ static void layout(void)
     PUT(ID_SENDER, x + in, y + S(190), iw, S(120));
     y += S(238);
     int pic = H >= S(850) ? S(108) : S(56);   /* the buffer picture: without its scale in a low window */
-    PUT(ID_G_SET, x, y, w, S(156) + pic);
+    PUT(ID_G_SET, x, y, w, S(188) + pic);
+    PUT(ID_L_DEFAULTS, x + in, y + S(28), S(100), S(20));
+    PUT(ID_DEFAULTS, x + in + S(104), y + S(24), iw - S(104), S(240));
+    y += S(32);
     PUT(ID_L_CYCLE, x + in, y + S(28), S(100), S(20));
     PUT(ID_CYCLE, x + in + S(104), y + S(24), iw - S(104), S(240));
     PUT(ID_L_BUF, x + in, y + S(60), S(100), S(20));
@@ -1287,8 +1306,11 @@ static void create(void)
     add(L"BUTTON", L"Allow", BS_PUSHBUTTON | WS_TABSTOP, ID_ALLOW);
     for (int id = ID_G_WAIT; id <= ID_ALLOW; id++) ShowWindow(item(id), SW_HIDE);   /* until someone waits */
     add(L"BUTTON", L"Settings", BS_GROUPBOX, ID_G_SET);
+    add(L"STATIC", L"Defaults", SS_LEFT, ID_L_DEFAULTS);
+    HWND c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_DEFAULTS);
+    for (size_t i = 0; i < N(DEFAULT_NAMES); i++) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)DEFAULT_NAMES[i]);
     add(L"STATIC", L"Send cycle", SS_LEFT, ID_L_CYCLE);
-    HWND c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_CYCLE);
+    c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_CYCLE);
     for (size_t i = 0; i < N(CYCLES); i++) add_size(c, CYCLE_NAMES[i], CYCLES[i]);
     add(L"STATIC", L"Receiver buffer", SS_LEFT, ID_L_BUF);
     c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_BUFFER);
@@ -1551,8 +1573,19 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case ID_BUFFER:
         case ID_DSD:
         case ID_SENDER:
+        case ID_DEFAULTS:
             if (HIWORD(wp) == CBN_SELCHANGE) {
                 int i = (int)SendMessageW((HWND)lp, CB_GETCURSEL, 0, 0);
+                if (LOWORD(wp) == ID_DEFAULTS && i == (int)N(DEFAULTS))   /* "Your own" changes nothing: the two boxes below do */
+                    SendMessageW((HWND)lp, CB_SETCURSEL, shown_default, 0);
+                else if (LOWORD(wp) == ID_DEFAULTS) {
+                    shown_default = 99;   /* the next status shows what it really is */
+                    want_default = i >= 0 && i < (int)N(DEFAULTS) ? i : -1;
+                    want_until = GetTickCount64() + 5000;
+                    if (want_default >= 0 && shown_buffer != DEFAULTS[i][0]) run("rx buffer %g", DEFAULTS[i][0] / 1000.0);
+                    else if (want_default >= 0) { run("cycle %u", DEFAULTS[i][1]); want_default = -1; }
+                }
+                if (LOWORD(wp) == ID_CYCLE || LOWORD(wp) == ID_BUFFER) want_default = -1;
                 if (LOWORD(wp) == ID_CYCLE && i >= 0 && i < (int)N(CYCLES)) run("cycle %u", shown_cycle = CYCLES[i]);
                 if (LOWORD(wp) == ID_BUFFER && i >= 0 && i < (int)(N(BUFFERS) - buf_first)) run("rx buffer %g", (shown_buffer = BUFFERS[buf_first + (size_t)i]) / 1000.0);
                 if (LOWORD(wp) == ID_CYCLE || LOWORD(wp) == ID_BUFFER) InvalidateRect(item(ID_SIZES), NULL, FALSE);
