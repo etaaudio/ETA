@@ -22,6 +22,7 @@ mac() { gh api "repos/etaaudio/$1/commits/$2/status" -q '[.statuses[]|select(.co
 
 # <repository> <commit>: 0 if tests/mac.sh passes, and says so on GitHub. Twice, as a busy Mac can fail a timing test.
 try() {
+    git submodule -q deinit -f --all   # else a commit with other parts, or none, leaves them half there
     git checkout -q -f "$2" && git clean -qffdx && git submodule -q sync --recursive \
         && git submodule -q update --init --recursive --force && git submodule -q foreach --recursive 'git clean -qffdx' || return 2
     [ -e tests/mac.sh ] || return 2   # older than these tests
@@ -57,9 +58,9 @@ update() {   # repository: 0 when there was nothing to do or main moved, 1 when 
 one() {
     d=$WORK/$1 bad=0
     [ -d "$d/.git" ] || git clone -q "$HUB/$1" "$d" || return 1
-    cd "$d" && git fetch -q --prune origin || return 1
+    cd "$d" && git fetch -q --no-recurse-submodules --prune origin || return 1
     update "$1" || bad=1
-    git fetch -q --prune origin
+    git fetch -q --no-recurse-submodules --prune origin
     for sha in $(git rev-parse origin/main
         gh api "repos/etaaudio/$1/pulls?state=open&per_page=100" -q '.[]|select(.head.repo.full_name==.base.repo.full_name)|.head.sha'); do
         [ -n "$(git branch -r --contains "$sha" 2>/dev/null)" ] || continue   # not on a branch of ours
