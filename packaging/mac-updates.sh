@@ -7,6 +7,7 @@
 # It installs and releases nothing, and never runs a pull request from someone else's copy of a repository.
 # One test at a time, at low priority. It uses this computer's own GitHub sign-in (git and gh), and tells GitHub
 # nothing about this computer.
+# shellcheck disable=SC2015,SC2048,SC2143   # names here have no spaces, and each "a && b || c" means just that
 set -u
 HUB=${HUB:-https://github.com/etaaudio}
 WORK=${WORK:-$HOME/Library/Caches/eta-mac-updates}
