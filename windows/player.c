@@ -1014,6 +1014,7 @@ static void rx_refresh(void)
                 if (isfinite(sl)) PART(L"%g slips", sl);
             }
             if (member) PART(L"%ls", jstr(m, "last_error", w, N(w)));
+            else if (!members[0] && nchosen == 1 && !strcmp(chosen_key[0], id) && !strcmp(jraw(j, "state", sd, sizeof sd), "FAULT")) PART(L"not answering");
 #undef PART
             bool on = false;
             for (int i = 0; i < nchosen; i++) on |= !strcmp(chosen_key[i], id);
@@ -1107,6 +1108,8 @@ static void on_status(const char *j)
     wchar_t old[100];
     jstr(j, "switched_from", old, N(old));   /* SPEC 11.5: shown for 10 minutes */
     if (up && old[0]) swprintf(v + wcslen(v), N(v) - wcslen(v), L"\nSwitched to %ls: %ls is gone", rx, old);
+    jstr(j, "notice", old, N(old));          /* SPEC 11.7: the same */
+    if (up && old[0]) swprintf(v + wcslen(v), N(v) - wcslen(v), L"\n%ls", old);
     if (color != verdict_color) { verdict_color = color; InvalidateRect(item(ID_VERDICT), NULL, TRUE); }
     set_text(ID_VERDICT, v);
     static wchar_t tip[600];
