@@ -6,6 +6,7 @@ ETA 0.1 (protocol version 1) has **no authentication and no encryption** (SPEC 1
 
 *   Anyone who can send Ethernet frames on the same link or network can **inject audio** into a receiver, or **send control messages** (open, close, pair) to either end.
 *   Anyone on the link can **listen** to the audio.
+*   A receiver **pairs every sender that asks** by default, up to 8, and a paired sender can interrupt the music. `pair_all = off` in `/etc/eta-rx.conf` pairs only the first by itself.
 *   Pairing only filters by **MAC address**, which is trivial to copy.
 *   On the Mac, any local process can attach to `etad`'s plug-in service and read the audio the device is playing (the code-signing check on that service is not in yet). The status sockets are limited to admins (`/var/run/eta/etad.sock`) and to group `eta` (`/run/eta-rx/eta-rx.sock`).
 
@@ -20,7 +21,7 @@ What is already in place: every length field is checked before reading, control 
 *   **Encrypted, authenticated audio and control:** ChaCha20-Poly1305 per packet, with the sequence number as nonce and replay protection.
 *   The XPC peer code-signing requirement on `etad`'s plug-in service.
 
-These will be specified in `docs/SPEC.md` before they are built, using vetted implementations only.
+These will be specified in eta-protocol's `docs/SPEC.md` before they are built, using vetted implementations only.
 
 ## Reporting a vulnerability
 

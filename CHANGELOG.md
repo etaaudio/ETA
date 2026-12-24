@@ -1,11 +1,80 @@
 # Changelog
 
-All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [SemVer](https://semver.org/); before 1.0 the protocol, file formats and command interfaces may change between minor versions.
+All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [SemVer](https://semver.org/); before 1.1 the protocol, file formats and command interfaces may change between minor versions.
 
 ## [Unreleased]
 
 - **Fixed (ETA Player for Windows): leftover pieces of old controls in the side panel.** When the panel moved (the Waiting to pair box appearing or going, a resize, a DPI change), the old pixels of the Receivers list, its note and Unpair stayed inside the group boxes, so Unpair showed twice and old text sat over the list. The group boxes now erase their insides, and the panel is repainted after each move.
 - **ETA Player for Windows: Allow stays put.** A computer asking to pair can drop out of the receiver's list between polls, and the Waiting to pair box came and went with it, moving Allow and the whole panel from under the pointer. The box now stays for 30 s after the last request, with Allow still working, and goes once Allow is used. With one request waiting, Allow works without selecting it first.
+
+## [1.1.0] - 2026-12-24
+
+From this release all ETA projects share one release number. 1.1.0 is the first one none of them had used, so there is no ETA 1.0.
+
+- **A switch for moving to another receiver by itself,** on unless you turn it off. ETA Player on the Mac has it under Receivers, ETA Player on Windows in its ETA menu, eta-tui in the pairing window (`p`, then `m`); on a Mac also `eta autoswitch on|off`. Off, ETA waits for your own receiver, and says so when another one answers at its address. `pair_all = off` on a receiver still keeps every sender from moving to it.
+- **ETA Player on the Mac shows ETA's version.** It always said 0.1.
+- **Going back to an older version:** on Debian, Ubuntu and Raspberry Pi OS `get-eta.sh --version` failed, as apt refuses older packages unless told; now it works. On a Mac, move ETA Player to the Trash first, then open the older `.pkg`; else the newer one stays. Pairing and settings are kept.
+- **Not tried by hand yet:** the switch was tested with simulated receivers, and its place in ETA Player on Windows only compiled.
+
+## [0.5.4] - 2026-12-24
+
+- **Turn one receiver off and another on, and the music moves there by itself,** on Mac, Windows and Linux, in about five seconds, without pressing play again. A swapped card in the same Raspberry Pi counts too. If the other one was on all along, ETA waits a minute, as yours may only be restarting. With several it takes the one turned on last, else the one you played to last. It never leaves a receiver that is playing, and stays with the new one when the old one returns. It doesn't move to a receiver that plays for another computer, to one with automatic pairing off, or over Wi-Fi to one you never played to. ETA Player and eta-tui say so when it happened. The volume stays where you set it; a stronger amplifier is still louder.
+- **Fixed on the Mac: ETA crashed and restarted over and over when the first receiver of a group was gone.** Turning on a new receiver while the paired one was missing made such a group, and both flickered in the list. Since groups came (0.5.3 has it too).
+- **A receiver that stops answering is switched off.** In a group the others play on; after a minute the missing one shows as off, "not answering", and stays off until you turn it on again. Turning on a new receiver while the old one is missing replaces it, instead of making a group of the two.
+- **A new receiver that doesn't start gets ETA's default settings once:** 20 ms buffer, 0.5 ms sends. If they work, ETA keeps them and says so; if not, your own come back. When the receiver is playing for another computer, refuses to pair or finds no DAC, ETA says that instead and leaves the settings alone.
+- **Fixed on Windows and Linux: starting a group could stop and start for a second.** The sender took a receiver's report of its own new stream for another computer's music.
+- **5 ms in the buffer menus,** between 3 and 6 ms, in ETA Player (Mac and Windows), eta-tui and the ETA tab on Windows, for receivers that offer buffers under 10 ms. With 0.5 ms sends it played without gaps in three 20-second tests on a Raspberry Pi 4 over a cable, but like every buffer under 10 ms it may click.
+- **ETA and BAE Sender on the same computer don't take a new receiver from each other.** When both see their receiver go and another come, the first to reach it plays; the other waits until it stops, or until you start new music there.
+- **To turn the automatic switching off,** turn off automatic pairing on the receivers that must not take over: `pair_all = off` in `/etc/eta-rx.conf`, then restart eta-rx. They then ask before a new sender may play. There is no switch in the sender.
+- **Not tried on a real Raspberry Pi yet:** the switching, the receivers shown as off and the default settings were tested with simulated receivers, against the code of the Mac app and of the Windows and Linux one. The crash was reproduced in a test, and all 13 crash reports from the Mac it happened on show the same place in the code.
+
+## [0.5.3] - 2026-12-23
+
+- **One sample count for each size, at the rate that plays.** The buffer and send cycle menus in ETA Player (Mac and Windows), eta-tui and the ETA tab on Windows showed the samples at both 44.1 and 48 kHz, with a note for the higher rates. Now 20 ms says 882 samples at 44.1 kHz and 3840 at 192, and changes with the music. For a DSD file only the ms show. Sizes are no longer named after a fixed number of samples, such as "12 ms: 512 samples": the time is the same, the number isn't.
+- **The Windows sender is out of beta:** ETA Direct (ASIO) and ETA Player, on any PC. The Speakers (ETA) driver stays beta until Microsoft signs it.
+- **Fixed: installing on a Mac from a downloaded .dmg.** macOS marks what a browser downloads, the installer passed the mark on to its background service, and macOS refuses to start a marked one. The installed parts no longer carry it, and a changed ETA Player installs nothing. The .pkg never had this.
+- **Not tried on real hardware yet:** the new sample counts have been tested by programs, not clicked through by hand in the Mac and Windows apps; nor has installing from a .dmg.
+
+## [0.5.2] - 2026-12-23
+
+- **Two ready-made settings, and your own.** "Defaults" in ETA Player (Mac and Windows) and `d` in eta-tui on the sender set the receiver's buffer and the send cycle together: **ETA** (20 ms, 0.5 ms sends: live, what we test with) or **Smooth** (300 ms, 4 ms sends: the fewest packets, a third of a second behind). Every other pair is still yours to pick. Nobody's setting changes by updating.
+
+## [0.5.1] - 2026-12-23
+
+- **The squares show how a setting plays.** In ETA Player (Mac and Windows) and eta-tui the buffer's squares are green when it plays clear, yellow for rare gaps, orange for gaps and red when it doesn't play. Before there is music it is a forecast, measured on one Raspberry Pi 4 with one USB DAC over a cable; after 20 seconds of music the receiver's own gaps and dry moments decide.
+- **ETA is built from three repositories of its own:** [eta-protocol](https://github.com/etaaudio/eta-protocol), [eta-sender](https://github.com/etaaudio/eta-sender) and [eta-receiver](https://github.com/etaaudio/eta-receiver), linked at exact versions. The programs, installers and download names are the same. To build from source, clone with `--recurse-submodules`, or download `ETA-<version>-source.tar.gz` from the release: GitHub's own "Source code" files leave the parts out.
+
+## [0.5.0] - 2026-12-23
+
+- **Buffers under 10 ms, for receivers in busy mode.** A receiver now tells its senders the smallest buffer it can do (SPEC 1.12), and the menus list sizes down to that: 1, 1.5 (64 samples), 2, 3 (128) and 6 ms (256). A send cycle of 125 µs (8,000 a second) makes 0.4 and 0.35 ms possible with a receiver that can; an older receiver gets the 500 µs cycle instead. They are marked "may click": one send later than the buffer is long is heard. eta-rx offers them from 1 ms, only in busy mode; the sender holds them with a faster speed control. The buffer must hold two send cycles. After a stall such a buffer goes back to its size, dropping what came late, instead of staying longer for minutes. Older senders and receivers go on as before, at 10 ms or more.
+- **See how the buffer and the send cycle fit.** eta-tui (`b`, `c`) and ETA Player on Mac and Windows draw the buffer as a row of sends with its samples in both families, and warn when the last send is cut (with the nearest sizes that fit) or when the buffer is too small for the cycle.
+- **Receivers pair every sender by default,** up to 8, not only the first. `pair_all = off` in `/etc/eta-rx.conf` brings back asking first, which is safer on a shared network: any computer with ETA there can otherwise interrupt the music. **This also applies to a receiver you update.** After changing it, restart eta-rx; senders already paired stay paired until you unpair them. While others are paired, a sender you unpair by itself stays out until you let it in or eta-rx restarts.
+- **Buffer sizes in samples.** The receiver buffer can be picked as 512, 1,024, 2,048 or 4,096 samples (12, 24, 48 and 96 ms: a whole number of sends at every send cycle in the menus), beside the sizes in ms. In eta-tui, left and right step it by one send cycle. Every buffer and send cycle now shows its samples at 44.1 / 48 kHz: in eta-tui, ETA Player and the ETA tab on Windows. Nothing on the wire changes.
+- **Fixed on the Mac: the buffer level drifted at longer send cycles.** How far the sender thought it was ahead depended on where in a cycle the receiver's report landed, and the two slid past each other over minutes. In a simulation the level wandered by 1.5 ms at a 2 ms cycle and 4 ms at 4 ms; now by less than 0.1 ms. The Windows and Linux sender still has this.
+- **Mac: receivers that only take UDP.** etad now also speaks the IPv6 link-local UDP binding (SPEC 2.5), so it finds, pairs with and plays to a receiver without raw Ethernet, such as Lyte OS. Raw Ethernet gets three tries first and stays preferred. `paths` in the status says `udp` or `raw`.
+
+## [0.4.8] - 2026-12-22
+
+- **The receiver's helper thread wakes about 100 times a second instead of 1,000,** idle or playing. On a Raspberry Pi 4 it was the busiest waker on the cores beside the polling one. For a second after a control packet it still looks every 2 ms.
+- **Fixed: a late wake-up no longer costs sound (Windows and Linux app audio).** When the system held eta-send up for more than about 30 ms, it still had that sound to send, but took the filled-up driver ring as having fallen behind and jumped past it: missing and repeated sound, and a few more jumps while it caught up. It now keeps what is still due, up to half a second.
+- **Fixed: ETA (ASIO) with a large buffer.** With an ASIO buffer of 2,048 samples or more at 44.1 kHz, eta-send jumped around in the ring many times a second; with 512 or 1,024, a few times at the start. It now allows for the size of the buffer.
+- **Fixed: ETA Player stayed on "loading" while the computer's own output was at a rate the DAC doesn't take (Windows and Linux).** eta-send waited for the ETA speaker to change rate before it looked at the player's queue, and nothing could change it: a Windows speaker at 384 kHz with a 192 kHz DAC blocked every file. The player's track now goes by its own rate, and the speaker is looked at again while waiting.
+- **ETA Player (Windows): "late" under Glitches counts packets the receiver got too late,** no longer eta-send's own late wake-ups, which cost no sound.
+- **The Windows installer says to close eta-tui** when that is what stops it, instead of "exit 1".
+- **eta-tui: the Unpair question shows which key confirms it** (`y`); the line was cut off.
+- **Mac packages built by hand carry nothing of the building computer:** no paths in eta-tui, root as the files' owner.
+
+## [0.4.7] - 2026-12-22
+
+- **Senders follow a receiver that was set up again.** A new card or a lost state directory gives a receiver a new DEVICE_ID, and a sender paired with the old one ignored everything it announced without a word: ETA Player stayed on "loading" until it was unpaired. eta-send (Linux, Windows) now takes the new DEVICE_ID when the same name answers at the same address. With another name it still doesn't, but says why in `last_error`, shown in ETA Player and eta-tui (SPEC 11.1).
+- **The receiver shares its DAC.** eta-rx now lets go of the DAC 5 seconds after a stream ends, so another player on the same machine (AirPlay, Roon, UPnP...) can use it without switching ETA off. `hog = on` in `/etc/eta-rx.conf` keeps the old behaviour: the DAC stays with ETA from the first stream on.
+- **Fixed: senders recover when the DAC was in use.** Playing to a receiver whose DAC another program held left the sender waiting for good. The receiver now reports NO_DAC, looks for the DAC every second and tells its senders when it is free again (SPEC 12.2).
+- **Fixed: busy mode could freeze a system whose polling core is `nohz_full`.** eta-tune raised the core's kernel threads (`rcuc`, `ktimers`, `irq_work`) above the polling thread only on kernels without `nohz_full`. With it they rarely run, but when `ktimers` was starved inside an RCU section, RCU stalled and every command that waits for it hung for good: stopping services, remounting, saving settings (seen on a Raspberry Pi 4, kernel 6.18 PREEMPT_RT). They are now always raised, and eta-rx refuses busy mode unless they were.
+
+## [0.4.6] - 2026-12-20
+
+- **Sender mode: Priority, Normal or Standby** in ETA Player (Mac and Windows) and `s` in eta-tui, with the socket command `sender priority|normal|standby`. **Normal**, the new default, idles the sender while nothing streams: eta-send and etad's sender thread wake every 20 ms instead of every cycle and etad's control loop every 50 ms, so new sound takes up to 20–50 ms longer to start. **Priority** keeps the old always-ready behaviour. **Standby** sends nothing and frees the receiver, and the sender sleeps 100 ms at a time; on the Mac the output shows as "ETA (standby)". The mode is saved: a restart or reboot keeps it, Standby included.
+- **ETA Player uses less CPU:** it polls once a second instead of 4 times (the clock shows seconds), skips polling while its window is minimized or covered (Mac), and redraws only when the status changes.
 
 ## [0.4.5] - 2026-12-18
 

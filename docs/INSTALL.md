@@ -1,6 +1,6 @@
 # Installing ETA
 
-A **sender** (a Mac, a Linux machine, or a Windows PC in beta) plays to a **receiver** (a Linux box with a DAC: USB, a Raspberry Pi DAC HAT, HDMI or S/PDIF). Connect them with one Ethernet cable, or put both on the same network.
+A **sender** (a Mac, a Linux machine, or a Windows PC) plays to a **receiver** (a Linux box with a DAC: USB, a Raspberry Pi DAC HAT, HDMI or S/PDIF). Connect them with one Ethernet cable, or put both on the same network.
 
 ## 0. The easy way: one command
 
@@ -30,14 +30,16 @@ Skip the question with `sh -s -- --receiver` or `sh -s -- --sender` after `sudo`
 | AudioLinux, Arch Linux (ARM) | `eta-receiver-<version>-1-<arch>.pkg.tar.*` with pacman | same |
 | Gentoo, GentooPlayer, other glibc Linux | the tarball and its `install.sh` (systemd or OpenRC) | same |
 
-The Linux package holds both roles: `eta-setup sender` turns the receiver off and the sender on. Downloads are checked against the release's `SHA256SUMS`. It stops, with the reason, on 32-bit systems (a Pi 3, 4, 5 or Zero 2 W needs 64-bit Raspberry Pi OS), Linux on a Chromebook and WSL. Windows (beta), in an administrator PowerShell: `irm https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.ps1 | iex`, which downloads the release's `ETA-<version>-windows-setup.exe`, checks its SHA-256 and runs it. Or run `ETA-<version>-windows-setup.exe` from the release yourself (it asks which network adapter faces the receiver, then runs `install.ps1`; the driver is test-signed, so it stops until test signing is on), or see [windows/driver/README.md](../windows/driver/README.md).
+The Linux package holds both roles: `eta-setup sender` turns the receiver off and the sender on. Downloads are checked against the release's `SHA256SUMS`. It stops, with the reason, on 32-bit systems (a Pi 3, 4, 5 or Zero 2 W needs 64-bit Raspberry Pi OS), Linux on a Chromebook and WSL. Windows, in an administrator PowerShell: `irm https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.ps1 | iex`, which downloads the release's `ETA-<version>-windows-setup.exe`, checks its SHA-256 and runs it. Or run `ETA-<version>-windows-setup.exe` from the release yourself (it asks which network adapter faces the receiver, then runs `install.ps1`; the driver is test-signed, so it stops until test signing is on), or see [windows/driver/README.md](https://github.com/etaaudio/eta-sender/blob/main/windows/driver/README.md).
+
+**Going back to an older version** keeps pairing and settings. Linux: the command above with `--version <x.y.z>` (`sh -s -- --version 0.5.4`). Mac: move **ETA Player** from Applications to the Trash, then open the older `.pkg`; without that step the newer ETA stays. Windows: run the older `ETA-<version>-windows-setup.exe`.
 
 ### Packages by hand
 
 From the [Releases](https://github.com/etaaudio/ETA/releases) page:
 
 *   **Raspberry Pi (64-bit Raspberry Pi OS):** `sudo apt install ./eta-receiver_<version>_arm64.deb`. It writes `/etc/eta-rx.conf` from the detected port and DAC, `mode = sleep`, and starts `eta-rx`; `sudo eta-setup` goes through the choices and checks it. For a sender, `sudo eta-setup sender`. Remove with `sudo apt remove eta-receiver` (`purge` also removes the config and pairing).
-*   **Mac:** open `ETA-<version>-macOS.dmg` (`-x86_64.dmg` for Intel, beta: not yet tried on Intel Mac hardware; *About This Mac* says which), drag **ETA Player** to Applications, open it from there and choose **Install**: it asks for your password once and installs the ETA output, `etad` and the `eta` / `eta-tui` commands. A newer ETA Player offers **Update** the same way. That needs macOS 14; on macOS 13, open `ETA-<version>-macOS.pkg` instead, which installs the same parts. Neither is notarized yet: allow them under System Settings → Privacy & Security → Open Anyway. Remove with **ETA Player › Uninstall ETA…**, or `sudo sh "/Library/Application Support/ETA/uninstall.sh"`.
+*   **Mac:** open `ETA-<version>-macOS.pkg` (`-x86_64.pkg` for Intel, beta: not yet tried on Intel Mac hardware; *About This Mac* says which). It asks for your password and installs ETA Player, the ETA output, `etad` and the `eta` / `eta-tui` commands. It needs macOS 13; ETA Player needs 14. Some releases also have a `.dmg` (macOS 14): drag **ETA Player** to Applications, open it from there and choose **Install** for the same parts. Neither is notarized yet: allow them under System Settings → Privacy & Security → Open Anyway. Remove with **ETA Player › Uninstall ETA…**, or `sudo sh "/Library/Application Support/ETA/uninstall.sh"`.
 
 *   **AudioLinux, Arch Linux ARM (Arch):** `sudo pacman -U eta-receiver-<version>-<arch>.pkg.tar.*` (`aarch64` for a Raspberry Pi), or build it with `makepkg -si` in `packaging/arch`. AudioLinux in RAM mode: install in normal mode, as with any package.
 *   **GentooPlayer, Gentoo:** the ebuild compiles on the machine. Add the overlay once, then emerge:
@@ -85,8 +87,10 @@ This section is for the machine with the DAC. For a Linux machine that **sends**
 | `alsa_device` | `hw:0` | The DAC; `aplay -l` lists cards (card 1 → `hw:1`). Up to 4, space-separated, play in sync; the first leads (SPEC 10.1) |
 | `mode` | `busy` | `busy`: real-time polling (needs `PREEMPT_RT` and an isolated core). `sleep`: runs on any kernel, for trying it out |
 | `dac_label` | unset | The name senders show for the DAC, for one Linux can't see (behind an S/PDIF output). Applies while `alsa_device` is in use |
+| `hog` | `off` | `on` keeps the DAC open between streams, so no other player on the receiver can take it. `off` lets go 5 seconds after a stream ends |
+| `pair_all` | `on` | Every sender on the network that asks pairs, up to 8. `off`: only the first, and the others wait until you let them in; safer on a network you share |
 | `remote_control` | `on` | `off` stops paired senders changing `buffer_ms` and the DAC over the network (SPEC 7.4) |
-| `buffer_ms` | `50` | Buffer level, 10–500 ms. Larger rides out network stalls (Wi-Fi: 200), smaller lowers latency; below about 30 needs `mode = busy` on a `PREEMPT_RT` kernel. `eta-tui` → `b` changes it live |
+| `buffer_ms` | `50` | Buffer level, 10–500 ms. Larger rides out network stalls (Wi-Fi: 200), smaller lowers latency; below about 30 needs `mode = busy` on a `PREEMPT_RT` kernel, which also allows 1 to 10 (`1.5`). `eta-tui` → `b` changes it live |
 | `name` | hostname | Shown on the sender if the DAC has no name |
 | `poll_cpu`, `irq_cpu` | 3, 2 | Busy mode: the core the polling thread owns, and the core network interrupts go to |
 | `fair_server_ns` | unset | Kernel 6.12+ busy mode: fair-server runtime on `poll_cpu` |
@@ -128,7 +132,7 @@ Choose **ETA** in **System Settings → Sound → Output** (or Option-click the 
 ### `eta-tui`
 
 ```sh
-cd tools/eta-tui && cargo build --release      # Rust 1.85 or newer
+cd eta-receiver/tools/eta-tui && cargo build --release      # Rust 1.85 or newer
 ./target/release/eta-tui                       # Mac: the sender; on the receiver: the receiver
 ./target/release/eta-tui play ~/Music/Album    # a sender: play files (Linux and Windows: through eta-send)
 ```
@@ -166,13 +170,13 @@ Test: `sh tests/aloop_test.sh` on a Linux box with sudo (aplay → ETA card → 
 
 ## 3. Pairing
 
-The first sender a receiver hears pairs with it, and the first receiver a sender hears pairs with it, so a single cable needs no setup. To change it:
+A receiver pairs with every sender it hears, up to 8, and a sender with the first receiver it hears, so a single cable needs no setup. **On a network you share,** put `pair_all = off` in `/etc/eta-rx.conf` and restart eta-rx: then only the first sender pairs by itself. Senders already paired stay paired until you unpair them. To change it:
 
 *   **TUI:** press `p` on either end, pick the device, Enter. A device paired elsewhere must be unpaired on its own end too.
 *   **Mac:** `eta peers`, `eta pair <id>`, `eta pair --reset`.
-*   **Receiver:** `sudo eta-rx --unpair` (the next sender to say hello pairs).
+*   **Receiver:** `sudo eta-rx --unpair` (the next sender to say hello pairs again).
 
-**Several senders (a Mac and a Windows PC, say):** a receiver keeps up to 8 paired senders. Pair the extra ones once from the receiver's TUI (`p`, pick the sender, Enter); after that there's nothing to switch. Whichever sender starts playing first has the DAC until it stops; the other waits and takes over within about a second of the first one stopping. In the receiver's pairing popup, Enter on a paired sender unpairs just that one, and `u` unpairs them all.
+**Several senders (a Mac and a Windows PC, say):** a receiver keeps up to 8 paired senders, and there's nothing to switch. With `pair_all = off`, pair the extra ones once from the receiver's TUI (`p`, pick the sender, Enter). Whichever sender starts playing first has the DAC until it stops; the other waits and takes over within about a second of the first one stopping. In the receiver's pairing popup, Enter on a paired sender unpairs just that one, and `u` unpairs them all.
 
 Pairing currently follows **MAC addresses**: a different Ethernet adapter, or switching between cable and Wi-Fi, means pairing again. Key-based pairing that removes this is planned.
 

@@ -8,12 +8,25 @@ on:
   workflow_call:   # release.yml attaches the Arch packages and tarballs it builds
   push:
     branches: [main]
-    paths: ['packaging/**', 'linux/**', 'common/**', 'tools/eta-tui/**', '.github/workflows/packages.yml']
+    paths: ['packaging/**', 'linux/**', 'eta-sender', 'eta-receiver', '.github/workflows/packages.yml']
 
 permissions:
   contents: read
 
 jobs:
+  # The release's own source file, which the Arch and Gentoo packages build from (GitHub's leaves the parts out)
+  source:
+    name: Complete source
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive }
+      - run: sh packaging/source-tarball.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: dist/*.tar.gz
+
   tarball:
     name: Tarball (${{ matrix.arch }}), installed with systemd
     strategy:
@@ -25,9 +38,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
+        with: { submodules: recursive }
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo build --release --locked
-        working-directory: tools/eta-tui
+        working-directory: eta-receiver/tools/eta-tui
       - run: sh packaging/linux-tarball.sh dist
       - name: Install it like a user would, and check the service runs
         run: |
@@ -45,6 +59,7 @@ jobs:
 
   arch:
     name: Arch package (${{ matrix.arch }})
+    needs: source
     strategy:
       fail-fast: false
       matrix:
@@ -60,13 +75,14 @@ jobs:
           pacman-key --init && pacman-key --populate >/dev/null 2>&1 || true
           pacman -Syu --noconfirm --needed base-devel git rust alsa-lib
       - uses: actions/checkout@v5
-      - name: makepkg from this commit (as the release tarball would be)
+      - uses: actions/download-artifact@v4
+        with: { name: source, path: source }
+      - name: makepkg from this commit (with the release's source file)
         run: |
           ver=$(cat VERSION)
-          git config --global --add safe.directory "$PWD"
           useradd -m builder
           mkdir /build && cp packaging/arch/PKGBUILD packaging/arch/eta-receiver.install /build/
-          git archive --prefix="ETA-$ver/" HEAD -o "/build/eta-receiver-$ver.tar.gz"
+          cp "source/ETA-$ver-source.tar.gz" "/build/eta-receiver-$ver.tar.gz"
           sed -i -e "s/^pkgver=.*/pkgver=$ver/" -e "s/^sha256sums=.*/sha256sums=('SKIP')/" /build/PKGBUILD   # this commit, not the release tarball
           chown -R builder /build
           su builder -c 'cd /build && makepkg -f --noconfirm'
@@ -82,10 +98,13 @@ jobs:
 
   gentoo:
     name: Gentoo ebuild (amd64, OpenRC)
+    needs: source
     runs-on: ubuntu-latest
     container: gentoo/stage3:latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { name: source, path: source }
       - name: emerge the overlay's ebuild from this commit
         run: |
           ver=$(cat VERSION)
@@ -93,7 +112,7 @@ jobs:
           mkdir -p /var/db/repos/eta /var/cache/distfiles /etc/portage/repos.conf
           cp -r packaging/gentoo/. /var/db/repos/eta/
           printf '[eta]\nlocation = /var/db/repos/eta\n' > /etc/portage/repos.conf/eta.conf
-          tar --transform "s,^,ETA-$ver/," -czf "/var/cache/distfiles/eta-receiver-$ver.tar.gz" --exclude=.git .
+          cp "source/ETA-$ver-source.tar.gz" "/var/cache/distfiles/eta-receiver-$ver.tar.gz"
           ebuild "/var/db/repos/eta/media-sound/eta-receiver/eta-receiver-$ver.ebuild" manifest
           mkdir -p /etc/portage/package.accept_keywords && echo "media-sound/eta-receiver ~amd64" > /etc/portage/package.accept_keywords/eta   # a new overlay package is "testing"
           USE="-dnssd" FEATURES="-sandbox -usersandbox -ipc-sandbox -network-sandbox -pid-sandbox" emerge --oneshot --quiet-build=y "=media-sound/eta-receiver-$ver"

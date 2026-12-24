@@ -8,10 +8,10 @@ sudo modprobe snd-aloop id=ETA pcm_substreams=1 index=7 2>/dev/null
 python3 -c "import wave,sys; w=wave.open(sys.argv[1],'wb'); w.setnchannels(2); w.setsampwidth(3); w.setframerate(96000); w.writeframes(bytes(96000*6*3))" "$D/s.wav"
 sudo ip link add name wa type veth peer name wb && sudo ip link set wa up && sudo ip link set wb up || exit 1
 printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
-sudo ./linux/eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds 22 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+sudo ./eta-receiver/linux/eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds 22 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
 rx=$!
 sleep 0.5
-sudo timeout 25 ./linux/eta-send/eta-send --device-id-file "$D/id.tx" --iface wa --driver --seconds 18 > "$D/tx.err" 2>&1 &
+sudo timeout 25 ./eta-sender/linux/eta-send/eta-send --device-id-file "$D/id.tx" --iface wa --driver --seconds 18 > "$D/tx.err" 2>&1 &
 sleep 1
 aplay -q -D hw:ETA,0,0 "$D/s.wav" "$D/t.wav"   # 3 s lead-in: the preamble must play after the stream opens
 wait $rx
