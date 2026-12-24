@@ -4,6 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **One sample count for each size, at the rate that plays.** The buffer and send cycle menus in ETA Player (Mac and Windows), eta-tui and the ETA tab on Windows showed the samples at both 44.1 and 48 kHz, with a note for the higher rates. Now 20 ms says 882 samples at 44.1 kHz and 3840 at 192, and changes with the music. For a DSD file only the ms show. Sizes are no longer named after a fixed number of samples, such as "12 ms: 512 samples": the time is the same, the number isn't.
+- **The Windows sender is out of beta:** ETA Direct (ASIO) and ETA Player, on any PC. The Speakers (ETA) driver stays beta until Microsoft signs it.
+
 ## [0.5.2] - 2026-12-23
 
 - **Two ready-made settings, and your own.** "Defaults" in ETA Player (Mac and Windows) and `d` in eta-tui on the sender set the receiver's buffer and the send cycle together: **ETA** (20 ms, 0.5 ms sends: live, what we test with) or **Smooth** (300 ms, 4 ms sends: the fewest packets, a third of a second behind). Every other pair is still yours to pick. Nobody's setting changes by updating.

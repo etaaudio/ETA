@@ -1,4 +1,4 @@
-# get-eta.ps1: install ETA on Windows (beta) with one command, in an administrator PowerShell:
+# get-eta.ps1: install ETA on Windows with one command, in an administrator PowerShell:
 #   irm https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.ps1 | iex
 # Downloads the latest release's ETA-<version>-windows-setup.exe, checks its SHA-256 against the
 # release's SHA256SUMS and runs it. The setup asks which network adapter faces the receiver and
@@ -45,5 +45,5 @@
 
     $p = Start-Process $path -Wait -PassThru
     if ($p.ExitCode -eq 0) { Write-Host 'ETA is installed. Choose Speakers (ETA) as the output, or open ETA Player from the Start menu.' -ForegroundColor Green }
-    else { Stop-Eta "the setup ended with code $($p.ExitCode) (cancelled, or test signing is off: see https://github.com/etaaudio/ETA#sender-windows-beta)." }
+    else { Stop-Eta "the setup ended with code $($p.ExitCode) (cancelled, or test signing is off: see https://github.com/etaaudio/ETA#sender-windows)." }
 }
