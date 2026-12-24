@@ -4,6 +4,11 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-24
+
+- **A switch for moving to another receiver by itself,** on unless you turn it off. ETA Player on the Mac has it under Receivers, ETA Player on Windows in its ETA menu, eta-tui in the pairing window (`p`, then `m`); on a Mac also `eta autoswitch on|off`. Off, ETA waits for your own receiver, and says so when another one answers at its address. `pair_all = off` on a receiver still keeps every sender from moving to it.
+- **Not clicked through by hand yet:** the switch was tested with simulated receivers, and its place in ETA Player on Windows only compiled.
+
 ## [0.5.4] - 2026-12-24
 
 - **Turn one receiver off and another on, and the music moves there by itself,** on Mac, Windows and Linux, in about five seconds, without pressing play again. A swapped card in the same Raspberry Pi counts too. If the other one was on all along, ETA waits a minute, as yours may only be restarting. With several it takes the one turned on last, else the one you played to last. It never leaves a receiver that is playing, and stays with the new one when the old one returns. It doesn't move to a receiver that plays for another computer, to one with automatic pairing off, or over Wi-Fi to one you never played to. ETA Player and eta-tui say so when it happened. The volume stays where you set it; a stronger amplifier is still louder.
