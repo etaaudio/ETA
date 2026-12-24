@@ -11,7 +11,7 @@ ETA is an open protocol and a set of small programs. A **sender** (a Mac, a Linu
 
 ![The sender's view in eta-tui: a FLAC album playing bit-perfect at 24-bit/96 kHz, no dropouts](docs/images/tui-sender.png)
 
-> **Status: 0.5.4, pre-release.** Works end to end on the hardware in [docs/HARDWARE.md](docs/HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](SECURITY.md)): use it on a direct cable or a home network you trust.
+> **Status: 1.1.0.** Works end to end on the hardware in [docs/HARDWARE.md](docs/HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](SECURITY.md)): use it on a direct cable or a home network you trust.
 
 ## The ETA system
 
@@ -229,6 +229,7 @@ Keys: `b` buffer level (10–500 ms, from 1 ms in busy mode; smaller is lower la
 | **Linux receiver** `eta-rx` (any ALSA DAC; Raspberry Pi, x86-64), systemd or OpenRC | Working; verified bit-perfect in loopback tests up to 1,411.2 kHz |
 | **Pairing and discovery**: several senders per receiver, device IDs, Bonjour (DNS-SD) announcements | Working |
 | **Switching between senders**: the newest music takes over; silent senders let go | Working (protocol revision 1.7) |
+| **Moving to another receiver** when yours is turned off, with a switch to turn that off | Working in tests with simulated receivers; not yet tried on real ones |
 | **Adjustable send cycle** (250 µs – 4 ms) | Working; bit-perfect at every cycle in loopback tests |
 | **Moving between networks** (sender: wired first, Wi-Fi when no cable answers, back to the cable when it returns) | Working |
 | **`eta-tui`**: plain-language status, pairing, network, DAC and buffer pickers | Working |

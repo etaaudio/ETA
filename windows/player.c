@@ -46,7 +46,7 @@ enum {
     ID_PREV = 100, ID_PLAY, ID_STOP, ID_NEXT, ID_TITLE, ID_FORMAT, ID_POS, ID_SEEK, ID_DUR, ID_LIST,
     ID_G_RX, ID_VERDICT, ID_INFO, ID_LEVEL, ID_G_WAIT, ID_WAIT, ID_ALLOW, ID_G_SET, ID_L_CYCLE, ID_CYCLE,
     ID_L_BUF, ID_BUFFER, ID_L_DSD, ID_DSD, ID_L_NET, ID_NET, ID_G_PAIR, ID_RXLIST, ID_UNPAIR, ID_PAIRNOTE, ID_SENDER, ID_SIZES, ID_L_DEFAULTS, ID_DEFAULTS,
-    IDM_ADD_FILES = 200, IDM_ADD_FOLDER, IDM_TRAY, IDM_UNINSTALL, IDM_EXIT, IDM_OPEN, IDM_PLAY_ROW, IDM_REMOVE, IDM_UNPAIR,
+    IDM_ADD_FILES = 200, IDM_ADD_FOLDER, IDM_TRAY, IDM_AUTOSWITCH, IDM_UNINSTALL, IDM_EXIT, IDM_OPEN, IDM_PLAY_ROW, IDM_REMOVE, IDM_UNPAIR,
 };
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_ERROR, WM_APP_TRAY, WM_APP_PEERS };
 #define CLASS L"ETAPlayer"
@@ -86,6 +86,7 @@ static wchar_t **tracks;   /* the playlist: absolute paths */
 static int ntracks, cap_tracks;
 static int queue_lo = -1, queue_n, cur_row = -1;   /* the rows eta-send's queue came from; the playing row */
 static bool player_on, paused, seeking;
+static bool auto_switch = true;   /* eta-send's `autoswitch on|off` */
 static unsigned shown_cycle, shown_buffer, shown_dsd = 99, shown_default = 99;
 static int want_default = -1;   /* its cycle is set once the receiver holds its buffer: before, eta-send refuses a long one */
 static ULONGLONG want_until;
@@ -1216,6 +1217,10 @@ static void on_status(const char *j)
     EnableWindow(item(ID_BUFFER), paired);
     EnableWindow(item(ID_DEFAULTS), paired);
     EnableWindow(item(ID_UNPAIR), paired);
+    auto_switch = !up || !jfind(j, "auto_switch") || jbool(j, "auto_switch");
+    HMENU f = GetSubMenu(GetMenu(win), 0);
+    CheckMenuItem(f, IDM_AUTOSWITCH, auto_switch ? MF_CHECKED : MF_UNCHECKED);
+    EnableMenuItem(f, IDM_AUTOSWITCH, up && jfind(j, "auto_switch") ? MF_ENABLED : MF_GRAYED);
     on_player(up ? j : NULL);
     snprintf(status_j, sizeof status_j, "%s", up ? j : "");
     rx_refresh();
@@ -1371,6 +1376,7 @@ static void create(void)
     AppendMenuW(f, MF_STRING, IDM_ADD_FOLDER, L"Add &Folder\u2026");
     AppendMenuW(f, MF_SEPARATOR, 0, NULL);
     AppendMenuW(f, MF_STRING, IDM_TRAY, L"&Keep in notification area (start with Windows)");
+    AppendMenuW(f, MF_STRING, IDM_AUTOSWITCH, L"&Move to another receiver by itself when yours is gone");
     AppendMenuW(f, MF_STRING, IDM_UNINSTALL, L"&Uninstall ETA\u2026");
     AppendMenuW(f, MF_SEPARATOR, 0, NULL);
     AppendMenuW(f, MF_STRING, IDM_EXIT, L"E&xit");
@@ -1632,6 +1638,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case IDM_ADD_FILES: add_files(); break;
         case IDM_ADD_FOLDER: add_folder(); break;
         case IDM_TRAY: set_tray(!tray_wanted()); break;
+        case IDM_AUTOSWITCH: run("autoswitch %s", auto_switch ? "off" : "on"); break;   /* the tick follows the next status */
         case IDM_UNINSTALL: uninstall(); break;
         case IDM_OPEN: show(); break;
         case IDM_PLAY_ROW: play(selected_row()); break;

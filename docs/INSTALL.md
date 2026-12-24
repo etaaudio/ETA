@@ -32,6 +32,8 @@ Skip the question with `sh -s -- --receiver` or `sh -s -- --sender` after `sudo`
 
 The Linux package holds both roles: `eta-setup sender` turns the receiver off and the sender on. Downloads are checked against the release's `SHA256SUMS`. It stops, with the reason, on 32-bit systems (a Pi 3, 4, 5 or Zero 2 W needs 64-bit Raspberry Pi OS), Linux on a Chromebook and WSL. Windows, in an administrator PowerShell: `irm https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.ps1 | iex`, which downloads the release's `ETA-<version>-windows-setup.exe`, checks its SHA-256 and runs it. Or run `ETA-<version>-windows-setup.exe` from the release yourself (it asks which network adapter faces the receiver, then runs `install.ps1`; the driver is test-signed, so it stops until test signing is on), or see [windows/driver/README.md](https://github.com/etaaudio/eta-sender/blob/main/windows/driver/README.md).
 
+**Going back to an older version** keeps pairing and settings. Linux: the command above with `--version <x.y.z>` (`sh -s -- --version 0.5.4`). Mac: move **ETA Player** from Applications to the Trash, then open the older `.pkg`; without that step the newer ETA stays. Windows: run the older `ETA-<version>-windows-setup.exe`.
+
 ### Packages by hand
 
 From the [Releases](https://github.com/etaaudio/ETA/releases) page:
