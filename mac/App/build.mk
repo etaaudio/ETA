@@ -9,6 +9,7 @@ APP := $(OUT)/ETA Player.app
 app: $(OUT)/eta-player driver daemon cli
 	rm -rf "$(APP)" && mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources/Install"
 	cp App/Info.plist "$(APP)/Contents/Info.plist"
+	plutil -replace CFBundleShortVersionString -string "$$(cat ../VERSION)" "$(APP)/Contents/Info.plist"   # not the driver's: a changed driver restarts Core Audio
 	cp App/ETAPlayer.icns "$(APP)/Contents/Resources/"
 	cp $(OUT)/eta-player "$(APP)/Contents/MacOS/ETA Player"
 	cp -R $(OUT)/ETA.driver "$(APP)/Contents/Resources/Install/"
