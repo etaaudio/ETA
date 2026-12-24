@@ -253,7 +253,11 @@ HAVE=$(installed_version)
 if [ -n "$HAVE" ] && [ "$HAVE" != unknown ]; then
     if [ "$HAVE" = "$VERSION" ]; then ok "ETA $HAVE is installed already: installing it again"
     elif older "$VERSION" "$HAVE"; then
-        if [ "$PINNED" = 1 ]; then say "note  going from ETA $HAVE back to $VERSION, as asked"
+        # Mac packages before 1.1.0 leave a newer ETA Player in place, and with it the newer parts.
+        if [ "$PINNED" = 1 ] && [ "$KIND" = pkg ] && [ "$FAKE" = 0 ] && [ -e "/Applications/ETA Player.app" ]; then
+            stop "to go back to $VERSION, first move ETA Player from Applications to the Trash, then run this again.
+  Pairing and settings stay."
+        elif [ "$PINNED" = 1 ]; then say "note  going from ETA $HAVE back to $VERSION, as asked"
         else stop "ETA $HAVE is installed, newer than the latest release ($VERSION). Nothing changed.
   To go back to $VERSION anyway: add --version $VERSION"; fi
     else ok "updating ETA $HAVE to $VERSION"; fi
@@ -307,7 +311,7 @@ case $KIND in
     deb)
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq >/dev/null 2>&1 || say "note  apt-get update failed; trying with the package lists it has"
-        apt-get install -y -qq "$TMP/$ASSET" > "$TMP/install.log" 2>&1 || { tail -n 20 "$TMP/install.log"; stop "apt couldn't install $ASSET (above)."; } ;;
+        apt-get install -y -qq --allow-downgrades "$TMP/$ASSET" > "$TMP/install.log" 2>&1 || { tail -n 20 "$TMP/install.log"; stop "apt couldn't install $ASSET (above)."; } ;;
     arch)
         pacman -U --noconfirm "$TMP/$ASSET" > "$TMP/install.log" 2>&1 || { tail -n 20 "$TMP/install.log"; stop "pacman couldn't install $ASSET (above)."; } ;;
     tarball)
