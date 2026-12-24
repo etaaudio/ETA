@@ -3,6 +3,8 @@
 # For main and every open pull request of our own whose newest commit has no Mac test yet: tests/mac.sh, and its result
 # on GitHub as the status "Mac" of that commit. An update of the parts that waits on the branch update-parts-mac
 # (update-parts.yml) is tested the same way, and main moves to it when it passed.
+# When a part of eta-sender, ETA or BAE Sender has moved, it starts that project's update-parts.yml, which by itself
+# looks once an hour. Not for the projects where an update ends in a beta.
 # GitHub's Macs only when asked (ci.yml with mac): since 22 December 2026 they hardly ever come.
 # It installs and releases nothing, and never runs a pull request from someone else's copy of a repository.
 # One test at a time, at low priority. It uses this computer's own GitHub sign-in (git and gh), and tells GitHub
@@ -55,12 +57,33 @@ update() {   # repository: 0 when there was nothing to do or main moved, 1 when 
     echo "$1: main is now $(git rev-parse --short "$sha")"
 }
 
+ask() {   # repository: start its update-parts.yml if a part moved, once for each state of main and the parts
+    case $1 in eta-sender|ETA|bae-sender) ;; *) return 0 ;; esac
+    old='' new=''
+    for p in $(git config --blob origin/main:.gitmodules --get-regexp '\.path$' | cut -d' ' -f2); do
+        n=$(git ls-remote "$HUB/$p" refs/heads/main | cut -f1); [ -n "$n" ] || return 1
+        old="$old $(git rev-parse "origin/main:$p")" new="$new $n"
+    done
+    [ "$old" != "$new" ] || return 0
+    key="$(git rev-parse origin/main)$new"
+    [ "$key" != "$(cat "$WORK/$1.asked" 2>/dev/null)" ] || return 0
+    for b in update-parts update-parts-mac; do   # already there: failed, being tested, or waiting for this Mac
+        tried=$(git rev-parse -q --verify "origin/$b^") || continue
+        for p in $(git config --blob origin/main:.gitmodules --get-regexp '\.path$' | cut -d' ' -f2); do tried="$tried $(git rev-parse "origin/$b:$p")"; done
+        [ "$tried" != "$key" ] || return 0
+    done
+    running=$(gh run list -R "etaaudio/$1" --workflow update-parts.yml -L 5 --json status -q '[.[]|select(.status!="completed")]|length') || return 1
+    [ "$running" = 0 ] || return 0
+    gh workflow run update-parts.yml -R "etaaudio/$1" > /dev/null && echo "$key" > "$WORK/$1.asked" && echo "$1: a part moved; asked GitHub for the update"
+}
+
 one() {
     d=$WORK/$1 bad=0
     [ -d "$d/.git" ] || git clone -q "$HUB/$1" "$d" || return 1
     cd "$d" && git fetch -q --no-recurse-submodules --prune origin || return 1
     update "$1" || bad=1
     git fetch -q --no-recurse-submodules --prune origin
+    ask "$1" || bad=1
     # pull requests first, newest on top: they wait for this
     for sha in $(gh api "repos/etaaudio/$1/pulls?state=open&per_page=100" -q '.[]|select(.head.repo.full_name==.base.repo.full_name)|.head.sha'
         git rev-parse origin/main); do
