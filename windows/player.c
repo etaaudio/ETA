@@ -55,7 +55,7 @@ enum { WM_APP_STATUS = WM_APP + 1, WM_APP_ERROR, WM_APP_TRAY, WM_APP_PEERS };
 
 /* Ready-made pairs, buffer and send cycle in us (eta-tui's DEFAULTS). Any other pair is the user's own: the last row. */
 static const unsigned DEFAULTS[][2] = { { 20000, 500 }, { 300000, 4000 } };
-static const wchar_t *const DEFAULT_NAMES[] = { L"ETA: 20 ms buffer, 0.5 ms sends (live)", L"Zee: 300 ms buffer, 4 ms sends (calm, later)", L"Your own: pick below" };
+static const wchar_t *const DEFAULT_NAMES[] = { L"ETA: 20 ms buffer, 0.5 ms sends (live)", L"Zee: 300 ms buffer, 4 ms sends (weak networks)", L"Your own: pick below" };
 static const unsigned DEFAULT_ROWS[] = { 0, 1, 2 };
 _Static_assert(sizeof DEFAULT_NAMES / sizeof *DEFAULT_NAMES == sizeof DEFAULTS / sizeof *DEFAULTS + 1, "a name for each, and the user's own");
 static const unsigned CYCLES[] = { 125, 250, 500, 1000, 2000, 3000, 4000 };
