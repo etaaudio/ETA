@@ -141,6 +141,10 @@ begin
   if Code = 2 then
     SuppressibleMsgBox('ETA was not updated: eta-tui, its status screen in a terminal window, is open.' + #13#10 +
            'Close it, then run this installer again.', mbError, MB_OK, IDOK)
+  else if Code = 3 then begin   { installed. Not NeedRestart(): Setup calls that before this step }
+    if not WizardSilent() then
+      MsgBox('ETA is installed. Restart Windows to finish: Speakers (ETA) starts after the restart.', mbInformation, MB_OK);
+  end
   else if Code <> 0 then
     SuppressibleMsgBox('install.ps1 stopped (exit ' + IntToStr(Code) + '). To see why, run it in an administrator PowerShell:' + #13#10 +
            'powershell -ExecutionPolicy Bypass -File install.ps1 -Interface "' + Iface + '"' + #13#10 +
