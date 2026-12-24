@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **5 ms in the buffer menus,** between 3 and 6 ms, in ETA Player (Mac and Windows), eta-tui and the ETA tab on Windows, for receivers that offer buffers under 10 ms. With 0.5 ms sends it played without gaps in three 20-second tests on a Raspberry Pi 4 over a cable.
+
 ## [0.5.3] - 2026-12-23
 
 - **One sample count for each size, at the rate that plays.** The buffer and send cycle menus in ETA Player (Mac and Windows), eta-tui and the ETA tab on Windows showed the samples at both 44.1 and 48 kHz, with a note for the higher rates. Now 20 ms says 882 samples at 44.1 kHz and 3840 at 192, and changes with the music. For a DSD file only the ms show. Sizes are no longer named after a fixed number of samples, such as "12 ms: 512 samples": the time is the same, the number isn't.
