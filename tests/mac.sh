@@ -12,3 +12,4 @@ sh tests/run.sh
 rm -rf dist
 ARCH=x86_64 sh packaging/macos-pkg.sh dist   # cross-compiled, not run
 ARCH=arm64 sh packaging/macos-pkg.sh dist
+sh tests/marked_test.sh "mac/build/arm64/ETA Player.app"   # as downloaded with a browser

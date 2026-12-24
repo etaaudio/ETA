@@ -3,17 +3,27 @@
 # launchd job, the eta and eta-tui commands, etad.conf's default and uninstall.sh. ETA Player carries
 # that folder (Contents/Resources/Install) and runs this with an administrator's password on first
 # launch or after an update; the .pkg's postinstall and mac/dev_install.sh run it too.
-#   sudo sh install.sh "<folder>"
+#   sudo sh install.sh "<folder>"          DESTDIR=<dir> only puts the files there: no root, nothing started (tests)
 # SPDX-License-Identifier: MIT
 set -eu
 src=${1:?usage: sudo sh install.sh <folder with ETA.driver, etad, eta, etad.conf, com.etaaudio.etad.plist, uninstall.sh, build>}
-[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
-SUPPORT="/Library/Application Support/ETA"
-PLIST=/Library/LaunchDaemons/com.etaaudio.etad.plist
-DRIVER=/Library/Audio/Plug-Ins/HAL/ETA.driver
+D=${DESTDIR:-}
+own="-o root -g wheel"
+[ -z "$D" ] || own=""
+[ -n "$D" ] || [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+SUPPORT="$D/Library/Application Support/ETA"
+PLIST=$D/Library/LaunchDaemons/com.etaaudio.etad.plist
+DRIVER=$D/Library/Audio/Plug-Ins/HAL/ETA.driver
+BIN=$D/usr/local/bin
+MAN=$D/usr/local/share/man
 LOGS=/Library/Logs/ETA
 for f in ETA.driver etad eta etad.conf com.etaaudio.etad.plist uninstall.sh build; do [ -e "$src/$f" ] || { echo "missing $src/$f"; exit 1; }; done
 
+# The parts must be the ones ETA Player was sealed with. Checked before the old service is stopped.
+app=${src%/Contents/Resources/Install}
+[ "$app" = "$src" ] || codesign --verify "$app" 2>/dev/null || { echo "ETA Player is damaged or was changed, so nothing was installed. Download ETA again." >&2; exit 1; }
+
+if [ -z "$D" ]; then
 # 1. Stop etad (and the old name's), and wait: bootout returns before the job is gone.
 launchctl bootout system/com.etaaudio.etad 2>/dev/null || true
 launchctl bootout system/com.wavefield.wftd 2>/dev/null || true
@@ -35,19 +45,20 @@ if ! dscl . -read /Users/_eta >/dev/null 2>&1; then
     dscl . -create /Users/_eta RealName "ETA daemon"
     echo "ok: created _eta ($id)"
 fi
+fi
 
 # 3. The parts. Config and state (pairing, DEVICE_ID) stay: kept across updates.
-install -d -o root -g wheel -m 0755 "$SUPPORT"
-mkdir -p /usr/local/bin   # ponytail: mkdir, not install -d: Homebrew on Intel owns /usr/local/bin
-install -o root -g wheel -m 0755 "$src/etad" "$SUPPORT/etad"
-install -o root -g wheel -m 0755 "$src/uninstall.sh" "$SUPPORT/uninstall.sh"
-install -o root -g wheel -m 0644 "$src/etad.conf" "$SUPPORT/etad.conf.default"
-install -o root -g wheel -m 0644 "$src/build" "$SUPPORT/build"
-install -o root -g wheel -m 0644 "$src/com.etaaudio.etad.plist" "$PLIST"
-install -o root -g wheel -m 0755 "$src/eta" /usr/local/bin/eta
-[ ! -e "$src/eta-tui" ] || install -o root -g wheel -m 0755 "$src/eta-tui" /usr/local/bin/eta-tui
+install -d $own -m 0755 "$SUPPORT"
+mkdir -p "$BIN" "${PLIST%/*}" "${DRIVER%/*}"   # ponytail: mkdir, not install -d: Homebrew on Intel owns /usr/local/bin
+install $own -m 0755 "$src/etad" "$SUPPORT/etad"
+install $own -m 0755 "$src/uninstall.sh" "$SUPPORT/uninstall.sh"
+install $own -m 0644 "$src/etad.conf" "$SUPPORT/etad.conf.default"
+install $own -m 0644 "$src/build" "$SUPPORT/build"
+install $own -m 0644 "$src/com.etaaudio.etad.plist" "$PLIST"
+install $own -m 0755 "$src/eta" "$BIN/eta"
+[ ! -e "$src/eta-tui" ] || install $own -m 0755 "$src/eta-tui" "$BIN/eta-tui"
 for m in eta.1 eta-tui.1 etad.8; do   # man eta: /usr/local/share/man is on macOS's default man path
-    [ ! -e "$src/$m" ] || { mkdir -p "/usr/local/share/man/man${m##*.}"; install -o root -g wheel -m 0644 "$src/$m" "/usr/local/share/man/man${m##*.}/$m"; }
+    [ ! -e "$src/$m" ] || { mkdir -p "$MAN/man${m##*.}"; install $own -m 0644 "$src/$m" "$MAN/man${m##*.}/$m"; }
 done
 # Core Audio only loads the driver, so it restarts only when the driver changed: every restart makes apps
 # that use sound stall while they reconnect (seen at 64% CPU for over 2 minutes on macOS 27), and
@@ -56,10 +67,18 @@ restart=1
 [ -d "$DRIVER" ] && diff -rq "$src/ETA.driver" "$DRIVER" >/dev/null 2>&1 && restart=0
 rm -rf "$DRIVER"
 cp -R "$src/ETA.driver" "$DRIVER"
-chown -R root:wheel "$DRIVER"
+[ -n "$D" ] || chown -R root:wheel "$DRIVER"
 find "$DRIVER" -type d -exec chmod 755 {} +
 find "$DRIVER" -type f -exec chmod 644 {} +
 find "$DRIVER/Contents/MacOS" -type f -exec chmod 755 {} +
+# macOS marks what a browser downloads (com.apple.quarantine), install and cp copy the mark, and launchd refuses a
+# marked job. By now macOS has had the user allow ETA Player, an administrator has agreed to this, and the seal is
+# checked: so the mark comes off these installed copies, and only these. ETA Player keeps its own.
+for f in "$SUPPORT/etad" "$SUPPORT/uninstall.sh" "$SUPPORT/etad.conf.default" "$SUPPORT/build" "$PLIST" "$DRIVER" \
+         "$BIN/eta" "$BIN/eta-tui" "$MAN/man1/eta.1" "$MAN/man1/eta-tui.1" "$MAN/man8/etad.8"; do
+    [ ! -e "$f" ] || xattr -dr com.apple.quarantine "$f"
+done
+[ -z "$D" ] || exit 0
 
 # 4. From before the rename (WaveField / wftd): keep its state (pairing, device ID), remove the rest.
 OLD_SUPPORT="/Library/Application Support/WaveField"
@@ -89,5 +108,6 @@ if [ "$restart" = 1 ]; then
 else
     echo "ok: ETA driver unchanged: Core Audio not restarted"
 fi
-launchctl bootstrap system "$PLIST"
+launchctl bootstrap system "$PLIST" || {
+    echo "ETA's files are in place, but macOS didn't start its background service. Restart the Mac. If ETA Player still doesn't find it, install the .pkg from github.com/etaaudio/ETA/releases." >&2; exit 1; }
 echo "ok: ETA installed. Choose \"ETA\" in Sound settings; status: eta status or eta-tui"
