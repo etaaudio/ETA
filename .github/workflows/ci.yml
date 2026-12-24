@@ -51,7 +51,7 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: sh packaging/passed.sh eta-sender/eta-protocol || sh eta-sender/eta-protocol/tests/decode_test.sh
       - name: eta-setup and get-eta.sh (fake machines)
-        run: sudo apt-get install -y shellcheck && shellcheck -s sh eta-receiver/linux/eta-setup eta-receiver/linux/eta-tune eta-receiver/tests/tune_test.sh packaging/check-parts.sh packaging/source-tarball.sh packaging/get-eta.sh packaging/release-sums.sh packaging/passed.sh packaging/mac-updates.sh && sh eta-receiver/tests/setup_test.sh && sh eta-receiver/tests/tune_test.sh && sh tests/get_test.sh
+        run: sudo apt-get install -y shellcheck && shellcheck -s sh eta-receiver/linux/eta-setup eta-receiver/linux/eta-tune eta-receiver/tests/tune_test.sh packaging/check-parts.sh packaging/source-tarball.sh packaging/get-eta.sh packaging/release-sums.sh packaging/passed.sh packaging/mac-updates.sh tests/mac_updates_test.sh && sh eta-receiver/tests/setup_test.sh && sh eta-receiver/tests/tune_test.sh && sh tests/get_test.sh
       # Three groups at once, each in its own network namespace (the passes share nothing else): about
       # 2 min instead of 5.5. ponytail: groups balanced by hand from a run's timings; rebalance if one grows.
       - name: Loopback test (every format and the file player, verified bit-perfect)
