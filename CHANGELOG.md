@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Turn on another receiver and it joins the music by itself,** in sync, while the first one plays on (SPEC 11.8). On a cable any receiver joins, on Wi-Fi one you played to before; at most eight. One you take out by hand stays out. One that can't play the current rate, can't keep in sync or plays for another computer doesn't join. The switch for moving to another receiver by itself turns this off too. Receivers need this version to stay in sync; Lyte OS and beta-OS can't play in a group yet, so nobody joins them.
+- **Fixed (receiver): a receiver that entered a group while it played could start 20 ms early, over and over.** It counted what it queues to the DAC twice.
 - **Fixed (ETA Player for Windows): leftover pieces of old controls in the side panel.** When the panel moved (the Waiting to pair box appearing or going, a resize, a DPI change), the old pixels of the Receivers list, its note and Unpair stayed inside the group boxes, so Unpair showed twice and old text sat over the list. The group boxes now erase their insides, and the panel is repainted after each move.
 - **ETA Player for Windows: Allow stays put.** A computer asking to pair can drop out of the receiver's list between polls, and the Waiting to pair box came and went with it, moving Allow and the whole panel from under the pointer. The box now stays for 30 s after the last request, with Allow still working, and goes once Allow is used. With one request waiting, Allow works without selecting it first.
 
