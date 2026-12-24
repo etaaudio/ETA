@@ -1,13 +1,17 @@
 # Changelog
 
-All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [SemVer](https://semver.org/); before 1.0 the protocol, file formats and command interfaces may change between minor versions.
+All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [SemVer](https://semver.org/); before 1.1 the protocol, file formats and command interfaces may change between minor versions.
 
 ## [Unreleased]
 
-## [0.5.5] - 2026-12-24
+## [1.1.0] - 2026-12-24
+
+From this release all ETA projects share one release number. 1.1.0 is the first one none of them had used, so there is no ETA 1.0.
 
 - **A switch for moving to another receiver by itself,** on unless you turn it off. ETA Player on the Mac has it under Receivers, ETA Player on Windows in its ETA menu, eta-tui in the pairing window (`p`, then `m`); on a Mac also `eta autoswitch on|off`. Off, ETA waits for your own receiver, and says so when another one answers at its address. `pair_all = off` on a receiver still keeps every sender from moving to it.
-- **Not clicked through by hand yet:** the switch was tested with simulated receivers, and its place in ETA Player on Windows only compiled.
+- **ETA Player on the Mac shows ETA's version.** It always said 0.1.
+- **Going back to an older version:** on Debian, Ubuntu and Raspberry Pi OS `get-eta.sh --version` failed, as apt refuses older packages unless told; now it works. On a Mac, move ETA Player to the Trash first, then open the older `.pkg`; else the newer one stays. Pairing and settings are kept.
+- **Not tried by hand yet:** the switch was tested with simulated receivers, and its place in ETA Player on Windows only compiled.
 
 ## [0.5.4] - 2026-12-24
 
