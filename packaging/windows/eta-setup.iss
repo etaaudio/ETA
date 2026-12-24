@@ -1,4 +1,4 @@
-; ETA for Windows (beta): the installer. SPDX-License-Identifier: MIT
+; ETA for Windows: the installer (the Speakers (ETA) driver is beta). SPDX-License-Identifier: MIT
 ; Built by packaging/windows-setup.sh (iscc /DVersion=<v> /DPayload=<the zip's folder>).
 ; It runs the zip's own install.ps1 and, to remove, uninstall.ps1: one way to install ETA, not two.
 ; Before anything is copied it checks test signing (the driver is test-signed until it is
@@ -24,7 +24,7 @@ DefaultDirName={commonpf}\ETA
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 UninstallFilesDir={commonappdata}\ETA Setup
-UninstallDisplayName=ETA {#Version} (beta)
+UninstallDisplayName=ETA {#Version}
 UninstallDisplayIcon={sys}\mmsys.cpl
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
@@ -70,11 +70,11 @@ end;
 function InitializeSetup(): Boolean;
 begin
   Result := TestSigningOn() or
-    (SuppressibleMsgBox('Windows is not in test-signing mode, so ETA installs ETA Direct only: choose it as the ASIO output in a DAW ' +
-           'or player, or play files in ETA Player. Speakers (ETA), for the rest of Windows, needs ETA''s test-signed driver (beta).' + #13#10#13#10 +
+    (SuppressibleMsgBox('Windows is not in test-signing mode, so ETA installs without its Windows driver: choose ETA Direct as the ASIO output ' +
+           'in a DAW or player, or play files in ETA Player. Speakers (ETA), for the rest of Windows, needs that driver, which is beta and test-signed.' + #13#10#13#10 +
            'To add Speakers (ETA) later: make a restore point, turn Secure Boot off in your PC''s firmware settings, ' +
            'run  bcdedit /set testsigning on  in an administrator Command Prompt, restart, and run this installer again.' + #13#10#13#10 +
-           'Install ETA Direct now?', mbConfirmation, MB_OKCANCEL, IDOK) = IDOK);
+           'Install ETA now?', mbConfirmation, MB_OKCANCEL, IDOK) = IDOK);
 end;
 
 { The adapters eta-send can use: the name before " index " on each line of --list-interfaces. }
@@ -137,7 +137,11 @@ begin
   Iface := Ifaces[IfacePage.SelectedValueIndex];
   WizardForm.StatusLabel.Caption := 'Adding ETA''s audio devices and starting eta-send...';
   if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\eta\install.ps1') +
-              '" -Interface "' + Iface + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+              '" -Interface "' + Iface + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then Code := 1;
+  if Code = 2 then
+    SuppressibleMsgBox('ETA was not updated: eta-tui, its status screen in a terminal window, is open.' + #13#10 +
+           'Close it, then run this installer again.', mbError, MB_OK, IDOK)
+  else if Code <> 0 then
     SuppressibleMsgBox('install.ps1 stopped (exit ' + IntToStr(Code) + '). To see why, run it in an administrator PowerShell:' + #13#10 +
            'powershell -ExecutionPolicy Bypass -File install.ps1 -Interface "' + Iface + '"' + #13#10 +
            'from the zip of this release.', mbError, MB_OK, IDOK);
