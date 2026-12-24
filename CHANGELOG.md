@@ -4,6 +4,14 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.4] - pre-release
+
+1.1.3 with two more changes in ETA Player on the Mac. Receivers can stay on 1.1.0.
+
+- **Fixed: ETA Player could stay paused** when play came right after pause. The last press now always counts.
+- **A pause, a stop or a skip takes about half as long:** 9 instead of 17 ms at 0.5 ms sends.
+- **Not tried by hand yet:** tested on a Mac with the player's own code.
+
 ## [1.1.3] - pre-release
 
 1.1.2 with one more fix for the Mac. Receivers can stay on 1.1.0.
