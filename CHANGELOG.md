@@ -4,6 +4,15 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.1] - pre-release
+
+1.1.0 with three fixes in the sender. Receivers can stay on 1.1.0.
+
+- **Fixed on Linux: a program that asked the sender for its status and closed the connection before the answer stopped the sender,** and the music with it.
+- **Fixed on the Mac: a group could stay silent while ETA said it was playing,** when the second receiver was turned on within 3 seconds of stopping the music.
+- **Fixed on Linux and Windows: a track could play as noise or at the wrong speed** when the sample rate changed just as the stream started.
+- **Not tried by hand yet:** the last two were tested with simulated receivers, the first in a virtual machine.
+
 ## [1.1.0] - 2026-12-24
 
 From this release all ETA projects share one release number. 1.1.0 is the first one none of them had used, so there is no ETA 1.0.
