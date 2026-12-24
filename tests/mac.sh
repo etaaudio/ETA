@@ -4,8 +4,8 @@
 set -eux
 cd "$(dirname "$0")/.."
 make -C mac ARCH=arm64
-make -C mac ARCH=arm64 test-driver test-etad test-panel test-host
-sh eta-sender/eta-protocol/tests/decode_test.sh
+sh packaging/passed.sh eta-sender || make -C mac ARCH=arm64 test-driver test-etad test-panel test-host
+sh packaging/passed.sh eta-sender/eta-protocol || sh eta-sender/eta-protocol/tests/decode_test.sh
 make -C linux eta-send-mac
 sh tests/run.sh
 (cd eta-receiver/tools/eta-tui && cargo build --release --locked)

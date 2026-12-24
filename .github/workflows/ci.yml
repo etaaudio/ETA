@@ -7,9 +7,13 @@ on:
     paths-ignore: ['**.md', 'docs/**']
   pull_request:
     paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+    inputs:
+      mac: { type: boolean, description: "Also the Mac tests, on GitHub's Mac" }
   workflow_call:   # update-parts.yml tests newer parts with it
     inputs:
       ref: { type: string }
+      mac: { type: boolean }
 
 permissions:
   contents: read
@@ -41,11 +45,13 @@ jobs:
       # clang: with gcc, the timeline test's 8-hour simulations took 6 min on arm64 (3 s on x86_64).
       # compiler-rt: UBSan's 128-bit multiply check calls __muloti4, which arm64's libgcc lacks.
       - name: Unit tests (ASan, UBSan, TSan)
+        env: { GH_TOKEN: '${{ github.token }}' }   # to look up what the parts passed already
         run: CC="clang --rtlib=compiler-rt --unwindlib=libgcc" sh tests/run.sh
       - name: Decoder (FLAC, WAV, AIFF, DSD) against the reference flac
-        run: sh eta-sender/eta-protocol/tests/decode_test.sh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: sh packaging/passed.sh eta-sender/eta-protocol || sh eta-sender/eta-protocol/tests/decode_test.sh
       - name: eta-setup and get-eta.sh (fake machines)
-        run: sudo apt-get install -y shellcheck && shellcheck -s sh eta-receiver/linux/eta-setup eta-receiver/linux/eta-tune eta-receiver/tests/tune_test.sh packaging/check-parts.sh packaging/source-tarball.sh packaging/get-eta.sh packaging/release-sums.sh && sh eta-receiver/tests/setup_test.sh && sh eta-receiver/tests/tune_test.sh && sh tests/get_test.sh
+        run: sudo apt-get install -y shellcheck && shellcheck -s sh eta-receiver/linux/eta-setup eta-receiver/linux/eta-tune eta-receiver/tests/tune_test.sh packaging/check-parts.sh packaging/source-tarball.sh packaging/get-eta.sh packaging/release-sums.sh packaging/passed.sh packaging/mac-updates.sh && sh eta-receiver/tests/setup_test.sh && sh eta-receiver/tests/tune_test.sh && sh tests/get_test.sh
       # Three groups at once, each in its own network namespace (the passes share nothing else): about
       # 2 min instead of 5.5. ponytail: groups balanced by hand from a run's timings; rebalance if one grows.
       - name: Loopback test (every format and the file player, verified bit-perfect)
@@ -68,6 +74,8 @@ jobs:
 
   macos:
     name: macOS (${{ matrix.arch }})
+    if: inputs.mac || github.event.pull_request.head.repo.fork   # else on our own Mac (ETA's packaging/mac-updates.sh)
+    permissions: { contents: read, statuses: write }
     strategy:
       matrix:
         include:
@@ -82,6 +90,10 @@ jobs:
         run: brew install flac && rustup target add x86_64-apple-darwin && sh tests/mac.sh
       - name: Install the .pkg, check it runs, uninstall
         run: sudo sh tests/mac_install_test.sh dist/ETA-*-macOS.pkg
+      - name: Record it on the commit
+        if: (success() || failure()) && !github.event.pull_request.head.repo.fork
+        env: { GH_TOKEN: '${{ github.token }}', STATE: "${{ job.status == 'success' && 'success' || 'failure' }}" }
+        run: gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f context=Mac -f state=$STATE -f description="tests/mac.sh on GitHub's Mac" --silent
 
   windows:
     name: Windows
