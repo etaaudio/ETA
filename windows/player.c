@@ -634,7 +634,7 @@ static void tray(DWORD msg, const wchar_t *tip, const wchar_t *info)
 {
     NOTIFYICONDATAW n = { .cbSize = sizeof n, .hWnd = win, .uID = 1, .uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE,
                           .uCallbackMessage = WM_APP_TRAY, .hIcon = icon_small };
-    swprintf(n.szTip, N(n.szTip), L"%ls", tip ? tip : L"ETA Player");
+    swprintf(n.szTip, N(n.szTip), L"%.127ls", tip ? tip : L"ETA Player");
     if (info) {
         n.uFlags |= NIF_INFO;
         n.dwInfoFlags = NIIF_INFO;
@@ -1070,7 +1070,7 @@ static unsigned shown_smode = 99;
 
 static void on_status(const char *j)
 {
-    wchar_t v[300], st[32], rx[100], dac[100], ifc[100], err[200], info[700], name[64];
+    wchar_t v[600], st[32], rx[100], dac[100], ifc[100], err[200], info[700], name[64];
     char sub[1024];
     bool up = j && jbool(j, "ok"), paired = up && jbool(j, "paired");
     COLORREF green = RGB(16, 124, 16), orange = RGB(196, 104, 0), red = RGB(196, 43, 28), color = GetSysColor(COLOR_GRAYTEXT);
@@ -1104,9 +1104,12 @@ static void on_status(const char *j)
         swprintf(v + wcslen(v), N(v) - wcslen(v), L"\n%ls", err);
         if (color == green) color = orange;
     }
+    wchar_t old[100];
+    jstr(j, "switched_from", old, N(old));   /* SPEC 11.5: shown for 10 minutes */
+    if (up && old[0]) swprintf(v + wcslen(v), N(v) - wcslen(v), L"\nSwitched to %ls: %ls is gone", rx, old);
     if (color != verdict_color) { verdict_color = color; InvalidateRect(item(ID_VERDICT), NULL, TRUE); }
     set_text(ID_VERDICT, v);
-    static wchar_t tip[300];
+    static wchar_t tip[600];
     if (wcscmp(tip, v) && tray_wanted()) { wcscpy(tip, v); tray(NIM_MODIFY, v, NULL); }
 
     double lvl = jnum(j, "level_ms"), tgt = jnum(j, "buffer_ms"), ppm = jnum(j, "ppm");

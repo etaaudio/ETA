@@ -4,6 +4,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **A new receiver takes over by itself when the old one is gone,** on Mac, Windows and Linux. Swap the card in a Raspberry Pi (βETA OS for Lyte OS, say) and ETA plays to the new one within seconds. If the receiver is gone for about a minute and exactly one other answers over a cable, ETA switches to that one and stays with it. It never switches while music plays, in a group, to a receiver on Wi-Fi only, to one that is playing for another computer, or to one with automatic pairing off; with two or more to choose from, you pick. ETA Player and eta-tui say so when it happened.
 - **5 ms in the buffer menus,** between 3 and 6 ms, in ETA Player (Mac and Windows), eta-tui and the ETA tab on Windows, for receivers that offer buffers under 10 ms. With 0.5 ms sends it played without gaps in three 20-second tests on a Raspberry Pi 4 over a cable.
 
 ## [0.5.3] - 2026-12-23
