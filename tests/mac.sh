@@ -8,6 +8,7 @@ sh packaging/passed.sh eta-sender || make -C mac ARCH=arm64 test-driver test-eta
 sh packaging/passed.sh eta-sender/eta-protocol || sh eta-sender/eta-protocol/tests/decode_test.sh
 make -C linux eta-send-mac
 sh tests/run.sh
+sh tests/mac_updates_test.sh
 (cd eta-receiver/tools/eta-tui && cargo build --release --locked)
 rm -rf dist
 ARCH=x86_64 sh packaging/macos-pkg.sh dist   # cross-compiled, not run
