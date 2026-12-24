@@ -1,6 +1,6 @@
 name: Windows installer
 
-# Builds the driver, the sender and ETA-<version>-windows-setup.exe (beta) on a Windows runner:
+# Builds the driver, the sender and ETA-<version>-windows-setup.exe on a Windows runner:
 # on pull requests that touch Windows code or its packaging, and by hand.
 on:
   pull_request:
