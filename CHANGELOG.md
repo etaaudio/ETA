@@ -4,7 +4,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-- **Two ready-made settings, and your own.** "Defaults" in ETA Player (Mac and Windows) and `d` in eta-tui on the sender set the receiver's buffer and the send cycle together: **ETA** (20 ms, 0.5 ms sends: live, what we test with) or **Zee** (300 ms, 4 ms sends: fewest packets, a third of a second behind; the buffer of the [ZeeFlow](https://github.com/Comzee/ZeeFlow) player, not its way of sending). Every other pair is still yours to pick. Nobody's setting changes by updating.
+- **Two ready-made settings, and your own.** "Defaults" in ETA Player (Mac and Windows) and `d` in eta-tui on the sender set the receiver's buffer and the send cycle together: **ETA** (20 ms, 0.5 ms sends: live, what we test with) or **Smooth** (300 ms, 4 ms sends: the fewest packets, a third of a second behind; the buffer of the [ZeeFlow](https://github.com/Comzee/ZeeFlow) player). Every other pair is still yours to pick. Nobody's setting changes by updating.
 
 ## [0.5.1] - 2026-12-23
 
