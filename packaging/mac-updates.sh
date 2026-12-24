@@ -3,7 +3,7 @@
 # For main and every open pull request of our own whose newest commit has no Mac test yet: tests/mac.sh, and its result
 # on GitHub as the status "Mac" of that commit. An update of the parts that waits on the branch update-parts-mac
 # (update-parts.yml) is tested the same way, and main moves to it when it passed.
-# What gets no result within 2 hours, GitHub's Mac tests instead (mac-backup.yml).
+# GitHub's Macs only when asked (ci.yml with mac): since 22 December 2026 they hardly ever come.
 # It installs and releases nothing, and never runs a pull request from someone else's copy of a repository.
 # One test at a time, at low priority. It uses this computer's own GitHub sign-in (git and gh), and tells GitHub
 # nothing about this computer.
@@ -61,8 +61,9 @@ one() {
     cd "$d" && git fetch -q --no-recurse-submodules --prune origin || return 1
     update "$1" || bad=1
     git fetch -q --no-recurse-submodules --prune origin
-    for sha in $(git rev-parse origin/main
-        gh api "repos/etaaudio/$1/pulls?state=open&per_page=100" -q '.[]|select(.head.repo.full_name==.base.repo.full_name)|.head.sha'); do
+    # pull requests first, newest on top: they wait for this
+    for sha in $(gh api "repos/etaaudio/$1/pulls?state=open&per_page=100" -q '.[]|select(.head.repo.full_name==.base.repo.full_name)|.head.sha'
+        git rev-parse origin/main); do
         [ -n "$(git branch -r --contains "$sha" 2>/dev/null)" ] || continue   # not on a branch of ours
         s=$(mac "$1" "$sha") && [ -z "$s" ] || continue
         try "$1" "$sha"; [ $? != 1 ] || bad=1
