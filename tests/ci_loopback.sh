@@ -10,6 +10,9 @@
 #        "group" = one sender, two receivers in sync within 100 us (revision 1.9);
 #        "dacs" = one receiver playing two DACs in sync within 100 us (revision 1.10);
 #        "reopen" = the receiver ending a stream mid-play, as `output` and `buffer` do: the sender opens a new one at once;
+#        "idle" = the DAC is released 5 s after a stream ends, and the next stream opens it again; with hog = on it is kept;
+#        "identity" = a receiver set up again (new DEVICE_ID, same address): the sender follows it, and switches to another one there;
+#        "rate" = the sound device at a rate the DAC doesn't take: a file still plays, and the device once it is at another rate;
 #        "refuse" = a SET the receiver refuses (ERROR BAD_SETTING) mid-stream: the stream plays on, SPEC 7.4;
 #        "auto" = mode = auto on a kernel without PREEMPT_RT: sleep mode with the reason in status, and mode = busy refused).
 set -u
@@ -17,6 +20,7 @@ if [ "$(id -u)" != 0 ] && [ -z "${ETA_IN_NS:-}" ]; then
     exec env ETA_IN_NS=1 unshare -rn sh "$0" "$@"
 fi
 cd "$(dirname "$0")/../linux" || exit 1
+export RX=../eta-receiver/linux/eta-rx/eta-rx TX=../eta-sender/linux/eta-send/eta-send
 SECS=${SECS:-20}
 PPM=${PPM:-0}
 D=$(mktemp -d)
@@ -40,11 +44,11 @@ raw_pass() {
         for mp in ${SIZES:-1500 8960}; do
             f=${pair%:*}
             r=${pair#*:}
-            ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds $((SECS + 10)) \
+            $RX --config "$D/rx.conf" --no-alsa --verify --seconds $((SECS + 10)) \
                 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
             rxp=$!
             sleep 0.3
-            ./eta-send/eta-send --device-id-file "$D/id.tx" --iface wa --format "$f" --rate "$r" --max-packet "$mp" --seconds "$SECS" > "$D/tx.err" 2>&1
+            $TX --device-id-file "$D/id.tx" --iface wa --format "$f" --rate "$r" --max-packet "$mp" --seconds "$SECS" > "$D/tx.err" 2>&1
             wait "$rxp"
             report raw "$f" "$r" "$mp" $?
         done
@@ -83,7 +87,7 @@ udp_pass() {
                 ip link set lo up && ip link set ub up
                 i=0; while [ $i -lt 100 ] && { ! ip -6 addr show dev ub scope link | grep -q inet6 || ip -6 addr show dev ub tentative | grep -q inet6; }; do sleep 0.1; i=$((i+1)); done
                 touch "$1/rx.ready"
-                exec ./eta-rx/eta-rx --config "$1/rx.conf" --no-alsa --verify --seconds "$2" --status-socket "$1/s.sock"
+                exec $RX --config "$1/rx.conf" --no-alsa --verify --seconds "$2" --status-socket "$1/s.sock"
             ' sh "$D" $((SECS + 10)) > "$D/rx.out" 2> "$D/rx.err" &
             rxp=$!
             while [ ! -s "$D/rx.pid" ]; do sleep 0.05; done
@@ -91,7 +95,7 @@ udp_pass() {
             wait_ll ua || { fail=1; kill "$rxp"; continue; }
             while [ ! -e "$D/rx.ready" ]; do sleep 0.05; done
             sleep 0.3
-            ./eta-send/eta-send --device-id-file "$D/id.tx" --udp --iface ua --format "$f" --rate "$r" --max-packet "$mp" --seconds "$SECS" > "$D/tx.err" 2>&1
+            $TX --device-id-file "$D/id.tx" --udp --iface ua --format "$f" --rate "$r" --max-packet "$mp" --seconds "$SECS" > "$D/tx.err" 2>&1
             wait "$rxp"
             report udp "$f" "$r" "$mp" $?
             ip link del ua 2>/dev/null
@@ -108,13 +112,13 @@ multi_pass() {
     printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
     mac() { ip -o link show "$1" | sed 's/.*link\/ether \([0-9a-f:]*\).*/\1/'; }   # /sys isn't this namespace's
     printf 'mac %s\nmac %s\n' "$(mac wa)" "$(mac wa2)" > "$D/peer"
-    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 16 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    $RX --config "$D/rx.conf" --no-alsa --seconds 16 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
     rxp=$!
     sleep 0.3
-    ./eta-send/eta-send --device-id-file "$D/id.a" --iface wa --format S32_LE --rate 48000 --seconds 4 > "$D/txa.err" 2>&1 &
+    $TX --device-id-file "$D/id.a" --iface wa --format S32_LE --rate 48000 --seconds 4 > "$D/txa.err" 2>&1 &
     ap=$!
     sleep 1
-    ./eta-send/eta-send --device-id-file "$D/id.b" --iface wa2 --format S32_LE --rate 48000 --seconds 3 > "$D/tx.err" 2>&1
+    $TX --device-id-file "$D/id.b" --iface wa2 --format S32_LE --rate 48000 --seconds 3 > "$D/tx.err" 2>&1
     brc=$?
     wait "$ap"
     arc=$?
@@ -142,16 +146,16 @@ pair_pass() {
     ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up &&
         ip link add link wa name wa2 type macvlan mode bridge && ip link set wa2 up &&
         ip link add link wa name wa3 type macvlan mode bridge && ip link set wa3 up || exit 1
-    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\npair_all = off\n' "$D" > "$D/rx.conf"
     rm -f "$D/peer"
     mac() { ip -o link show "$1" | sed 's/.*link\/ether \([0-9a-f:]*\).*/\1/'; }
-    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 16 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    $RX --config "$D/rx.conf" --no-alsa --seconds 16 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
     rxp=$!
     sleep 0.3
-    ./eta-send/eta-send --device-id-file "$D/id.a" --iface wa --format S32_LE --rate 48000 --seconds 8 > "$D/txa.err" 2>&1 &
+    $TX --device-id-file "$D/id.a" --iface wa --format S32_LE --rate 48000 --seconds 8 > "$D/txa.err" 2>&1 &
     ap=$!
     sleep 1.5
-    ./eta-send/eta-send --device-id-file "$D/id.b" --iface wa2 --format S32_LE --rate 48000 --seconds 2 > "$D/tx.err" 2>&1
+    $TX --device-id-file "$D/id.b" --iface wa2 --format S32_LE --rate 48000 --seconds 2 > "$D/tx.err" 2>&1
     brc=$?
     python3 -c '
 import socket, struct, sys, time
@@ -197,14 +201,14 @@ move_pass() {
         ip link add link wa name wa2 type macvlan mode bridge && ip link set wa2 up || exit 1
     printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
     rm -f "$D/peer"
-    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 9 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    $RX --config "$D/rx.conf" --no-alsa --seconds 9 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
     rxp=$!
     sleep 0.3
-    ./eta-send/eta-send --device-id-file "$D/id.m" --iface wa --format S32_LE --rate 48000 --seconds 6 > "$D/txa.err" 2>&1 &
+    $TX --device-id-file "$D/id.m" --iface wa --format S32_LE --rate 48000 --seconds 6 > "$D/txa.err" 2>&1 &
     ap=$!
     sleep 1.5
     kill -9 "$ap"
-    ./eta-send/eta-send --device-id-file "$D/id.m" --iface wa2 --format S32_LE --rate 48000 --seconds 3 > "$D/tx.err" 2>&1
+    $TX --device-id-file "$D/id.m" --iface wa2 --format S32_LE --rate 48000 --seconds 3 > "$D/tx.err" 2>&1
     brc=$?
     wait "$rxp"
     mac2=$(ip -o link show wa2 | sed 's/.*link\/ether \([0-9a-f:]*\).*/\1/')
@@ -228,11 +232,11 @@ move_pass() {
 buffer_pass() {
     ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
     printf 'interface = wb\nmode = sleep\ndnssd = off\nbuffer_ms = 200\nstate_dir = %s\n' "$D" > "$D/rx.conf"
-    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds $((SECS + 10)) --status-socket "$D/s.sock" \
+    $RX --config "$D/rx.conf" --no-alsa --verify --seconds $((SECS + 10)) --status-socket "$D/s.sock" \
         > "$D/rx.out" 2> "$D/rx.err" &
     rxp=$!
     sleep 0.3
-    ./eta-send/eta-send --device-id-file "$D/id.tx" --iface wa --format S32_LE --rate 48000 --seconds "$SECS" > "$D/tx.err" 2>&1
+    $TX --device-id-file "$D/id.tx" --iface wa --format S32_LE --rate 48000 --seconds "$SECS" > "$D/tx.err" 2>&1
     wait "$rxp"
     rc=$?
     lvl=$(sed -n 's/.*level \([0-9.]*\) ms.*/\1/p' "$D/tx.err" | tail -n 1)
@@ -247,14 +251,14 @@ buffer_pass() {
 auto_pass() {
     ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
     printf 'interface = wb\nmode = auto\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
-    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds $((SECS + 10)) --status-socket "$D/s.sock" \
+    $RX --config "$D/rx.conf" --no-alsa --verify --seconds $((SECS + 10)) --status-socket "$D/s.sock" \
         > "$D/rx.out" 2> "$D/rx.err" &
     rxp=$!
     sleep 0.3
-    ./eta-send/eta-send --device-id-file "$D/id.tx" --iface wa --format S32_LE --rate 48000 --seconds "$SECS" > "$D/tx.err" 2>&1 &
+    $TX --device-id-file "$D/id.tx" --iface wa --format S32_LE --rate 48000 --seconds "$SECS" > "$D/tx.err" 2>&1 &
     txp=$!
     sleep 2
-    st=$(./eta-rx/eta-rx --status --status-socket "$D/s.sock")
+    st=$($RX --status --status-socket "$D/s.sock")
     wait "$txp"
     wait "$rxp"
     rc=$?
@@ -264,7 +268,7 @@ auto_pass() {
     [ "$(grep -c 'running sleep mode' "$D/rx.err")" -eq 1 ] || { echo "want one 'running sleep mode' line" >> "$D/rx.out"; rc=1; }
     ! grep -q 'refusing busy mode' "$D/rx.err" || { echo "auto refused busy mode" >> "$D/rx.out"; rc=1; }
     sed -i 's/^mode = auto/mode = busy/' "$D/rx.conf"
-    if ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 1 2> "$D/busy.err"; then
+    if $RX --config "$D/rx.conf" --no-alsa --seconds 1 2> "$D/busy.err"; then
         echo "mode = busy started on a kernel without PREEMPT_RT" >> "$D/rx.out"; rc=1
     elif ! grep -q 'refusing busy mode' "$D/busy.err"; then
         echo "mode = busy: no 'refusing busy mode' line" >> "$D/rx.out"; rc=1
@@ -286,14 +290,14 @@ set_pass() {
         ip link set lo up && ip link set ub up
         i=0; while [ $i -lt 100 ] && { ! ip -6 addr show dev ub scope link | grep -q inet6 || ip -6 addr show dev ub tentative | grep -q inet6; }; do sleep 0.1; i=$((i+1)); done
         touch "$1/rx.ready"
-        exec ./eta-rx/eta-rx --config "$1/rx.conf" --no-alsa --seconds 12 --status-socket "$1/s.sock"
+        exec $RX --config "$1/rx.conf" --no-alsa --seconds 12 --status-socket "$1/s.sock"
     ' sh "$D" > "$D/rx.out" 2> "$D/rx.err" &
     rxp=$!
     while [ ! -s "$D/rx.pid" ]; do sleep 0.05; done
     ip link set ub netns "$(cat "$D/rx.pid")" && ip link set ua up || exit 1
     wait_ll ua || { fail=1; kill "$rxp"; return; }
     while [ ! -e "$D/rx.ready" ]; do sleep 0.05; done
-    ./eta-send/eta-send --device-id-file "$D/id.tx" --udp --iface ua --format S32_LE --rate 48000 --seconds 8 > "$D/tx.err" 2>&1 &
+    $TX --device-id-file "$D/id.tx" --udp --iface ua --format S32_LE --rate 48000 --seconds 8 > "$D/tx.err" 2>&1 &
     txp=$!
     sleep 3
     python3 -c '
@@ -324,12 +328,12 @@ cycle_pass() {
     ip link add name wa type veth peer name wb && ip link set wa mtu 9000 && ip link set wb mtu 9000 &&
         ip link set wa up && ip link set wb up || exit 1
     printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
-    for cyc in 250 4000; do
-        ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds $((SECS + 10)) --status-socket "$D/s.sock" \
+    for cyc in 125 250 4000; do
+        $RX --config "$D/rx.conf" --no-alsa --verify --seconds $((SECS + 10)) --status-socket "$D/s.sock" \
             > "$D/rx.out" 2> "$D/rx.err" &
         rxp=$!
         sleep 0.3
-        ./eta-send/eta-send --device-id-file "$D/id.tx" --iface wa --format S32_LE --rate 48000 --cycle "$cyc" --seconds "$SECS" > "$D/tx.err" 2>&1
+        $TX --device-id-file "$D/id.tx" --iface wa --format S32_LE --rate 48000 --cycle "$cyc" --seconds "$SECS" > "$D/tx.err" 2>&1
         wait "$rxp"
         rc=$?
         p50=$(sed -n 's/.*arrival us: p50 \([0-9]*\).*/\1/p' "$D/rx.out")
@@ -357,9 +361,9 @@ player_pass() {
             aiff) command -v flac >/dev/null || { echo "player: skipped $spec (no flac command)"; continue; }
                   flac -s -f -o "$D/t.flac" "$D/t.wav" && flac -s -f -d --force-aiff-format -o "$D/t.aiff" "$D/t.flac" ;;
         esac
-        ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds 20 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+        $RX --config "$D/rx.conf" --no-alsa --verify --seconds 20 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
         rxp=$!
-        ./eta-send/eta-send --device-id-file "$D/id.tx" --iface wa --player --status-socket "$D/tx.sock" > "$D/tx.err" 2>&1 &
+        $TX --device-id-file "$D/id.tx" --iface wa --player --status-socket "$D/tx.sock" > "$D/tx.err" 2>&1 &
         txp=$!
         i=0; while [ ! -S "$D/tx.sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
         sleep 1   # paired and READY
@@ -393,12 +397,12 @@ group_pass() {
         mkdir -p "$D/g$i"
         ppm=60; [ $i = 2 ] && ppm=-40
         printf 'interface = r%s\nname = rx%s\nmode = sleep\ndnssd = off\nstate_dir = %s\nsim_ppm = %s\n' $i $i "$D/g$i" $ppm > "$D/g$i/rx.conf"
-        ./eta-rx/eta-rx --config "$D/g$i/rx.conf" --no-alsa --verify --seconds 50 --status-socket "$D/g$i/s.sock" \
+        $RX --config "$D/g$i/rx.conf" --no-alsa --verify --seconds 50 --status-socket "$D/g$i/s.sock" \
             > "$D/g$i/rx.out" 2> "$D/g$i/rx.err" &
         eval "rx$i=\$!"
     done
     sleep 0.3
-    ./eta-send/eta-send --device-id-file "$D/id.g" --iface wa --format S32_LE --rate 48000 --receivers rx1,rx2 --seconds 42 \
+    $TX --device-id-file "$D/id.g" --iface wa --format S32_LE --rate 48000 --receivers rx1,rx2 --seconds 42 \
         > "$D/tx.err" 2>&1 &
     txp=$!
     python3 ../tests/group_offset.py "$D/g1/s.sock" "$D/g2/s.sock" 48000 100 > "$D/rx.out" 2>&1
@@ -421,11 +425,11 @@ dacs_pass() {
     ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
     mkdir -p "$D/d"
     printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\nsim_ppm = 60 -40\n' "$D/d" > "$D/d/rx.conf"
-    ./eta-rx/eta-rx --config "$D/d/rx.conf" --no-alsa --verify --seconds 50 --status-socket "$D/d/s.sock" \
+    $RX --config "$D/d/rx.conf" --no-alsa --verify --seconds 50 --status-socket "$D/d/s.sock" \
         > "$D/d/rx.out" 2> "$D/rx.err" &
     rxp=$!
     sleep 0.3
-    ./eta-send/eta-send --device-id-file "$D/id.d" --iface wa --format S32_LE --rate 48000 --seconds 42 > "$D/tx.err" 2>&1 &
+    $TX --device-id-file "$D/id.d" --iface wa --format S32_LE --rate 48000 --seconds 42 > "$D/tx.err" 2>&1 &
     txp=$!
     python3 ../tests/group_offset.py --dacs "$D/d/s.sock" 48000 100 > "$D/rx.out" 2>&1
     rc=$?
@@ -443,10 +447,10 @@ dacs_pass() {
 reopen_pass() {
     ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
     printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
-    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --seconds 22 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    $RX --config "$D/rx.conf" --no-alsa --seconds 22 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
     rxp=$!
     sleep 0.3
-    ./eta-send/eta-send --device-id-file "$D/id.re" --iface wa --format S32_LE --rate 48000 --seconds 8 > "$D/tx.err" 2>&1 &
+    $TX --device-id-file "$D/id.re" --iface wa --format S32_LE --rate 48000 --seconds 8 > "$D/tx.err" 2>&1 &
     txp=$!
     python3 -c 'import json, socket, sys, time
 def ask(c):
@@ -476,16 +480,85 @@ print("the sender never opened a new stream (generation %s)" % g0); sys.exit(1)'
     ip link del wa
 }
 
+# Between streams the receiver lets go of the DAC, for other players on the machine: not in the gap
+# between two tracks (2 s here), but after 5 s; the next stream opens it again.
+idle_pass() {   # idle_pass <hog> <what the log must show>
+    ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\nhog = %s\n' "$D" "$1" > "$D/rx.conf"
+    $RX --config "$D/rx.conf" --no-alsa --seconds 16 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    rxp=$!
+    sleep 0.3
+    : > "$D/tx.err"
+    rc=0
+    for gap in 2 7 0; do
+        $TX --device-id-file "$D/id.i" --iface wa --format S32_LE --rate 48000 --seconds 2 >> "$D/tx.err" 2>&1 || rc=1
+        sleep "$gap"
+    done
+    wait "$rxp" || rc=1
+    seen=$(sed -n 's/.*eta-rx: stream .*/open/p; s/.*DAC released.*/release/p' "$D/rx.err" | tr '\n' ' ')
+    [ "$seen" = "$2 " ] || rc=1
+    echo "hog $1: $seen" > "$D/rx.out"
+    report idl S32_LE 48000 1500 "$rc"
+    ip link del wa
+}
+
+# A receiver set up again answers at the same address with a new DEVICE_ID (SPEC 11.1). With the same
+# name the sender takes the new ID; another name is another card in the same computer: it switches at once
+# and says so (SPEC 11.5).
+identity_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
+    for x in first again other; do
+        mkdir -p "$D/$x"
+        n=living; [ $x = other ] && n=kitchen
+        printf 'interface = wb\nmode = sleep\ndnssd = off\nname = %s\nstate_dir = %s\n' $n "$D/$x" > "$D/$x.conf"
+    done
+    (   for x in first again other; do
+            $RX --config "$D/$x.conf" --no-alsa --seconds 4 --status-socket "$D/s.sock" 2>> "$D/rx.err"
+        done ) &
+    rxp=$!
+    sleep 0.3
+    $TX --device-id-file "$D/id.n" --iface wa --player --status-socket "$D/tx.sock" > "$D/tx.err" 2>&1 &
+    txp=$!
+    sleep 1
+    python3 -c 'import json, socket, sys, time
+def ask(c):
+    s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(c.encode() + b"\n")
+    b = b""
+    while not b.endswith(b"\n"):
+        k = s.recv(65536)
+        if not k: break
+        b += k
+    return json.loads(b)
+def until(what, ok, t=6):
+    end = time.time() + t
+    while time.time() < end:
+        st, pr = ask("status"), ([m["id"] for m in ask("peers")["group"]] or [None])[0]
+        if ok(st, pr): return pr
+        time.sleep(0.05)
+    print("identity: FAIL: %s: %s, id %s" % (what, {k: st.get(k) for k in ("state", "receiver", "last_error")}, pr)); sys.exit(1)
+ready = lambda st: st["state"] == "READY" and not st.get("last_error")
+a = until("not paired", lambda st, pr: ready(st) and pr and len(pr) == 32)
+b = until("did not follow the receiver set up again", lambda st, pr: ready(st) and pr and pr != a)
+until("did not switch to the other receiver there", lambda st, pr: ready(st) and st["receiver"] == "kitchen" and st.get("switched_from") == "living" and pr not in (a, b))
+print("identity: PASS: followed the receiver set up again, and switched to another one at its address")' "$D/tx.sock" > "$D/rx.out" 2>&1
+    rc=$?
+    kill "$txp"; wait "$txp" 2>/dev/null
+    wait "$rxp"
+    report ide S32_LE 48000 1500 "$rc"
+    rm -f "$D/tx.sock"
+    ip link del wa
+}
+
 # A SET the receiver refuses changes nothing (SPEC 7.4): `rx pair` with a sender it never heard gets ERROR
 # BAD_SETTING, and the sender must keep the same stream playing (no FAULT, no new generation), saying why in
 # last_error. Still bit-perfect.
 refuse_pass() {
     ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
     printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
-    ./eta-rx/eta-rx --config "$D/rx.conf" --no-alsa --verify --seconds 12 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    $RX --config "$D/rx.conf" --no-alsa --verify --seconds 12 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
     rxp=$!
     sleep 0.3
-    ./eta-send/eta-send --device-id-file "$D/id.rf" --iface wa --format S32_LE --rate 48000 --seconds 8 \
+    $TX --device-id-file "$D/id.rf" --iface wa --format S32_LE --rate 48000 --seconds 8 \
         --status-socket "$D/tx.sock" > "$D/tx.err" 2>&1 &
     txp=$!
     python3 -c 'import json, socket, sys, time
@@ -521,7 +594,43 @@ print("refused SET: stream %d played on" % g0)' "$D/tx.sock" > "$D/tx.out" 2>&1
     ip link del wa
 }
 
-for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs reopen refuse auto}; do
+# The sound device (tests/stub_drv.c) sits at a rate no DAC takes, with nothing playing to it, as
+# Windows' may after ETA is installed: a file sent to the player must play all the same, every
+# sample checked. Then an app plays at that rate (nothing to send), and at 48 kHz (sent).
+rate_pass() {
+    ip link add name wa type veth peer name wb && ip link set wa mtu 9000 && ip link set wb mtu 9000 &&
+        ip link set wa up && ip link set wb up || exit 1
+    make -s eta-send/eta-send-stub || exit 1
+    printf 'interface = wb\nmode = sleep\ndnssd = off\nstate_dir = %s\n' "$D" > "$D/rx.conf"
+    ../tools/eta-mkfile --format S16 --rate 44100 --seconds 3 --seed 1 --out "$D/t.wav" || exit 1
+    echo "12345 0" > "$D/dev"
+    $RX --config "$D/rx.conf" --no-alsa --verify --seconds 12 --status-socket "$D/s.sock" > "$D/rx.out" 2> "$D/rx.err" &
+    rxp=$!
+    STUB_DRV="$D/dev" $TX-stub --device-id-file "$D/id.tx" --iface wa --driver --status-socket "$D/tx.sock" > "$D/tx.err" 2>&1 &
+    txp=$!
+    i=0; while [ ! -S "$D/tx.sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    sleep 1   # paired and READY
+    ask() { python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall((sys.argv[2] + "\n").encode()); print(s.recv(65536).decode().strip())' "$D/tx.sock" "$1"; }
+    ask "$(printf 'play files 0\t%s' "$D/t.wav")" >> "$D/tx.err"
+    wait "$rxp"
+    rc=$?
+    n=$(sed -n 's/^verify: PASS: \([0-9]*\) frames.*/\1/p' "$D/rx.out")
+    [ -n "$n" ] && [ "$n" -ge $((44100 * 5 / 2)) ] || rc=1
+    $RX --config "$D/rx.conf" --no-alsa --seconds 10 --status-socket "$D/s.sock" > /dev/null 2>> "$D/rx.err" &
+    rxp=$!
+    sleep 3
+    echo "12345 1" > "$D/dev"; sleep 1.5
+    ask status | grep -q '"state":"READY"' || { rc=1; echo "device at 12,345 Hz: not READY"; } >> "$D/rx.out"
+    echo "48000 1" > "$D/dev"; sleep 1.5
+    ask status | grep -q '"state":"STREAMING"' || { rc=1; echo "device at 48 kHz: not STREAMING"; } >> "$D/rx.out"
+    kill "$txp" "$rxp" 2>/dev/null; wait "$txp" "$rxp" 2>/dev/null
+    report rat S16_LE 44100 9000 "$rc"
+    rm -f "$D/tx.sock"
+    ip link del wa
+}
+
+for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs reopen idle identity rate refuse auto}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
@@ -535,6 +644,9 @@ for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs 
         group) group_pass ;;
         dacs) dacs_pass ;;
         reopen) reopen_pass ;;
+        idle) idle_pass off "open open release open"; idle_pass on "open open open" ;;
+        identity) identity_pass ;;
+        rate) rate_pass ;;
         refuse) refuse_pass ;;
         auto) auto_pass ;;
     esac

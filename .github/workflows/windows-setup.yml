@@ -1,10 +1,10 @@
 name: Windows installer
 
-# Builds the driver, the sender and ETA-<version>-windows-setup.exe (beta) on a Windows runner:
+# Builds the driver, the sender and ETA-<version>-windows-setup.exe on a Windows runner:
 # on pull requests that touch Windows code or its packaging, and by hand.
 on:
   pull_request:
-    paths: ['windows/**', 'packaging/windows*', 'packaging/windows/**', 'common/**', 'tools/eta-tui/**', '.github/workflows/windows-setup.yml']
+    paths: ['windows/**', 'packaging/windows*', 'packaging/windows/**', 'eta-sender', 'eta-receiver', '.github/workflows/windows-setup.yml']
   workflow_dispatch:
   workflow_call:
 
@@ -20,6 +20,7 @@ jobs:
         shell: msys2 {0}
     steps:
       - uses: actions/checkout@v5
+        with: { submodules: recursive }
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64

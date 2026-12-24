@@ -19,10 +19,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
+        with: { submodules: recursive }
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libavahi-compat-libdnssd-dev
       - name: Build eta-tui (included in the package)
         run: cargo build --release --locked
-        working-directory: tools/eta-tui
+        working-directory: eta-receiver/tools/eta-tui
       - run: sh packaging/deb.sh dist
       - uses: actions/upload-artifact@v4
         with:
@@ -34,11 +35,12 @@ jobs:
     strategy:
       matrix:
         include:
-          - { arch: arm64, runner: macos-15-intel }   # cross-compiled: Apple Silicon runners often found none in 15 min
-          - { arch: x86_64, runner: macos-15-intel }   # Intel Macs
+          - { arch: arm64, runner: macos-15 }
+          - { arch: x86_64, runner: macos-15 }   # Intel Macs: cross-compiled, no Intel runner was free within 15 min
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
+        with: { submodules: recursive }
       # TODO(release): sign and notarize with an Apple Developer ID; see packaging/macos-pkg.sh.
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: sh packaging/macos-pkg.sh dist   # builds eta-tui too
@@ -57,7 +59,7 @@ jobs:
             dist/*.dmg
 
   windows:
-    name: Windows installer (beta)
+    name: Windows installer
     uses: ./.github/workflows/windows-setup.yml
 
   # Arch packages (AudioLinux, Arch) and tarballs (Gentoo, other Linux): get-eta.sh downloads them
@@ -78,6 +80,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with: { submodules: recursive }
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -101,4 +104,4 @@ jobs:
           [ -z "$missing" ] || missing="MISSING, build and attach before publishing, then sh packaging/release-sums.sh $GITHUB_REF_NAME:$missing   "
           gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
             --title "ETA ${GITHUB_REF_NAME#v}" \
-            --notes "${missing}Pre-release. Install on each machine, receiver or sender (Linux or Mac): curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh   By hand: Raspberry Pi: sudo apt install ./eta-receiver_*_arm64.deb, then sudo eta-setup. Mac: open ETA-*-macOS.dmg and drag ETA Player to Applications, then open it and choose Install (macOS 14+), or open ETA-*-macOS.pkg (Apple Silicon; -x86_64 for Intel, beta; macOS 13+) (not notarized yet: System Settings > Privacy & Security > Open Anyway). Windows (beta), in an administrator PowerShell: irm https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.ps1 | iex   or run ETA-*-windows-setup.exe (the driver is test-signed: it needs test signing on). See CHANGELOG.md, and SECURITY.md: no authentication yet. After attaching more files: sh packaging/release-sums.sh $GITHUB_REF_NAME"
+            --notes "${missing}Pre-release. Install on each machine, receiver or sender (Linux or Mac): curl -fsSL https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.sh | sudo sh   By hand: Raspberry Pi: sudo apt install ./eta-receiver_*_arm64.deb, then sudo eta-setup. Mac: open ETA-*-macOS.dmg and drag ETA Player to Applications, then open it and choose Install (macOS 14+), or open ETA-*-macOS.pkg (Apple Silicon; -x86_64 for Intel, beta; macOS 13+) (not notarized yet: System Settings > Privacy & Security > Open Anyway). Windows, in an administrator PowerShell: irm https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.ps1 | iex   or run ETA-*-windows-setup.exe (the driver is test-signed: it needs test signing on). See CHANGELOG.md, and SECURITY.md: no authentication yet, and receivers pair every sender that asks unless /etc/eta-rx.conf says pair_all = off. After attaching more files: sh packaging/release-sums.sh $GITHUB_REF_NAME"

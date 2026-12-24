@@ -39,28 +39,41 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "buffer_fit.h"
 
 #define N(a) (sizeof(a) / sizeof *(a))
 enum {
     ID_PREV = 100, ID_PLAY, ID_STOP, ID_NEXT, ID_TITLE, ID_FORMAT, ID_POS, ID_SEEK, ID_DUR, ID_LIST,
     ID_G_RX, ID_VERDICT, ID_INFO, ID_LEVEL, ID_G_WAIT, ID_WAIT, ID_ALLOW, ID_G_SET, ID_L_CYCLE, ID_CYCLE,
-    ID_L_BUF, ID_BUFFER, ID_L_DSD, ID_DSD, ID_L_NET, ID_NET, ID_G_PAIR, ID_RXLIST, ID_UNPAIR, ID_PAIRNOTE,
-    IDM_ADD_FILES = 200, IDM_ADD_FOLDER, IDM_TRAY, IDM_UNINSTALL, IDM_EXIT, IDM_OPEN, IDM_PLAY_ROW, IDM_REMOVE, IDM_UNPAIR,
+    ID_L_BUF, ID_BUFFER, ID_L_DSD, ID_DSD, ID_L_NET, ID_NET, ID_G_PAIR, ID_RXLIST, ID_UNPAIR, ID_PAIRNOTE, ID_SENDER, ID_SIZES, ID_L_DEFAULTS, ID_DEFAULTS,
+    IDM_ADD_FILES = 200, IDM_ADD_FOLDER, IDM_TRAY, IDM_AUTOSWITCH, IDM_UNINSTALL, IDM_EXIT, IDM_OPEN, IDM_PLAY_ROW, IDM_REMOVE, IDM_UNPAIR,
 };
 enum { WM_APP_STATUS = WM_APP + 1, WM_APP_ERROR, WM_APP_TRAY, WM_APP_PEERS };
 #define CLASS L"ETAPlayer"
 #define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define RUN_VALUE L"ETA Player"
 
-static const unsigned CYCLES[] = { 250, 500, 1000, 2000, 3000, 4000 };
-static const wchar_t *const CYCLE_NAMES[] = { L"250 \u00b5s: steadiest wired", L"500 \u00b5s: default", L"1 ms",
+/* Ready-made pairs, buffer and send cycle in us (eta-tui's DEFAULTS). Any other pair is the user's own: the last row. */
+static const unsigned DEFAULTS[][2] = { { 20000, 500 }, { 300000, 4000 } };
+static const wchar_t *const DEFAULT_NAMES[] = { L"ETA: 20 ms buffer, 0.5 ms sends (live)", L"Smooth: 300 ms buffer, 4 ms sends (0.3 s behind)", L"Your own: pick below" };
+static const unsigned DEFAULT_ROWS[] = { 0, 1, 2 };
+_Static_assert(sizeof DEFAULT_NAMES / sizeof *DEFAULT_NAMES == sizeof DEFAULTS / sizeof *DEFAULTS + 1, "a name for each, and the user's own");
+static const unsigned CYCLES[] = { 125, 250, 500, 1000, 2000, 3000, 4000 };
+static const wchar_t *const CYCLE_NAMES[] = { L"125 \u00b5s: for buffers under 1 ms", L"250 \u00b5s: steadiest wired", L"500 \u00b5s: default", L"1 ms",
                                               L"2 ms: lighter load", L"3 ms", L"4 ms: Wi-Fi" };
-static const unsigned BUFFERS[] = { 10, 20, 30, 50, 100, 150, 200, 300, 500 };
-static const wchar_t *const BUFFER_NAMES[] = { L"10 ms: real-time kernel", L"20 ms", L"30 ms: quiet wired", L"50 ms: default",
-                                               L"100 ms: busy network", L"150 ms", L"200 ms: Wi-Fi", L"300 ms: weak Wi-Fi",
+static const unsigned BUFFERS[] = { 350, 400, 500, 750, 1000, 1500, 2000, 3000, 5000, 6000, 10000, 12000, 20000, 24000, 30000, 48000, 50000, 96000, 100000, 150000, 200000, 300000, 500000 };   /* us */
+static const wchar_t *const BUFFER_NAMES[] = { L"0.35 ms: may click", L"0.4 ms: may click", L"0.5 ms: may click", L"0.75 ms: may click", L"1 ms: may click", L"1.5 ms: may click",
+                                               L"2 ms: may click", L"3 ms: may click", L"5 ms: may click", L"6 ms: may click", L"10 ms: real-time kernel", L"12 ms", L"20 ms",
+                                               L"24 ms", L"30 ms: quiet wired", L"48 ms",
+                                               L"50 ms: default", L"96 ms", L"100 ms: busy network", L"150 ms", L"200 ms: Wi-Fi", L"300 ms: weak Wi-Fi",
                                                L"500 ms: most robust" };
+_Static_assert(sizeof BUFFERS / sizeof *BUFFERS == sizeof BUFFER_NAMES / sizeof *BUFFER_NAMES, "one name per size");
 static const unsigned DSDS[] = { 0, 1, 2 };   /* eta-send's `dsd auto|native|dop` */
 static const char *const DSD_MODES[] = { "auto", "native", "dop" };
+static const unsigned SMODES[] = { 0, 1, 2 };   /* eta-send's `sender priority|normal|standby` */
+static const char *const SMODE_NAMES[] = { "priority", "normal", "standby" };
+static const wchar_t *const SMODE_LABELS[] = { L"Sender: Priority (always ready, more CPU)", L"Sender: Normal (idles when silent)",
+                                               L"Sender: Standby (sends nothing)" };
 static const wchar_t *const DSD_NAMES[] = { L"Auto: native if the DAC takes it", L"Native DSD", L"DoP (DSD over PCM)" };
 static const wchar_t *const EXTS[] = { L"flac", L"wav", L"wave", L"aif", L"aiff", L"aifc", L"dsf", L"dff" };   /* eta_decode.c */
 static const wchar_t *const MF_EXTS[] = { L"mp3", L"m4a", L"aac", L"wma" };   /* decoded here by Windows */
@@ -73,7 +86,15 @@ static wchar_t **tracks;   /* the playlist: absolute paths */
 static int ntracks, cap_tracks;
 static int queue_lo = -1, queue_n, cur_row = -1;   /* the rows eta-send's queue came from; the playing row */
 static bool player_on, paused, seeking;
-static unsigned shown_cycle, shown_buffer, shown_dsd = 99;
+static bool auto_switch = true;   /* eta-send's `autoswitch on|off` */
+static unsigned shown_cycle, shown_buffer, shown_dsd = 99, shown_default = 99;
+static int want_default = -1;   /* its cycle is set once the receiver holds its buffer: before, eta-send refuses a long one */
+static ULONGLONG want_until;
+static play_track track;
+static int play_level;   /* the picture's colour: buffer_fit.h */
+static unsigned shown_rate;            /* the rate sizes are counted at (live_rate); 0: ms only */
+static unsigned view_min = 10000;      /* the receiver's smallest buffer, for the picture (draw_sizes) */
+static size_t buf_first = N(BUFFERS);   /* the smallest BUFFERS entry listed: what the receiver (`buffer_min_ms`) and the cycle allow */
 static char waiting_ids[4][33], shown_waiting[200], told_waiting[200];
 static bool show_waiting;   /* the Waiting to pair box, at the top of the panel, only while someone waits (as on the Mac) */
 static ULONGLONG waiting_until;   /* ...and for a while after: a request drops out of rx_waiting between polls, and the box
@@ -239,16 +260,21 @@ static void run(const char *fmt, ...)
 static DWORD WINAPI poller(void *arg)
 {
     (void)arg;
+    static char last[16384];   /* the status last posted: an unchanged one isn't redrawn */
     for (unsigned tick = 0;; tick++) {
         char *s = malloc(16384);
         if (s && ask("status", s, 16384)) { free(s); s = NULL; }   /* NULL: eta-send isn't running */
-        if (!PostMessageW(win, WM_APP_STATUS, 0, (LPARAM)s)) free(s);
-        if (tick % 8 == 0) {   /* the receivers heard: every 2 s, as on the Mac */
+        if (s && !strcmp(s, last)) free(s);
+        else {
+            snprintf(last, sizeof last, "%s", s ? s : "");
+            if (!PostMessageW(win, WM_APP_STATUS, 0, (LPARAM)s)) free(s);
+        }
+        if (tick % 2 == 0) {   /* the receivers heard: every 2 s, as on the Mac */
             char *p = malloc(8192);
             if (p && ask("peers", p, 8192)) p[0] = 0;
             if (p && !PostMessageW(win, WM_APP_PEERS, 0, (LPARAM)p)) free(p);
         }
-        Sleep(250);
+        Sleep(1000);   /* each status redraws the window: once a second is enough */
     }
     return 0;
 }
@@ -612,7 +638,7 @@ static void tray(DWORD msg, const wchar_t *tip, const wchar_t *info)
 {
     NOTIFYICONDATAW n = { .cbSize = sizeof n, .hWnd = win, .uID = 1, .uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE,
                           .uCallbackMessage = WM_APP_TRAY, .hIcon = icon_small };
-    swprintf(n.szTip, N(n.szTip), L"%ls", tip ? tip : L"ETA Player");
+    swprintf(n.szTip, N(n.szTip), L"%.127ls", tip ? tip : L"ETA Player");
     if (info) {
         n.uFlags |= NIF_INFO;
         n.dwInfoFlags = NIIF_INFO;
@@ -658,6 +684,51 @@ static void mmss(double s, wchar_t *out)
     swprintf(out, 16, L"%d:%02d", t / 60, t % 60);
 }
 
+/* The rate sizes are counted at, as in eta-tui: what plays, or what the sender is set to while nothing does. 0 for a DSD
+ * file (its bits aren't samples of that kind) and when it isn't known. */
+static unsigned live_rate(const char *j)
+{
+    char pl[2048];
+    jsub(j, "player", pl, sizeof pl);
+    double r = jnum(j, "rate");
+    return (pl[0] == '{' && jnum(pl, "dsd_rate") > 0) || !(r > 0 && r < 1e8) ? 0 : (unsigned)r;
+}
+
+static unsigned samples(unsigned us, unsigned rate) { return (unsigned)(((unsigned long long)us * rate + 500000) / 1000000); }
+
+/* A send cycle or buffer, with its samples at the rate now. */
+static void add_size(HWND combo, const wchar_t *name, unsigned us)
+{
+    wchar_t w[80];
+    if (shown_rate) swprintf(w, N(w), L"%ls  (%u samples)", name, samples(us, shown_rate));
+    else swprintf(w, N(w), L"%ls", name);
+    SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)w);
+}
+
+/* Another rate: count again, but never under an open list. The callers of list_buffers and pick fill in the rest. */
+static void show_rate(unsigned rate)
+{
+    HWND c = item(ID_CYCLE);
+    if (rate == shown_rate || SendMessageW(c, CB_GETDROPPEDSTATE, 0, 0) || SendMessageW(item(ID_BUFFER), CB_GETDROPPEDSTATE, 0, 0)) return;
+    shown_rate = rate;
+    SendMessageW(c, CB_RESETCONTENT, 0, 0);
+    for (size_t i = 0; i < N(CYCLES); i++) add_size(c, CYCLE_NAMES[i], CYCLES[i]);
+    shown_cycle = 0;
+    buf_first = N(BUFFERS);
+}
+
+static void list_buffers(double min_us)
+{
+    HWND c = item(ID_BUFFER);
+    size_t first = 0;
+    while (first < N(BUFFERS) - 1 && BUFFERS[first] < min_us) first++;
+    if (first == buf_first || SendMessageW(c, CB_GETDROPPEDSTATE, 0, 0)) return;
+    buf_first = first;
+    shown_buffer = 0;
+    SendMessageW(c, CB_RESETCONTENT, 0, 0);
+    for (size_t i = first; i < N(BUFFERS); i++) add_size(c, BUFFER_NAMES[i], BUFFERS[i]);
+}
+
 static void pick(int id, const unsigned *v, size_t n, unsigned cur, unsigned *shown)
 {
     HWND c = item(id);
@@ -667,6 +738,65 @@ static void pick(int id, const unsigned *v, size_t n, unsigned cur, unsigned *sh
         if (v[i] <= cur) sel = i;
     SendMessageW(c, CB_SETCURSEL, sel, 0);
     *shown = cur;
+}
+
+/* The receiver's buffer as a row of sends, with its samples below (eta-tui's buffer_view): green when the sends fit
+ * evenly, the cut one in orange, red when it can't hold the two it needs. The scale shows only where there is room. */
+static void draw_sizes(const DRAWITEMSTRUCT *di)
+{
+    HDC dc = di->hDC;
+    RECT r = di->rcItem;
+    unsigned us = shown_buffer, cyc = shown_cycle;
+    FillRect(dc, &r, GetSysColorBrush(COLOR_WINDOW));
+    if (!us || !cyc) return;
+    static const COLORREF PLAY[] = { RGB(63, 153, 110), RGB(251, 179, 21), RGB(241, 138, 89), RGB(220, 60, 61) };
+    int w = r.right - r.left, bar = S(20), row = S(16);
+    bool full = r.bottom - r.top >= S(100), even = us % cyc == 0, small = us < 2 * cyc;
+    unsigned k = fit_block(us, cyc), block = k * cyc, n = (us + block - 1) / block;
+    wchar_t t[200], fits[64];
+    HFONT was = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
+    if (full) {
+        if (k == 1) wcscpy(t, L"one send"); else swprintf(t, N(t), L"%u sends", k);
+        if (shown_rate) swprintf(t + wcslen(t), N(t) - wcslen(t), L": %u samples at %g kHz", samples(block, shown_rate), shown_rate / 1000.0);
+        else swprintf(t + wcslen(t), N(t) - wcslen(t), L": %g ms", block / 1000.0);
+        TextOutW(dc, r.left, r.top, L"Each block is ", 14);
+        SIZE z;
+        GetTextExtentPoint32W(dc, L"Each block is ", 14, &z);
+        TextOutW(dc, r.left + z.cx, r.top, t, (int)wcslen(t));
+        r.top += row + S(2);
+    }
+    for (unsigned i = 0; i < n; i++) {
+        int gap = S(2) > 2 ? 2 : 1;
+        RECT b = { r.left + (int)((double)i * block / us * w), r.top, r.left + (int)((double)(i + 1) * block / us * w) - gap, r.top + bar };
+        if (b.right > r.right) b.right = r.right;
+        SetDCBrushColor(dc, PLAY[play_level]);
+        FillRect(dc, &b, GetStockObject(DC_BRUSH));
+    }
+    r.top += bar + S(3);
+    if (full && shown_rate) {
+        TextOutW(dc, r.left, r.top, L"Samples", 7);
+        SetTextAlign(dc, TA_RIGHT);
+        for (unsigned q = 1; q <= 4; q++) {
+            swprintf(t, N(t), L"%u", (unsigned)(((unsigned long long)us * shown_rate * q + 2000000) / 4000000));
+            TextOutW(dc, r.left + w * (int)q / 4, r.top, t, (int)wcslen(t));
+        }
+        SetTextAlign(dc, TA_LEFT);
+        r.top += row;
+    }
+    unsigned lo = fit_near(us, cyc, view_min, -1), hi = fit_near(us, cyc, view_min, 1);
+    if (lo && hi) swprintf(fits, N(fits), L"%g or %g", lo / 1000.0, hi / 1000.0);
+    else swprintf(fits, N(fits), L"%g", (lo ? lo : hi) / 1000.0);
+    if (small) swprintf(t, N(t), L"\u26A0 Too small: it must hold two sends, %g ms or more. Or pick a shorter send cycle.", 2 * cyc / 1000.0);
+    else if (even) swprintf(t, N(t), L"\u2713 Even: %u sends fit.", us / cyc);
+    else swprintf(t, N(t), L"\u26A0 Uneven: %.1f sends, so the last one is cut. It still plays; %ls ms fits evenly.", (double)us / cyc, fits);
+    if (view_min > 350) swprintf(t + wcslen(t), N(t) - wcslen(t), L" This receiver's smallest: %g ms.", view_min / 1000.0);
+    SetTextColor(dc, small ? RGB(196, 43, 28) : even ? RGB(16, 124, 16) : RGB(196, 104, 0));
+    r.top += full ? S(3) : 0;
+    r.bottom = di->rcItem.bottom;
+    DrawTextW(dc, t, -1, &r, DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, was);
 }
 
 static void on_player(const char *j)
@@ -888,6 +1018,7 @@ static void rx_refresh(void)
                 if (isfinite(sl)) PART(L"%g slips", sl);
             }
             if (member) PART(L"%ls", jstr(m, "last_error", w, N(w)));
+            else if (!members[0] && nchosen == 1 && !strcmp(chosen_key[0], id) && !strcmp(jraw(j, "state", sd, sizeof sd), "FAULT")) PART(L"not answering");
 #undef PART
             bool on = false;
             for (int i = 0; i < nchosen; i++) on |= !strcmp(chosen_key[i], id);
@@ -940,9 +1071,11 @@ static void rx_toggle(int i, bool on)
     r->check = -1;   /* the tick follows eta-send: the next status sets it, or puts it back if refused */
 }
 
+static unsigned shown_smode = 99;
+
 static void on_status(const char *j)
 {
-    wchar_t v[300], st[32], rx[100], dac[100], ifc[100], err[200], info[700], name[64];
+    wchar_t v[600], st[32], rx[100], dac[100], ifc[100], err[200], info[700], name[64];
     char sub[1024];
     bool up = j && jbool(j, "ok"), paired = up && jbool(j, "paired");
     COLORREF green = RGB(16, 124, 16), orange = RGB(196, 104, 0), red = RGB(196, 43, 28), color = GetSysColor(COLOR_GRAYTEXT);
@@ -953,7 +1086,15 @@ static void on_status(const char *j)
     jstr(j, "dac", dac, N(dac));
     jstr(j, "interface", ifc, N(ifc));
     jstr(j, "last_error", err, N(err));
+    wchar_t sm[16] = L"";
+    unsigned smode = 1;   /* normal */
+    if (up) jstr(j, "sender_mode", sm, N(sm));
+    for (unsigned i = 0; i < N(SMODES); i++) if (sm[0] && sm[0] == SMODE_NAMES[i][0] && sm[1] == SMODE_NAMES[i][1]) smode = i;
+    bool standby = smode == 2;
+    pick(ID_SENDER, SMODES, N(SMODES), smode, &shown_smode);
+    EnableWindow(item(ID_SENDER), up);
     if (!up) { wcscpy(v, L"eta-send isn't running. It starts at logon: Task Scheduler, \"ETA sender\"."); color = red; }
+    else if (standby) wcscpy(v, L"Standby: nothing is sent");
     else if (!wcscmp(st, L"STREAMING") && jbool(sub, "output_running")) {
         if (problems == 0) { wcscpy(v, L"Playing, no dropouts"); color = green; }
         else { swprintf(v, N(v), L"Playing, %g glitch(es) this stream", problems); color = orange; }
@@ -968,20 +1109,25 @@ static void on_status(const char *j)
         swprintf(v + wcslen(v), N(v) - wcslen(v), L"\n%ls", err);
         if (color == green) color = orange;
     }
+    wchar_t old[100];
+    jstr(j, "switched_from", old, N(old));   /* SPEC 11.5: shown for 10 minutes */
+    if (up && old[0]) swprintf(v + wcslen(v), N(v) - wcslen(v), L"\nSwitched to %ls: %ls is gone", rx, old);
+    jstr(j, "notice", old, N(old));          /* SPEC 11.7: the same */
+    if (up && old[0]) swprintf(v + wcslen(v), N(v) - wcslen(v), L"\n%ls", old);
     if (color != verdict_color) { verdict_color = color; InvalidateRect(item(ID_VERDICT), NULL, TRUE); }
     set_text(ID_VERDICT, v);
-    static wchar_t tip[300];
+    static wchar_t tip[600];
     if (wcscmp(tip, v) && tray_wanted()) { wcscpy(tip, v); tray(NIM_MODIFY, v, NULL); }
 
     double lvl = jnum(j, "level_ms"), tgt = jnum(j, "buffer_ms"), ppm = jnum(j, "ppm");
     if (!isfinite(tgt) || tgt <= 0) tgt = 50;
     wchar_t buf[48] = L"\u2014", clk[48] = L"\u2014";
-    if (up && isfinite(lvl)) swprintf(buf, N(buf), L"%.1f / %.0f ms", lvl, tgt);
+    if (up && isfinite(lvl)) swprintf(buf, N(buf), L"%.1f / %g ms", lvl, tgt);
     if (up && isfinite(ppm)) swprintf(clk, N(clk), L"%+.1f ppm vs the DAC", ppm);
     swprintf(info, N(info), L"Receiver:\t%ls\r\nDAC:\t%ls\r\nNetwork:\t%ls\r\nBuffer:\t%ls\r\nClock:\t%ls\r\nGlitches:\tgaps %g \u00b7 underruns %g \u00b7 late %g",
              paired ? (rx[0] ? rx : L"connected") : L"not paired", dac[0] ? dac : L"\u2014", ifc[0] ? ifc : L"\u2014", buf, clk,
              isfinite(jnum(sub, "gaps")) ? jnum(sub, "gaps") : 0, isfinite(jnum(sub, "underruns")) ? jnum(sub, "underruns") : 0,
-             isfinite(jnum(j, "late_cycles")) ? jnum(j, "late_cycles") : 0);
+             isfinite(jnum(sub, "late")) ? jnum(sub, "late") : 0);   /* packets too late to play; not eta-send's late wake-ups, which it makes up for */
     set_text(ID_INFO, info);
     SendMessageW(item(ID_LEVEL), PBM_SETRANGE32, 0, (LPARAM)(tgt * 20));
     SendMessageW(item(ID_LEVEL), PBM_SETPOS, up && isfinite(lvl) ? (WPARAM)(lvl * 10) : 0, 0);
@@ -1041,8 +1187,33 @@ static void on_status(const char *j)
 
     if (up) {
         double c = jnum(j, "cycle_setting_us");
+        show_rate(live_rate(j));
         pick(ID_CYCLE, CYCLES, N(CYCLES), isfinite(c) && c > 0 ? (unsigned)c : 500, &shown_cycle);
-        pick(ID_BUFFER, BUFFERS, N(BUFFERS), (unsigned)tgt, &shown_buffer);
+        double min = jnum(j, "buffer_min_ms");
+        min = isfinite(min) && min > 0 ? min * 1000 : 10000;
+        view_min = (unsigned)min;
+        if (isfinite(c) && 2 * c > min) min = 2 * c;
+        if (min > tgt * 1000) min = tgt * 1000;
+        list_buffers(min);
+        pick(ID_BUFFER, BUFFERS + buf_first, N(BUFFERS) - buf_first, (unsigned)(tgt * 1000 + 0.5), &shown_buffer);
+        unsigned buf = (unsigned)(tgt * 1000 + 0.5), cyc = isfinite(c) && c > 0 ? (unsigned)c : 500, def = 0;
+        if (want_default >= 0 && GetTickCount64() > want_until) want_default = -1;   /* the receiver never took the buffer */
+        if (want_default >= 0 && buf == DEFAULTS[want_default][0]) {
+            if (cyc != DEFAULTS[want_default][1]) run("cycle %u", DEFAULTS[want_default][1]);
+            want_default = -1;
+        }
+        while (def < N(DEFAULTS) && (buf != DEFAULTS[def][0] || cyc != DEFAULTS[def][1])) def++;
+        pick(ID_DEFAULTS, DEFAULT_ROWS, N(DEFAULT_ROWS), def, &shown_default);
+        play_level = play_update(&track, shown_buffer, shown_cycle, !wcscmp(st, L"STREAMING") && jbool(sub, "output_running"), problems, GetTickCount64() / 1000.0);
+        static unsigned drawn[5];
+        if (drawn[0] != shown_buffer || drawn[1] != shown_cycle || drawn[2] != view_min || drawn[3] != (unsigned)play_level || drawn[4] != shown_rate) {
+            drawn[4] = shown_rate;
+            drawn[3] = (unsigned)play_level;
+            drawn[0] = shown_buffer;
+            drawn[1] = shown_cycle;
+            drawn[2] = view_min;
+            InvalidateRect(item(ID_SIZES), NULL, FALSE);
+        }
     }
     wchar_t dm[16];
     unsigned mode = 99;
@@ -1052,7 +1223,12 @@ static void on_status(const char *j)
     EnableWindow(item(ID_DSD), mode < N(DSDS));   /* an eta-send from before 0.3.5 has no DSD setting */
     EnableWindow(item(ID_CYCLE), up);
     EnableWindow(item(ID_BUFFER), paired);
+    EnableWindow(item(ID_DEFAULTS), paired);
     EnableWindow(item(ID_UNPAIR), paired);
+    auto_switch = !up || !jfind(j, "auto_switch") || jbool(j, "auto_switch");
+    HMENU f = GetSubMenu(GetMenu(win), 0);
+    CheckMenuItem(f, IDM_AUTOSWITCH, auto_switch ? MF_CHECKED : MF_UNCHECKED);
+    EnableMenuItem(f, IDM_AUTOSWITCH, up && jfind(j, "auto_switch") ? MF_ENABLED : MF_GRAYED);
     on_player(up ? j : NULL);
     snprintf(status_j, sizeof status_j, "%s", up ? j : "");
     rx_refresh();
@@ -1084,8 +1260,8 @@ static void layout(void)
 {
     RECT r;
     GetClientRect(win, &r);
-    int W = r.right, H = r.bottom, pad = S(12), top = S(84), R = S(340), rx = W - R, x0 = pad + 4 * S(46) + S(10);
-    HDWP d = BeginDeferWindowPos(40);
+    int W = r.right, H = r.bottom, pad = S(12), top = S(84), R = S(390), rx = W - R, x0 = pad + 4 * S(46) + S(10);
+    HDWP d = BeginDeferWindowPos(42);
 #define PUT(id, x, y, w, h) d = DeferWindowPos(d, item(id), NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)
     for (int i = 0; i < 4; i++) PUT(ID_PREV + i, pad + i * S(46), S(22), S(40), S(36));
     PUT(ID_TITLE, x0, S(10), W - x0 - pad, S(24));
@@ -1101,16 +1277,23 @@ static void layout(void)
         PUT(ID_ALLOW, x + w - in - S(90), y + S(86), S(90), S(28));
         y += S(132);
     }
-    PUT(ID_G_RX, x, y, w, S(196));
+    PUT(ID_G_RX, x, y, w, S(230));
     PUT(ID_VERDICT, x + in, y + S(22), iw, S(36));
     PUT(ID_INFO, x + in, y + S(60), iw, S(104));
     PUT(ID_LEVEL, x + in, y + S(170), iw, S(10));
-    y += S(204);
-    PUT(ID_G_SET, x, y, w, S(156));
+    PUT(ID_SENDER, x + in, y + S(190), iw, S(120));
+    y += S(238);
+    int pic = H >= S(850) ? S(108) : S(56);   /* the buffer picture: without its scale in a low window */
+    PUT(ID_G_SET, x, y, w, S(188) + pic);
+    PUT(ID_L_DEFAULTS, x + in, y + S(28), S(100), S(20));
+    PUT(ID_DEFAULTS, x + in + S(104), y + S(24), iw - S(104), S(240));
+    y += S(32);
     PUT(ID_L_CYCLE, x + in, y + S(28), S(100), S(20));
     PUT(ID_CYCLE, x + in + S(104), y + S(24), iw - S(104), S(240));
     PUT(ID_L_BUF, x + in, y + S(60), S(100), S(20));
     PUT(ID_BUFFER, x + in + S(104), y + S(56), iw - S(104), S(240));
+    PUT(ID_SIZES, x + in, y + S(86), iw, pic - S(4));
+    y += pic;
     PUT(ID_L_DSD, x + in, y + S(92), S(100), S(20));
     PUT(ID_DSD, x + in + S(104), y + S(88), iw - S(104), S(240));
     PUT(ID_L_NET, x + in, y + S(124), S(100), S(20));
@@ -1137,6 +1320,7 @@ static void layout(void)
     ListView_SetColumnWidth(rl, 1, iw - iw * 55 / 100 - GetSystemMetrics(SM_CXVSCROLL) - S(4));
     int tabs[] = { 64 };   /* dialog units: the info lines' values line up */
     SendMessageW(item(ID_INFO), EM_SETTABSTOPS, 1, (LPARAM)tabs);
+    InvalidateRect(item(ID_SIZES), NULL, FALSE);   /* tall and low pictures differ: never keep half of the old one */
 }
 
 /* A group box that erases its inside, so nothing a moved control left there stays. It sits under every other control
@@ -1184,17 +1368,24 @@ static void create(void)
     add(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, ID_VERDICT);
     add(L"EDIT", L"", ES_MULTILINE | ES_READONLY, ID_INFO);   /* an edit control for its tab stops */
     add(PROGRESS_CLASSW, L"", 0, ID_LEVEL);
+    HWND sc = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, ID_SENDER);
+    for (size_t i = 0; i < N(SMODE_LABELS); i++) SendMessageW(sc, CB_ADDSTRING, 0, (LPARAM)SMODE_LABELS[i]);
     add(L"BUTTON", L"Waiting to pair", BS_GROUPBOX, ID_G_WAIT);
     add(L"LISTBOX", L"", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_TABSTOP, ID_WAIT);
     add(L"BUTTON", L"Allow", BS_PUSHBUTTON | WS_TABSTOP, ID_ALLOW);
     for (int id = ID_G_WAIT; id <= ID_ALLOW; id++) ShowWindow(item(id), SW_HIDE);   /* until someone waits */
     add(L"BUTTON", L"Settings", BS_GROUPBOX, ID_G_SET);
+    add(L"STATIC", L"Defaults", SS_LEFT, ID_L_DEFAULTS);
+    HWND c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_DEFAULTS);
+    for (size_t i = 0; i < N(DEFAULT_NAMES); i++) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)DEFAULT_NAMES[i]);
     add(L"STATIC", L"Send cycle", SS_LEFT, ID_L_CYCLE);
-    HWND c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_CYCLE);
-    for (size_t i = 0; i < N(CYCLES); i++) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)CYCLE_NAMES[i]);
+    c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_CYCLE);
+    for (size_t i = 0; i < N(CYCLES); i++) add_size(c, CYCLE_NAMES[i], CYCLES[i]);
     add(L"STATIC", L"Receiver buffer", SS_LEFT, ID_L_BUF);
     c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_BUFFER);
-    for (size_t i = 0; i < N(BUFFERS); i++) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)BUFFER_NAMES[i]);
+    add(L"STATIC", L"", SS_OWNERDRAW, ID_SIZES);
+    (void)c;
+    list_buffers(10000);
     add(L"STATIC", L"DSD", SS_LEFT, ID_L_DSD);
     c = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_DSD);
     for (size_t i = 0; i < N(DSD_NAMES); i++) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)DSD_NAMES[i]);
@@ -1213,6 +1404,7 @@ static void create(void)
     AppendMenuW(f, MF_STRING, IDM_ADD_FOLDER, L"Add &Folder\u2026");
     AppendMenuW(f, MF_SEPARATOR, 0, NULL);
     AppendMenuW(f, MF_STRING, IDM_TRAY, L"&Keep in notification area (start with Windows)");
+    AppendMenuW(f, MF_STRING, IDM_AUTOSWITCH, L"&Move to another receiver by itself when yours is gone");
     AppendMenuW(f, MF_STRING, IDM_UNINSTALL, L"&Uninstall ETA\u2026");
     AppendMenuW(f, MF_SEPARATOR, 0, NULL);
     AppendMenuW(f, MF_STRING, IDM_EXIT, L"E&xit");
@@ -1385,6 +1577,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
     }
+    case WM_DRAWITEM: if (wp == ID_SIZES) { draw_sizes((DRAWITEMSTRUCT *)lp); return TRUE; } break;
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT: {
         HDC dc = (HDC)wp;
@@ -1455,16 +1648,31 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case ID_CYCLE:
         case ID_BUFFER:
         case ID_DSD:
+        case ID_SENDER:
+        case ID_DEFAULTS:
             if (HIWORD(wp) == CBN_SELCHANGE) {
                 int i = (int)SendMessageW((HWND)lp, CB_GETCURSEL, 0, 0);
+                if (LOWORD(wp) == ID_DEFAULTS && i == (int)N(DEFAULTS))   /* "Your own" changes nothing: the two boxes below do */
+                    SendMessageW((HWND)lp, CB_SETCURSEL, shown_default, 0);
+                else if (LOWORD(wp) == ID_DEFAULTS) {
+                    shown_default = 99;   /* the next status shows what it really is */
+                    want_default = i >= 0 && i < (int)N(DEFAULTS) ? i : -1;
+                    want_until = GetTickCount64() + 5000;
+                    if (want_default >= 0 && shown_buffer != DEFAULTS[i][0]) run("rx buffer %g", DEFAULTS[i][0] / 1000.0);
+                    else if (want_default >= 0) { run("cycle %u", DEFAULTS[i][1]); want_default = -1; }
+                }
+                if (LOWORD(wp) == ID_CYCLE || LOWORD(wp) == ID_BUFFER) want_default = -1;
                 if (LOWORD(wp) == ID_CYCLE && i >= 0 && i < (int)N(CYCLES)) run("cycle %u", shown_cycle = CYCLES[i]);
-                if (LOWORD(wp) == ID_BUFFER && i >= 0 && i < (int)N(BUFFERS)) run("rx buffer %u", shown_buffer = BUFFERS[i]);
+                if (LOWORD(wp) == ID_BUFFER && i >= 0 && i < (int)(N(BUFFERS) - buf_first)) run("rx buffer %g", (shown_buffer = BUFFERS[buf_first + (size_t)i]) / 1000.0);
+                if (LOWORD(wp) == ID_CYCLE || LOWORD(wp) == ID_BUFFER) InvalidateRect(item(ID_SIZES), NULL, FALSE);
+                if (LOWORD(wp) == ID_SENDER && i >= 0 && i < (int)N(SMODES)) run("sender %s", SMODE_NAMES[shown_smode = (unsigned)i]);
                 if (LOWORD(wp) == ID_DSD && i >= 0 && i < (int)N(DSDS)) run("dsd %s", DSD_MODES[shown_dsd = (unsigned)i]);
             }
             break;
         case IDM_ADD_FILES: add_files(); break;
         case IDM_ADD_FOLDER: add_folder(); break;
         case IDM_TRAY: set_tray(!tray_wanted()); break;
+        case IDM_AUTOSWITCH: run("autoswitch %s", auto_switch ? "off" : "on"); break;   /* the tick follows the next status */
         case IDM_UNINSTALL: uninstall(); break;
         case IDM_OPEN: show(); break;
         case IDM_PLAY_ROW: play(selected_row()); break;
@@ -1521,7 +1729,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int shown)
     load();
     dpi = GetDpiForSystem();
     HWND h = CreateWindowExW(0, CLASS, L"ETA Player", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
-                             S(1160), S(800), NULL, NULL, inst, NULL);
+                             S(1160), S(900), NULL, NULL, inst, NULL);
     if (!h) return 1;
     if (tray_wanted()) set_tray(true);   /* the tray icon, and the Run entry pointing at this copy */
     if (!tray_start || !tray_wanted()) ShowWindow(h, shown);
