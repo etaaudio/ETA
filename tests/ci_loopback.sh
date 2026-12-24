@@ -11,7 +11,7 @@
 #        "dacs" = one receiver playing two DACs in sync within 100 us (revision 1.10);
 #        "reopen" = the receiver ending a stream mid-play, as `output` and `buffer` do: the sender opens a new one at once;
 #        "idle" = the DAC is released 5 s after a stream ends, and the next stream opens it again; with hog = on it is kept;
-#        "identity" = a receiver set up again (new DEVICE_ID, same address): the sender follows it, but not another one there;
+#        "identity" = a receiver set up again (new DEVICE_ID, same address): the sender follows it, and switches to another one there;
 #        "rate" = the sound device at a rate the DAC doesn't take: a file still plays, and the device once it is at another rate;
 #        "refuse" = a SET the receiver refuses (ERROR BAD_SETTING) mid-stream: the stream plays on, SPEC 7.4;
 #        "auto" = mode = auto on a kernel without PREEMPT_RT: sleep mode with the reason in status, and mode = busy refused).
@@ -503,8 +503,8 @@ idle_pass() {   # idle_pass <hog> <what the log must show>
 }
 
 # A receiver set up again answers at the same address with a new DEVICE_ID (SPEC 11.1). With the same
-# name the sender takes the new ID; another name is another device: it says why it doesn't play, and
-# `unpair` pairs with that one.
+# name the sender takes the new ID; another name is another card in the same computer: it switches at once
+# and says so (SPEC 11.5).
 identity_pass() {
     ip link add name wa type veth peer name wb && ip link set wa up && ip link set wb up || exit 1
     for x in first again other; do
@@ -539,10 +539,8 @@ def until(what, ok, t=6):
 ready = lambda st: st["state"] == "READY" and not st.get("last_error")
 a = until("not paired", lambda st, pr: ready(st) and pr and len(pr) == 32)
 b = until("did not follow the receiver set up again", lambda st, pr: ready(st) and pr and pr != a)
-until("no word about another receiver", lambda st, pr: "another receiver" in (st.get("last_error") or "") and pr == b)
-assert ask("unpair")["ok"]
-until("not paired after unpair", lambda st, pr: ready(st) and st["receiver"] == "kitchen" and pr not in (a, b))
-print("identity: PASS: followed the receiver set up again, not another one at its address")' "$D/tx.sock" > "$D/rx.out" 2>&1
+until("did not switch to the other receiver there", lambda st, pr: ready(st) and st["receiver"] == "kitchen" and st.get("switched_from") == "living" and pr not in (a, b))
+print("identity: PASS: followed the receiver set up again, and switched to another one at its address")' "$D/tx.sock" > "$D/rx.out" 2>&1
     rc=$?
     kill "$txp"; wait "$txp" 2>/dev/null
     wait "$rxp"

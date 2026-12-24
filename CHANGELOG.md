@@ -4,12 +4,17 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-24
+
 - **Turn one receiver off and another on, and the music moves there by itself,** on Mac, Windows and Linux, in about five seconds, without pressing play again. A swapped card in the same Raspberry Pi counts too. If the other one was on all along, ETA waits a minute, as yours may only be restarting. With several it takes the one turned on last, else the one you played to last. It never leaves a receiver that is playing, and stays with the new one when the old one returns. It doesn't move to a receiver that plays for another computer, to one with automatic pairing off, or over Wi-Fi to one you never played to. ETA Player and eta-tui say so when it happened. The volume stays where you set it; a stronger amplifier is still louder.
 - **Fixed on the Mac: ETA crashed and restarted over and over when the first receiver of a group was gone.** Turning on a new receiver while the paired one was missing made such a group, and both flickered in the list. Since groups came (0.5.3 has it too).
 - **A receiver that stops answering is switched off.** In a group the others play on; after a minute the missing one shows as off, "not answering", and stays off until you turn it on again. Turning on a new receiver while the old one is missing replaces it, instead of making a group of the two.
 - **A new receiver that doesn't start gets ETA's default settings once:** 20 ms buffer, 0.5 ms sends. If they work, ETA keeps them and says so; if not, your own come back. When the receiver is playing for another computer, refuses to pair or finds no DAC, ETA says that instead and leaves the settings alone.
 - **Fixed on Windows and Linux: starting a group could stop and start for a second.** The sender took a receiver's report of its own new stream for another computer's music.
-- **5 ms in the buffer menus,** between 3 and 6 ms, in ETA Player (Mac and Windows), eta-tui and the ETA tab on Windows, for receivers that offer buffers under 10 ms. With 0.5 ms sends it played without gaps in three 20-second tests on a Raspberry Pi 4 over a cable.
+- **5 ms in the buffer menus,** between 3 and 6 ms, in ETA Player (Mac and Windows), eta-tui and the ETA tab on Windows, for receivers that offer buffers under 10 ms. With 0.5 ms sends it played without gaps in three 20-second tests on a Raspberry Pi 4 over a cable, but like every buffer under 10 ms it may click.
+- **ETA and BAE Sender on the same computer don't take a new receiver from each other.** When both see their receiver go and another come, the first to reach it plays; the other waits until it stops, or until you start new music there.
+- **To turn the automatic switching off,** turn off automatic pairing on the receivers that must not take over: `pair_all = off` in `/etc/eta-rx.conf`, then restart eta-rx. They then ask before a new sender may play. There is no switch in the sender.
+- **Not tried on a real Raspberry Pi yet:** the switching, the receivers shown as off and the default settings were tested with simulated receivers, against the code of the Mac app and of the Windows and Linux one. The crash was reproduced in a test, and all 13 crash reports from the Mac it happened on show the same place in the code.
 
 ## [0.5.3] - 2026-12-23
 
