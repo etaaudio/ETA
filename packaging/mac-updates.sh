@@ -61,8 +61,9 @@ one() {
     cd "$d" && git fetch -q --no-recurse-submodules --prune origin || return 1
     update "$1" || bad=1
     git fetch -q --no-recurse-submodules --prune origin
-    for sha in $(git rev-parse origin/main
-        gh api "repos/etaaudio/$1/pulls?state=open&per_page=100" -q '.[]|select(.head.repo.full_name==.base.repo.full_name)|.head.sha'); do
+    # pull requests first, newest on top: they wait for this
+    for sha in $(gh api "repos/etaaudio/$1/pulls?state=open&per_page=100" -q '.[]|select(.head.repo.full_name==.base.repo.full_name)|.head.sha'
+        git rev-parse origin/main); do
         [ -n "$(git branch -r --contains "$sha" 2>/dev/null)" ] || continue   # not on a branch of ours
         s=$(mac "$1" "$sha") && [ -z "$s" ] || continue
         try "$1" "$sha"; [ $? != 1 ] || bad=1
