@@ -3,7 +3,7 @@
 # For main and every open pull request of our own whose newest commit has no Mac test yet: tests/mac.sh, and its result
 # on GitHub as the status "Mac" of that commit. An update of the parts that waits on the branch update-parts-mac
 # (update-parts.yml) is tested the same way, and main moves to it when it passed.
-# What gets no result within 2 hours, GitHub's Mac tests instead (mac-backup.yml).
+# GitHub's Macs only when asked (ci.yml with mac): since 22 December 2026 they hardly ever come.
 # It installs and releases nothing, and never runs a pull request from someone else's copy of a repository.
 # One test at a time, at low priority. It uses this computer's own GitHub sign-in (git and gh), and tells GitHub
 # nothing about this computer.
