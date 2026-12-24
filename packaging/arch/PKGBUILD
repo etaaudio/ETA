@@ -14,7 +14,7 @@ optdepends=('avahi: announce the receiver on the network (DNS-SD; provides libdn
 makedepends=('rust')
 install=eta-receiver.install
 source=("$pkgname-$pkgver.tar.gz::https://github.com/etaaudio/ETA/releases/download/v$pkgver/ETA-$pkgver-source.tar.gz")
-sha256sums=('d7dd4770bbed3098b90be39b7fa143366be893001905c91073e005753f23def8')
+sha256sums=('9115ab320b4ddb9ecd321ae112a3e7cc19bb1314370e4fb4857462a2cc38043a')
 
 build() {
     cd "ETA-$pkgver"
