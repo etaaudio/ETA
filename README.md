@@ -188,6 +188,17 @@ Change it on the sender: `eta-tui` → `c` (Mac, Windows), `eta cycle <µs>` (Ma
 
 ![The send cycle picker in eta-tui](docs/images/tui-cycle.png)
 
+### Two defaults, or your own
+
+"Defaults" in ETA Player, or `eta-tui` → `d` on the sender, sets the buffer and the send cycle together:
+
+| | Buffer | Send cycle | For |
+|---|---|---|---|
+| **ETA** | 20 ms | 0.5 ms | Live sound over a cable: what we test with. A receiver without a real-time kernel may need more |
+| **Zee** | 300 ms | 4 ms | Fewest packets, a third of a second behind |
+
+Zee has the buffer of the [ZeeFlow](https://github.com/Comzee/ZeeFlow) player, not its way of sending. Pick any other buffer or send cycle and it is your own setting. A receiver just installed still starts at 50 ms.
+
 ## Watch it
 
 `eta-tui` runs on both ends and says in plain words whether it is playing cleanly. The screenshots below use sample data.
