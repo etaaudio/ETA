@@ -6,7 +6,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 - **ETA Player has a new window.** The playing album has a large square cover and a Play button, with the songs below, all on one colour taken from the cover. The receiver is in a sidebar on the right, which can be hidden, and the player floats at the bottom on macOS's Liquid Glass. Before macOS 26, or with Reduce Transparency on, the same layout has a solid player. View menu, "Show Album Art", turns the covers off. Stop is in the "…" menu. A cover inside a DSD file isn't shown yet; a cover.jpg in its folder is.
 - **The Receivers list in ETA Player has fewer rows.** "Check for Update" is in the receiver's own row, and its version shows once you press it. With one DAC there is one switch, not two; more DACs bring their switches back.
-- **"Details for Experts" is easier to read.** The chosen values stand out and have arrows, long texts are no longer cut off, and the readings are in smaller tiles. The bars of network, memory and USB have the full width and one scale, so their sizes can be compared.
+- **"Details for Experts" is easier to read.** The chosen values stand out and have arrows, long texts are no longer cut off, and the readings are in smaller tiles. The bars of network, memory and USB have the full width and one scale, so their sizes can be compared. The explanations are now in the README.
 
 ## [1.2.0] - 2026-12-25
 

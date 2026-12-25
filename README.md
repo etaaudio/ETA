@@ -205,6 +205,17 @@ Change it on the sender: `eta-tui` → `c` (Mac, Windows), `eta cycle <µs>` (Ma
 
 Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands over several packets at a time. On Lyte OS it makes no difference to the interrupts yet: about 107 a second with either (Raspberry Pi 4, 44.1 and 192 kHz, 2026-12-23). Pick any other buffer or send cycle and it is your own setting. A receiver just installed still starts at 50 ms.
 
+### Questions about "Details for Experts" in ETA Player
+
+- **What do the three bars show?** The same stretch of time in each: the sends from the network, the receiver's memory and how full it is now, and the pieces that go to USB. At 20 ms, 40 sends of 0.5 ms fill the memory, or 20 USB pieces of 1 ms. "First 32 ms of 50 ms" means the bars show only the start, because there would be too many pieces to see.
+- **Why is a size missing from a menu?** It doesn't fit the other two. Change one of those first.
+- **Why did the music stop for a moment?** A new size restarts the stream.
+- **Why is the USB cycle back on automatic?** The receiver forgets it when it restarts.
+- **What are Interrupts and Programs?** Counts from the receiver itself. Lyte OS and βETA OS send them; others don't.
+- **What does Auto do?** DSD: native if the DAC takes it. Network: the cable first.
+- **What are the Sender modes?** Normal rests when silent. Priority starts at once and uses more CPU. Standby sends nothing until you press play.
+- **What does "Move to another receiver" do?** When yours is gone, the music moves to another one by itself. Its amp may be louder.
+
 ## Watch it
 
 `eta-tui` runs on both ends and says in plain words whether it is playing cleanly. The screenshots below use sample data.
