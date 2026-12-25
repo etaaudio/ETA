@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Standby**: pressing play (start, resume, next, previous) sets the sender back to normal, on the Mac, Windows and Linux. Before, a song was shown as playing while nothing was sent.
+
 ## [1.1.12] - 2026-12-25
 
 The picture of the network, the memory and USB in ETA Player on the Mac is now where you change them. Receivers can stay as they are.
