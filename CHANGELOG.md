@@ -4,6 +4,13 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.11] - 2026-12-25
+
+New readings and one new setting in ETA Player on the Mac, for people who like to try things out. Off by default. Receivers can stay as they are.
+
+- **New in ETA Player on the Mac: "Show readings and USB cycle",** under "Details for experts", off until you turn it on. It shows how the network's sends, the receiver's memory and its USB pieces go together, in a picture that turns orange and says what to change when they clash. Below it: the receiver's interrupts a second and running programs. For Lyte OS and βETA OS.
+- **New: the USB cycle can be changed,** 0.125 to 2 ms or automatic, for receivers that offer it: βETA OS 1.2.0 does. A change stops the music for a moment, and it is automatic again when the receiver restarts. Also `eta rx usb` in the terminal, and `rx usb` on the status socket of Linux and Windows. It is there to try things out: nobody expects it to sound different.
+
 ## [1.1.10] - 2026-12-25
 
 Two fixes in the senders. Receivers can stay as they are.
