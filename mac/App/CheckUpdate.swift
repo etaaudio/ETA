@@ -38,24 +38,43 @@ enum Releases {
         #endif
     }
 
-    /// The newest release for something that runs this version. A stable version is offered stable ones only.
-    static func pick(_ json: Data, repo: String, running: String, file wanted: (_ name: String, _ version: String) -> Bool = update) -> Found {
-        guard let all = (try? JSONSerialization.jsonObject(with: json)) as? [[String: Any]] else { return .failed("GitHub's answer can't be read. Try again later.") }
-        // ETA's test versions are named like stable ones: the mark on the release tells them apart
-        let tests = running.contains("-") || all.contains { $0["tag_name"] as? String == "v" + running && $0["prerelease"] as? Bool == true }
-        var best: (version: String, test: Bool, file: File?)?
-        for r in all {
-            guard let tag = r["tag_name"] as? String, tag.hasPrefix("v"), r["draft"] as? Bool != true else { continue }
-            let v = String(tag.dropFirst()), test = r["prerelease"] as? Bool == true || v.contains("-")
-            if v.range(of: "^[0-9]+(\\.[0-9]+)*(-[0-9A-Za-z.]+)?$", options: .regularExpression) == nil { continue }
-            if (test && !tests) || !older(running, v) || (best.map { !older($0.version, v) } ?? false) { continue }
-            let file = (r["assets"] as? [[String: Any]] ?? []).first { wanted($0["name"] as? String ?? "", v) && ($0["size"] as? Int ?? .max) <= maxSize }
-            let at = file?["browser_download_url"] as? String ?? "", sum = file?["digest"] as? String ?? ""
-            let ok = at.hasPrefix("https://github.com/\(repo)/releases/download/") && sum.hasPrefix("sha256:")
-            best = (v, test, ok ? URL(string: at).map { File(url: $0, sha256: String(sum.dropFirst(7))) } : nil)
+    /// The newest version to offer. GitHub's "latest" is the newest stable one; whatever is newer than that, or named like
+    /// a test version, is a test version. A stable version is offered stable ones only.
+    static func pick(latest: String?, feed: [String], running: String) -> (version: String, test: Bool)? {
+        let ok = { (v: String) in v.range(of: "^[0-9]+(\\.[0-9]+)*(-[0-9A-Za-z.]+)?$", options: .regularExpression) != nil }
+        let stable = latest.flatMap { ok($0) && !$0.contains("-") ? $0 : nil }
+        let isTest = { (v: String) in v.contains("-") || stable.map { older($0, v) } ?? true }
+        let from = (stable.map { [$0] } ?? []) + (isTest(running) ? feed.filter(ok) : [])
+        return from.filter { older(running, $0) }.max(by: older).map { ($0, isTest($0)) }
+    }
+
+    /// The versions in GitHub's feed of releases
+    static func versions(_ feed: String) -> [String] {
+        feed.matches(of: #/<id>tag:github\.com,2008:Repository/[0-9]+/v([^<]+)</id>/#).map { String($0.1) }
+    }
+
+    /// The file and its checksum in a release's SHA256SUMS ("<sum>  <name>" on each line)
+    static func listed(_ sums: String, repo: String, version v: String, file wanted: (String, String) -> Bool) -> File? {
+        for l in sums.split(whereSeparator: \.isNewline) {
+            let f = l.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+            guard f.count == 2 else { continue }
+            let name = f[1].hasPrefix("*") ? String(f[1].dropFirst()) : f[1]
+            if wanted(name, v) { return file(name, f[0], repo, v) }
         }
-        guard let b = best else { return .upToDate }
-        return b.file.map { .new(version: b.version, test: b.test, file: $0) } ?? .noFile(version: b.version)
+        return nil
+    }
+
+    /// The same from GitHub's description of one release, for those without a SHA256SUMS
+    static func described(_ json: Data, repo: String, version v: String, file wanted: (String, String) -> Bool) -> File? {
+        let r = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any]
+        guard let a = (r?["assets"] as? [[String: Any]])?.first(where: { wanted($0["name"] as? String ?? "", v) }),
+              let sum = a["digest"] as? String, sum.hasPrefix("sha256:") else { return nil }
+        return file(a["name"] as? String ?? "", String(sum.dropFirst(7)), repo, v)
+    }
+
+    private static func file(_ name: String, _ sum: String, _ repo: String, _ v: String) -> File? {
+        guard name.wholeMatch(of: #/[0-9A-Za-z._-]+/#) != nil, sum.wholeMatch(of: #/[0-9a-fA-F]{64}/#) != nil else { return nil }
+        return URL(string: "https://github.com/\(repo)/releases/download/v\(v)/\(name)").map { File(url: $0, sha256: sum.lowercased()) }
     }
 
     /// No cookies, nothing kept, and no name of this Mac or its system.
@@ -71,12 +90,36 @@ enum Releases {
             ? "No internet connection." : "GitHub isn't answering. Try again later."
     }
 
-    static func check(repo: String?, running: String, file: (String, String) -> Bool = update) async -> Found {
-        guard let repo, let url = URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=30") else { return .failed("This receiver can't be updated from here.") }
+    /// GitHub's hourly limit for one internet address, used up: also by others who share it.
+    static func refused(_ code: Int, reset: String?) -> String {
+        guard code == 403 || code == 429, let t = reset.flatMap(Double.init) else { return "GitHub refused to answer (\(code)). Try again later." }
+        return "GitHub is busy for your internet connection. Try again after \(Date(timeIntervalSince1970: t + 60).formatted(date: .omitted, time: .shortened))."
+    }
+
+    /// The feed, the latest release and SHA256SUMS are plain pages without an hourly limit; only a release without SHA256SUMS needs the API.
+    static func check(repo: String?, running: String, file wanted: (String, String) -> Bool = update) async -> Found {
+        guard let repo, let base = URL(string: "https://github.com/\(repo)/releases") else { return .failed("This receiver can't be updated from here.") }
         do {
-            let (d, r) = try await session.data(from: url)
-            let code = (r as? HTTPURLResponse)?.statusCode ?? 0
-            return code == 200 ? pick(d, repo: repo, running: running, file: file) : .failed("GitHub refused to answer (\(code)). Try again in an hour.")
+            var head = URLRequest(url: base.appendingPathComponent("latest"))
+            head.httpMethod = "HEAD"
+            let ask = head
+            async let l = session.data(for: ask), f = session.data(from: base.appendingPathExtension("atom"))
+            let (latest, feed) = try await (l.1, f)
+            let code = (feed.1 as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200 else { return .failed(refused(code, reset: nil)) }
+            // it leads to .../releases/tag/v1.2.0; without a stable release it doesn't
+            let tag = latest.url.flatMap { $0.deletingLastPathComponent().lastPathComponent == "tag" ? $0.lastPathComponent : nil }
+            guard let n = pick(latest: tag.flatMap { $0.hasPrefix("v") ? String($0.dropFirst()) : nil }, feed: versions(String(decoding: feed.0, as: UTF8.self)), running: running) else { return .upToDate }
+            let got: File?
+            let (sums, r) = try await session.data(from: base.appendingPathComponent("download/v\(n.version)/SHA256SUMS"))
+            if (r as? HTTPURLResponse)?.statusCode == 200 { got = listed(String(decoding: sums, as: UTF8.self), repo: repo, version: n.version, file: wanted) } else {
+                guard let api = URL(string: "https://api.github.com/repos/\(repo)/releases/tags/v\(n.version)") else { return .noFile(version: n.version) }
+                let (d, a) = try await session.data(from: api)
+                let h = a as? HTTPURLResponse, code = h?.statusCode ?? 0
+                guard code == 200 || code == 404 else { return .failed(refused(code, reset: h?.value(forHTTPHeaderField: "X-RateLimit-Reset"))) }
+                got = described(d, repo: repo, version: n.version, file: wanted)
+            }
+            return got.map { .new(version: n.version, test: n.test, file: $0) } ?? .noFile(version: n.version)
         } catch { return .failed(why(error)) }
     }
 
@@ -86,6 +129,7 @@ enum Releases {
             let (tmp, r) = try await session.download(from: f.url)
             let code = (r as? HTTPURLResponse)?.statusCode ?? 0
             guard code == 200 else { return (nil, "GitHub didn't give the file (\(code)). Try again later.") }
+            guard r.expectedContentLength <= maxSize else { return (nil, "The file is far too large.") }
             guard SHA256.hash(data: try Data(contentsOf: tmp)).map({ String(format: "%02x", $0) }).joined() == f.sha256 else {
                 return (nil, "The download is damaged. Try again.")
             }
