@@ -4,6 +4,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.10] - 2026-12-25
+
+Two fixes in the senders. Receivers can stay as they are.
+
 - **The Mac's log (`/Library/Logs/ETA/etad.log`) has the date and time on every line and stays under 4 MB.** When a receiver goes quiet, it also says how long ago the last packet came.
 - Fixed: two receiver programs running at one address made every sender take each answer for a restart and ask again, without end. It now keeps to the one that came last while that answers.
 
