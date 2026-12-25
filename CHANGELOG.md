@@ -4,6 +4,14 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.14] - 2026-12-25
+
+Small buffers play far better from a Mac, and "Details for experts" has a new look. Receivers can stay as they are.
+
+- **Fixed on the Mac: buffers of 2 to 4 ms ran empty again and again.** Every 2 s ETA looked up the names of the Mac's network adapters, about 33 ms in which the receiver's reports waited. They then made the buffer look too full, and ETA slowed the music down. The names are now looked up once, and a single report that is far off is left out. On a real Raspberry Pi 4 with βETA OS, 1 minute each: 4 ms without a gap, 2 and 3 ms with 0 to 4 gaps, where there were up to thousands ([all results](https://github.com/etaaudio/beta-os/blob/main/docs/results/2026-12-25-small-buffers/README.md)).
+- **New in ETA Player on the Mac: "Details for experts" shows its readings as tiles** and its settings with icons.
+- Fixed in ETA Player on the Mac: in the picture of the buffers, long sizes no longer run over the bars.
+
 ## [1.1.13] - 2026-12-25
 
 Fixes for music that kept stopping or stayed silent, most of them in ETA Player on the Mac.
