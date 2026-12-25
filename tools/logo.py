@@ -1,5 +1,5 @@
 # Run: python3 tools/logo.py docs/images/logo   (needs fonttools and the ABC Favorit fonts installed)
-# The app icon: rsvg-convert eta-icon.svg into an iconset, then iconutil -c icns -> mac/App/ETAPlayer.icns.
+# The app icon has its own: tools/app_icon.py.
 # Builds the ETA logo SVGs: the fifth-element mark, the app icon, and the lockup with
 # the lettering in ABC Favorit (licensed weights only) turned into outlines.
 import sys
