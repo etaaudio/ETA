@@ -4,7 +4,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-- **ETA Player has a new window, with macOS's Liquid Glass.** The playing song and its buttons are in the window's bar, the receiver is a glass panel beside the list, which can be hidden, and the songs show their album covers (View menu, "Show Album Art", turns them off). On macOS 14 and 15 the same window looks plainer. A cover inside a DSD file isn't shown yet; a cover.jpg in its folder is.
+- **ETA Player has a new window, with macOS's Liquid Glass.** The playing song and its buttons are in the window's bar, the receiver is a glass panel beside the list, which can be hidden, and the songs show their album covers (View menu, "Show Album Art", turns them off). The list is a sheet of glass over the colours of the covers: the playing album leads, the next two albums in the list blend in. On macOS 14 and 15 the same window looks plainer. A cover inside a DSD file isn't shown yet; a cover.jpg in its folder is.
 - **The Receivers list in ETA Player has fewer rows.** "Check for update" is in the receiver's own row, and its version shows once you press it. With one DAC there is one switch, not two; more DACs bring their switches back.
 
 ## [1.2.0] - 2026-12-25

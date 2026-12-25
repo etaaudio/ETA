@@ -275,6 +275,49 @@ enum Cover {
         return i
     }
 
+    /// The hues of the cover's most vivid colours, at most four, no two alike: a black cover with a gold seal gives gold, not grey.
+    static func hues(_ url: URL) async -> [Double] {
+        guard let i = await of(url)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return [] }
+        let n = 24
+        var px = [UInt8](repeating: 0, count: n * n * 4)
+        let drawn = px.withUnsafeMutableBytes { b -> Bool in
+            guard let c = CGContext(data: b.baseAddress, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            c.draw(i, in: CGRect(x: 0, y: 0, width: n, height: n)); return true
+        }
+        guard drawn else { return [] }
+        return vivid(px)
+    }
+
+    /// Twelve hues, each weighed by how much strong colour of it there is.
+    static func vivid(_ px: [UInt8]) -> [Double] {
+        var weight = [Double](repeating: 0, count: 12), hue = weight
+        for k in stride(from: 0, to: px.count - 3, by: 4) {
+            let c = NSColor(deviceRed: CGFloat(px[k]) / 255, green: CGFloat(px[k + 1]) / 255, blue: CGFloat(px[k + 2]) / 255, alpha: 1)
+            let w = Double(c.saturationComponent * c.brightnessComponent)
+            guard w > 0.12 else { continue }
+            let h = Double(c.hueComponent), b = Int(h * 12) % 12
+            weight[b] += w; hue[b] += h * w
+        }
+        let most = weight.max() ?? 0
+        return apart(weight.indices.filter { weight[$0] > most * 0.04 }.sorted { weight[$0] > weight[$1] }.map { hue[$0] / weight[$0] })
+    }
+
+    /// The first four hues that aren't alike: two yellows make khaki.
+    static func apart(_ all: [Double]) -> [Double] {
+        all.reduce(into: []) { kept, h in
+            if kept.count < 4, kept.allSatisfy({ let d = abs($0 - h); return min(d, 1 - d) > 0.11 }) { kept.append(h) }
+        }
+    }
+
+    /// Several albums: the first gives two colours, the others fill up in turn. One album gives all four.
+    static func blend(_ albums: [[Double]]) -> [Double] {
+        guard let lead = albums.first else { return [] }
+        let others = albums.dropFirst()
+        let turns = (0..<4).flatMap { i in others.compactMap { i < $0.count ? $0[i] : nil } }
+        return apart(others.isEmpty ? lead : lead.prefix(2) + turns + lead.dropFirst(2))
+    }
+
     private static func read(_ url: URL) async -> NSImage? {   // AVFoundation: AudioToolbox finds none in a WAV
         let tags = (try? await AVURLAsset(url: url).load(.metadata)) ?? []
         if let art = AVMetadataItem.metadataItems(from: tags, filteredByIdentifier: .commonIdentifierArtwork).first, let d = try? await art.load(.dataValue),
@@ -453,22 +496,32 @@ struct ContentView: View {
         .sheet(isPresented: $updating) { UpdateReceiver(p: p, file: $updateFile) }
     }
 
-    /// The receiver's panel floats over the window as glass, the list ends beside it. Before macOS 26: macOS's own side panel.
+    /// The list and the receiver's panel are glass, over the album's colours. Before macOS 26: macOS's own side panel.
     @ViewBuilder var beside: some View {
         let receiver = EtaPanel(p: p, pairedRow: { AnyView(CheckUpdate(p: p, name: $0, caption: $1, toggle: $2)) }).scrollContentBackground(.hidden)
         if #available(macOS 26, *) {
-            playlist.safeAreaPadding(.trailing, panel ? 384 : 0)
-                .overlay(alignment: .trailing) {
-                    if panel {
-                        receiver.frame(width: 372).clipShape(.rect(cornerRadius: 24)).glassEffect(.regular, in: .rect(cornerRadius: 24))
-                            .padding([.trailing, .bottom], 12).padding(.top, 4)
-                    }
-                }
-                .background { Wash(url: art ? current?.url : nil) }
+            HStack(spacing: 12) {   // two sheets of glass on the album's colours
+                playlist.padding(.vertical, 10).padding(.trailing, 6).modifier(Sheet())
+                if panel { receiver.frame(width: 372).modifier(Sheet(frosted: true)) }
+            }
+            .padding([.horizontal, .bottom], 12).padding(.top, 4)
+            .background { Wash(urls: art ? albums : []) }
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)   // nothing scrolls under it
         } else {
-            playlist.background { Wash(url: art ? current?.url : nil) }
-                .inspector(isPresented: $panel) { receiver.inspectorColumnWidth(min: 340, ideal: 372, max: 460) }
+            playlist.background(.regularMaterial).background { Wash(urls: art ? albums : []) }
+                .inspector(isPresented: $panel) { receiver.background(Color(nsColor: .windowBackgroundColor)).inspectorColumnWidth(min: 340, ideal: 372, max: 460) }
         }
+    }
+
+    /// One song of each album whose colours show: the playing one's first, then the next albums in the list. At most three.
+    var albums: [URL] {
+        guard let row = p.currentRow, let now = current else { return [] }
+        var names = [now.album], urls = [now.url]
+        for t in p.tracks[row...] + p.tracks[..<row] where !names.contains(t.album) {
+            names.append(t.album); urls.append(t.url)
+            if urls.count == 3 { break }
+        }
+        return urls
     }
 
     var current: Track? { p.currentRow.flatMap { p.tracks.indices.contains($0) ? p.tracks[$0] : nil } }
@@ -602,23 +655,47 @@ struct CoverView: View {
     }
 }
 
-/// The playing album's colours behind the list, faint: something for the glass to show.
+/// A sheet of glass, a little lighter than the colours around it, so that its edge shows and its text reads well.
+@available(macOS 26, *) struct Sheet: ViewModifier {
+    var frosted = false   // hardly any colour comes through: the receiver's choices and blocks have colours of their own
+    @Environment(\.colorScheme) private var scheme
+    func body(content: Content) -> some View {
+        // The frost is a layer of its own: glass lets most of a tint's strength go.
+        content.background(frosted ? Color(nsColor: .windowBackgroundColor).opacity(0.9) : scheme == .dark ? .black.opacity(0.25) : .white.opacity(0.4))
+            .clipShape(.rect(cornerRadius: 24)).glassEffect(.regular, in: .rect(cornerRadius: 24))
+            .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.12), radius: 14, y: 5)
+    }
+}
+
+/// The albums' colours behind everything, for the glass to show, the playing one leading; ETA's own while there is no cover.
 struct Wash: View {
-    let url: URL?
-    @State private var image: NSImage?
+    let urls: [URL]   // the playing album's song first
+    static let eta = [Tone.purple, Tone.blue, Tone.green]
+    @State private var colors = Wash.eta
     @Environment(\.accessibilityReduceTransparency) private var plain
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.colorScheme) private var scheme
+    private static let spots: [UnitPoint] = [UnitPoint(x: 0.05, y: 0), UnitPoint(x: 0.95, y: 0.15), UnitPoint(x: 0.75, y: 1), UnitPoint(x: 0.1, y: 0.95)]
 
     var body: some View {
         ZStack {
-            Color(nsColor: .textBackgroundColor)
-            if let image, !plain {
+            Color(nsColor: .windowBackgroundColor)
+            if !plain {
                 GeometryReader { g in
-                    Image(nsImage: image).resizable().frame(width: g.size.width, height: g.size.height).blur(radius: 90, opaque: true).saturation(2.2).opacity(0.16)
-                }
+                    ForEach(0..<4, id: \.self) { i in
+                        let c = colors[i % colors.count]
+                        RadialGradient(colors: [c, c.opacity(0)], center: Self.spots[i], startRadius: 0, endRadius: max(g.size.width, g.size.height) * 0.62)
+                    }
+                }.opacity(scheme == .dark ? 0.55 : 0.6)
             }
         }
         .ignoresSafeArea().accessibilityHidden(true)
-        .task(id: url) { if let url { image = await Cover.of(url) } else { image = nil } }
+        .task(id: urls) {
+            var hues: [[Double]] = []
+            for u in urls { hues.append(await Cover.hues(u)) }
+            let found = Cover.blend(hues.filter { !$0.isEmpty }).map { Color(hue: $0, saturation: 0.7, brightness: 1) }
+            withAnimation(still ? nil : .easeInOut(duration: 1)) { colors = found.isEmpty ? Self.eta : found }
+        }
     }
 }
 
