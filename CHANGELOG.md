@@ -4,6 +4,15 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.5] - pre-release
+
+1.1.4 with four more fixes in ETA Player on the Mac. Receivers can stay on 1.1.0.
+
+- **Fixed: every song and every play after a pause lost its first moments,** up to 20 ms. They now begin at the first sample.
+- **Fixed: a pause in the last moments of a song** could lose its end, and a very short rest at the end wasn't sent.
+- **Fewer gaps on a busy Mac:** ETA Player's own thread waited behind other programs, at times longer than the 50 ms it works ahead.
+- **Not a fix for whole notes that stay silent after a pause:** the Mac sent those notes. That is being looked into on the receiver.
+
 ## [1.1.4] - pre-release
 
 1.1.3 with two more changes in ETA Player on the Mac. Receivers can stay on 1.1.0.
