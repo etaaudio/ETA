@@ -30,6 +30,10 @@ def playing(st, i):
     p = st.get("sim_play") if not DACS else (st.get("dacs") or [{}, {}])[i].get("sim_play")
     return p if p and p.get("signal") is not None else None
 
+def slips_now(sa, sb):
+    """Whoever is ready first leads, now and then the second one: the leader never slips, so the sum is the follower's."""
+    return follower(sb).get("slips", 0) + (0 if DACS else follower(sa).get("slips", 0))
+
 def follower(st):
     return (st.get("dacs") or [{}, {}])[1] if DACS else (st.get("sync") or {})
 
@@ -42,7 +46,7 @@ def main():
             sys.exit("group: FAIL: the receivers never both played the test signal")
         time.sleep(0.1)
     t0 = time.monotonic()
-    worst, n, slips0, sb = 0.0, 0, None, None
+    worst, n, slips0, sa, sb = 0.0, 0, None, None, None
     while time.monotonic() - t0 < end:
         sa = status(a)
         sb = sa if DACS else status(b)
@@ -52,14 +56,13 @@ def main():
         # b's signal frame at a's sampling time, then the difference in microseconds
         sig_b = pb["signal"] + (pa["raw_ns"] - pb["raw_ns"]) * rate / 1e9
         off = (pa["signal"] - sig_b) / rate * 1e6
-        sync = follower(sb)
         if slips0 is None and time.monotonic() - t0 >= start:
-            slips0 = sync.get("slips", 0)
+            slips0 = slips_now(sa, sb)
         if time.monotonic() - t0 >= start:
             worst = max(worst, abs(off))
             n += 1
         time.sleep(0.2)
-    slips = follower(sb).get("slips", 0) - (slips0 or 0)
+    slips = slips_now(sa, sb) - (slips0 or 0)
     want = dppm * 1e-6 * rate * (end - start)
     ok = n > 10 and worst <= bound and 0.5 * want - 5 <= slips <= 1.5 * want + 5
     print("group: %s: worst offset %.1f us over %d samples (%g..%g s, bound %g us); follower %d slips, expected about %.0f"
