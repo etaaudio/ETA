@@ -4,6 +4,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.8] - pre-release
+
+1.1.7 with a simpler ETA Player on the Mac. Receivers can stay as they are.
+
 - **New: one simple card in ETA Player on the Mac** in place of the Receiver and Settings sections. A colour says how it plays, below it the way from your Mac to the DAC, and three ways to play: Quick (5 ms buffer), Everyday (20 ms) and Safest (500 ms). The blocks show how the sends fill the buffer.
 - **Every setting is still there,** under "Details for experts". Your own values stay as they are.
 - **Fixed: "Check for update" could stop with "GitHub refused to answer (403)".** GitHub allows 60 questions an hour for one internet connection. ETA now reads pages without that limit. Only a receiver's release without a SHA256SUMS list still needs one question, and if GitHub refuses it, ETA says when to try again.
