@@ -11,7 +11,7 @@ ETA is an open protocol and a set of small programs. A **sender** (a Mac, a Linu
 
 ![The sender's view in eta-tui: a FLAC album playing bit-perfect at 24-bit/96 kHz, no dropouts](docs/images/tui-sender.png)
 
-> **Status: 1.2.0.** Works end to end on the hardware in [docs/HARDWARE.md](docs/HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](SECURITY.md)): use it on a direct cable or a home network you trust.
+> **Status: 1.2.1.** Works end to end on the hardware in [docs/HARDWARE.md](docs/HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](SECURITY.md)): use it on a direct cable or a home network you trust.
 
 ## The ETA system
 
@@ -207,8 +207,9 @@ Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands ove
 
 ### Questions about "Details for Experts" in ETA Player
 
-- **What do the three bars show?** The same stretch of time in each: the sends from the network, the receiver's memory and how full it is now, and the pieces that go to USB. At 20 ms, 40 sends of 0.5 ms fill the memory, or 20 USB pieces of 1 ms. "First 32 ms of 50 ms" means the bars show only the start, because there would be too many pieces to see.
-- **Why is a size missing from a menu?** It doesn't fit the other two. Change one of those first.
+- **What do the three bars show?** The same stretch of time in each: the sends from the network, the receiver's memory and how full it is now, and the pieces that go to USB. The same time is lit up in the send and the USB bar, so you can compare them: two sends of 0.5 ms make one USB piece of 1 ms. "First 4 ms of 20 ms" means the bars show only the start of the buffer, because all of it would be too many pieces to see.
+- **Where do I change them?** With the details open, click the icon at the top: your Mac has the send cycle, the receiver its buffer, the DAC the USB cycle.
+- **Why is a size missing from a slider?** It doesn't fit the other two. Change one of those first.
 - **Why did the music stop for a moment?** A new size restarts the stream.
 - **Why is the USB cycle back on automatic?** The receiver forgets it when it restarts.
 - **What are Interrupts and Programs?** Counts from the receiver itself. Lyte OS and βETA OS send them; others don't.
