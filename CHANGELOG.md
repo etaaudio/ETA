@@ -4,8 +4,21 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.8] - 2026-12-25
+
+1.1.7 with a simpler ETA Player on the Mac, and fixes for Windows and Linux receivers. Receivers can stay as they are.
+
+- **New: one simple card in ETA Player on the Mac** in place of the Receiver and Settings sections. A colour says how it plays, below it the way from your Mac to the DAC, and three ways to play: Quick (5 ms buffer), Everyday (20 ms) and Safest (500 ms). The blocks show how the sends fill the buffer.
+- **Every setting is still there,** under "Details for experts". Your own values stay as they are.
+- **Fixed: "Check for update" could stop with "GitHub refused to answer (403)".** GitHub allows 60 questions an hour for one internet connection. ETA now reads pages without that limit. Only a receiver's release without a SHA256SUMS list still needs one question, and if GitHub refuses it, ETA says when to try again.
 - **Fixed (ETA Player for Windows): leftover pieces of old controls in the side panel.** When the panel moved (the Waiting to pair box appearing or going, a resize, a DPI change), the old pixels of the Receivers list, its note and Unpair stayed inside the group boxes, so Unpair showed twice and old text sat over the list. The group boxes now erase their insides, and the panel is repainted after each move.
 - **ETA Player for Windows: Allow stays put.** A computer asking to pair can drop out of the receiver's list between polls, and the Waiting to pair box came and went with it, moving Allow and the whole panel from under the pointer. The box now stays for 30 s after the last request, with Allow still working, and goes once Allow is used. With one request waiting, Allow works without selecting it first.
+- **Windows, Speakers (ETA):** no more crackle with players that push their sound without an event (WASAPI exclusive), and no slow drift behind the DAC's pace.
+- **Windows, ETA Direct:** after a music program crashed while playing, ETA no longer repeats its last moments over and over.
+- **Windows:** the installer says when Windows must restart before Speakers (ETA) works.
+- **Linux receivers with direct USB:** the music comes back after the DAC is plugged in again, one slow or refused answer from a DAC no longer stops it, and it is used in busy mode only.
+- **Linux receivers:** a saved latency also counts when the DAC is found late.
+- **New for Linux receivers in busy mode, off by default: `net_collect`.** The polling thread collects the network packets itself, so the network adapter hardly interrupts any more. Tested in an emulator only.
 
 ## [1.1.7] - 2026-12-25
 
