@@ -379,10 +379,13 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
 @main struct ETAPlayerApp: App {
     @StateObject private var parts = SystemParts()   // Install.swift: the driver and etad this app carries
 
+    @StateObject private var update = PlayerUpdate()   // CheckUpdate.swift
+
     var body: some Scene {
         WindowGroup("ETA Player") { ContentView(parts: parts) }.defaultSize(width: 1240, height: 760)
             .commands {
                 CommandGroup(after: .appInfo) {
+                    Button("Check for Updates…") { update.check() }.disabled(update.busy || parts.busy)
                     Button("Uninstall ETA…") { parts.uninstall() }.disabled(parts.busy)
                 }
             }
@@ -407,7 +410,7 @@ struct ContentView: View {
             HStack(spacing: 0) {
                 playlist
                 Divider()
-                EtaPanel(p: p, underReceiver: AnyView(CheckUpdate(p: p) { updateFile = $0; updating = true })).frame(width: 330)
+                EtaPanel(p: p, underReceiver: AnyView(CheckUpdate(p: p))).frame(width: 330)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in parts.refresh() }
