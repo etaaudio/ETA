@@ -4,6 +4,14 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.12] - 2026-12-25
+
+The picture of the network, the memory and USB in ETA Player on the Mac is now where you change them. Receivers can stay as they are.
+
+- **The rows of the picture are menus.** With "Show readings and USB cycle" on, under "Details for experts", click a value to change the send cycle, the receiver's buffer or the USB cycle. The separate menus for the same values go away while the picture shows.
+- **Sizes that clash are left out,** in these menus and in the usual ones: a send cycle or USB cycle has to fit the buffer in whole pieces, at least twice.
+- **USB cycles of 5 and 10 ms,** for receivers that say they take them (protocol revision 1.18). No released receiver does yet: βETA OS will in its next version. They need a buffer of twice the size.
+
 ## [1.1.11] - 2026-12-25
 
 New readings and one new setting in ETA Player on the Mac, for people who like to try things out. Off by default. Receivers can stay as they are.
