@@ -4,14 +4,18 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-25
+
+ETA Player on the Mac has a new look. Receivers can stay as they are.
+
 - **ETA Player has a new window.** The playing album has a large square cover and a Play button, with the songs below, all on one colour taken from the cover. The receiver is in a sidebar on the right, which can be hidden, and the player floats at the bottom on macOS's Liquid Glass. Before macOS 26, or with Reduce Transparency on, the same layout has a solid player. View menu, "Show Album Art", turns the covers off. Stop is in the "…" menu. A cover inside a DSD file isn't shown yet; a cover.jpg in its folder is.
-- **The Receivers list in ETA Player has fewer rows.** "Check for Update" is in the receiver's own row, and its version shows once you press it. With one DAC there is one switch, not two; more DACs bring their switches back.
+- **The Receivers list in ETA Player has fewer rows** and shows only with "Details for Experts" open, or when no receiver is there. "Check for Update" is in the receiver's own row, and its version shows once you press it. With one DAC there is one switch, not two; more DACs bring their switches back.
 - **The way of the music always shows in ETA Player:** your Mac, the receiver over cable or Wi-Fi, and the DAC with its sample rate.
 - **A glass slider for Quick, Everyday and Smooth:** click a name or drag the knob. Smooth was called Safest before.
 - **New icons in the receiver card:** white symbols on even tiles.
-- **No headline while all is well:** the lines from your Mac to the DAC are green when it plays, blue when it is ready, orange when something is wrong. Only then a headline says what to do.
+- **No headline while all is well:** the lines from your Mac to the DAC are green when it plays, blue when it is ready, orange when something is wrong. Hold the mouse over them for the status, or over a play mode for its description. A warning shows at the bottom, only when there is something to do. With no receiver, the DAC and the play modes are grey.
 - **A new app icon in Liquid Glass:** ETA's pentagons and golden wave in layers.
-- **"Details for Experts" is easier to read.** The chosen values stand out and have arrows, long texts are no longer cut off, and the readings are in smaller tiles. The bars of network, memory and USB have the full width and one scale, so their sizes can be compared. The explanations are now in the README.
+- **"Details for Experts" is easier to read.** The chosen values stand out and have arrows, long texts are no longer cut off, and the readings are in smaller tiles. Three bars, send, buffer and USB, always show there with one scale, so their sizes can be compared. Their settings are in the icons at the top, each with a slider: your Mac has the send cycle, the receiver its buffer, the DAC the USB cycle. The explanations are now in the README.
 
 ## [1.2.0] - 2026-12-25
 
