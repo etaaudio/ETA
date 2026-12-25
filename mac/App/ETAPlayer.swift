@@ -442,7 +442,7 @@ struct ContentView: View {
     /// The bar's parts float like the list and the receiver: each on frosted glass of its own.
     @ToolbarContentBuilder var bar: some ToolbarContent {
         ToolbarItem(placement: .navigation) { floating { transport } }.bare
-        ToolbarItem(placement: .principal) { NowPlaying(p: p, track: current).modifier(Sheet(radius: 20, plate: false)) }.bare
+        ToolbarItem(placement: .principal) { NowPlaying(p: p, track: current).modifier(Sheet(radius: 20, plate: false)).padding(.horizontal, 10) }.bare
         ToolbarItem(placement: .primaryAction) { HStack(spacing: 10) { floating { adding }; floating { receiverButton } }.padding(.trailing, 9) }.bare
     }
 
