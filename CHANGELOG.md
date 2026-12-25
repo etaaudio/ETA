@@ -4,6 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **The Mac's log (`/Library/Logs/ETA/etad.log`) has the date and time on every line and stays under 4 MB.** When a receiver goes quiet, it also says how long ago the last packet came.
+- Fixed: two receiver programs running at one address made every sender take each answer for a restart and ask again, without end. It now keeps to the one that came last while that answers.
+
 ## [1.1.9] - 2026-12-25
 
 1.1.8 with one addition in ETA Player on the Mac. Receivers, Windows and Linux can stay as they are.

@@ -199,7 +199,7 @@ Start with **`eta-setup check`** on the receiver (and on a Linux sender): it lis
 |---|---|
 | `eta-setup check` | Linux: config, ports, DACs, services, in plain words |
 | `eta status`, `eta-tui` | Sender state, `last_error`, the receiver's view |
-| `/Library/Logs/ETA/etad.log` | The Mac daemon |
+| `/Library/Logs/ETA/etad.log` | The Mac daemon; under 4 MB, the oldest lines go first |
 | Console.app, filter `com.apple.audio` | The plug-in (load or signing refusals) |
 | `eta-rx --status`, `journalctl -u eta-rx` | The receiver (state, gaps, underruns, `drops` by reason) |
 | `/proc/asound/card*/stream0` | What the DAC accepts |
