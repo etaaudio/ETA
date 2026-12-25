@@ -4,7 +4,7 @@
 set -eux
 cd "$(dirname "$0")/.."
 make -C mac ARCH=arm64
-make -C mac ARCH=arm64 test-driver test-etad test-panel test-host
+make -C mac ARCH=arm64 test-driver test-etad test-panel test-host test-app
 sh eta-sender/eta-protocol/tests/decode_test.sh
 make -C linux eta-send-mac
 sh tests/run.sh

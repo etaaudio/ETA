@@ -20,8 +20,14 @@ app: $(OUT)/eta-player driver daemon cli
 	date +%s > "$(APP)/Contents/Resources/Install/build"   # which parts are newer: ETA Player never installs older ones
 	codesign -s - -f "$(APP)"
 
-$(OUT)/eta-player: App/ETAPlayer.swift App/Install.swift App/UpdateReceiver.swift $(SENDER)/App/EtaPanel.swift App/Info.plist App/ETAPlayer.icns
+$(OUT)/eta-player: App/ETAPlayer.swift App/Install.swift App/UpdateReceiver.swift App/CheckUpdate.swift $(SENDER)/App/EtaPanel.swift App/Info.plist App/ETAPlayer.icns
 	@mkdir -p $(OUT)
-	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/ETAPlayer.swift App/Install.swift App/UpdateReceiver.swift $(SENDER)/App/EtaPanel.swift -o $@
+	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/ETAPlayer.swift App/Install.swift App/UpdateReceiver.swift App/CheckUpdate.swift $(SENDER)/App/EtaPanel.swift -o $@
 
-.PHONY: app
+# Which release "Check for update" offers, on answers like GitHub's (nothing is asked over the network).
+test-app:
+	@mkdir -p $(OUT)
+	swiftc -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/CheckUpdate.swift App/UpdateReceiver.swift ../tests/check_update_test.swift -o $(OUT)/check_update_test
+	$(OUT)/check_update_test
+
+.PHONY: app test-app
