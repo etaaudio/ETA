@@ -35,7 +35,7 @@ struct UpdateReceiver: View {
     @State private var asked = false
     @State private var dropping = false
 
-    static let names = ["beta-os": "Beta-OS", "lyte-os": "Lyte OS", "ode-os": "ODE"]
+    static let names = ["beta-os": "βETA OS", "lyte-os": "Lyte OS", "ode-os": "ODE"]
     static let ended = ["done", "failed"]
     var system: String { let s = p.status["rx_system"] as? String ?? ""; return Self.names[s] ?? s }
     var running: String { p.status["rx_version"] as? String ?? "" }
