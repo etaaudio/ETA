@@ -119,10 +119,10 @@ struct CheckUpdate: View {
             let r = Self.row(p.status, found: f, checking: checking, getting: getting, error: error, started: started)
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(r.title).monospacedDigit()
+                    Text(r.title).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
                     Text(r.note).font(.caption).foregroundStyle(r.red ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary)).fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 if r.spin { ProgressView().controlSize(.small) }
                 if let b = r.button { Button(b) { if b == "Install" { install() } else { check() } } }
             }
