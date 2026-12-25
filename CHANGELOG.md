@@ -4,6 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Turn on another receiver and it joins the music by itself,** in sync, while the first one plays on (SPEC 11.8). On a cable any receiver joins, on Wi-Fi one you played to before; at most eight. One you take out by hand stays out. One that can't play the current rate, can't keep in sync or plays for another computer doesn't join. The switch for moving to another receiver by itself turns this off too. Receivers need this version to stay in sync, Lyte OS and βETA OS their 1.2; older ones of those two can't play in a group, so nobody joins them.
+- **Fixed (receiver): a receiver that entered a group while it played could start 20 ms early, over and over.** It counted what it queues to the DAC twice.
+
 ## [1.1.14] - 2026-12-25
 
 Small buffers play far better from a Mac, and "Details for experts" has a new look. Receivers can stay as they are.

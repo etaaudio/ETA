@@ -57,7 +57,7 @@ jobs:
       - name: Loopback test (every format and the file player, verified bit-perfect)
         run: |
           i=0
-          for b in "raw auto" "udp multi pair move buffer set cycle identity" "player group dacs reopen idle rate refuse"; do
+          for b in "raw auto" "udp multi pair move buffer set cycle identity" "player group dacs reopen idle rate refuse join"; do
             i=$((i + 1))
             sudo unshare -n env SECS=5 BINDINGS="$b" sh tests/ci_loopback.sh > "$RUNNER_TEMP/loopback$i.log" 2>&1 &
             eval "pid$i=$!"

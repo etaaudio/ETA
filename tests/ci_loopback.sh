@@ -8,6 +8,7 @@
 #        "move" = one sender changing interface, recognised by DEVICE_ID; "buffer" = a 200 ms buffer level; "set" = a paired sender's SET changing it; "cycle" = 250 us and 4 ms send cycles;
 #        "player" = eta-send --player playing test-signal FLAC, WAV and AIFF files sent over its status socket;
 #        "group" = one sender, two receivers in sync within 100 us (revision 1.9);
+#        "join" = a second receiver joins the first one's running stream (SPEC 11.8);
 #        "dacs" = one receiver playing two DACs in sync within 100 us (revision 1.10);
 #        "reopen" = the receiver ending a stream mid-play, as `output` and `buffer` do: the sender opens a new one at once;
 #        "idle" = the DAC is released 5 s after a stream ends, and the next stream opens it again; with hog = on it is kept;
@@ -630,7 +631,47 @@ s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall((sys.argv[2
     ip link del wa
 }
 
-for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs reopen idle identity rate refuse auto}; do
+# SPEC 11.8: eta-send's player plays to one receiver; a second one is turned on and joins, without a break at the first.
+# Once with the same buffer, once asking for a larger one, which grows it at once.
+join_pass() {
+    for buf in 50 200; do
+        ip link add name gbr type bridge && ip link set gbr up || exit 1
+        for x in wa r1 r2; do
+            ip link add name $x type veth peer name ${x}p && ip link set ${x}p master gbr &&
+                ip link set ${x}p up && ip link set $x up || exit 1
+        done
+        J="$D/join$buf"
+        for i in 1 2; do
+            mkdir -p "$J/$i"
+            ppm=60; b=50; [ $i = 2 ] && ppm=-40 && b=$buf
+            printf 'interface = r%s\nname = rx%s\nmode = sleep\ndnssd = off\nstate_dir = %s\nsim_ppm = %s\nbuffer_ms = %s\n' $i $i "$J/$i" $ppm $b > "$J/$i/rx.conf"
+        done
+        ../tools/eta-mkfile --format S32 --rate 48000 --seconds 40 --seed 1 --out "$J/t.wav" || exit 1
+        $RX --config "$J/1/rx.conf" --no-alsa --verify --seconds 28 --status-socket "$J/1/s.sock" > "$J/1/rx.out" 2> "$J/1/rx.err" &
+        rx1=$!
+        sleep 0.3
+        XDG_STATE_HOME="$J" $TX --device-id-file "$J/id" --iface wa --player --status-socket "$J/tx.sock" > "$D/tx.err" 2>&1 &
+        txp=$!
+        sleep 1.5   # paired and READY
+        python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(("play files 0\t" + sys.argv[2] + "\n").encode()); s.recv(4096)' "$J/tx.sock" "$J/t.wav"
+        sleep 3
+        $RX --config "$J/2/rx.conf" --no-alsa --seconds 22 --status-socket "$J/2/s.sock" > "$J/2/rx.out" 2> "$J/2/rx.err" &
+        rx2=$!
+        python3 ../tests/join_offset.py "$J/1/s.sock" "$J/2/s.sock" "$D/tx.err" 18 > "$D/rx.out" 2>&1
+        rc=$?
+        kill "$txp" 2>/dev/null; wait "$txp" "$rx1" "$rx2" 2>/dev/null
+        grep -q 'rx2 joined' "$D/tx.err" || rc=1
+        [ "$(grep -c ': stream ' "$J/1/rx.err")" -eq 1 ] || rc=1   # the first one's stream was never opened again
+        [ $buf = 200 ] || grep -q 'verify: PASS' "$J/1/rx.out" || rc=1   # and it got every frame (a larger buffer is silence in between)
+        cat "$J/1/rx.err" "$J/2/rx.err" "$J/1/rx.out" > "$D/rx.err"
+        report "jn$buf" S32_LE 48000 1500 "$rc"
+        for x in wa r1 r2; do ip link del $x; done
+        ip link del gbr
+    done
+}
+
+for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group join dacs reopen idle identity rate refuse auto}; do
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
@@ -642,6 +683,7 @@ for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group dacs 
         cycle) cycle_pass ;;
         player) player_pass ;;
         group) group_pass ;;
+        join) join_pass ;;
         dacs) dacs_pass ;;
         reopen) reopen_pass ;;
         idle) idle_pass off "open open release open"; idle_pass on "open open open" ;;
