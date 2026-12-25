@@ -262,80 +262,6 @@ enum DSDTags {
     }
 }
 
-/// Album covers, small: the one in the file (macOS reads it), else a picture in the album's folder. Kept for the session.
-/// ponytail: a cover inside a DSD file's own tag isn't read; DSDTags.id3 would have to give its APIC frame.
-enum Cover {
-    private static let kept: NSCache<NSURL, NSImage> = { let c = NSCache<NSURL, NSImage>(); c.countLimit = 500; return c }()
-    private static let none = NSImage()   // looked, and there is none
-
-    static func of(_ url: URL) async -> NSImage? {
-        if let i = kept.object(forKey: url as NSURL) { return i === none ? nil : i }
-        let i = await Task.detached(priority: .utility) { await read(url) }.value
-        kept.setObject(i ?? none, forKey: url as NSURL)
-        return i
-    }
-
-    /// The hues of the cover's most vivid colours, at most four, no two alike: a black cover with a gold seal gives gold, not grey.
-    static func hues(_ url: URL) async -> [Double] {
-        guard let i = await of(url)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return [] }
-        let n = 24
-        var px = [UInt8](repeating: 0, count: n * n * 4)
-        let drawn = px.withUnsafeMutableBytes { b -> Bool in
-            guard let c = CGContext(data: b.baseAddress, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-            c.draw(i, in: CGRect(x: 0, y: 0, width: n, height: n)); return true
-        }
-        guard drawn else { return [] }
-        return vivid(px)
-    }
-
-    /// Twelve hues, each weighed by how much strong colour of it there is.
-    static func vivid(_ px: [UInt8]) -> [Double] {
-        var weight = [Double](repeating: 0, count: 12), hue = weight
-        for k in stride(from: 0, to: px.count - 3, by: 4) {
-            let c = NSColor(deviceRed: CGFloat(px[k]) / 255, green: CGFloat(px[k + 1]) / 255, blue: CGFloat(px[k + 2]) / 255, alpha: 1)
-            let w = Double(c.saturationComponent * c.brightnessComponent)
-            guard w > 0.12 else { continue }
-            let h = Double(c.hueComponent), b = Int(h * 12) % 12
-            weight[b] += w; hue[b] += h * w
-        }
-        let most = weight.max() ?? 0
-        return apart(weight.indices.filter { weight[$0] > most * 0.04 }.sorted { weight[$0] > weight[$1] }.map { hue[$0] / weight[$0] })
-    }
-
-    /// The first four hues that aren't alike: two yellows make khaki.
-    static func apart(_ all: [Double]) -> [Double] {
-        all.reduce(into: []) { kept, h in
-            if kept.count < 4, kept.allSatisfy({ let d = abs($0 - h); return min(d, 1 - d) > 0.11 }) { kept.append(h) }
-        }
-    }
-
-    /// Several albums: the first gives two colours, the others fill up in turn. One album gives all four.
-    static func blend(_ albums: [[Double]]) -> [Double] {
-        guard let lead = albums.first else { return [] }
-        let others = albums.dropFirst()
-        let turns = (0..<4).flatMap { i in others.compactMap { i < $0.count ? $0[i] : nil } }
-        return apart(others.isEmpty ? lead : lead.prefix(2) + turns + lead.dropFirst(2))
-    }
-
-    private static func read(_ url: URL) async -> NSImage? {   // AVFoundation: AudioToolbox finds none in a WAV
-        let tags = (try? await AVURLAsset(url: url).load(.metadata)) ?? []
-        if let art = AVMetadataItem.metadataItems(from: tags, filteredByIdentifier: .commonIdentifierArtwork).first, let d = try? await art.load(.dataValue),
-           let i = small(CGImageSourceCreateWithData(d as CFData, nil)) { return i }
-        let dir = url.deletingLastPathComponent()
-        for n in ["cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg"] {
-            if let i = small(CGImageSourceCreateWithURL(dir.appendingPathComponent(n) as CFURL, nil)) { return i }
-        }
-        return nil
-    }
-
-    private static func small(_ s: CGImageSource?) -> NSImage? {
-        guard let s, let i = CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 160,
-                                                                        kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return nil }
-        return NSImage(cgImage: i, size: .zero)
-    }
-}
-
 /// "DSD256" for multiples of 2.8224 MHz, else the rate in MHz ("DSD 3.072 MHz").
 func dsdName(_ fs: Int) -> String { fs % 2822400 == 0 ? "DSD\(fs / 44100)" : "DSD \(String(format: "%.3f", Double(fs) / 1e6)) MHz" }
 
@@ -496,68 +422,74 @@ struct ContentView: View {
         .sheet(isPresented: $updating) { UpdateReceiver(p: p, file: $updateFile) }
     }
 
-    /// The list and the receiver's panel are glass, over the album's colours. Before macOS 26: macOS's own side panel.
+    /// The list and the receiver's panel are glass, over the playing album's colours. Before macOS 26: macOS's own side panel.
     @ViewBuilder var beside: some View {
         let receiver = EtaPanel(p: p, pairedRow: { AnyView(CheckUpdate(p: p, name: $0, caption: $1, toggle: $2)) }).scrollContentBackground(.hidden)
         if #available(macOS 26, *) {
-            HStack(spacing: 12) {   // two sheets of glass on the album's colours
+            HStack(spacing: 16) {   // two sheets of glass on the album's colours
                 playlist.padding(.vertical, 10).padding(.trailing, 6).modifier(Sheet())
-                if panel { receiver.frame(width: 372).modifier(Sheet(frosted: true)) }
+                if panel { receiver.frame(width: 372).modifier(Sheet()) }
             }
-            .padding([.horizontal, .bottom], 12).padding(.top, 4)
-            .background { Wash(urls: art ? albums : []) }
+            .padding([.horizontal, .bottom], 16).padding(.top, 8)
+            .background { Artwork(url: art ? current?.url : nil) }
+            .background { Wash(url: art ? current?.url : nil) }
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)   // nothing scrolls under it
         } else {
-            playlist.background(.regularMaterial).background { Wash(urls: art ? albums : []) }
+            playlist.background(.thickMaterial).background { Wash(url: art ? current?.url : nil) }
                 .inspector(isPresented: $panel) { receiver.background(Color(nsColor: .windowBackgroundColor)).inspectorColumnWidth(min: 340, ideal: 372, max: 460) }
         }
     }
 
-    /// One song of each album whose colours show: the playing one's first, then the next albums in the list. At most three.
-    var albums: [URL] {
-        guard let row = p.currentRow, let now = current else { return [] }
-        var names = [now.album], urls = [now.url]
-        for t in p.tracks[row...] + p.tracks[..<row] where !names.contains(t.album) {
-            names.append(t.album); urls.append(t.url)
-            if urls.count == 3 { break }
-        }
-        return urls
-    }
-
     var current: Track? { p.currentRow.flatMap { p.tracks.indices.contains($0) ? p.tracks[$0] : nil } }
 
+    /// The bar's three parts float like the list and the receiver: each on frosted glass of its own.
     @ToolbarContentBuilder var bar: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
-            Button { p.run("play prev") } label: { Label("Previous", systemImage: "backward.fill") }.help("Previous")
-            Button { p.playPause(selected: selectedRow) } label: {
-                p.player != nil && !p.paused ? Label("Pause", systemImage: "pause.fill") : Label("Play", systemImage: "play.fill")
-            }.keyboardShortcut(.space, modifiers: []).help("Play or pause")
-            Button { p.run("play stop") } label: { Label("Stop", systemImage: "stop.fill") }.help("Stop")
-            Button { p.run("play next") } label: { Label("Next", systemImage: "forward.fill") }.help("Next")
+        if #available(macOS 26, *) {
+            ToolbarItem(placement: .navigation) { floating { transport } }.sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .principal) { NowPlaying(p: p, track: current).modifier(Sheet(radius: 20)) }.sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .primaryAction) { floating { tools }.padding(.trailing, 9) }.sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItemGroup(placement: .navigation) { transport }
+            ToolbarItem(placement: .principal) { NowPlaying(p: p, track: current) }
+            ToolbarItemGroup(placement: .primaryAction) { tools }
         }
-        ToolbarItem(placement: .principal) { NowPlaying(p: p, track: current) }
-        ToolbarItemGroup(placement: .primaryAction) {
-            if p.loading > 0 { ProgressView().controlSize(.small) }
-            Menu {
-                Button("Add Music…") { addWithPanel() }
-                Button("Update Receiver from a File…") { updateFile = nil; updating = true }
-            } label: { Label("Add Music", systemImage: "plus") } primaryAction: { addWithPanel() }.help("Add files or folders")
-            Button { panel.toggle() } label: { Label("Receiver", systemImage: "sidebar.trailing") }.help("Show or hide the receiver")
-        }
+    }
+
+    @available(macOS 26, *) func floating(@ViewBuilder _ buttons: () -> some View) -> some View {
+        HStack(spacing: 14, content: buttons).labelStyle(.iconOnly).buttonStyle(.borderless).menuStyle(.borderlessButton).font(.system(size: 15))
+            .fixedSize().padding(.horizontal, 16).frame(height: 40).modifier(Sheet(radius: 20))
+    }
+
+    @ViewBuilder var transport: some View {
+        Button { p.run("play prev") } label: { Label("Previous", systemImage: "backward.fill") }.help("Previous")
+        Button { p.playPause(selected: selectedRow) } label: {
+            p.player != nil && !p.paused ? Label("Pause", systemImage: "pause.fill") : Label("Play", systemImage: "play.fill")
+        }.keyboardShortcut(.space, modifiers: []).help("Play or pause")
+        Button { p.run("play stop") } label: { Label("Stop", systemImage: "stop.fill") }.help("Stop")
+        Button { p.run("play next") } label: { Label("Next", systemImage: "forward.fill") }.help("Next")
+    }
+
+    @ViewBuilder var tools: some View {
+        if p.loading > 0 { ProgressView().controlSize(.small) }
+        Menu {
+            Button("Add Music…") { addWithPanel() }
+            Button("Update Receiver from a File…") { updateFile = nil; updating = true }
+        } label: { Label("Add Music", systemImage: "plus") } primaryAction: { addWithPanel() }.help("Add files or folders")
+        Button { panel.toggle() } label: { Label("Receiver", systemImage: "sidebar.trailing") }.help("Show or hide the receiver")
     }
 
     var playlist: some View {
         Table(p.tracks, selection: $sel) {
             TableColumn("Title") { t in
                 HStack(spacing: 12) {
-                    if art { CoverView(url: t.url, side: 40) }
+                    if art { CoverView(url: t.url, side: 44) }
                     VStack(alignment: .leading, spacing: 1) {
                         Text(t.title).fontWeight(t.id == current?.id ? .semibold : .regular).foregroundStyle(t.playable ? .primary : .secondary).lineLimit(1)
                         if !t.artist.isEmpty { Text(t.artist).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
                     }
                     Spacer(minLength: 0)
                     if t.id == current?.id { Image(systemName: p.paused ? "pause.fill" : "speaker.wave.2.fill").foregroundStyle(.tint).accessibilityLabel(p.paused ? "Paused" : "Playing") }
-                }.padding(.vertical, 4)
+                }.padding(.vertical, 7)
             }.width(min: 200)
             TableColumn("Album") { t in Text(t.album).foregroundStyle(.secondary) }.width(min: 80, ideal: 150)
             TableColumn("Format") { t in Text(t.format).foregroundStyle(t.playable ? .secondary : .tertiary) }.width(min: 80, ideal: 100)
@@ -657,19 +589,19 @@ struct CoverView: View {
 
 /// A sheet of glass, a little lighter than the colours around it, so that its edge shows and its text reads well.
 @available(macOS 26, *) struct Sheet: ViewModifier {
-    var frosted = false   // hardly any colour comes through: the receiver's choices and blocks have colours of their own
+    var radius: CGFloat = 24
     @Environment(\.colorScheme) private var scheme
     func body(content: Content) -> some View {
-        // The frost is a layer of its own: glass lets most of a tint's strength go.
-        content.background(frosted ? Color(nsColor: .windowBackgroundColor).opacity(0.9) : scheme == .dark ? .black.opacity(0.25) : .white.opacity(0.4))
-            .clipShape(.rect(cornerRadius: 24)).glassEffect(.regular, in: .rect(cornerRadius: 24))
-            .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.12), radius: 14, y: 5)
+        // Only the base has the album's colours. The frost is a layer of its own: glass lets most of a tint's strength go.
+        content.background(Color(nsColor: .windowBackgroundColor).opacity(0.9))
+            .clipShape(.rect(cornerRadius: radius)).glassEffect(.regular, in: .rect(cornerRadius: radius))
+            .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.2), radius: radius * 0.6, y: radius * 0.2)
     }
 }
 
-/// The albums' colours behind everything, for the glass to show, the playing one leading; ETA's own while there is no cover.
+/// The playing album's colours behind everything, for the glass to show, fading over when another album plays; ETA's own while there is no cover.
 struct Wash: View {
-    let urls: [URL]   // the playing album's song first
+    let url: URL?
     static let eta = [Tone.purple, Tone.blue, Tone.green]
     @State private var colors = Wash.eta
     @Environment(\.accessibilityReduceTransparency) private var plain
@@ -690,10 +622,9 @@ struct Wash: View {
             }
         }
         .ignoresSafeArea().accessibilityHidden(true)
-        .task(id: urls) {
-            var hues: [[Double]] = []
-            for u in urls { hues.append(await Cover.hues(u)) }
-            let found = Cover.blend(hues.filter { !$0.isEmpty }).map { Color(hue: $0, saturation: 0.7, brightness: 1) }
+        .task(id: url) {
+            let hues = if let url { await Cover.hues(url) } else { [Double]() }
+            let found = hues.map { Color(hue: $0, saturation: 0.7, brightness: 1) }
             withAnimation(still ? nil : .easeInOut(duration: 1)) { colors = found.isEmpty ? Self.eta : found }
         }
     }
@@ -733,6 +664,30 @@ struct NowPlaying: View {
             .controlSize(.small).disabled(pl == nil).frame(minWidth: 60, idealWidth: 160, maxWidth: 300).accessibilityLabel("Position")
             Text(mmss(dur)).monospacedDigit().font(.caption)
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 14).frame(height: 40)
+    }
+}
+
+/// The cover itself behind the glass, out of focus. macOS carries it on under the window's bar, mirrored and blurred, and a frost lies on it there.
+@available(macOS 26, *) struct Artwork: View {
+    let url: URL?
+    @State private var image: NSImage?
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var plain
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        GeometryReader { g in
+            if let image, !plain {
+                Image(nsImage: image).resizable().scaledToFill().frame(width: g.size.width, height: g.size.height).blur(radius: 22, opaque: true).clipped().saturation(2.2)
+                    .backgroundExtensionEffect().opacity(scheme == .dark ? 0.55 : 0.5).transition(.opacity).id(url)
+            }
+            Rectangle().fill(.thinMaterial).opacity(0.7).frame(height: g.safeAreaInsets.top).offset(y: -g.safeAreaInsets.top)
+        }
+        .accessibilityHidden(true)
+        .task(id: url) {
+            let found = if let url { await Cover.of(url) } else { NSImage?.none }
+            withAnimation(still ? nil : .easeInOut(duration: 1)) { image = found }
+        }
     }
 }

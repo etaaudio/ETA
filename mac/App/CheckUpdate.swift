@@ -1,4 +1,4 @@
-// "Check for update" beside the receiver, and "Check for Updates…" in the menu for ETA itself: look for a newer version
+// "Check for Update" beside the receiver, and "Check for Updates…" in the menu for ETA itself: look for a newer version
 // on GitHub, and get it. Only when the user presses them; nothing here runs by itself. The request says nothing about the
 // user, the Mac or the receiver. SPDX-License-Identifier: MIT
 import CryptoKit
@@ -196,7 +196,7 @@ struct CheckUpdate: View {
         if case .new(let v, let test, _) = found {
             return Row(title: "\(v) is available", note: error ?? (test ? "Test version. " : "") + "The music stops for about a minute.", red: error != nil, button: "Install")
         }
-        let check = "Check for update"
+        let check = "Check for Update"
         if let error { return Row(title: now, note: error, red: true, button: check) }
         switch found {
         case .upToDate: return Row(title: now, note: "Up to date", button: check)
