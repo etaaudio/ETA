@@ -97,6 +97,9 @@ static unsigned view_min = 10000;      /* the receiver's smallest buffer, for th
 static size_t buf_first = N(BUFFERS);   /* the smallest BUFFERS entry listed: what the receiver (`buffer_min_ms`) and the cycle allow */
 static char waiting_ids[4][33], shown_waiting[200], told_waiting[200];
 static bool show_waiting;   /* the Waiting to pair box, at the top of the panel, only while someone waits (as on the Mac) */
+static ULONGLONG waiting_until;   /* ...and for a while after: a request drops out of rx_waiting between polls, and the box
+                                   * coming and going moved Allow (and the whole panel) from under the pointer */
+#define WAITING_HOLD_MS 30000
 static wchar_t shown_net[100];
 static COLORREF verdict_color;
 
@@ -1144,7 +1147,11 @@ static void on_status(const char *j)
         if (!strstr(told_waiting, waiting_ids[nw]) && !first[0]) wcscpy(first, names[nw]);
         nw++;
     }
-    if (strcmp(ids, shown_waiting)) {
+    ULONGLONG now = GetTickCount64();
+    if (paired && nw > 0) waiting_until = now + WAITING_HOLD_MS;
+    bool hold = paired && !nw && now < waiting_until;   /* keep the last requests, and Allow, where they were */
+    if (!paired) waiting_until = 0;
+    if (!hold && strcmp(ids, shown_waiting)) {
         HWND lb = item(ID_WAIT);
         int sel = (int)SendMessageW(lb, LB_GETCURSEL, 0, 0);
         SendMessageW(lb, LB_RESETCONTENT, 0, 0);
@@ -1159,9 +1166,10 @@ static void on_status(const char *j)
     }
     swprintf(name, N(name), L"Waiting to pair with %ls", paired && rx[0] ? rx : L"the receiver");
     set_text(ID_G_WAIT, name);
-    EnableWindow(item(ID_ALLOW), paired && nw > 0);
-    if (show_waiting != (paired && nw > 0)) {
-        show_waiting = paired && nw > 0;
+    bool want = paired && (nw > 0 || hold);
+    EnableWindow(item(ID_ALLOW), want && SendMessageW(item(ID_WAIT), LB_GETCOUNT, 0, 0) > 0);
+    if (show_waiting != want) {
+        show_waiting = want;
         for (int id = ID_G_WAIT; id <= ID_ALLOW; id++) ShowWindow(item(id), show_waiting ? SW_SHOWNA : SW_HIDE);
         layout();
     }
@@ -1298,6 +1306,9 @@ static void layout(void)
     PUT(ID_UNPAIR, x + w - in - S(90), b - S(42), S(90), S(28));
 #undef PUT
     EndDeferWindowPos(d);
+    /* Moving controls leaves their old pixels inside the group boxes: the window clips its children (no flicker), and
+     * a group box paints only its frame. Repaint all of it, group boxes erasing their insides (group_proc). */
+    RedrawWindow(win, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
     HWND lv = item(ID_LIST);
     int lw = rx - 2 * pad - GetSystemMetrics(SM_CXVSCROLL) - S(4);
     ListView_SetColumnWidth(lv, 0, S(26));
@@ -1312,9 +1323,26 @@ static void layout(void)
     InvalidateRect(item(ID_SIZES), NULL, FALSE);   /* tall and low pictures differ: never keep half of the old one */
 }
 
+/* A group box that erases its inside, so nothing a moved control left there stays. It sits under every other control
+ * and they all clip their siblings, so it never paints over what is inside it. */
+static LRESULT CALLBACK group_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
+{
+    (void)id; (void)data;
+    if (msg == WM_ERASEBKGND) {
+        RECT r;
+        GetClientRect(h, &r);
+        FillRect((HDC)wp, &r, GetSysColorBrush(COLOR_WINDOW));
+        return 1;
+    }
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;   /* clicks go to what is inside */
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
 static HWND add(const wchar_t *cls, const wchar_t *text, DWORD style, int id)
 {
-    return CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, win, (HMENU)(INT_PTR)id, NULL, NULL);
+    HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style, 0, 0, 0, 0, win, (HMENU)(INT_PTR)id, NULL, NULL);
+    if (c && (style & BS_TYPEMASK) == BS_GROUPBOX && !wcscmp(cls, L"BUTTON")) SetWindowSubclass(c, group_proc, 0, 0);
+    return c;
 }
 
 static void create(void)
@@ -1328,7 +1356,7 @@ static void create(void)
     add(L"STATIC", L"0:00", SS_RIGHT, ID_POS);
     add(TRACKBAR_CLASSW, L"", TBS_NOTICKS | TBS_BOTH | WS_TABSTOP, ID_SEEK);
     add(L"STATIC", L"0:00", SS_LEFT, ID_DUR);
-    HWND lv = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS,
+    HWND lv = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS,
                               0, 0, 0, 0, win, (HMENU)ID_LIST, NULL, NULL);
     ListView_SetExtendedListViewStyle(lv, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
     const wchar_t *cols[] = { L"", L"Title", L"Folder", L"Type" };
@@ -1383,6 +1411,8 @@ static void create(void)
     AppendMenuW(m, MF_POPUP, (UINT_PTR)f, L"&ETA");
     SetMenu(win, m);
     DragAcceptFiles(win, TRUE);
+    for (int i = 0, g[] = { ID_G_RX, ID_G_WAIT, ID_G_SET, ID_G_PAIR }; i < (int)N(g); i++)   /* the group boxes under everything (group_proc) */
+        SetWindowPos(item(g[i]), HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     make_fonts();
     layout();
     list_changed();
@@ -1602,7 +1632,11 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case ID_NEXT: run("play next"); break;
         case ID_ALLOW: {
             int i = (int)SendMessageW(item(ID_WAIT), LB_GETCURSEL, 0, 0);
-            if (i >= 0 && i < 4 && waiting_ids[i][0]) run("rx pair %s", waiting_ids[i]);
+            if (i < 0 && SendMessageW(item(ID_WAIT), LB_GETCOUNT, 0, 0) == 1) i = 0;   /* the only one, even if unselected */
+            if (i >= 0 && i < 4 && waiting_ids[i][0]) {
+                run("rx pair %s", waiting_ids[i]);
+                waiting_until = 0;   /* allowed: the box goes once the receiver drops the request */
+            }
             break;
         }
         case ID_UNPAIR:

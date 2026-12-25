@@ -4,10 +4,12 @@
 set -eux
 cd "$(dirname "$0")/.."
 make -C mac ARCH=arm64
-make -C mac ARCH=arm64 test-driver test-etad test-panel test-host test-app
-sh eta-sender/eta-protocol/tests/decode_test.sh
+sh packaging/passed.sh eta-sender || make -C mac ARCH=arm64 test-driver test-etad test-panel test-host
+sh packaging/passed.sh eta-sender/eta-protocol || sh eta-sender/eta-protocol/tests/decode_test.sh
+make -C mac ARCH=arm64 test-app
 make -C linux eta-send-mac
 sh tests/run.sh
+sh tests/mac_updates_test.sh
 (cd eta-receiver/tools/eta-tui && cargo build --release --locked)
 rm -rf dist
 ARCH=x86_64 sh packaging/macos-pkg.sh dist   # cross-compiled, not run

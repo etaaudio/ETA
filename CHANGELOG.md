@@ -7,10 +7,12 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **New: one simple card in ETA Player on the Mac** in place of the Receiver and Settings sections. A colour says how it plays, below it the way from your Mac to the DAC, and three ways to play: Quick (5 ms buffer), Everyday (20 ms) and Safest (500 ms). The blocks show how the sends fill the buffer.
 - **Every setting is still there,** under "Details for experts". Your own values stay as they are.
 - **Fixed: "Check for update" could stop with "GitHub refused to answer (403)".** GitHub allows 60 questions an hour for one internet connection. ETA now reads pages without that limit. Only a receiver's release without a SHA256SUMS list still needs one question, and if GitHub refuses it, ETA says when to try again.
+- **Fixed (ETA Player for Windows): leftover pieces of old controls in the side panel.** When the panel moved (the Waiting to pair box appearing or going, a resize, a DPI change), the old pixels of the Receivers list, its note and Unpair stayed inside the group boxes, so Unpair showed twice and old text sat over the list. The group boxes now erase their insides, and the panel is repainted after each move.
+- **ETA Player for Windows: Allow stays put.** A computer asking to pair can drop out of the receiver's list between polls, and the Waiting to pair box came and went with it, moving Allow and the whole panel from under the pointer. The box now stays for 30 s after the last request, with Allow still working, and goes once Allow is used. With one request waiting, Allow works without selecting it first.
 
-## [1.1.7] - pre-release
+## [1.1.7] - 2026-12-25
 
-1.1.6 with buttons that find updates, for the receiver and for ETA itself.
+1.1.6, which was never published, with buttons that find updates, for the receiver and for ETA itself. It began as a pre-release and is stable since the first real update of a Raspberry Pi with it. It has everything from 1.1.1 to 1.1.6 below.
 
 - **New: "Check for update" under the receiver in ETA Player.** It looks for a newer version of the receiver's system on GitHub and installs it if you press "Install". A receiver on a stable version is offered stable versions only. For βETA OS 1.2.0-beta.2 and newer.
 - **New: "Check for Updates…" in the ETA Player menu,** for ETA itself. It gets the installer for your Mac and opens it. A pre-release is offered newer pre-releases, a stable version stable ones only.
@@ -18,7 +20,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **Under "Receivers",** a line with the receiver's own counts no longer shows as an output you could switch on.
 - **Fixed: the position shown jumped at a pause,** to about twice the time played, and stood at the old place when a new list started.
 
-## [1.1.6] - pre-release
+## [1.1.6] - not published
 
 1.1.5 with one new thing in ETA Player on the Mac: it can update the receiver.
 
