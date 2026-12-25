@@ -571,7 +571,7 @@ struct InstallBanner: View {
                   "ETA Player adds the ETA output to Sound settings, starts ETA's background service and installs the eta and eta-tui commands. It asks for your password once; sound stops for a moment.")
         }
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "arrow.down.app").font(.title2).foregroundStyle(.tint)
+            Tile(icon: "arrow.down", color: Tone.blue)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline)
                 Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
