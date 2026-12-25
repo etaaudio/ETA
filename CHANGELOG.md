@@ -7,6 +7,63 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **Fixed (ETA Player for Windows): leftover pieces of old controls in the side panel.** When the panel moved (the Waiting to pair box appearing or going, a resize, a DPI change), the old pixels of the Receivers list, its note and Unpair stayed inside the group boxes, so Unpair showed twice and old text sat over the list. The group boxes now erase their insides, and the panel is repainted after each move.
 - **ETA Player for Windows: Allow stays put.** A computer asking to pair can drop out of the receiver's list between polls, and the Waiting to pair box came and went with it, moving Allow and the whole panel from under the pointer. The box now stays for 30 s after the last request, with Allow still working, and goes once Allow is used. With one request waiting, Allow works without selecting it first.
 
+## [1.1.7] - 2026-12-25
+
+1.1.6, which was never published, with buttons that find updates, for the receiver and for ETA itself. It began as a pre-release and is stable since the first real update of a Raspberry Pi with it. It has everything from 1.1.1 to 1.1.6 below.
+
+- **New: "Check for update" under the receiver in ETA Player.** It looks for a newer version of the receiver's system on GitHub and installs it if you press "Install". A receiver on a stable version is offered stable versions only. For βETA OS 1.2.0-beta.2 and newer.
+- **New: "Check for Updates…" in the ETA Player menu,** for ETA itself. It gets the installer for your Mac and opens it. A pre-release is offered newer pre-releases, a stable version stable ones only.
+- **Both look only when you press them,** never by themselves, and the request says nothing about you, the Mac or the receiver. Dropping a `.update` file keeps working.
+- **Under "Receivers",** a line with the receiver's own counts no longer shows as an output you could switch on.
+- **Fixed: the position shown jumped at a pause,** to about twice the time played, and stood at the old place when a new list started.
+
+## [1.1.6] - not published
+
+1.1.5 with one new thing in ETA Player on the Mac: it can update the receiver.
+
+- **New: update the receiver from ETA Player.** Drop a `.update` file on the window, or press "Update Receiver". It shows the receiver's version and what it becomes, asks first, then shows how far it is. `eta rx update <file>` does the same. For βETA OS 1.2.0-beta.2 and newer; other receivers say that they can't.
+- **ETA Player never looks for newer versions.** You choose the file.
+
+## [1.1.5] - pre-release
+
+1.1.4 with four more fixes in ETA Player on the Mac. Receivers can stay on 1.1.0.
+
+- **Fixed: every song and every play after a pause lost its first moments,** up to 20 ms. They now begin at the first sample.
+- **Fixed: a pause in the last moments of a song** could lose its end, and a very short rest at the end wasn't sent.
+- **Fewer gaps on a busy Mac:** ETA Player's own thread waited behind other programs, at times longer than the 50 ms it works ahead.
+- **Not a fix for whole notes that stay silent after a pause:** the Mac sent those notes. That is being looked into on the receiver.
+
+## [1.1.4] - pre-release
+
+1.1.3 with two more changes in ETA Player on the Mac. Receivers can stay on 1.1.0.
+
+- **Fixed: ETA Player could stay paused** when play came right after pause. The last press now always counts.
+- **A pause, a stop or a skip takes about half as long:** 9 instead of 17 ms at 0.5 ms sends.
+- **Not tried by hand yet:** tested on a Mac with the player's own code.
+
+## [1.1.3] - pre-release
+
+1.1.2 with one more fix for the Mac. Receivers can stay on 1.1.0.
+
+- **Fixed on the Mac: the next song in ETA Player could start late** when another app kept ETA's output open. ETA sent that app's silence after the player stopped, often at another sample rate, so the DAC had to change its rate twice before the next song.
+- **Not tried by hand yet:** tested on a Mac with the sender's own code and simulated receivers.
+
+## [1.1.2] - pre-release
+
+1.1.1 with one fix for the Mac. Receivers can stay on 1.1.0.
+
+- **Fixed on the Mac: a click when the music is paused.** ETA threw away the last moment of the music and went straight to silence. It now plays that moment and fades out over 5 ms. The same for a pause, a stop or a skip in ETA Player, and for several receivers together. DSD is left as it is.
+- **Not tried by hand yet:** tested on a Mac with the sender's own code and simulated receivers.
+
+## [1.1.1] - pre-release
+
+1.1.0 with three fixes in the sender. Receivers can stay on 1.1.0.
+
+- **Fixed on Linux: a program that asked the sender for its status and closed the connection before the answer stopped the sender,** and the music with it.
+- **Fixed on the Mac: a group could stay silent while ETA said it was playing,** when the second receiver was turned on within 3 seconds of stopping the music.
+- **Fixed on Linux and Windows: a track could play as noise or at the wrong speed** when the sample rate changed just as the stream started.
+- **Not tried by hand yet:** the last two were tested with simulated receivers, the first in a virtual machine.
+
 ## [1.1.0] - 2026-12-24
 
 From this release all ETA projects share one release number. 1.1.0 is the first one none of them had used, so there is no ETA 1.0.
