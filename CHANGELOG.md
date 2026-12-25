@@ -4,10 +4,128 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-- **Turn on another receiver and it joins the music by itself,** in sync, while the first one plays on (SPEC 11.8). On a cable any receiver joins, on Wi-Fi one you played to before; at most eight. One you take out by hand stays out. One that can't play the current rate, can't keep in sync or plays for another computer doesn't join. The switch for moving to another receiver by itself turns this off too. Receivers need this version to stay in sync; Lyte OS and beta-OS can't play in a group yet, so nobody joins them.
+- **Turn on another receiver and it joins the music by itself,** in sync, while the first one plays on (SPEC 11.8). On a cable any receiver joins, on Wi-Fi one you played to before; at most eight. One you take out by hand stays out. One that can't play the current rate, can't keep in sync or plays for another computer doesn't join. The switch for moving to another receiver by itself turns this off too. Receivers need this version to stay in sync; Lyte OS and βETA OS can't play in a group yet, so nobody joins them.
 - **Fixed (receiver): a receiver that entered a group while it played could start 20 ms early, over and over.** It counted what it queues to the DAC twice.
+
+## [1.1.14] - 2026-12-25
+
+Small buffers play far better from a Mac, and "Details for experts" has a new look. Receivers can stay as they are.
+
+- **Fixed on the Mac: buffers of 2 to 4 ms ran empty again and again.** Every 2 s ETA looked up the names of the Mac's network adapters, about 33 ms in which the receiver's reports waited. They then made the buffer look too full, and ETA slowed the music down. The names are now looked up once, and a single report that is far off is left out. On a real Raspberry Pi 4 with βETA OS, 1 minute each: 4 ms without a gap, 2 and 3 ms with 0 to 4 gaps, where there were up to thousands ([all results](https://github.com/etaaudio/beta-os/blob/main/docs/results/2026-12-25-small-buffers/README.md)).
+- **New in ETA Player on the Mac: "Details for experts" shows its readings as tiles** and its settings with icons.
+- Fixed in ETA Player on the Mac: in the picture of the buffers, long sizes no longer run over the bars.
+
+## [1.1.13] - 2026-12-25
+
+Fixes for music that kept stopping or stayed silent, most of them in ETA Player on the Mac.
+
+- **Changing a setting in the middle of a song** (buffer, sends, USB cycle), or a dropout, no longer upsets the rest of it. ETA Player on the Mac opened a new stream and took the time already played for music waiting in the receiver. It then sent too slowly, by the most it may (500 ppm), until the buffer was empty: a stop every few seconds with a small buffer, about every 37 s with 20 ms. Early in a song it sent the start again, too fast, and the rest could stay silent. Since 1.1.5.
+- **A speed correction no real DAC needs** (over 200 ppm) isn't kept for the next song.
+- **Standby**: pressing play (start, resume, next, previous) sets the sender back to normal, on the Mac, Windows and Linux. Before, a song was shown as playing while nothing was sent.
+- **After a dropout** the sender opens a new stream at once. It waited about 1.5 s for its own old stream.
+- **Windows**: the sender takes only a speaker that answers as ETA's own.
+- **Receiver**: a lost packet never brings back old sound.
+
+## [1.1.12] - 2026-12-25
+
+The picture of the network, the memory and USB in ETA Player on the Mac is now where you change them. Receivers can stay as they are.
+
+- **The rows of the picture are menus.** With "Show readings and USB cycle" on, under "Details for experts", click a value to change the send cycle, the receiver's buffer or the USB cycle. The separate menus for the same values go away while the picture shows.
+- **Sizes that clash are left out,** in these menus and in the usual ones: a send cycle or USB cycle has to fit the buffer in whole pieces, at least twice.
+- **USB cycles of 5 and 10 ms,** for receivers that say they take them (protocol revision 1.18). No released receiver does yet: βETA OS will in its next version. They need a buffer of twice the size.
+
+## [1.1.11] - 2026-12-25
+
+New readings and one new setting in ETA Player on the Mac, for people who like to try things out. Off by default. Receivers can stay as they are.
+
+- **New in ETA Player on the Mac: "Show readings and USB cycle",** under "Details for experts", off until you turn it on. It shows how the network's sends, the receiver's memory and its USB pieces go together, in a picture that turns orange and says what to change when they clash. Below it: the receiver's interrupts a second and running programs. For Lyte OS and βETA OS.
+- **New: the USB cycle can be changed,** 0.125 to 2 ms or automatic, for receivers that offer it: βETA OS 1.2.0 does. A change stops the music for a moment, and it is automatic again when the receiver restarts. Also `eta rx usb` in the terminal, and `rx usb` on the status socket of Linux and Windows. It is there to try things out: nobody expects it to sound different.
+
+## [1.1.10] - 2026-12-25
+
+Two fixes in the senders. Receivers can stay as they are.
+
+- **The Mac's log (`/Library/Logs/ETA/etad.log`) has the date and time on every line and stays under 4 MB.** When a receiver goes quiet, it also says how long ago the last packet came.
+- Fixed: two receiver programs running at one address made every sender take each answer for a restart and ask again, without end. It now keeps to the one that came last while that answers.
+
+## [1.1.9] - 2026-12-25
+
+1.1.8 with one addition in ETA Player on the Mac. Receivers, Windows and Linux can stay as they are.
+
+- **New in ETA Player on the Mac: choose the receiver or the DAC from the card.** With another receiver or DAC to choose from, its circle has a small arrow; click it and pick one. While several play together, each line says "Only …", as the others then stop.
+
+## [1.1.8] - 2026-12-25
+
+1.1.7 with a simpler ETA Player on the Mac, and fixes for Windows and Linux receivers. Receivers can stay as they are.
+
+- **New: one simple card in ETA Player on the Mac** in place of the Receiver and Settings sections. A colour says how it plays, below it the way from your Mac to the DAC, and three ways to play: Quick (5 ms buffer), Everyday (20 ms) and Safest (500 ms). The blocks show how the sends fill the buffer.
+- **Every setting is still there,** under "Details for experts". Your own values stay as they are.
+- **Fixed: "Check for update" could stop with "GitHub refused to answer (403)".** GitHub allows 60 questions an hour for one internet connection. ETA now reads pages without that limit. Only a receiver's release without a SHA256SUMS list still needs one question, and if GitHub refuses it, ETA says when to try again.
 - **Fixed (ETA Player for Windows): leftover pieces of old controls in the side panel.** When the panel moved (the Waiting to pair box appearing or going, a resize, a DPI change), the old pixels of the Receivers list, its note and Unpair stayed inside the group boxes, so Unpair showed twice and old text sat over the list. The group boxes now erase their insides, and the panel is repainted after each move.
 - **ETA Player for Windows: Allow stays put.** A computer asking to pair can drop out of the receiver's list between polls, and the Waiting to pair box came and went with it, moving Allow and the whole panel from under the pointer. The box now stays for 30 s after the last request, with Allow still working, and goes once Allow is used. With one request waiting, Allow works without selecting it first.
+- **Windows, Speakers (ETA):** no more crackle with players that push their sound without an event (WASAPI exclusive), and no slow drift behind the DAC's pace.
+- **Windows, ETA Direct:** after a music program crashed while playing, ETA no longer repeats its last moments over and over.
+- **Windows:** the installer says when Windows must restart before Speakers (ETA) works.
+- **Linux receivers with direct USB:** the music comes back after the DAC is plugged in again, one slow or refused answer from a DAC no longer stops it, and it is used in busy mode only.
+- **Linux receivers:** a saved latency also counts when the DAC is found late.
+- **New for Linux receivers in busy mode, off by default: `net_collect`.** The polling thread collects the network packets itself, so the network adapter hardly interrupts any more. Tested in an emulator only.
+
+## [1.1.7] - 2026-12-25
+
+1.1.6, which was never published, with buttons that find updates, for the receiver and for ETA itself. It began as a pre-release and is stable since the first real update of a Raspberry Pi with it. It has everything from 1.1.1 to 1.1.6 below.
+
+- **New: "Check for update" under the receiver in ETA Player.** It looks for a newer version of the receiver's system on GitHub and installs it if you press "Install". A receiver on a stable version is offered stable versions only. For βETA OS 1.2.0-beta.2 and newer.
+- **New: "Check for Updates…" in the ETA Player menu,** for ETA itself. It gets the installer for your Mac and opens it. A pre-release is offered newer pre-releases, a stable version stable ones only.
+- **Both look only when you press them,** never by themselves, and the request says nothing about you, the Mac or the receiver. Dropping a `.update` file keeps working.
+- **Under "Receivers",** a line with the receiver's own counts no longer shows as an output you could switch on.
+- **Fixed: the position shown jumped at a pause,** to about twice the time played, and stood at the old place when a new list started.
+
+## [1.1.6] - not published
+
+1.1.5 with one new thing in ETA Player on the Mac: it can update the receiver.
+
+- **New: update the receiver from ETA Player.** Drop a `.update` file on the window, or press "Update Receiver". It shows the receiver's version and what it becomes, asks first, then shows how far it is. `eta rx update <file>` does the same. For βETA OS 1.2.0-beta.2 and newer; other receivers say that they can't.
+- **ETA Player never looks for newer versions.** You choose the file.
+
+## [1.1.5] - pre-release
+
+1.1.4 with four more fixes in ETA Player on the Mac. Receivers can stay on 1.1.0.
+
+- **Fixed: every song and every play after a pause lost its first moments,** up to 20 ms. They now begin at the first sample.
+- **Fixed: a pause in the last moments of a song** could lose its end, and a very short rest at the end wasn't sent.
+- **Fewer gaps on a busy Mac:** ETA Player's own thread waited behind other programs, at times longer than the 50 ms it works ahead.
+- **Not a fix for whole notes that stay silent after a pause:** the Mac sent those notes. That is being looked into on the receiver.
+
+## [1.1.4] - pre-release
+
+1.1.3 with two more changes in ETA Player on the Mac. Receivers can stay on 1.1.0.
+
+- **Fixed: ETA Player could stay paused** when play came right after pause. The last press now always counts.
+- **A pause, a stop or a skip takes about half as long:** 9 instead of 17 ms at 0.5 ms sends.
+- **Not tried by hand yet:** tested on a Mac with the player's own code.
+
+## [1.1.3] - pre-release
+
+1.1.2 with one more fix for the Mac. Receivers can stay on 1.1.0.
+
+- **Fixed on the Mac: the next song in ETA Player could start late** when another app kept ETA's output open. ETA sent that app's silence after the player stopped, often at another sample rate, so the DAC had to change its rate twice before the next song.
+- **Not tried by hand yet:** tested on a Mac with the sender's own code and simulated receivers.
+
+## [1.1.2] - pre-release
+
+1.1.1 with one fix for the Mac. Receivers can stay on 1.1.0.
+
+- **Fixed on the Mac: a click when the music is paused.** ETA threw away the last moment of the music and went straight to silence. It now plays that moment and fades out over 5 ms. The same for a pause, a stop or a skip in ETA Player, and for several receivers together. DSD is left as it is.
+- **Not tried by hand yet:** tested on a Mac with the sender's own code and simulated receivers.
+
+## [1.1.1] - pre-release
+
+1.1.0 with three fixes in the sender. Receivers can stay on 1.1.0.
+
+- **Fixed on Linux: a program that asked the sender for its status and closed the connection before the answer stopped the sender,** and the music with it.
+- **Fixed on the Mac: a group could stay silent while ETA said it was playing,** when the second receiver was turned on within 3 seconds of stopping the music.
+- **Fixed on Linux and Windows: a track could play as noise or at the wrong speed** when the sample rate changed just as the stream started.
+- **Not tried by hand yet:** the last two were tested with simulated receivers, the first in a virtual machine.
 
 ## [1.1.0] - 2026-12-24
 

@@ -379,10 +379,13 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
 @main struct ETAPlayerApp: App {
     @StateObject private var parts = SystemParts()   // Install.swift: the driver and etad this app carries
 
+    @StateObject private var update = PlayerUpdate()   // CheckUpdate.swift
+
     var body: some Scene {
         WindowGroup("ETA Player") { ContentView(parts: parts) }.defaultSize(width: 1240, height: 760)
             .commands {
                 CommandGroup(after: .appInfo) {
+                    Button("Check for Updates…") { update.check() }.disabled(update.busy || parts.busy)
                     Button("Uninstall ETA…") { parts.uninstall() }.disabled(parts.busy)
                 }
             }
@@ -394,6 +397,8 @@ struct ContentView: View {
     @StateObject private var p = Player()
     @State private var sel = Set<Track.ID>()
     @State private var dropping = false
+    @State private var updating = false     // the receiver's update window (UpdateReceiver.swift)
+    @State private var updateFile: URL?
 
     var selectedRow: Int? { p.tracks.firstIndex { sel.contains($0.id) } }
 
@@ -405,13 +410,14 @@ struct ContentView: View {
             HStack(spacing: 0) {
                 playlist
                 Divider()
-                EtaPanel(p: p).frame(width: 330)
+                EtaPanel(p: p, underReceiver: AnyView(CheckUpdate(p: p))).frame(width: 380)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in parts.refresh() }
         .alert("ETA", isPresented: Binding(get: { p.message != nil }, set: { if !$0 { p.message = nil } })) {
             Button("OK") { p.message = nil }
         } message: { Text(p.message ?? "") }
+        .sheet(isPresented: $updating) { UpdateReceiver(p: p, file: $updateFile) }
     }
 
     var playlist: some View {
@@ -436,7 +442,10 @@ struct ContentView: View {
         .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
             for pr in providers {
                 _ = pr.loadObject(ofClass: URL.self) { u, _ in
-                    if let u { Task { @MainActor in p.add(urls: [u]) } }
+                    guard let u else { return }
+                    Task { @MainActor in
+                        if u.pathExtension.lowercased() == "update" { updateFile = u; updating = true } else { p.add(urls: [u]) }
+                    }
                 }
             }
             return true
@@ -452,6 +461,10 @@ struct ContentView: View {
             ToolbarItem { if p.loading > 0 { ProgressView().controlSize(.small) } }
             ToolbarItem {
                 Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders")
+            }
+            ToolbarItem {
+                Button { updateFile = nil; updating = true } label: { Label("Update Receiver", systemImage: "arrow.up.circle") }
+                    .help("Give the receiver a new version from an update file")
             }
         }
     }
