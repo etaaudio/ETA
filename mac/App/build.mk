@@ -10,7 +10,7 @@ app: $(OUT)/eta-player driver daemon cli
 	rm -rf "$(APP)" && mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources/Install"
 	cp App/Info.plist "$(APP)/Contents/Info.plist"
 	plutil -replace CFBundleShortVersionString -string "$$(cat ../VERSION)" "$(APP)/Contents/Info.plist"   # not the driver's: a changed driver restarts Core Audio
-	cp App/ETAPlayer.icns "$(APP)/Contents/Resources/"
+	cp App/ETAPlayer.icns App/Assets.car "$(APP)/Contents/Resources/"   # the icon: tools/app_icon.py
 	cp $(OUT)/eta-player "$(APP)/Contents/MacOS/ETA Player"
 	cp -R $(OUT)/ETA.driver "$(APP)/Contents/Resources/Install/"
 	cp $(OUT)/etad $(OUT)/eta Installer/install.sh Installer/uninstall.sh Installer/com.etaaudio.etad.plist "$(APP)/Contents/Resources/Install/"
@@ -20,7 +20,7 @@ app: $(OUT)/eta-player driver daemon cli
 	date +%s > "$(APP)/Contents/Resources/Install/build"   # which parts are newer: ETA Player never installs older ones
 	codesign -s - -f "$(APP)"
 
-$(OUT)/eta-player: App/ETAPlayer.swift App/Cover.swift App/Install.swift App/UpdateReceiver.swift App/CheckUpdate.swift $(SENDER)/App/EtaPanel.swift App/Info.plist App/ETAPlayer.icns
+$(OUT)/eta-player: App/ETAPlayer.swift App/Cover.swift App/Install.swift App/UpdateReceiver.swift App/CheckUpdate.swift $(SENDER)/App/EtaPanel.swift App/Info.plist App/ETAPlayer.icns App/Assets.car
 	@mkdir -p $(OUT)
 	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/ETAPlayer.swift App/Cover.swift App/Install.swift App/UpdateReceiver.swift App/CheckUpdate.swift $(SENDER)/App/EtaPanel.swift -o $@
 
