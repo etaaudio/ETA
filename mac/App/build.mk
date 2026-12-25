@@ -20,9 +20,9 @@ app: $(OUT)/eta-player driver daemon cli
 	date +%s > "$(APP)/Contents/Resources/Install/build"   # which parts are newer: ETA Player never installs older ones
 	codesign -s - -f "$(APP)"
 
-$(OUT)/eta-player: App/ETAPlayer.swift App/Cover.swift App/Install.swift App/UpdateReceiver.swift App/CheckUpdate.swift $(SENDER)/App/EtaPanel.swift App/Info.plist App/ETAPlayer.icns App/Assets.car
+$(OUT)/eta-player: App/ETAPlayer.swift App/Cover.swift App/Install.swift App/UpdateReceiver.swift App/CheckUpdate.swift App/Remote.swift App/RemoteLink.swift App/MusicApp.swift $(SENDER)/App/EtaPanel.swift App/Info.plist App/ETAPlayer.icns App/Assets.car
 	@mkdir -p $(OUT)
-	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/ETAPlayer.swift App/Cover.swift App/Install.swift App/UpdateReceiver.swift App/CheckUpdate.swift $(SENDER)/App/EtaPanel.swift -o $@
+	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/ETAPlayer.swift App/Cover.swift App/Install.swift App/UpdateReceiver.swift App/CheckUpdate.swift App/Remote.swift App/RemoteLink.swift App/MusicApp.swift $(SENDER)/App/EtaPanel.swift -o $@
 
 # Which release "Check for update" offers, on answers like GitHub's (nothing is asked over the network).
 test-app:
@@ -31,5 +31,7 @@ test-app:
 	$(OUT)/check_update_test
 	swiftc -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/Cover.swift ../tests/cover_test.swift -o $(OUT)/cover_test
 	$(OUT)/cover_test
+	swiftc -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/RemoteLink.swift ../tests/remote_test.swift -o $(OUT)/remote_test
+	$(OUT)/remote_test
 
 .PHONY: app test-app
