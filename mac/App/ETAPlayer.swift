@@ -403,6 +403,7 @@ struct ContentView: View {
     @State private var dropping = false
     @State private var updating = false     // the receiver's update window (UpdateReceiver.swift)
     @State private var updateFile: URL?
+    @Environment(\.accessibilityReduceMotion) private var still
     @AppStorage("receiverPanel") private var panel = true
     @AppStorage("albumArt") private var art = true
 
@@ -425,39 +426,29 @@ struct ContentView: View {
     /// The list and the receiver's panel are glass, over the playing album's colours. Before macOS 26: macOS's own side panel.
     @ViewBuilder var beside: some View {
         let receiver = EtaPanel(p: p, pairedRow: { AnyView(CheckUpdate(p: p, name: $0, caption: $1, toggle: $2)) }).scrollContentBackground(.hidden)
-        if #available(macOS 26, *) {
-            HStack(spacing: 16) {   // two sheets of glass on the album's colours
-                playlist.padding(.vertical, 10).padding(.trailing, 6).modifier(Sheet())
-                if panel { receiver.frame(width: 372).modifier(Sheet()) }
-            }
-            .padding([.horizontal, .bottom], 16).padding(.top, 8)
-            .background { Artwork(url: art ? current?.url : nil) }
-            .background { Wash(url: art ? current?.url : nil) }
-            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)   // nothing scrolls under it
-        } else {
-            playlist.background(.thickMaterial).background { Wash(url: art ? current?.url : nil) }
-                .inspector(isPresented: $panel) { receiver.background(Color(nsColor: .windowBackgroundColor)).inspectorColumnWidth(min: 340, ideal: 372, max: 460) }
+        HStack(spacing: 16) {   // two sheets over the album's colours
+            playlist.padding(.vertical, 10).padding(.trailing, 6).modifier(Sheet())
+            if panel { receiver.frame(width: 364).modifier(Sheet()) }
         }
+        .modifier(OneGlass()).animation(still ? nil : .smooth, value: panel)
+        .padding([.horizontal, .bottom], 16).padding(.top, 8)
+        .background { if #available(macOS 26, *) { Artwork(url: art ? current?.url : nil) } }
+        .background { Wash(url: art ? current?.url : nil) }
+        .toolbarBackground(.hidden, for: .windowToolbar)   // nothing scrolls under it
     }
 
     var current: Track? { p.currentRow.flatMap { p.tracks.indices.contains($0) ? p.tracks[$0] : nil } }
 
-    /// The bar's three parts float like the list and the receiver: each on frosted glass of its own.
+    /// The bar's parts float like the list and the receiver: each on frosted glass of its own.
     @ToolbarContentBuilder var bar: some ToolbarContent {
-        if #available(macOS 26, *) {
-            ToolbarItem(placement: .navigation) { floating { transport } }.sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .principal) { NowPlaying(p: p, track: current).modifier(Sheet(radius: 20)) }.sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .primaryAction) { floating { tools }.padding(.trailing, 9) }.sharedBackgroundVisibility(.hidden)
-        } else {
-            ToolbarItemGroup(placement: .navigation) { transport }
-            ToolbarItem(placement: .principal) { NowPlaying(p: p, track: current) }
-            ToolbarItemGroup(placement: .primaryAction) { tools }
-        }
+        ToolbarItem(placement: .navigation) { floating { transport } }.bare
+        ToolbarItem(placement: .principal) { NowPlaying(p: p, track: current).modifier(Sheet(radius: 20, plate: false)) }.bare
+        ToolbarItem(placement: .primaryAction) { HStack(spacing: 10) { floating { adding }; floating { receiverButton } }.padding(.trailing, 9) }.bare
     }
 
-    @available(macOS 26, *) func floating(@ViewBuilder _ buttons: () -> some View) -> some View {
+    func floating(@ViewBuilder _ buttons: () -> some View) -> some View {
         HStack(spacing: 14, content: buttons).labelStyle(.iconOnly).buttonStyle(.borderless).menuStyle(.borderlessButton).font(.system(size: 15))
-            .fixedSize().padding(.horizontal, 16).frame(height: 40).modifier(Sheet(radius: 20))
+            .fixedSize().padding(.horizontal, 16).frame(height: 40).modifier(Sheet(radius: 20, plate: false))
     }
 
     @ViewBuilder var transport: some View {
@@ -469,12 +460,15 @@ struct ContentView: View {
         Button { p.run("play next") } label: { Label("Next", systemImage: "forward.fill") }.help("Next")
     }
 
-    @ViewBuilder var tools: some View {
+    @ViewBuilder var adding: some View {
         if p.loading > 0 { ProgressView().controlSize(.small) }
         Menu {
             Button("Add Music…") { addWithPanel() }
             Button("Update Receiver from a File…") { updateFile = nil; updating = true }
         } label: { Label("Add Music", systemImage: "plus") } primaryAction: { addWithPanel() }.help("Add files or folders")
+    }
+
+    var receiverButton: some View {
         Button { panel.toggle() } label: { Label("Receiver", systemImage: "sidebar.trailing") }.help("Show or hide the receiver")
     }
 
@@ -588,14 +582,48 @@ struct CoverView: View {
 }
 
 /// A sheet of glass, a little lighter than the colours around it, so that its edge shows and its text reads well.
-@available(macOS 26, *) struct Sheet: ViewModifier {
-    var radius: CGFloat = 24
+struct Sheet: ViewModifier {
+    var radius: CGFloat = 26
+    var plate = true   // songs and settings lie on a steadier plate inside the clear frame: they must read the same over any cover
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var plain
+
     func body(content: Content) -> some View {
-        // Only the base has the album's colours. The frost is a layer of its own: glass lets most of a tint's strength go.
-        content.background(Color(nsColor: .windowBackgroundColor).opacity(0.9))
-            .clipShape(.rect(cornerRadius: radius)).glassEffect(.regular, in: .rect(cornerRadius: radius))
-            .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.2), radius: radius * 0.6, y: radius * 0.2)
+        let dark = scheme == .dark, shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if #available(macOS 26, *), !plain {
+            let frost = dark ? Color.black : .white   // a layer of its own: glass lets most of a tint's strength go
+            let inner = RoundedRectangle(cornerRadius: radius - 8, style: .continuous)
+            content
+                .background(plate ? frost.opacity(dark ? 0.5 : 0.68) : .clear)
+                .clipShape(plate ? inner : shape)
+                .overlay { if plate { inner.strokeBorder(.white.opacity(dark ? 0.12 : 0.6), lineWidth: 1).allowsHitTesting(false) } }
+                .padding(plate ? 8 : 0)
+                .background(frost.opacity(plate ? 0.12 : dark ? 0.35 : 0.5))
+                .clipShape(shape).glassEffect(plate ? .regular : .regular.interactive(), in: shape)   // the bar's controls react to the pointer
+                .overlay {   // light on the edge: bright above, faint below
+                    shape.strokeBorder(LinearGradient(colors: [.white.opacity(dark ? 0.55 : 1), .white.opacity(dark ? 0.1 : 0.4)], startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+                .shadow(color: .black.opacity(dark ? 0.5 : 0.22), radius: radius * 0.6, y: radius * 0.25)
+        } else {   // no glass: the same layout on solid cards
+            content.padding(plate ? 8 : 0).background(dark ? Color(white: 0.17) : .white).clipShape(shape)
+                .overlay { shape.strokeBorder(.primary.opacity(0.12), lineWidth: 1).allowsHitTesting(false) }
+                .shadow(color: .black.opacity(dark ? 0.4 : 0.18), radius: radius * 0.4, y: radius * 0.15)
+        }
+    }
+}
+
+/// Sheets in one container draw faster, and the receiver's flows out of the list's. Closer than the gap between them, or they melt together at rest.
+struct OneGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) { GlassEffectContainer(spacing: 12) { content } } else { content }
+    }
+}
+
+extension ToolbarContent {
+    /// Without the glass macOS 26 puts behind the items of a bar: ours bring their own.
+    @ToolbarContentBuilder var bare: some ToolbarContent {
+        if #available(macOS 26, *) { sharedBackgroundVisibility(.hidden) } else { self }
     }
 }
 
@@ -611,7 +639,7 @@ struct Wash: View {
 
     var body: some View {
         ZStack {
-            Color(nsColor: .windowBackgroundColor)
+            plain ? Color(white: scheme == .dark ? 0.09 : 0.9) : Color(nsColor: .windowBackgroundColor)
             if !plain {
                 GeometryReader { g in
                     ForEach(0..<4, id: \.self) { i in
@@ -680,7 +708,7 @@ struct NowPlaying: View {
         GeometryReader { g in
             if let image, !plain {
                 Image(nsImage: image).resizable().scaledToFill().frame(width: g.size.width, height: g.size.height).blur(radius: 22, opaque: true).clipped().saturation(2.2)
-                    .backgroundExtensionEffect().opacity(scheme == .dark ? 0.55 : 0.5).transition(.opacity).id(url)
+                    .backgroundExtensionEffect().opacity(scheme == .dark ? 0.6 : 0.55).transition(.opacity).id(url)
             }
             Rectangle().fill(.thinMaterial).opacity(0.7).frame(height: g.safeAreaInsets.top).offset(y: -g.safeAreaInsets.top)
         }
