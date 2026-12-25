@@ -262,37 +262,6 @@ enum DSDTags {
     }
 }
 
-/// Album covers, small: the one in the file (macOS reads it), else a picture in the album's folder. Kept for the session.
-/// ponytail: a cover inside a DSD file's own tag isn't read; DSDTags.id3 would have to give its APIC frame.
-enum Cover {
-    private static let kept: NSCache<NSURL, NSImage> = { let c = NSCache<NSURL, NSImage>(); c.countLimit = 500; return c }()
-    private static let none = NSImage()   // looked, and there is none
-
-    static func of(_ url: URL) async -> NSImage? {
-        if let i = kept.object(forKey: url as NSURL) { return i === none ? nil : i }
-        let i = await Task.detached(priority: .utility) { await read(url) }.value
-        kept.setObject(i ?? none, forKey: url as NSURL)
-        return i
-    }
-
-    private static func read(_ url: URL) async -> NSImage? {   // AVFoundation: AudioToolbox finds none in a WAV
-        let tags = (try? await AVURLAsset(url: url).load(.metadata)) ?? []
-        if let art = AVMetadataItem.metadataItems(from: tags, filteredByIdentifier: .commonIdentifierArtwork).first, let d = try? await art.load(.dataValue),
-           let i = small(CGImageSourceCreateWithData(d as CFData, nil)) { return i }
-        let dir = url.deletingLastPathComponent()
-        for n in ["cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg"] {
-            if let i = small(CGImageSourceCreateWithURL(dir.appendingPathComponent(n) as CFURL, nil)) { return i }
-        }
-        return nil
-    }
-
-    private static func small(_ s: CGImageSource?) -> NSImage? {
-        guard let s, let i = CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 160,
-                                                                        kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return nil }
-        return NSImage(cgImage: i, size: .zero)
-    }
-}
-
 /// "DSD256" for multiples of 2.8224 MHz, else the rate in MHz ("DSD 3.072 MHz").
 func dsdName(_ fs: Int) -> String { fs % 2822400 == 0 ? "DSD\(fs / 44100)" : "DSD \(String(format: "%.3f", Double(fs) / 1e6)) MHz" }
 
@@ -434,18 +403,17 @@ struct ContentView: View {
     @State private var dropping = false
     @State private var updating = false     // the receiver's update window (UpdateReceiver.swift)
     @State private var updateFile: URL?
+    @Environment(\.colorScheme) private var scheme
     @AppStorage("receiverPanel") private var panel = true
     @AppStorage("albumArt") private var art = true
 
     var selectedRow: Int? { p.tracks.firstIndex { sel.contains($0.id) } }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if parts.state != .ok { InstallBanner(parts: parts) }
+        Group {
             beside
         }
-        .frame(minWidth: 960, minHeight: 520)   // narrower, the bar's last buttons go into a menu
-        .toolbar { bar }
+        .frame(minWidth: 960, minHeight: 560)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in parts.refresh() }
         .alert("ETA", isPresented: Binding(get: { p.message != nil }, set: { if !$0 { p.message = nil } })) {
             Button("OK") { p.message = nil }
@@ -453,73 +421,110 @@ struct ContentView: View {
         .sheet(isPresented: $updating) { UpdateReceiver(p: p, file: $updateFile) }
     }
 
-    /// The receiver's panel floats over the window as glass, the list ends beside it. Before macOS 26: macOS's own side panel.
-    @ViewBuilder var beside: some View {
-        let receiver = EtaPanel(p: p, pairedRow: { AnyView(CheckUpdate(p: p, name: $0, caption: $1, toggle: $2)) }).scrollContentBackground(.hidden)
-        if #available(macOS 26, *) {
-            playlist.safeAreaPadding(.trailing, panel ? 384 : 0)
-                .overlay(alignment: .trailing) {
-                    if panel {
-                        receiver.frame(width: 372).clipShape(.rect(cornerRadius: 24)).glassEffect(.regular, in: .rect(cornerRadius: 24))
-                            .padding([.trailing, .bottom], 12).padding(.top, 4)
-                    }
+    /// The playing album and the songs on its colour, the player floating over them, the receiver in a sidebar on the right.
+    var beside: some View {
+        VStack(spacing: 0) {
+            if parts.state != .ok { InstallBanner(parts: parts) }
+            playlist
+        }
+        .navigationTitle("")
+        .background { Wash(url: art ? current?.url : nil) }
+        .toolbar { bar }
+        .toolbarBackground(.hidden, for: .windowToolbar)
+        .inspector(isPresented: $panel) {
+            EtaPanel(p: p, pairedRow: { AnyView(CheckUpdate(p: p, name: $0, caption: $1, toggle: $2)) }, sidebar: true).scrollContentBackground(.hidden)
+                .background { Wash(url: art ? current?.url : nil).opacity(0.45) }   // the album's colour shows through
+                .inspectorColumnWidth(min: 310, ideal: 330, max: 420)
+                .toolbar {
+                    Spacer()
+                    Button { panel.toggle() } label: { Label("Receiver", systemImage: "sidebar.trailing") }.help("Show or hide the receiver")
                 }
-                .background { Wash(url: art ? current?.url : nil) }
-        } else {
-            playlist.background { Wash(url: art ? current?.url : nil) }
-                .inspector(isPresented: $panel) { receiver.inspectorColumnWidth(min: 340, ideal: 372, max: 460) }
         }
     }
 
     var current: Track? { p.currentRow.flatMap { p.tracks.indices.contains($0) ? p.tracks[$0] : nil } }
 
     @ToolbarContentBuilder var bar: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
-            Button { p.run("play prev") } label: { Label("Previous", systemImage: "backward.fill") }.help("Previous")
-            Button { p.playPause(selected: selectedRow) } label: {
-                p.player != nil && !p.paused ? Label("Pause", systemImage: "pause.fill") : Label("Play", systemImage: "play.fill")
-            }.keyboardShortcut(.space, modifiers: []).help("Play or pause")
-            Button { p.run("play stop") } label: { Label("Stop", systemImage: "stop.fill") }.help("Stop")
-            Button { p.run("play next") } label: { Label("Next", systemImage: "forward.fill") }.help("Next")
-        }
-        ToolbarItem(placement: .principal) { NowPlaying(p: p, track: current) }
+        ToolbarItem(placement: .principal) { Spacer() }   // the buttons to the right
         ToolbarItemGroup(placement: .primaryAction) {
             if p.loading > 0 { ProgressView().controlSize(.small) }
+            Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders")
             Menu {
-                Button("Add Music…") { addWithPanel() }
                 Button("Update Receiver from a File…") { updateFile = nil; updating = true }
-            } label: { Label("Add Music", systemImage: "plus") } primaryAction: { addWithPanel() }.help("Add files or folders")
-            Button { panel.toggle() } label: { Label("Receiver", systemImage: "sidebar.trailing") }.help("Show or hide the receiver")
+                Button("Stop") { p.run("play stop") }.disabled(p.player == nil)
+                Toggle("Show Album Art", isOn: $art)
+            } label: { Label("More", systemImage: "ellipsis") }.menuIndicator(.hidden)
         }
     }
 
-    var playlist: some View {
-        Table(p.tracks, selection: $sel) {
-            TableColumn("Title") { t in
+    /// The album at the top: the one that plays, else the first in the list.
+    var top: Track? { current ?? p.tracks.first }
+
+    /// The top album, large: its cover, name and artist, what it is made of, and the button to play it.
+    func header(_ t: Track) -> some View {
+        let artists = Set(p.tracks.filter { $0.album == t.album }.map(\.artist))
+        let playing = p.player != nil && !p.paused
+        return HStack(spacing: 32) {
+            if art { CoverView(url: t.url, side: 230).shadow(color: .black.opacity(0.35), radius: 14, y: 8) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(t.album.isEmpty ? t.title : t.album).font(.system(size: 28, weight: .bold)).lineLimit(3)
+                Text(artists.count == 1 ? t.artist : "Various Artists").font(.system(size: 24)).lineLimit(1)
+                Text(t.format).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                 HStack(spacing: 12) {
-                    if art { CoverView(url: t.url, side: 40) }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(t.title).fontWeight(t.id == current?.id ? .semibold : .regular).foregroundStyle(t.playable ? .primary : .secondary).lineLimit(1)
-                        if !t.artist.isEmpty { Text(t.artist).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
+                    Button { p.playPause(selected: selectedRow) } label: {
+                        Label(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill").font(.title3.weight(.semibold))
+                            .foregroundStyle(scheme == .dark ? .black : .white).frame(width: 130, height: 36).background(.primary, in: Capsule())
                     }
-                    Spacer(minLength: 0)
-                    if t.id == current?.id { Image(systemName: p.paused ? "pause.fill" : "speaker.wave.2.fill").foregroundStyle(.tint).accessibilityLabel(p.paused ? "Paused" : "Playing") }
-                }.padding(.vertical, 4)
-            }.width(min: 200)
-            TableColumn("Album") { t in Text(t.album).foregroundStyle(.secondary) }.width(min: 80, ideal: 150)
-            TableColumn("Format") { t in Text(t.format).foregroundStyle(t.playable ? .secondary : .tertiary) }.width(min: 80, ideal: 100)
-            TableColumn("Time") { t in Text(mmss(t.seconds)).monospacedDigit().foregroundStyle(.secondary) }.width(48)
+                    Button { addWithPanel() } label: {
+                        Image(systemName: "plus").font(.title3.weight(.semibold)).frame(width: 36, height: 36).background(.primary.opacity(0.12), in: Circle())
+                    }.help("Add files or folders").accessibilityLabel("Add Music")
+                }.buttonStyle(.plain).padding(.top, 24)
+            }
+            Spacer(minLength: 0)
+        }.padding(.vertical, 16)
+    }
+
+    /// One song. An album alone has numbers, a mixed list the covers and the albums.
+    func row(_ i: Int, _ t: Track, mixed: Bool) -> some View {
+        let now = t.id == current?.id
+        return HStack(spacing: 14) {
+            Group {
+                if now { Image(systemName: p.paused ? "pause.fill" : "speaker.wave.2.fill").accessibilityLabel(p.paused ? "Paused" : "Playing") } else { Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary) }
+            }.frame(width: 26)
+            if mixed && art { CoverView(url: t.url, side: 40) }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(t.title).fontWeight(now ? .semibold : .regular).foregroundStyle(t.playable ? .primary : .secondary)
+                if mixed && !t.artist.isEmpty { Text(t.artist).font(.callout).foregroundStyle(.secondary) }
+            }.frame(minWidth: 150, maxWidth: .infinity, alignment: .leading)
+            if mixed { Text(t.album).foregroundStyle(.secondary).frame(maxWidth: 190, alignment: .leading) }
+            Text(t.format).foregroundStyle(t.playable ? .secondary : .tertiary).frame(width: 92, alignment: .leading)
+            Text(mmss(t.seconds)).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
+            Menu { actions([t.id]) } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("More")
+        }.lineLimit(1).frame(minHeight: mixed ? 52 : 42)
+    }
+
+    @ViewBuilder func actions(_ ids: Set<Track.ID>) -> some View {
+        Button("Play") { play(ids) }
+        Button("Remove from Playlist") { p.remove(ids) }
+    }
+
+    func play(_ ids: Set<Track.ID>) { if let r = p.tracks.firstIndex(where: { ids.contains($0.id) }) { p.play(row: r) } }
+
+    private let side = EdgeInsets(top: 0, leading: 28, bottom: 0, trailing: 28)
+
+    var playlist: some View {
+        let mixed = Set(p.tracks.map(\.album)).count > 1
+        return List(selection: $sel) {
+            if let top { header(top).listRowSeparator(.hidden).selectionDisabled().listRowInsets(side) }
+            ForEach(Array(p.tracks.enumerated()), id: \.element.id) { row($0.offset, $0.element, mixed: mixed).listRowInsets(side) }
+            if !p.tracks.isEmpty {
+                Text("\(p.tracks.count) song\(p.tracks.count == 1 ? "" : "s"), \(Int(p.tracks.map(\.seconds).reduce(0, +) / 60)) minutes")
+                    .foregroundStyle(.secondary).padding(.vertical, 16).listRowSeparator(.hidden).selectionDisabled().listRowInsets(side)
+            }
         }
-        .alternatingRowBackgrounds(.disabled)
-        .scrollContentBackground(.hidden)
-        .tableColumnHeaders(.hidden)
-        .scrollIndicators(.never, axes: .horizontal)
-        .contextMenu(forSelectionType: Track.ID.self) { ids in
-            Button("Play") { if let r = p.tracks.firstIndex(where: { ids.contains($0.id) }) { p.play(row: r) } }
-            Button("Remove from Playlist") { p.remove(ids) }
-        } primaryAction: { ids in   // double-click
-            if let r = p.tracks.firstIndex(where: { ids.contains($0.id) }) { p.play(row: r) }
-        }
+        .listStyle(.inset).scrollContentBackground(.hidden)
+        .safeAreaInset(edge: .bottom) { NowPlaying(p: p, track: current, selected: selectedRow).padding(.horizontal, 28).padding(.bottom, 16) }
+        .contextMenu(forSelectionType: Track.ID.self) { actions($0) } primaryAction: { play($0) }   // double-click
         .onDeleteCommand { p.remove(sel) }
         .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
             for pr in providers {
@@ -598,34 +603,57 @@ struct CoverView: View {
         }
         .frame(width: side, height: side).clipped()   // square corners: album art is square
         .accessibilityHidden(true)
-        .task(id: url) { if let url { image = await Cover.of(url) } else { image = nil } }
+        .task(id: url) { if let url { image = side > 80 ? await Cover.large(url) : await Cover.of(url) } else { image = nil } }
     }
 }
 
-/// The playing album's colours behind the list, faint: something for the glass to show.
-struct Wash: View {
-    let url: URL?
-    @State private var image: NSImage?
+/// The player's glass: clear, with light on its edge. Solid where there is no glass.
+struct Floating: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var plain
 
-    var body: some View {
-        ZStack {
-            Color(nsColor: .textBackgroundColor)
-            if let image, !plain {
-                GeometryReader { g in
-                    Image(nsImage: image).resizable().frame(width: g.size.width, height: g.size.height).blur(radius: 90, opaque: true).saturation(2.2).opacity(0.16)
-                }
+    func body(content: Content) -> some View {
+        let dark = scheme == .dark
+        Group {
+            if #available(macOS 26, *), !plain {
+                content.background(.white.opacity(dark ? 0.04 : 0.18), in: Capsule()).glassEffect(.regular.interactive(), in: .capsule)
+            } else {
+                content.background(dark ? Color(white: 0.2) : .white, in: Capsule())
             }
         }
-        .ignoresSafeArea().accessibilityHidden(true)
-        .task(id: url) { if let url { image = await Cover.of(url) } else { image = nil } }
+        .overlay { Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(dark ? 0.3 : 0.9), .white.opacity(dark ? 0.08 : 0.4)], startPoint: .top, endPoint: .bottom), lineWidth: 1).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(dark ? 0.4 : 0.2), radius: 16, y: 6)
     }
 }
 
-/// In the bar: what plays, and where it is.
+/// One colour behind everything: the playing album's, deep in dark mode and pale in light mode, whatever its cover, so that text always reads the same.
+/// It fades over when another album plays. ETA's purple while there is no cover, grey for a cover without colour.
+struct Wash: View {
+    let url: URL?
+    private static let eta = 0.72
+    @State private var hue: Double? = Wash.eta
+    @Environment(\.accessibilityReduceTransparency) private var plain
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        Group {
+            if plain { Color(white: dark ? 0.09 : 0.9) } else { Color(hue: hue ?? 0, saturation: hue == nil ? 0 : dark ? 0.75 : 0.34, brightness: dark ? 0.31 : 0.92) }
+        }
+        .ignoresSafeArea().accessibilityHidden(true)
+        .task(id: url) {
+            var found: Double? = Self.eta
+            if let url, await Cover.of(url) != nil { found = await Cover.hue(url) }
+            withAnimation(still ? nil : .easeInOut(duration: 1)) { hue = found }
+        }
+    }
+}
+
+/// The player, floating over the songs: its buttons, what plays, and where it is.
 struct NowPlaying: View {
     @ObservedObject var p: Player
-    let track: Track?
+    let track: Track?, selected: Int?
     @State private var scrub: Double?
     @AppStorage("albumArt") private var art = true
 
@@ -640,22 +668,59 @@ struct NowPlaying: View {
     var body: some View {
         let pl = p.player
         let pos = pl?["position_s"] as? Double ?? 0, dur = pl?["duration_s"] as? Double ?? 0
-        HStack(spacing: 10) {
-            if art { CoverView(url: track?.url, side: 30) }
-            VStack(alignment: .leading, spacing: 0) {
-                Text(track?.title ?? pl?["track"] as? String ?? "Not Playing").font(.callout.weight(.semibold))
-                if let quality { Text(quality).font(.caption).foregroundStyle(.secondary) }
-            }.lineLimit(1).frame(width: 180, alignment: .leading).help([track?.title, track?.artist, track?.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
-            Text(mmss(scrub ?? pos)).monospacedDigit().font(.caption)
-            Slider(value: Binding(get: { scrub ?? pos }, set: { scrub = $0 }), in: 0...max(dur, 1)) { editing in
-                if !editing, let s = scrub {
-                    p.run("play seek \(s)")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { scrub = nil }   // until the new position arrives
-                }
+        HStack(spacing: 18) {
+            HStack(spacing: 18) {
+                Button { p.run("play prev") } label: { Label("Previous", systemImage: "backward.fill") }.help("Previous")
+                Button { p.playPause(selected: selected) } label: {
+                    (pl != nil && !p.paused ? Label("Pause", systemImage: "pause.fill") : Label("Play", systemImage: "play.fill")).font(.system(size: 24)).frame(width: 26)
+                }.keyboardShortcut(.space, modifiers: []).help("Play or pause")
+                Button { p.run("play next") } label: { Label("Next", systemImage: "forward.fill") }.help("Next")
+            }.font(.system(size: 18)).labelStyle(.iconOnly).buttonStyle(.plain)
+            if art { CoverView(url: track?.url, side: 40) }
+            VStack(spacing: 1) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(track?.title ?? pl?["track"] as? String ?? "Not Playing").fontWeight(.semibold)
+                        Text([track?.artist, track?.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")).font(.callout)
+                    }
+                    Spacer(minLength: 0)
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text("\(mmss(scrub ?? pos)) / \(mmss(dur))").monospacedDigit()
+                        if let quality { Text(quality) }
+                    }.font(.caption).foregroundStyle(.secondary)
+                }.lineLimit(1)
+                Line(at: scrub ?? pos, of: dur) { s, done in
+                    scrub = s
+                    if done {
+                        p.run("play seek \(s)")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { scrub = nil }   // until the new position arrives
+                    }
+                }.disabled(pl == nil || dur <= 0)
             }
-            .controlSize(.small).disabled(pl == nil).frame(minWidth: 60, idealWidth: 160, maxWidth: 300).accessibilityLabel("Position")
-            Text(mmss(dur)).monospacedDigit().font(.caption)
         }
-        .padding(.horizontal, 8)
+        .padding(.leading, 26).padding(.trailing, 30).frame(height: 66).frame(maxWidth: 860).modifier(Floating())
+    }
+}
+
+/// Where the song is: a thin line, thicker under the pointer. Click or drag to move in the song.
+struct Line: View {
+    let at: Double, of: Double, move: (Double, Bool) -> Void
+    @State private var over = false
+
+    init(at: Double, of: Double, move: @escaping (Double, Bool) -> Void) { (self.at, self.of, self.move) = (at, of, move) }
+
+    var body: some View {
+        GeometryReader { g in
+            let to = { (x: CGFloat) in min(max(x / max(g.size.width, 1), 0), 1) * of }
+            ZStack(alignment: .leading) {
+                Capsule().fill(.primary.opacity(0.2))
+                Capsule().fill(.primary.opacity(0.75)).frame(width: of > 0 ? g.size.width * min(max(at / of, 0), 1) : 0)
+            }
+            .frame(height: over ? 6 : 3).frame(maxHeight: .infinity).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { move(to($0.location.x), false) }.onEnded { move(to($0.location.x), true) })
+        }
+        .frame(height: 14).onHover { over = $0 }
+        .accessibilityElement().accessibilityLabel("Position").accessibilityValue("\(mmss(at)) of \(mmss(of))")
+        .accessibilityAdjustableAction { move(min(max(at + ($0 == .increment ? 10 : -10), 0), of), true) }
     }
 }
