@@ -446,6 +446,10 @@ struct ContentView: View {
 
     @ToolbarContentBuilder var bar: some ToolbarContent {
         ToolbarItem(placement: .principal) { Spacer() }   // the buttons to the right
+        if !panel {   // with the panel closed: its three icons, on their own piece of glass
+            ToolbarItem(placement: .primaryAction) { EtaPanel(p: p, pill: { panel = true }) }
+            if #available(macOS 26, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
+        }
         ToolbarItemGroup(placement: .primaryAction) {
             if p.loading > 0 { ProgressView().controlSize(.small) }
             Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders")
@@ -571,7 +575,7 @@ struct InstallBanner: View {
                   "ETA Player adds the ETA output to Sound settings, starts ETA's background service and installs the eta and eta-tui commands. It asks for your password once; sound stops for a moment.")
         }
         HStack(alignment: .top, spacing: 12) {
-            Tile(icon: "arrow.down", color: Tone.blue)
+            Tile(icon: "arrow.down")
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline)
                 Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
