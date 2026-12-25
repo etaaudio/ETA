@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **The Receivers list in ETA Player has fewer rows.** "Check for update" is in the receiver's own row, and its version shows once you press it. With one DAC there is one switch, not two; more DACs bring their switches back.
+
 ## [1.2.0] - 2026-12-25
 
 Receivers join the music by themselves. Tested on computers with pretend DACs, not with real receivers yet.
