@@ -423,16 +423,15 @@ struct ContentView: View {
         .sheet(isPresented: $updating) { UpdateReceiver(p: p, file: $updateFile) }
     }
 
-    /// The list and the receiver's panel are glass, over the playing album's colours. Before macOS 26: macOS's own side panel.
+    /// The list and the receiver's panel are glass, over the playing album's colours.
     @ViewBuilder var beside: some View {
-        let receiver = EtaPanel(p: p, pairedRow: { AnyView(CheckUpdate(p: p, name: $0, caption: $1, toggle: $2)) }).scrollContentBackground(.hidden)
+        let receiver = EtaPanel(p: p, pairedRow: { AnyView(CheckUpdate(p: p, name: $0, caption: $1, toggle: $2)) }, sidebar: true).scrollContentBackground(.hidden)
         HStack(spacing: 16) {   // two sheets over the album's colours
             playlist.padding(.vertical, 10).padding(.trailing, 6).modifier(Sheet())
             if panel { receiver.frame(width: 364).modifier(Sheet()) }
         }
         .modifier(OneGlass()).animation(still ? nil : .smooth, value: panel)
         .padding([.horizontal, .bottom], 16).padding(.top, 8)
-        .background { if #available(macOS 26, *) { Artwork(url: art ? current?.url : nil) } }
         .background { Wash(url: art ? current?.url : nil) }
         .toolbarBackground(.hidden, for: .windowToolbar)   // nothing scrolls under it
     }
@@ -591,14 +590,14 @@ struct Sheet: ViewModifier {
     func body(content: Content) -> some View {
         let dark = scheme == .dark, shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         if #available(macOS 26, *), !plain {
-            let frost = dark ? Color.black : .white   // a layer of its own: glass lets most of a tint's strength go
+            let frost = Color.white   // a layer of its own: glass lets most of a tint's strength go
             let inner = RoundedRectangle(cornerRadius: radius - 8, style: .continuous)
             content
-                .background(plate ? frost.opacity(dark ? 0.5 : 0.68) : .clear)
+                .background(plate ? frost.opacity(dark ? 0.03 : 0.55) : .clear)
                 .clipShape(plate ? inner : shape)
                 .overlay { if plate { inner.strokeBorder(.white.opacity(dark ? 0.12 : 0.6), lineWidth: 1).allowsHitTesting(false) } }
                 .padding(plate ? 8 : 0)
-                .background(frost.opacity(plate ? 0.12 : dark ? 0.35 : 0.5))
+                .background(frost.opacity(dark ? 0.03 : plate ? 0.15 : 0.5))
                 .clipShape(shape).glassEffect(plate ? .regular : .regular.interactive(), in: shape)   // the bar's controls react to the pointer
                 .overlay {   // light on the edge: bright above, faint below
                     shape.strokeBorder(LinearGradient(colors: [.white.opacity(dark ? 0.55 : 1), .white.opacity(dark ? 0.1 : 0.4)], startPoint: .top, endPoint: .bottom), lineWidth: 1)
@@ -627,33 +626,26 @@ extension ToolbarContent {
     }
 }
 
-/// The playing album's colours behind everything, for the glass to show, fading over when another album plays; ETA's own while there is no cover.
+/// One colour behind everything: the playing album's, deep in dark mode and pale in light mode, whatever its cover, so that text always reads the same.
+/// It fades over when another album plays. ETA's purple while there is no cover, grey for a cover without colour.
 struct Wash: View {
     let url: URL?
-    static let eta = [Tone.purple, Tone.blue, Tone.green]
-    @State private var colors = Wash.eta
+    private static let eta = 0.72
+    @State private var hue: Double? = Wash.eta
     @Environment(\.accessibilityReduceTransparency) private var plain
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.colorScheme) private var scheme
-    private static let spots: [UnitPoint] = [UnitPoint(x: 0.05, y: 0), UnitPoint(x: 0.95, y: 0.15), UnitPoint(x: 0.75, y: 1), UnitPoint(x: 0.1, y: 0.95)]
 
     var body: some View {
-        ZStack {
-            plain ? Color(white: scheme == .dark ? 0.09 : 0.9) : Color(nsColor: .windowBackgroundColor)
-            if !plain {
-                GeometryReader { g in
-                    ForEach(0..<4, id: \.self) { i in
-                        let c = colors[i % colors.count]
-                        RadialGradient(colors: [c, c.opacity(0)], center: Self.spots[i], startRadius: 0, endRadius: max(g.size.width, g.size.height) * 0.62)
-                    }
-                }.opacity(scheme == .dark ? 0.55 : 0.6)
-            }
+        let dark = scheme == .dark
+        Group {
+            if plain { Color(white: dark ? 0.09 : 0.9) } else { Color(hue: hue ?? 0, saturation: hue == nil ? 0 : dark ? 0.68 : 0.34, brightness: dark ? 0.31 : 0.92) }
         }
         .ignoresSafeArea().accessibilityHidden(true)
         .task(id: url) {
-            let hues = if let url { await Cover.hues(url) } else { [Double]() }
-            let found = hues.map { Color(hue: $0, saturation: 0.7, brightness: 1) }
-            withAnimation(still ? nil : .easeInOut(duration: 1)) { colors = found.isEmpty ? Self.eta : found }
+            var found: Double? = Self.eta
+            if let url, await Cover.of(url) != nil { found = await Cover.hue(url) }
+            withAnimation(still ? nil : .easeInOut(duration: 1)) { hue = found }
         }
     }
 }
@@ -693,29 +685,5 @@ struct NowPlaying: View {
             Text(mmss(dur)).monospacedDigit().font(.caption)
         }
         .padding(.horizontal, 14).frame(height: 40)
-    }
-}
-
-/// The cover itself behind the glass, out of focus. macOS carries it on under the window's bar, mirrored and blurred, and a frost lies on it there.
-@available(macOS 26, *) struct Artwork: View {
-    let url: URL?
-    @State private var image: NSImage?
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var plain
-    @Environment(\.accessibilityReduceMotion) private var still
-
-    var body: some View {
-        GeometryReader { g in
-            if let image, !plain {
-                Image(nsImage: image).resizable().scaledToFill().frame(width: g.size.width, height: g.size.height).blur(radius: 22, opaque: true).clipped().saturation(2.2)
-                    .backgroundExtensionEffect().opacity(scheme == .dark ? 0.6 : 0.55).transition(.opacity).id(url)
-            }
-            Rectangle().fill(.thinMaterial).opacity(0.7).frame(height: g.safeAreaInsets.top).offset(y: -g.safeAreaInsets.top)
-        }
-        .accessibilityHidden(true)
-        .task(id: url) {
-            let found = if let url { await Cover.of(url) } else { NSImage?.none }
-            withAnimation(still ? nil : .easeInOut(duration: 1)) { image = found }
-        }
     }
 }
