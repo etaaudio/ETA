@@ -410,7 +410,7 @@ struct ContentView: View {
             HStack(spacing: 0) {
                 playlist
                 Divider()
-                EtaPanel(p: p, underReceiver: AnyView(CheckUpdate(p: p))).frame(width: 380)
+                EtaPanel(p: p, pairedRow: { AnyView(CheckUpdate(p: p, name: $0, caption: $1, toggle: $2)) }).frame(width: 380)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in parts.refresh() }
