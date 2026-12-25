@@ -412,11 +412,13 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
     @StateObject private var parts = SystemParts()   // Install.swift: the driver and etad this app carries
 
     @StateObject private var update = PlayerUpdate()   // CheckUpdate.swift
+    @AppStorage("albumArt") private var art = true
 
     var body: some Scene {
         WindowGroup("ETA Player") { ContentView(parts: parts) }.defaultSize(width: 1240, height: 760)
             .windowToolbarStyle(.unified(showsTitle: false))
             .commands {
+                CommandGroup(before: .toolbar) { Toggle("Show Album Art", isOn: $art) }   // the View menu
                 CommandGroup(after: .appInfo) {
                     Button("Check for Updates…") { update.check() }.disabled(update.busy || parts.busy)
                     Button("Uninstall ETA…") { parts.uninstall() }.disabled(parts.busy)
@@ -433,6 +435,7 @@ struct ContentView: View {
     @State private var updating = false     // the receiver's update window (UpdateReceiver.swift)
     @State private var updateFile: URL?
     @AppStorage("receiverPanel") private var panel = true
+    @AppStorage("albumArt") private var art = true
 
     var selectedRow: Int? { p.tracks.firstIndex { sel.contains($0.id) } }
 
@@ -461,9 +464,9 @@ struct ContentView: View {
                             .padding([.trailing, .bottom], 12).padding(.top, 4)
                     }
                 }
-                .background { Wash(url: current?.url) }
+                .background { Wash(url: art ? current?.url : nil) }
         } else {
-            playlist.background { Wash(url: current?.url) }
+            playlist.background { Wash(url: art ? current?.url : nil) }
                 .inspector(isPresented: $panel) { receiver.inspectorColumnWidth(min: 340, ideal: 372, max: 460) }
         }
     }
@@ -494,7 +497,7 @@ struct ContentView: View {
         Table(p.tracks, selection: $sel) {
             TableColumn("Title") { t in
                 HStack(spacing: 12) {
-                    CoverView(url: t.url, side: 40)
+                    if art { CoverView(url: t.url, side: 40) }
                     VStack(alignment: .leading, spacing: 1) {
                         Text(t.title).fontWeight(t.id == current?.id ? .semibold : .regular).foregroundStyle(t.playable ? .primary : .secondary).lineLimit(1)
                         if !t.artist.isEmpty { Text(t.artist).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
@@ -593,7 +596,8 @@ struct CoverView: View {
                 Image(systemName: "music.note").font(.system(size: side * 0.42)).foregroundStyle(.secondary)
             }
         }
-        .frame(width: side, height: side).clipShape(RoundedRectangle(cornerRadius: side * 0.18)).accessibilityHidden(true)
+        .frame(width: side, height: side).clipped()   // square corners: album art is square
+        .accessibilityHidden(true)
         .task(id: url) { if let url { image = await Cover.of(url) } else { image = nil } }
     }
 }
@@ -623,6 +627,7 @@ struct NowPlaying: View {
     @ObservedObject var p: Player
     let track: Track?
     @State private var scrub: Double?
+    @AppStorage("albumArt") private var art = true
 
     /// "Bit-perfect · 16-bit / 44.1 kHz". A DSD track: its own rate and how it travels, not the DoP carrier's 24-bit PCM rate.
     var quality: String? {
@@ -636,7 +641,7 @@ struct NowPlaying: View {
         let pl = p.player
         let pos = pl?["position_s"] as? Double ?? 0, dur = pl?["duration_s"] as? Double ?? 0
         HStack(spacing: 10) {
-            CoverView(url: track?.url, side: 30)
+            if art { CoverView(url: track?.url, side: 30) }
             VStack(alignment: .leading, spacing: 0) {
                 Text(track?.title ?? pl?["track"] as? String ?? "Not Playing").font(.callout.weight(.semibold))
                 if let quality { Text(quality).font(.caption).foregroundStyle(.secondary) }
