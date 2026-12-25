@@ -4,7 +4,16 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.13] - 2026-12-25
+
+Fixes for music that kept stopping or stayed silent, most of them in ETA Player on the Mac.
+
+- **Changing a setting in the middle of a song** (buffer, sends, USB cycle), or a dropout, no longer upsets the rest of it. ETA Player on the Mac opened a new stream and took the time already played for music waiting in the receiver. It then sent too slowly, by the most it may (500 ppm), until the buffer was empty: a stop every few seconds with a small buffer, about every 37 s with 20 ms. Early in a song it sent the start again, too fast, and the rest could stay silent. Since 1.1.5.
+- **A speed correction no real DAC needs** (over 200 ppm) isn't kept for the next song.
 - **Standby**: pressing play (start, resume, next, previous) sets the sender back to normal, on the Mac, Windows and Linux. Before, a song was shown as playing while nothing was sent.
+- **After a dropout** the sender opens a new stream at once. It waited about 1.5 s for its own old stream.
+- **Windows**: the sender takes only a speaker that answers as ETA's own.
+- **Receiver**: a lost packet never brings back old sound.
 
 ## [1.1.12] - 2026-12-25
 
