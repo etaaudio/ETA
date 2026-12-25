@@ -4,6 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **New: one simple card in ETA Player on the Mac** in place of the Receiver and Settings sections. A colour says how it plays, below it the way from your Mac to the DAC, and three ways to play: Quick (5 ms buffer), Everyday (20 ms) and Safest (500 ms). The blocks show how the sends fill the buffer.
+- **Every setting is still there,** under "Details for experts". Your own values stay as they are.
+
 ## [1.1.7] - pre-release
 
 1.1.6 with buttons that find updates, for the receiver and for ETA itself.
