@@ -4,6 +4,14 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.7] - pre-release
+
+1.1.6 with a button that finds the receiver's update.
+
+- **New: "Check for update" under the receiver in ETA Player.** It looks for a newer version of the receiver's system on GitHub and offers to install it. A receiver on a stable version is offered stable versions only. For βETA OS 1.2.0-beta.2 and newer.
+- **It looks only when you press the button,** never by itself, and the request says nothing about you or the receiver. Dropping a `.update` file keeps working.
+- **Fixed: the position shown jumped at a pause,** to about twice the time played, and stood at the old place when a new list started.
+
 ## [1.1.6] - pre-release
 
 1.1.5 with one new thing in ETA Player on the Mac: it can update the receiver.
