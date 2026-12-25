@@ -4,6 +4,13 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.1.6] - pre-release
+
+1.1.5 with one new thing in ETA Player on the Mac: it can update the receiver.
+
+- **New: update the receiver from ETA Player.** Drop a `.update` file on the window, or press "Update Receiver". It shows the receiver's version and what it becomes, asks first, then shows how far it is. `eta rx update <file>` does the same. For Beta-OS 1.2.0-beta.2 and newer; other receivers say that they can't.
+- **ETA Player never looks for newer versions.** You choose the file.
+
 ## [1.1.5] - pre-release
 
 1.1.4 with four more fixes in ETA Player on the Mac. Receivers can stay on 1.1.0.
