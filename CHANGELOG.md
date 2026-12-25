@@ -4,6 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **ETA Player shows your Mac, the receiver and the DAC with the sidebar hidden too:** three small icons at the top, with the status as the colour of the lines between them. A click opens the sidebar. With the sidebar open they show only there.
+- **The icons in ETA Player's sidebar are one colour.** Colour is for the bars and the status.
+
 ## [1.2.1] - 2026-12-25
 
 ETA Player on the Mac has a new look. Receivers can stay as they are.
