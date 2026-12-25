@@ -142,9 +142,10 @@ enum Releases {
     }
 }
 
-/// Under the receiver in the panel: its version, the button, what it found, and the update itself.
+/// The paired receiver's row in the panel: its name and DAC, the update button, and its switch.
 struct CheckUpdate: View {
     @ObservedObject var p: Player
+    let name: String, caption: String, toggle: AnyView
     @State private var found: Releases.Found?
     @State private var foundFor = ""      // the system and version it was found for: another receiver starts afresh
     @State private var checking = false
@@ -158,19 +159,28 @@ struct CheckUpdate: View {
     var running: String { p.status["rx_version"] as? String ?? "" }
 
     var body: some View {
-        if Releases.repos[system] != nil {
-            let f = foundFor == system + running ? found : nil
-            let r = Self.row(p.status, found: f, checking: checking, getting: getting, error: error, started: started)
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(r.title).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
-                    Text(r.note).font(.caption).foregroundStyle(r.red ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary)).fixedSize(horizontal: false, vertical: true)
+        let f = foundFor == system + running ? found : nil
+        let r: Row? = Releases.repos[system] == nil ? nil : Self.row(p.status, found: f, checking: checking, getting: getting, error: error, started: started)
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                if !caption.isEmpty { small(caption) }
+                if let r, r.note != "Installed" {   // the version only once the button was pressed
+                    small(r.title)
+                    if !["Up to date", "Checking"].contains(r.note) { small(r.note, red: r.red) }
                 }
-                Spacer(minLength: 4)
-                if r.spin { ProgressView().controlSize(.small) }
-                if let b = r.button { Button(b) { if b == "Install" { install() } else { check() } } }
             }
+            Spacer(minLength: 0)
+            if let r {
+                if r.spin { ProgressView().controlSize(.small) }
+                if let b = r.button { Button(r.note == "Up to date" ? r.note : b) { if b == "Install" { install() } else { check() } }.controlSize(.small).fixedSize().help(b) }
+            }
+            toggle
         }
+    }
+
+    func small(_ text: String, red: Bool = false) -> some View {
+        Text(text).font(.caption).monospacedDigit().foregroundStyle(red ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary)).fixedSize(horizontal: false, vertical: true)
     }
 
     /// What the row says. The status comes from etad: an update from a dropped file shows here too.
