@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **New in ETA Player on the Mac: choose the receiver or the DAC from the card.** With another receiver or DAC to choose from, its circle has a small arrow; click it and pick one. While several play together, each line says "Only …", as the others then stop.
+
 ## [1.1.8] - 2026-12-25
 
 1.1.7 with a simpler ETA Player on the Mac, and fixes for Windows and Linux receivers. Receivers can stay as they are.
