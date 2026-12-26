@@ -25,6 +25,10 @@ import Network
         check(then { $0.title = "B"; $0.at = 0 } && then { $0.playing = false; $0.at = 11 } && then { $0.at = 90 } && then { $0 = Playing() }, "another song, pause, a jump and stop are")
         check(Link.service(key) == Link.service(key) && Link.service(key) != Link.service(other), "the Bluetooth name is the key's own")
 
+        let list = (0..<20_000).map { "Song \($0)" }, packed = Shelved.pack(list)!
+        check(Shelved.open(packed.data) == list && Shelved.pack(list)!.version == packed.version && Shelved.pack(list + ["one more"])!.version != packed.version, "a library arrives as it was sent, and only a changed one is another version")
+        check((Shelved.open(Data([1, 2, 3])) as [String]?) == nil, "a damaged one is left alone")
+
         let p = Link.parameters(key)
         p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let l = try NWListener(using: p)
