@@ -128,7 +128,7 @@ Building from source, configuration and real-time tuning: **[docs/INSTALL.md](IN
 
 ## Bit-perfect playback on the Mac
 
-macOS mixes every app through its own audio system, so most players (Apple Music, Spotify) can't be bit-perfect. ETA's built-in player bypasses it and sends a file's own samples, at its own rate and bit depth, straight to the DAC.
+macOS passes the sound of other apps (Apple Music, Spotify) through its own audio system. Whether every bit stays the same on the way hasn't been measured yet. ETA's built-in player bypasses it and sends a file's own samples, at its own rate and bit depth, straight to the DAC.
 
 **ETA Player** (in Applications after installing) is that player with a window: drag files or whole folders onto it, double-click to play. A folder also joins the library: one album shows there, several go to the playlist as well. Each track is read into RAM before it plays (and the next one while it plays), so playback never waits on the disk. The panel beside the playlist shows what eta-tui shows (receiver, DAC, buffer level, clock, glitches) and holds its settings: send cycle, receiver buffer, receiver DAC, network path and pairing. There's no volume control on purpose: set the level on the DAC or amplifier, so the samples stay untouched.
 
