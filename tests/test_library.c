@@ -77,6 +77,17 @@ static void test_tags(void)
         if (rand() % 3 == 0) d.n = 1 + (size_t)rand() % d.n;
         read_it(&d, EXT[rand() % 5 ? n % 4 : rand() % 7], true, &t); tags_free(&t);
     }
+    enum { NEST = 100000, ALL = 16 + 12 * NEST };   /* boxes in boxes, 100,000 deep: no crash */
+    uint8_t *nest = calloc(1, ALL);
+    memcpy(nest, "\0\0\0\010ftyp", 8);
+    for (int i = -1; i < NEST; i++) {
+        uint8_t *b = i < 0 ? nest + 8 : nest + 16 + 12 * i;
+        uint32_t len = (uint32_t)(nest + ALL - b);
+        for (int k = 0; k < 4; k++) b[k] = (uint8_t)(len >> (24 - 8 * k));
+        memcpy(b + 4, i < 0 ? "moov" : "meta", 4);
+    }
+    FILE *deep = fmemopen(nest, ALL, "rb");
+    tags_read(deep, "m4a", true, &t); tags_free(&t); fclose(deep); free(nest);
     memset(&t, 0, sizeof t); tags_from_name("C:\\Music\\Pink Floyd - Animals [DSD64]\\02 - Dogs_DSD64.dsf", &t);
     assert(!strcmp(t.title, "Dogs") && !strcmp(t.artist, "Pink Floyd") && !strcmp(t.album, "Animals")); tags_free(&t);
     tags_from_name("/home/x/Downloads/Artist - Song (DSD256).dsf", &t); assert(!strcmp(t.title, "Song") && !strcmp(t.artist, "Artist") && !t.album); tags_free(&t);

@@ -335,7 +335,7 @@ static void boxes(const uint8_t *b, size_t n, int deep, bool pic, tags *t)
         const uint8_t *id = b + i + 4, *in = b + i + 8;
         size_t m = (size_t)len - 8;
         if (!memcmp(id, "ilst", 4)) ilst(in, m, pic, t);
-        else if (!memcmp(id, "meta", 4) && m > 4) boxes(in + 4, m - 4, deep + 1, pic, t);
+        else if (deep < 8 && !memcmp(id, "meta", 4) && m > 4) boxes(in + 4, m - 4, deep + 1, pic, t);
         else if (deep < 8 && (!memcmp(id, "trak", 4) || !memcmp(id, "mdia", 4) || !memcmp(id, "minf", 4) || !memcmp(id, "stbl", 4) || !memcmp(id, "udta", 4))) boxes(in, m, deep + 1, pic, t);
         else if (!memcmp(id, "mvhd", 4) && m >= 32) { bool w = in[0] == 1; double per = (double)be(in + (w ? 20 : 12), 4); if (per > 0) t->seconds = (double)be(in + (w ? 24 : 16), w ? 8 : 4) / per; }
         else if (!memcmp(id, "stsd", 4) && m >= 8 + 36) {
