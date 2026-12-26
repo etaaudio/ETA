@@ -167,12 +167,12 @@ func dsdName(_ fs: Int) -> String { fs % 2822400 == 0 ? "DSD\(fs / 44100)" : "DS
 
 /// Files and folders (recursively, in name order) to the audio files among them.
 func audioFiles(_ urls: [URL]) -> [URL] {
-    urls.flatMap { u -> [URL] in
+    urls.filter { !$0.pathComponents.contains("@eaDir") }.flatMap { u -> [URL] in   // @eaDir: a Synology's own copies, also in playlists saved with them
         var dir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: u.path, isDirectory: &dir) else { return [] }
         if !dir.boolValue { return Track.extensions.contains(u.pathExtension.lowercased()) ? [u] : [] }
         let all = FileManager.default.enumerator(at: u, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)?.compactMap { $0 as? URL } ?? []
-        return all.filter { Track.extensions.contains($0.pathExtension.lowercased()) && !$0.pathComponents.contains("@eaDir") }   // @eaDir: a Synology's own copies
+        return all.filter { Track.extensions.contains($0.pathExtension.lowercased()) && !$0.pathComponents.contains("@eaDir") }
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 }
@@ -188,13 +188,14 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
     @Published var interfaces: [String: Any] = [:]
     @Published var message: String?
     @Published var loading = 0
+    private var unread: [String] = []   // the saved playlist's files that are not in tracks yet
     private var queueRows: [Int] = []   // etad's queue index -> row in tracks
     private var timer: Timer?
     private var ticks = 0
     var watched = false   // by a phone (Remote.swift)
 
     init() {
-        add(urls: (UserDefaults.standard.stringArray(forKey: "playlist") ?? []).map { URL(fileURLWithPath: $0) }, save: false)
+        restore()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
         }
@@ -246,14 +247,33 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
         }
     }
 
-    func add(urls: [URL], save: Bool = true) {
+    /// The saved playlist, showing as it is read: on a NAS thousands of files take minutes.
+    // ponytail: one file after another, and a song played meanwhile queues only what shows; read several at once if that is too slow
+    private func restore() {
+        unread = UserDefaults.standard.stringArray(forKey: "playlist") ?? []
+        let paths = unread
+        loading += 1
+        Task.detached {
+            var new: [Track] = [], done = 0, shown = Date()
+            for (i, path) in paths.enumerated() {
+                new += audioFiles([URL(fileURLWithPath: path)]).map(Track.init)
+                guard i + 1 == paths.count || shown.timeIntervalSinceNow < -0.5 else { continue }
+                let batch = new, n = i + 1 - done
+                await MainActor.run { self.tracks += batch; self.unread.removeFirst(n) }
+                (new, done, shown) = ([], i + 1, Date())
+            }
+            await MainActor.run { self.loading -= 1 }
+        }
+    }
+
+    func add(urls: [URL]) {
         loading += 1
         Task.detached {
             let new = audioFiles(urls).map(Track.init)
             await MainActor.run {
                 self.tracks += new
                 self.loading -= 1
-                if save { self.save() }
+                self.save()
             }
         }
     }
@@ -264,7 +284,8 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
         save()
     }
 
-    func save() { UserDefaults.standard.set(tracks.map(\.url.path), forKey: "playlist") }
+    /// With the files still to be read: a change made meanwhile must not lose them.
+    func save() { UserDefaults.standard.set(tracks.map(\.url.path) + unread, forKey: "playlist") }
 
     /// Play from this row. etad takes up to 200 tracks: a window around it.
     func play(row: Int, at: Double = 0) {
@@ -402,7 +423,7 @@ struct ContentView: View {
         }
         ToolbarItem(placement: .principal) { Spacer() }   // the buttons to the right
         ToolbarItemGroup(placement: .primaryAction) {
-            if p.loading > 0 { ProgressView().controlSize(.small) }
+            if p.loading > 0 { ProgressView().controlSize(.small).padding(.leading, 10) }   // clear of the glass's round end
             if !browsing { Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders") }   // the library has its own folders
             Menu {
                 if Remote.used { Button("iPhone Remote…") { phone = true } }
@@ -497,7 +518,7 @@ struct ContentView: View {
         .onDeleteCommand { p.remove(sel) }
         .dropDestination(for: URL.self) { u, _ in drop(u); return true } isTargeted: { dropping = $0 }
         .overlay {
-            if p.tracks.isEmpty && p.loading == 0 {
+            if p.tracks.isEmpty && p.loading > 0 { ProgressView("Loading playlist…") } else if p.tracks.isEmpty {
                 ContentUnavailableView("Drop music here", systemImage: "music.note.list",
                                        description: Text("FLAC, ALAC, WAV, AIFF or CAF (DSF and DFF in beta): files or whole folders.\nEach track plays bit-perfect from RAM."))
             }
