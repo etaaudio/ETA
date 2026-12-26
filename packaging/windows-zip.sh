@@ -19,7 +19,7 @@ make -C windows
 
 rm -rf "$OUT" "$OUT.zip"
 mkdir -p "$OUT/driver"
-cp $TX/eta-send.exe windows/eta-player.exe $TX/drv-check.exe $TX/direct-check.exe $TX/eta-driver.exe $TX/eta-proppage.dll $TX/eta-direct.dll eta-receiver/tools/eta-tui/target/release/eta-tui.exe "$OUT/"
+cp $TX/eta-send.exe eta-player/windows/eta-player.exe $TX/drv-check.exe $TX/direct-check.exe $TX/eta-driver.exe $TX/eta-proppage.dll $TX/eta-direct.dll eta-receiver/tools/eta-tui/target/release/eta-tui.exe "$OUT/"
 cp $TX/driver/x64/Release/package/* "$OUT/driver/"
 cp $TX/driver/x64/Release/package.cer $TX/driver/LICENSE-MS-PL "$OUT/driver/"
 cp packaging/windows/install.ps1 packaging/windows/uninstall.ps1 LICENSE "$OUT/"

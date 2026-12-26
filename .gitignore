@@ -1,5 +1,4 @@
 # Build outputs
-/windows/*.exe
 /tools/eta-mkfile
 *.o
 *.dSYM/
