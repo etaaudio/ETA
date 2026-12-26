@@ -4,6 +4,12 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **ETA Player on the Mac: search from anywhere.** The magnifying glass in the bar (⌘F) searches your library from the playlist too, and **+** puts an album or a song on the playlist. It replaces the field in the library. An album is one line, however many of its songs fit.
+- **Filters suggest themselves.** Type "col" and *Color* comes up; click it, and the colors of your library are listed, those with the most albums first. Genre, year, tempo, artist and composer work the same way.
+- **Colors find names too:** "blue" finds albums with a blue cover first, then those with blue in a name, a title or another tag.
+- **Typos are forgiven:** when nothing fits, "mornign" finds *Morning*.
+- **Fixed: songs added while music played never got their turn.** They now follow when the songs before them end, after a short pause.
+
 ## [1.2.10] - 2026-12-26
 
 Changes ETA Player on the Mac only. Receivers can stay as they are.
