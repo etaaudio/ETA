@@ -57,6 +57,3 @@ The test signal is full-scale noise: **never play it through speakers or headpho
 | M3 plug-in | 10-minute test-signal WAV through a player in exclusive mode verifies, also on an `S32_LE`-only DAC | Not yet run |
 | M4 clock loop | 8 hours on two DACs, one ≥100 ppm off, within Goals 1 and 6 | Not yet run |
 
-## Feasibility (M0) results
-
-[docs/spikes/M0.md](spikes/M0.md): BPF send path, Mac → Pi arrival timing, and the first Wi-Fi measurement.

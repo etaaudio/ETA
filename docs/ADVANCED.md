@@ -277,7 +277,6 @@ Keys: `b` buffer level (10–500 ms, from 1 ms in busy mode; smaller is lower la
 *   [docs/SPEC.md](https://github.com/etaaudio/eta-protocol/blob/main/docs/SPEC.md): the ETA version 1 wire protocol (CC BY 4.0).
 *   [docs/designs/eta_design.md](designs/eta_design.md): architecture, clock loop, pacing, receiver, Mac plug-in contract.
 *   [docs/status-socket.md](https://github.com/etaaudio/eta-protocol/blob/main/docs/status-socket.md): the status/control socket both ends serve (used by `eta-tui`).
-*   [docs/spikes/M0.md](spikes/M0.md): feasibility measurements (including Wi-Fi).
 
 ## Layout
 
