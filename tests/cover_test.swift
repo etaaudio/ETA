@@ -1,9 +1,9 @@
-// mac/App/Cover.swift: which colour a cover gives the window. make -C mac test-app
+// mac/App/Cover.swift: which colour a cover gives the window, and which covers are too big. make -C mac test-app
 // SPDX-License-Identifier: MIT
 import AppKit
 
 @main struct Test {
-    static func main() {
+    static func main() async {
         var bad = 0
         func ck(_ what: String, _ ok: Bool) { if !ok { bad += 1; print("FAIL \(what)") } }
         func px(_ parts: (Int, [UInt8])...) -> [UInt8] { parts.flatMap { n, c in (0..<n).flatMap { _ in c + [255] } } }
@@ -32,6 +32,20 @@ import AppKit
         ck("the front cover, and the title beside it", t.picture == Data([9, 0, 9]) && t.title == "Song")
         ck("another picture where there is no front", dsf(back).picture == Data([7, 7]))
         ck("a broken picture gives none", dsf(frame("APIC", [1] + mime + [3, 65])).picture == nil && dsf(frame("APIC", [0, 65])).picture == nil)
+
+        // A cover in the album's folder: shown, unless opening it would need too much memory.
+        func cover(_ side: Int) async -> NSImage? {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("eta-cover-test-\(getpid())-\(side)")
+            try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: dir) }
+            let c = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+            let d = CGImageDestinationCreateWithURL(dir.appendingPathComponent("cover.png") as CFURL, "public.png" as CFString, 1, nil)!
+            CGImageDestinationAddImage(d, c.makeImage()!, nil)
+            precondition(CGImageDestinationFinalize(d))
+            return await Cover.of(dir.appendingPathComponent("song.wav"))
+        }
+        let normal = await cover(600), huge = await cover(8000)
+        ck("a normal cover is shown, small", normal?.size == NSSize(width: 160, height: 160))
+        ck("one of 64 million pixels counts as none", huge == nil)
         print(bad == 0 ? "ok   a cover's colour" : "\(bad) failed"); exit(bad == 0 ? 0 : 1)
     }
 }

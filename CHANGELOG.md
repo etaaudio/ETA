@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **ETA Player's app icon on the Mac has more depth.** The two pentagons and the golden wave float one above the other, each with its own shadow on the layer below.
+
 ## [1.2.6] - 2026-12-25
 
 New for ETA Player on the Mac, and for the Mac and Linux senders over Wi-Fi. Receivers can stay as they are.
