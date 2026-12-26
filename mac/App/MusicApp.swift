@@ -55,7 +55,7 @@ final class MusicApp: @unchecked Sendable {
         case .next: app.perform(Selector(("nextTrack")))
         case .previous: app.perform(Selector(("backTrack")))   // the start of the song first, as everywhere
         case .seek: if let at, at.isFinite, at >= 0 { app.setValue(at, forKey: "playerPosition") }
-        case .song, .receiver, .mode: break
+        default: break
         }
     }
 

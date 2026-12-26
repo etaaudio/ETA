@@ -301,7 +301,7 @@ struct ContentView: View {
             Button("OK") { p.message = nil }
         } message: { Text(p.message ?? "") }
         .onChange(of: p.player == nil || p.paused ? nil : Set(p.tracks.map(\.url.path)), initial: true) { library.playing = $1 }   // the covers of other albums are looked at later
-        .onAppear { Remote.shared.p = p; MediaKeys.shared.p = p; SmallPlayer.shared.p = p; WidgetFeed.shared.p = p }
+        .onAppear { Remote.shared.p = p; Remote.shared.shelf.library = library; MediaKeys.shared.p = p; SmallPlayer.shared.p = p; WidgetFeed.shared.p = p }
         .sheet(isPresented: $updating) { UpdateReceiver(p: p, file: $updateFile) }
     }
 
@@ -317,6 +317,7 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.15), value: over)
         .navigationTitle("")
         .background { Wash(url: art ? current?.url : nil) }
+        .background { BarClick { if folded, browsing || !p.tracks.isEmpty { toCovers() } } }
         .toolbar { bar }
         .toolbarBackground(.hidden, for: .windowToolbar)
     }
@@ -392,11 +393,14 @@ struct ContentView: View {
         let artists = Set(p.tracks.filter { $0.album == t.album }.map(\.artist))
         let playing = p.player != nil && !p.paused
         return HStack(spacing: 32) {
-            if art { CoverView(url: t.url, side: 230).shadow(color: .black.opacity(0.35), radius: 14, y: 8) }
+            if art { CoverView(url: t.url, side: 230).shadow(color: .black.opacity(0.35), radius: 14, y: 8).onTapGesture {} }
             VStack(alignment: .leading, spacing: 4) {
-                Text(t.album.isEmpty ? t.title : t.album).font(.system(size: 28, weight: .bold)).lineLimit(3)
-                Text(artists.count == 1 ? t.artist : "Various Artists").font(.system(size: 24)).lineLimit(1)
-                Text(t.format).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                Group {   // a click beside these leads to the library, one on them doesn't
+                    Text(t.album.isEmpty ? t.title : t.album).font(.system(size: 28, weight: .bold)).lineLimit(3)
+                    Button(artists.count == 1 ? t.artist : "Various Artists") { if library.show(artist: artists.count == 1 ? t.artist : "Various Artists") { browsing = true } }
+                        .buttonStyle(.plain).help("Show only this artist in the library").font(.system(size: 24)).lineLimit(1)
+                    Text(t.format).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                }.onTapGesture {}
                 HStack(spacing: 12) {
                     Button { p.playPause(selected: selectedRow) } label: {
                         Label(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill").font(.title3.weight(.semibold))
@@ -408,8 +412,11 @@ struct ContentView: View {
                 }.buttonStyle(.plain).padding(.top, 24)
             }
             Spacer(minLength: 0)
-        }.padding(.vertical, 16)
+        }.padding(.horizontal, 28).padding(.vertical, 16).contentShape(Rectangle()).onTapGesture { toCovers() }
     }
+
+    /// A click on empty space: from the playlist or an open album to the library's covers.
+    func toCovers() { withAnimation(browsing && !still ? .easeOut(duration: 0.2) : nil) { library.opened = nil }; browsing = true }
 
     /// One song. An album alone has numbers, a mixed list the covers and the albums.
     func row(_ i: Int, _ t: Track, mixed: Bool) -> some View {
@@ -442,7 +449,7 @@ struct ContentView: View {
     var playlist: some View {
         let mixed = Set(p.tracks.map(\.album)).count > 1
         return List(selection: $sel) {
-            if let top { header(top).listRowSeparator(.hidden).selectionDisabled().listRowInsets(side) }
+            if let top { header(top).listRowSeparator(.hidden).selectionDisabled().listRowInsets(EdgeInsets()) }
             ForEach(Array(p.tracks.enumerated()), id: \.element.id) { row($0.offset, $0.element, mixed: mixed).listRowInsets(side) }
             if !p.tracks.isEmpty {
                 Text("\(p.tracks.count) song\(p.tracks.count == 1 ? "" : "s"), \(Int(p.tracks.map(\.seconds).reduce(0, +) / 60)) minutes")
@@ -745,5 +752,31 @@ struct Line: View {
         .frame(height: 14).onHover { over = $0 }
         .accessibilityElement().accessibilityLabel("Position").accessibilityValue("\(mmss(at)) of \(mmss(of))")
         .accessibilityAdjustableAction { move(min(max(at + ($0 == .increment ? 10 : -10), 0), of), true) }
+    }
+}
+
+/// A click on the empty part of the window's bar. Dragging the window, a double-click and the click that brings it to the front stay what they are.
+struct BarClick: NSViewRepresentable {
+    let click: () -> Void
+    func makeNSView(context: Context) -> Spot { Spot() }
+    func updateNSView(_ v: Spot, context: Context) { v.click = click }
+
+    final class Spot: NSView {
+        var click: () -> Void = {}
+        private var monitor: Any?, waiting: DispatchWorkItem?
+
+        override func viewDidMoveToWindow() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in self?.down(e); return e }
+        }
+
+        private func down(_ e: NSEvent) {
+            waiting?.cancel()
+            guard let w = window, e.window == w, w.isKeyWindow, e.clickCount == 1, e.locationInWindow.y > w.contentLayoutRect.maxY, let hit = w.contentView?.superview?.hitTest(e.locationInWindow),
+                  hit === w.contentView || ["NSTitlebarView", "NSToolbarView"].contains(hit.className) else { return }   // not a button, nor a song that is scrolled up there
+            let from = w.frame, job = DispatchWorkItem { [weak self] in if NSEvent.pressedMouseButtons & 1 == 0, w.frame == from { self?.click() } }
+            waiting = job
+            DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: job)
+        }
     }
 }
