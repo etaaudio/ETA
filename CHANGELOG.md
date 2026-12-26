@@ -4,6 +4,11 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.2.8] - 2026-12-25
+
+Changes ETA Player on the Mac only. Receivers can stay as they are.
+
+- **ETA Player on the Mac: a long playlist shows while it loads**, instead of an empty window until every file has been read. Adding or removing a song meanwhile no longer loses the files that aren't read yet.
 - **The library in ETA Player on the Mac: order by genre.** Albums stand by genre, then by artist, and the strip below the covers lights up the genre you are in. In a narrow window the orders are a menu.
 - **The library: the covers follow the cursor** while you drag along the strip.
 - **The library is faster.** Its search and its album lists run in C, and finding a tempo uses the graphics chip. It opens in about 60% of the time and saves in a third. Its index is now `library.json`; 1.2.6 and 1.2.7 keep their own, so you can go back to them.
