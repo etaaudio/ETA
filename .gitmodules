@@ -4,3 +4,6 @@
 [submodule "eta-receiver"]
 	path = eta-receiver
 	url = https://github.com/etaaudio/eta-receiver
+[submodule "eta-library"]
+	path = eta-library
+	url = https://github.com/etaaudio/eta-library
