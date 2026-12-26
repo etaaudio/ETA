@@ -390,6 +390,9 @@ struct ContentView: View {
         ToolbarItem(placement: .navigation) {
             Picker("Show", selection: $browsing) { Text("Playlist").tag(false); Text("Library").tag(true) }.pickerStyle(.segmented).labelsHidden()
         }
+        if browsing {
+            if #available(macOS 26, *) { ToolbarItem(placement: .navigation) { OrderSlider() }.sharedBackgroundVisibility(.hidden) } else { ToolbarItem(placement: .navigation) { OrderSlider() } }
+        }
         ToolbarItem(placement: .principal) { Spacer() }   // the buttons to the right
         ToolbarItem(placement: .primaryAction) {   // by itself: in the group, the wheel that comes and goes would close the bubble
             Button { finding.toggle() } label: { Label("Search", systemImage: "magnifyingglass") }.keyboardShortcut("f").help("Search your music (⌘F)").popover(isPresented: $finding, arrowEdge: .bottom) {
