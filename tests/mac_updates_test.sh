@@ -48,7 +48,7 @@ merged two other 1 "merged with other files: tested once"
 waits() { git -C "$S" checkout -q -b "$1" "$base"; echo "$3" > "$S/$2"; git -C "$S" add "$2"; git -C "$S" commit -q -m "$1"; git -C "$S" rev-parse HEAD >> "$ASKED.pulls"; git -C "$S" checkout -q main; }
 check() { cp "${3:-$ASKED.pulls}" "$ASKED.new"; rm -f "$ASKED.said"; : > "$d/ran"
     sh "$here/packaging/mac-updates.sh" eta-sender > "$d/out" 2>&1 || [ -n "${4:-}" ] || { cat "$d/out"; exit 1; }
-    n=$(grep -c x "$d/ran" || true); for h in $(cat "$ASKED.new"); do grep -q "$h.*state=${4:-success}" "$ASKED.said" || n="$n, one without a result"; done
+    n=$(grep -c x "$d/ran" || true); while read -r h; do grep -q "$h.*state=${4:-success}" "$ASKED.said" || n="$n, one without a result"; done < "$ASKED.new"
     [ "$n" = "$1" ] || { echo "FAIL: $2: tested $n times, not $1"; cat "$d/out"; exit 1; }; echo "ok: $2"; }
 base=$(git -C "$S" rev-parse HEAD)
 waits three three a; waits four four a; check 1 "two that don't conflict: one test"
