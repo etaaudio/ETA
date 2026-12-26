@@ -28,7 +28,7 @@ On a Mac you can also play from any app: choose **ETA** in System Settings → S
 
 ![The library in ETA Player: Miles Davis albums as a row of covers, with Pangaea in the middle](docs/images/eta-library.png)
 
-The library is new on the Mac, and comes with the next version. The pictures use sample data.
+The library is new in ETA 1.2.6, on the Mac. The pictures use sample data.
 
 ## Good to know
 
