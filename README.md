@@ -201,9 +201,10 @@ Change it on the sender: `eta-tui` → `c` (Mac, Windows), `eta cycle <µs>` (Ma
 | | Buffer | Send cycle | For |
 |---|---|---|---|
 | **ETA** | 20 ms | 0.5 ms | Live sound over a cable: what we test with. A receiver without a real-time kernel may need more |
+| **ETA on Wi-Fi** | 200 ms | 4 ms | Music over Wi-Fi, which delivers in bursts |
 | **Smooth** | 300 ms | 4 ms | The fewest packets, also for a weak network. A third of a second behind |
 
-Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands over several packets at a time. On Lyte OS it makes no difference to the interrupts yet: about 107 a second with either (Raspberry Pi 4, 44.1 and 192 kHz, 2026-12-23). Pick any other buffer or send cycle and it is your own setting. A receiver just installed still starts at 50 ms.
+Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands over several packets at a time. On Lyte OS it makes no difference to the interrupts yet: about 107 a second with either (Raspberry Pi 4, 44.1 and 192 kHz, 2026-12-23). The Mac and Linux senders change between the first two by themselves when the receiver is reached over Wi-Fi instead of the cable, or back. Pick any other buffer or send cycle and it is your own setting: it stays on both. A receiver just installed still starts at 50 ms.
 
 ### Questions about "Details for Experts" in ETA Player
 
