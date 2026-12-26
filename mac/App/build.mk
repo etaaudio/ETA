@@ -37,5 +37,8 @@ test-app:
 	{ sed -n '/^struct Told/,/^}/p' App/MediaKeys.swift; cat ../tests/media_keys_test.swift; } > $(OUT)/media_keys_test.swift
 	swiftc -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 $(OUT)/media_keys_test.swift -o $(OUT)/media_keys_test
 	$(OUT)/media_keys_test
+	{ sed '/^\/\/ MARK: - Views/,$$d' App/ETAPlayer.swift; cat ../tests/playlist_test.swift; } > $(OUT)/playlist_test.swift
+	swiftc -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/DSDTags.swift $(OUT)/playlist_test.swift -o $(OUT)/playlist_test
+	$(OUT)/playlist_test
 
 .PHONY: app test-app
