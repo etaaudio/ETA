@@ -312,10 +312,8 @@ struct ContentView: View {
     @State private var updateFile: URL?
     @State private var phone = false        // the iPhone remote (Remote.swift)
     @Environment(\.colorScheme) private var scheme
-    @AppStorage("receiverPanel") private var kept = false    // closed at first; left open, it is open the next time too
-    @State private var panel = ContentView.opens
-    static var opens: Bool { UserDefaults.standard.bool(forKey: "receiverPanel") }
-    @State private var folded = !ContentView.opens   // its icons are in the bar
+    @State private var panel = false
+    @State private var folded = true   // its icons are in the bar
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var over = false   // the mouse, over the icons in the bar
     @State private var scrollBar: CGFloat = 0   // the ✕ keeps clear of it
@@ -363,9 +361,9 @@ struct ContentView: View {
     /// The receiver: glass over the songs' right end, as tall as what it shows, so that nothing behind it moves. It ends above the player.
     var receiver: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        return Grow(open: panel, still: still, done: { folded = !panel }) {
+        return Grow(open: panel, still: still, away: { show(false) }, done: { folded = !panel }) {
             EtaPanel(p: p, pairedRow: { AnyView(CheckUpdate(p: p, name: $0, caption: $1, toggle: $2)) }, sidebar: true).scrollContentBackground(.hidden).modifier(Bar(width: $scrollBar))
-                .background { Wash(url: art ? current?.url : nil).opacity(0.7) }   // the album's colour, and the text on it stays readable
+                .background { if !browsing { Wash(url: art ? current?.url : nil).opacity(0.7) } }   // the album's colour, and the text on it stays readable; the library has its own, which shows through
                 .background(.regularMaterial).clipShape(shape)
                 .overlay { shape.strokeBorder(.white.opacity(0.18)).allowsHitTesting(false) }
                 .shadow(color: .black.opacity(0.3), radius: 14, y: 4)
@@ -373,7 +371,7 @@ struct ContentView: View {
         .frame(width: 350 + 40).padding(.top, parts.state == .ok ? -44 : 8).padding(.bottom, 92)   // 20 on each side for the shadow; up to the window's top
     }
 
-    func show(_ on: Bool) { kept = on; panel = on; if on { folded = false } }
+    func show(_ on: Bool) { panel = on; if on { folded = false } }
 
     var current: Track? { p.currentRow.flatMap { p.tracks.indices.contains($0) ? p.tracks[$0] : nil } }
 
@@ -608,7 +606,7 @@ struct Round: ViewModifier {
 
 /// The receiver growing out of its three icons in the bar, and back. Its layer is moved, scaled and cut by macOS: nothing is laid out or drawn again on the way.
 struct Grow<Content: View>: NSViewRepresentable {
-    let open: Bool, still: Bool, done: () -> Void
+    let open: Bool, still: Bool, away: () -> Void, done: () -> Void
     @ViewBuilder let content: Content
 
     func makeNSView(context: Context) -> Host { let v = Host(rootView: AnyView(EmptyView())); v.safeAreaRegions = []; v.sizingOptions = []; v.wantsLayer = true; return v }
@@ -617,25 +615,36 @@ struct Grow<Content: View>: NSViewRepresentable {
             content.padding(.horizontal, 20).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak v] in v?.tall = $0 }
             Spacer(minLength: 0)
         })
+        v.away = away
         v.done = done
         v.show(open, still: still)
     }
 
     final class Host: NSHostingView<AnyView> {
-        var tall: CGFloat = 0, done: () -> Void = {}
-        private var open: Bool?, growing = false
+        var tall: CGFloat = 0, away: () -> Void = {}, done: () -> Void = {}
+        private var open = false, growing = false, clicks: Any?
 
         /// Below the receiver the songs get the mouse.
         override func hitTest(_ p: NSPoint) -> NSView? {
-            let q = convert(p, from: superview), y = isFlipped ? q.y : bounds.height - q.y
-            return open == true && y <= tall && q.x >= 20 && q.x <= bounds.width - 20 ? super.hitTest(p) : nil
+            open && holds(convert(p, from: superview)) ? super.hitTest(p) : nil
         }
+        private func holds(_ q: NSPoint) -> Bool { (isFlipped ? q.y : bounds.height - q.y) <= tall && q.x >= 20 && q.x <= bounds.width - 20 }
+
+        /// A click elsewhere in the window closes it, and still does what it is for. Its own pop-ups are other windows.
+        private func watch() {
+            clicks.map(NSEvent.removeMonitor); clicks = nil
+            guard open else { return }
+            clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
+                if let self, let w = window, e.window === w, !holds(convert(e.locationInWindow, from: nil)) { away() }
+                return e
+            }
+        }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window == nil { clicks.map(NSEvent.removeMonitor); clicks = nil } }
 
         func show(_ on: Bool, still: Bool) {
             if on == open { return }
-            let start = open == nil && window == nil && NSApp.windows.allSatisfy { !$0.isVisible }   // open when the program starts: just there
-            open = on
-            if still || start { if !on { DispatchQueue.main.async { self.done() } }; return }
+            open = on; watch()
+            if still { if !on { DispatchQueue.main.async { self.done() } }; return }
             if on { growing = true; alphaValue = 0; needsLayout = true } else { run(false) }
         }
         override func layout() {
