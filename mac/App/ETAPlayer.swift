@@ -316,7 +316,11 @@ struct ContentView: View {
     @State private var updateFile: URL?
     @State private var phone = false        // the iPhone remote (Remote.swift)
     @Environment(\.colorScheme) private var scheme
-    @AppStorage("receiverPanel") private var panel = true
+    @AppStorage("receiverPanel") private var kept = true     // open the next time too
+    @State private var panel = ContentView.opens
+    static var opens: Bool { UserDefaults.standard.object(forKey: "receiverPanel") == nil || UserDefaults.standard.bool(forKey: "receiverPanel") }
+    @State private var folded = !ContentView.opens   // its icons are in the bar
+    @Environment(\.accessibilityReduceMotion) private var still
     @State private var over = false   // the mouse, over the icons in the bar
     @AppStorage("albumArt") private var art = true
 
@@ -335,11 +339,11 @@ struct ContentView: View {
         .sheet(isPresented: $updating) { UpdateReceiver(p: p, file: $updateFile) }
     }
 
-    /// The playing album and the songs on its colour, the player floating over them, the receiver in a sidebar on the right.
+    /// The playing album and the songs on its colour, the player and the receiver floating over them.
     var beside: some View {
         VStack(spacing: 0) {
             if parts.state != .ok { InstallBanner(parts: parts) }
-            playlist
+            playlist.overlay(alignment: .topTrailing) { if !folded { receiver } }
         }
         .overlay(alignment: .topTrailing) {   // what they stand for, below the bar
             if over, !panel { EtaPanel(p: p, tag: true).padding(.top, 6).padding(.trailing, 8).allowsHitTesting(false).transition(.opacity) }
@@ -349,17 +353,22 @@ struct ContentView: View {
         .background { Wash(url: art ? current?.url : nil) }
         .toolbar { bar }
         .toolbarBackground(.hidden, for: .windowToolbar)
-        .inspector(isPresented: $panel) {
-            EtaPanel(p: p, pairedRow: { AnyView(CheckUpdate(p: p, name: $0, caption: $1, toggle: $2)) }, sidebar: true).scrollContentBackground(.hidden)
-                .background { Wash(url: art ? current?.url : nil).opacity(0.45) }   // the album's colour shows through
-                .inspectorColumnWidth(min: 310, ideal: 330, max: 420)
-                .toolbar {
-                    Spacer()
-                    if panel { Button { panel = false } label: { Label("Hide Receiver", systemImage: "sidebar.trailing") }.help("Hide the receiver") }
-                    else { EtaPanel(p: p, pill: { panel = true }, over: $over) }   // closed: the way to the DAC is the button
-                }
-        }
     }
+
+    /// The receiver: glass over the songs' right end, as tall as what it shows, so that nothing behind it moves. It ends above the player.
+    var receiver: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return Grow(open: panel, still: still, done: { folded = !panel }) {
+            EtaPanel(p: p, pairedRow: { AnyView(CheckUpdate(p: p, name: $0, caption: $1, toggle: $2)) }, sidebar: true).scrollContentBackground(.hidden)
+                .background { Wash(url: art ? current?.url : nil).opacity(0.7) }   // the album's colour, and the text on it stays readable
+                .background(.regularMaterial).clipShape(shape)
+                .overlay { shape.strokeBorder(.white.opacity(0.18)).allowsHitTesting(false) }
+                .shadow(color: .black.opacity(0.3), radius: 14, y: 4)
+        }
+        .frame(width: 350 + 40).padding(.top, parts.state == .ok ? -44 : 8).padding(.bottom, 92)   // 20 on each side for the shadow; up to the window's top
+    }
+
+    func show(_ on: Bool) { kept = on; panel = on; if on { folded = false } }
 
     var current: Track? { p.currentRow.flatMap { p.tracks.indices.contains($0) ? p.tracks[$0] : nil } }
 
@@ -374,6 +383,19 @@ struct ContentView: View {
                 Button("Stop") { p.run("play stop") }.disabled(p.player == nil)
                 Toggle("Show Album Art", isOn: $art)
             } label: { Label("More", systemImage: "ellipsis") }.menuIndicator(.hidden).popover(isPresented: $phone) { RemoteView(r: .shared) }
+        }
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+            ToolbarItem(placement: .primaryAction) { way }.sharedBackgroundVisibility(folded ? .automatic : .hidden)
+        } else { ToolbarItem(placement: .primaryAction) { way } }
+    }
+
+    /// The way to the DAC: its icons are here or in the receiver, never in both. Open, it is as wide as the receiver, so that the other buttons move to its left.
+    @ViewBuilder var way: some View {
+        if folded { EtaPanel(p: p, pill: { show(true) }, over: $over).accessibilityHint("Shows the receiver") }
+        else {
+            Button { show(false) } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).frame(width: 28, height: 28).contentShape(Circle()) }
+                .buttonStyle(.plain).modifier(Round()).help("Hide the receiver").accessibilityLabel("Hide Receiver").padding(.trailing, 20).frame(width: 364, alignment: .trailing)
         }
     }
 
@@ -546,12 +568,80 @@ struct Floating: ViewModifier {
     }
 }
 
+/// Glass like that of the bar's other buttons.
+struct Round: ViewModifier {
+    func body(content: Content) -> some View { if #available(macOS 26, *) { content.glassEffect(.regular.interactive(), in: .circle) } else { content } }
+}
+
+/// The receiver growing out of its three icons in the bar, and back. Its layer is moved, scaled and cut by macOS: nothing is laid out or drawn again on the way.
+struct Grow<Content: View>: NSViewRepresentable {
+    let open: Bool, still: Bool, done: () -> Void
+    @ViewBuilder let content: Content
+
+    func makeNSView(context: Context) -> Host { let v = Host(rootView: AnyView(EmptyView())); v.safeAreaRegions = []; v.sizingOptions = []; v.wantsLayer = true; return v }
+    func updateNSView(_ v: Host, context: Context) {
+        v.rootView = AnyView(VStack(spacing: 0) {
+            content.padding(.horizontal, 20).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak v] in v?.tall = $0 }
+            Spacer(minLength: 0)
+        })
+        v.done = done
+        v.show(open, still: still)
+    }
+
+    final class Host: NSHostingView<AnyView> {
+        var tall: CGFloat = 0, done: () -> Void = {}
+        private var open: Bool?, growing = false
+
+        /// Below the receiver the songs get the mouse.
+        override func hitTest(_ p: NSPoint) -> NSView? {
+            let q = convert(p, from: superview), y = isFlipped ? q.y : bounds.height - q.y
+            return open == true && y <= tall && q.x >= 20 && q.x <= bounds.width - 20 ? super.hitTest(p) : nil
+        }
+
+        func show(_ on: Bool, still: Bool) {
+            if on == open { return }
+            let start = open == nil && window == nil && NSApp.windows.allSatisfy { !$0.isVisible }   // open when the program starts: just there
+            open = on
+            if still || start { if !on { DispatchQueue.main.async { self.done() } }; return }
+            if on { growing = true; alphaValue = 0; needsLayout = true } else { run(false) }
+        }
+        override func layout() {
+            super.layout()
+            if growing, bounds.height > 0, window != nil { growing = false; DispatchQueue.main.async { self.alphaValue = 1; self.run(true) } }
+        }
+
+        private func run(_ on: Bool) {
+            guard let layer else { return done() }
+            let up = !layer.contentsAreFlipped(), H = bounds.height, h = max(tall, 100)
+            func rect(_ r: CGRect) -> CGRect { up ? CGRect(x: r.minX, y: H - r.maxY, width: r.width, height: r.height) : r }
+            let s: CGFloat = 0.48, from = CGPoint(x: 195, y: H - 43), to = CGPoint(x: 314, y: H - 18)   // the middle icon, here and in the bar, from the bottom up
+            var small = CATransform3DMakeTranslation(to.x - s * from.x, to.y - s * from.y, 0); small = CATransform3DScale(small, s, s, 1)
+            let mask = CAShapeLayer()
+            let row = CGPath(roundedRect: rect(CGRect(x: 20, y: 14, width: 350, height: 58)), cornerWidth: 29, cornerHeight: 29, transform: nil)
+            let all = CGPath(roundedRect: rect(CGRect(x: 0, y: -20, width: 390, height: h + 40)), cornerWidth: 20, cornerHeight: 20, transform: nil)
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.3); CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.3, 0.7, 0.2, 1))
+            CATransaction.setCompletionBlock { [weak self] in
+                guard let self else { return }
+                if self.open == on { layer.mask = nil; if !on { self.done() } }   // else it already goes the other way
+            }
+            func go(_ l: CALayer, _ key: String, _ a: Any, _ b: Any) {
+                let m = CABasicAnimation(keyPath: key); (m.fromValue, m.toValue) = on ? (a, b) : (b, a); m.fillMode = .both; m.isRemovedOnCompletion = on; l.add(m, forKey: "grow." + key)
+            }
+            mask.path = on ? all : row; layer.mask = mask
+            go(mask, "path", row, all); go(layer, "transform", NSValue(caTransform3D: small), NSValue(caTransform3D: CATransform3DIdentity))
+            CATransaction.commit()
+        }
+    }
+}
+
 /// One colour behind everything: the playing album's, deep in dark mode and pale in light mode, whatever its cover, so that text always reads the same.
 /// It fades over when another album plays. ETA's purple while there is no cover, grey for a cover without colour.
 struct Wash: View {
     let url: URL?
     private static let eta = 0.72
-    @State private var hue: Double? = Wash.eta
+    private static var last: Double? = eta   // a new one starts with the colour that shows
+    @State private var hue: Double? = Wash.last
     @Environment(\.accessibilityReduceTransparency) private var plain
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.colorScheme) private var scheme
@@ -565,7 +655,8 @@ struct Wash: View {
         .task(id: url) {
             var found: Double? = Self.eta
             if let url, await Cover.of(url) != nil { found = await Cover.hue(url) }
-            withAnimation(still ? nil : .easeInOut(duration: 1)) { hue = found }
+            Self.last = found
+            if found != hue { withAnimation(still ? nil : .easeInOut(duration: 1)) { hue = found } }
         }
     }
 }
