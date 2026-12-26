@@ -4,6 +4,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-25
+
+Changes ETA Player on the Mac only. Receivers can stay as they are.
+
 - **ETA Player on the Mac: the menus leave out buffers and send cycles that don't play.** On a Raspberry Pi 4 on a direct cable, buffers of 1 ms and below had thousands of gaps a minute with every send cycle tried, as did 2 ms with 1 ms sends and 1.5 ms with 0.5 ms sends. Pairs with none or a few gaps stay. New: 4 ms. A value already set stays until you change it.
 
 ## [1.2.2] - 2026-12-25
