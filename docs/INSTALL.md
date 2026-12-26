@@ -110,14 +110,14 @@ eta-rx --status
 
 ## 2. Sender (Mac, Apple Silicon; Intel in beta)
 
-Needs Xcode (or the Command Line Tools). `make -C mac` builds for the Mac it runs on; `ARCH=x86_64` or `ARCH=arm64` builds for the other one.
+Needs Xcode (or the Command Line Tools). `make -C eta-player/mac` builds for the Mac it runs on; `ARCH=x86_64` or `ARCH=arm64` builds for the other one.
 
 ```sh
-make -C mac
-sudo sh mac/dev_install.sh
+make -C eta-player/mac
+sudo sh eta-player/mac/dev_install.sh
 ```
 
-This installs the plug-in (`/Library/Audio/Plug-Ins/HAL/ETA.driver`), the daemon (`/Library/Application Support/ETA/etad`, launchd job `com.etaaudio.etad`), the `eta` command, and `eta-tui` if built; it creates the `_eta` user and **restarts Core Audio** (audio cuts out for a moment). Builds are ad-hoc signed: fine on your own Mac, not for distributing to others.
+This installs the plug-in (`/Library/Audio/Plug-Ins/HAL/ETA.driver`), the daemon (`/Library/Application Support/ETA/etad`, launchd job `com.etaaudio.etad`), the `eta` command, without `eta-tui`, which comes with the installer; it creates the `_eta` user and **restarts Core Audio** (audio cuts out for a moment). Builds are ad-hoc signed: fine on your own Mac, not for distributing to others.
 
 From a downloaded release zip, clear the download quarantine first: `xattr -dr com.apple.quarantine <unzipped folder>`, then run `sudo sh mac/dev_install.sh` inside it.
 
@@ -127,7 +127,7 @@ eta status          # READY once the receiver answers
 
 Choose **ETA** in **System Settings → Sound → Output** (or Option-click the menu-bar speaker), and play. Apps play the float system mix; for bit-perfect playback use a player with exclusive (hog) mode. Files can also be played directly: `eta play --file song.wav`, `eta play --stop`.
 
-**Remove everything:** `sudo sh mac/dev_install.sh --remove`.
+**Remove everything:** `sudo sh eta-player/mac/dev_install.sh --remove`.
 
 ### `eta-tui`
 

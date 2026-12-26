@@ -1,7 +1,7 @@
 /* ETA Player for Windows: a drag-and-drop music player, bit-perfect, beside ETA's status and settings.
  * SPDX-License-Identifier: MIT
  *
- * The counterpart of the Mac's ETA Player (mac/App/ETAPlayer.swift). It plays through eta-send's own
+ * The counterpart of the Mac's ETA Player (eta-player's mac/App/ETAPlayer.swift). It plays through eta-send's own
  * player (`play files`, docs/status-socket.md), which reads each track into RAM and feeds the stream
  * directly: Windows' mixer and volume are never in the way. Beside the playlist: the receiver's state,
  * computers waiting to pair with it (Allow: `rx pair <id>`), the send cycle, receiver buffer and DSD mode (as

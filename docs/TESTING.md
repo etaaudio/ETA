@@ -14,8 +14,8 @@ Covers the shared C code: SPEC Appendix A packets byte for byte, validation rule
 **Mac only:**
 
 ```sh
-make -C mac test-driver       # the Core Audio plug-in, loaded in-process (no coreaudiod)
-make -C mac test-etad         # etad sender cycle, interface scan + JSON, pairing bookkeeping
+make -C eta-sender/mac test-driver       # the Core Audio plug-in, loaded in-process (no coreaudiod)
+make -C eta-sender/mac test-etad         # etad sender cycle, interface scan + JSON, pairing bookkeeping
 ```
 
 ## Loopback test (Linux)

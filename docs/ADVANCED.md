@@ -26,14 +26,17 @@ ETA puts the parts together: installers, packages and ETA Player. The parts have
 What each is built from (every arrow is a link in that repository, at an exact version):
 
 ```
-eta-protocol ─▶ eta-sender ───▶ ETA, BAE Sender
+eta-protocol ─▶ eta-sender ─┬─▶ eta-player ─▶ ETA
+     │                      └─▶ ETA, BAE Sender
      ├────────▶ eta-receiver ─▶ ETA, ODE
      └────────▶ Lyte OS
+eta-library ──▶ eta-player
 ```
 
 - [eta-protocol](https://github.com/etaaudio/eta-protocol): the protocol and the code every program shares
 - [eta-sender](https://github.com/etaaudio/eta-sender): the Mac, Windows and Linux senders
 - [eta-receiver](https://github.com/etaaudio/eta-receiver): the receiver, `eta-setup` and `eta-tui`
+- [eta-player](https://github.com/etaaudio/eta-player): ETA Player for the Mac and what installs it; [eta-library](https://github.com/etaaudio/eta-library) is its covers and search
 
 ## Platforms
 
@@ -102,7 +105,7 @@ It downloads the latest `ETA-<version>-windows-setup.exe`, checks its SHA-256 ag
 *   **Mac sender:** choose **ETA** in System Settings → Sound → Output (it appears once the receiver answers), then play. `eta status` and `eta-tui` show the link.
 *   **Linux sender:** play to **ETA** (PipeWire / sound settings) or the `eta` ALSA device (MPD, squeezelite, `aplay -D eta`).
 
-From source: `git clone --recurse-submodules https://github.com/etaaudio/ETA`, then `cd linux && sudo sh setup-receiver.sh` (receiver), `make -C mac && sudo sh mac/dev_install.sh` (Mac sender). Details, Wi-Fi and troubleshooting: [docs/INSTALL.md](INSTALL.md).
+From source: `git clone --recurse-submodules https://github.com/etaaudio/ETA`, then `cd linux && sudo sh setup-receiver.sh` (receiver), `make -C eta-player/mac && sudo sh eta-player/mac/dev_install.sh` (Mac sender). Details, Wi-Fi and troubleshooting: [docs/INSTALL.md](INSTALL.md).
 
 <a name="sender-windows-beta"></a>
 
@@ -276,7 +279,8 @@ Keys: `b` buffer level (10–500 ms, from 1 ms in busy mode; smaller is lower la
 |---|---|
 | `eta-sender/` | Link to [eta-sender](https://github.com/etaaudio/eta-sender): `eta-send`, the Mac plug-in, `etad` and `eta`, the Windows sender, driver and ETA Direct. Holds `eta-protocol/` |
 | `eta-receiver/` | Link to [eta-receiver](https://github.com/etaaudio/eta-receiver): `eta-rx`, `eta-setup`, `eta-tune`, `eta-tui`. Holds the same `eta-protocol/` |
-| `linux/`, `mac/`, `windows/` | Build the parts for each system; ETA Player for Mac (`mac/App`) and Windows (`windows/player.c`), the Mac installer |
+| `eta-player/` | Link to [eta-player](https://github.com/etaaudio/eta-player): ETA Player for the Mac, with the same `eta-sender/` and [eta-library](https://github.com/etaaudio/eta-library) |
+| `linux/`, `windows/` | Build the parts for each system; ETA Player for Windows (`windows/player.c`) |
 | `tests/` | Tests that need both ends (`ci_loopback.sh`), and `run.sh`, which runs every part's own |
 | `packaging/` | Installers, packages and the release's source file |
 
