@@ -18,6 +18,8 @@ import SwiftUI
     private var listener: NWListener?
     private var wires: [ObjectIdentifier: Wire<Press>] = [:]
     private var timer: Timer?, awake: NSObjectProtocol?
+    private let bell = RemoteBell()
+    private var sentAt = Date()
     private let music = MusicApp(), queue = DispatchQueue(label: "com.etaaudio.player.music")
     private var sent = Now(), songs: [Song] = [], pictures: [Source: News] = [:]
     private var musicNow = Playing(), asking = false
@@ -57,10 +59,13 @@ import SwiftUI
         }
         listener = l
         l.start(queue: .main)
+        bell.changed = { [weak self] in MainActor.assumeIsolated { self?.count() } }
+        bell.start(Link.service(key))
     }
 
     private func stop() {
         listener?.cancel(); listener = nil
+        bell.stop()
         wires.values.forEach { $0.c.cancel() }; wires = [:]
         count()
     }
@@ -89,12 +94,13 @@ import SwiftUI
 
     private func count() {
         phones = wires.values.filter { $0.c.state == .ready }.count
-        p?.watched = phones > 0   // status goes on while the window is hidden
-        if phones > 0, timer == nil {
+        let busy = phones > 0 || !bell.listening.isEmpty
+        p?.watched = busy   // status goes on while the window is hidden
+        if busy, timer == nil {
             awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "iPhone remote")
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { self.tick() } }
             tick()
-        } else if phones == 0, let t = timer {
+        } else if !busy, let t = timer {
             t.invalidate(); timer = nil
             awake.map(ProcessInfo.processInfo.endActivity); awake = nil
         }
@@ -147,7 +153,8 @@ import SwiftUI
         if n != sent || list != songs { broadcast(News(now: n, songs: list == songs ? nil : list)) }
         if n.files.cover != sent.files.cover { picture(.files, n.files.cover, t?.url ?? p.tracks.first { "f\($0.id)" == n.files.cover }?.url) }
         if n.music.cover != sent.music.cover { picture(.music, n.music.cover, nil) }
-        (sent, songs) = (n, list)
+        if n.news(since: sent, after: Date.now.timeIntervalSince(sentAt)) { bell.ring() }
+        (sent, songs, sentAt) = (n, list, .now)
     }
 
     private func broadcast(_ n: News) { wires.values.filter { $0.c.state == .ready }.forEach { $0.send(n) } }
