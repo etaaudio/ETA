@@ -223,7 +223,7 @@ static int npics;
 static unsigned tick;
 static CRITICAL_SECTION mu;   /* for pics, between the window's thread and those that read */
 static HANDLE wake;
-static HWND tell;
+static HWND tell_wnd;
 static UINT tell_msg;
 
 uint8_t *cover_file(const char *song, size_t *n)
@@ -323,13 +323,13 @@ static DWORD WINAPI reader(void *arg)
         p->px = px; p->w = w; p->h = h; p->hue = !px ? 2 : tiny ? hue_of(tiny, 24 * 24) : -1; p->state = px ? THERE : NONE;
         LeaveCriticalSection(&mu);
         free(tiny); free(f); free(song);
-        PostMessageW(tell, tell_msg, 0, 0);
+        PostMessageW(tell_wnd, tell_msg, 0, 0);
     }
     return 0;
 }
 void covers_start(HWND h, UINT msg)
 {
-    tell = h; tell_msg = msg;
+    tell_wnd = h; tell_msg = msg;
     InitializeCriticalSection(&mu);
     wake = CreateSemaphoreW(NULL, 0, 1 << 20, NULL);
     for (int i = 0; i < 3; i++) { HANDLE t = CreateThread(NULL, 0, reader, NULL, 0, NULL); if (t) CloseHandle(t); }

@@ -5,7 +5,7 @@
 
 enum { R_NOTHING = ID_PANEL, R_CLOSE, R_ALLOW, R_STOP, R_MODE, R_DSD, R_SENDER, R_MOVE, R_DETAILS, R_RX, R_DAC, R_OTHER, R_POP, R_SIZE, R_ONLY, R_SCROLL };
 enum { GOOD, BAD, READY };
-typedef struct { int kind; const wchar_t *title; wchar_t text[200]; bool quiet, lost; } tell;
+typedef struct { int kind; const wchar_t *title; wchar_t text[200]; bool quiet, lost; } verdict;
 typedef struct { char id[80], sel[80], status[16]; wchar_t name[100], about[300]; bool on, paired; } heard;
 typedef struct { char id[80]; wchar_t name[100]; bool on, leads; } dac;
 typedef struct { char id[40]; wchar_t name[64]; } asks;
@@ -23,7 +23,7 @@ static bool up, paired, details, other_dacs, auto_switch, usb_auto;
 static int buffer = 50000, cycle = 500, min_us = 10000, usb, usb_most, rate, dsd_rate, wifi = -1, ahead = -1;
 static double level, ppm;
 static wchar_t rx_name[100], dac_name[100], problem_text[200], switched[300], notice[300];
-static tell now;
+static verdict now;
 static dropouts drops;
 static want wish;
 static int pop, pop_pick = -1;   /* the open pop-up: 1 this PC, 2 the receiver, 3 the DAC; and where its slider is held */
@@ -44,7 +44,7 @@ static void judge(const char *j)
     jraw(j, "state", st, sizeof st);
     jraw(j, "sender_mode", sm, sizeof sm);
     jsub(j, "rx", rx, sizeof rx);
-    now = (tell){ READY, NONE, L"", false, false };
+    now = (verdict){ READY, NONE, L"", false, false };
 #define SAY(k, t, x, q, l) do { now.kind = k; now.title = t; swprintf(now.text, N(now.text), L"%ls", x); now.quiet = q; now.lost = l; } while (0)
     if (!up) SAY(BAD, L"ETA isn't running", L"It starts at logon: Task Scheduler, \"ETA sender\".", false, true);
     else if (!paired) SAY(READY, L"No receiver yet", L"Switch one on. To pair this PC, choose Allow in ETA Player on a computer that's paired, or use eta-tui on the receiver (key p).", false, true);

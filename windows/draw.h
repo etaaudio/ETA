@@ -92,5 +92,5 @@ uint8_t *cover_file(const char *song, size_t *n);                /* the picture'
 bool cover_look(const char *song, uint8_t px[24 * 24 * 4]);      /* shrunk, for look_of; for a thread */
 void draw_picture(view *v, picture *p, box to, float alpha);     /* cut to a square */
 void draw_strip(view *v, picture *p, box to, float left, float right, bool upside, float alpha);   /* a slice of it: left and right 0 to 1 */
-void covers_start(HWND tell, UINT msg);
+void covers_start(HWND tell_wnd, UINT msg);
 #endif

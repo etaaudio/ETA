@@ -289,7 +289,7 @@ static DWORD WINAPI library(void *arg)
     return 0;
 }
 
-static void tell(int what, const char *folder)
+static void post(int what, const char *folder)
 {
     job *j = calloc(1, sizeof *j), **p;
     if (!j) return;
@@ -302,9 +302,9 @@ static void tell(int what, const char *folder)
     LeaveCriticalSection(&mu);
     SetEvent(wake);
 }
-void library_add(const char *folder) { tell('a', folder); }
-void library_remove(const char *folder) { tell('r', folder); }
-void library_look(int what) { tell(what, NULL); }
+void library_add(const char *folder) { post('a', folder); }
+void library_remove(const char *folder) { post('r', folder); }
+void library_look(int what) { post(what, NULL); }
 
 void library_start(void)
 {
