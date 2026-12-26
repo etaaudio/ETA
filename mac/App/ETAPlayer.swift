@@ -343,6 +343,7 @@ struct ContentView: View {
         .alert("ETA", isPresented: Binding(get: { p.message != nil }, set: { if !$0 { p.message = nil } })) {
             Button("OK") { p.message = nil }
         } message: { Text(p.message ?? "") }
+        .onChange(of: p.player == nil || p.paused ? nil : Set(p.tracks.map(\.url.path)), initial: true) { library.playing = $1 }   // the covers of other albums are looked at later
         .onAppear { Remote.shared.p = p; MediaKeys.shared.p = p; SmallPlayer.shared.p = p; WidgetFeed.shared.p = p }
         .sheet(isPresented: $updating) { UpdateReceiver(p: p, file: $updateFile) }
     }
