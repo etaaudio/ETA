@@ -7,7 +7,7 @@ TUI ?= $(wildcard ../eta-receiver/tools/eta-tui/target/release/eta-tui)
 APP := $(OUT)/ETA Player.app
 WIDGET := $(APP)/Contents/PlugIns/PlayerWidget.appex/Contents
 WIDGETSRC := App/Widget.swift App/Moment.swift App/Etad.swift App/CoverHue.swift
-LIBRARY := $(addprefix ../eta-library/,Library.swift FolderScan.swift FLACHeader.swift Tempo.swift CoverFlow.swift SearchBubble.swift)   # it uses App/Cover.swift, CoverHue.swift and DSDTags.swift
+LIBRARY := $(addprefix ../eta-library/,Library.swift WordList.swift FolderScan.swift FLACHeader.swift Tempo.swift CoverFlow.swift SearchBubble.swift)   # it uses App/Cover.swift, CoverHue.swift and DSDTags.swift
 # The library's innermost loops, in C.
 LIBCORE := ../eta-library/LibraryCore
 
