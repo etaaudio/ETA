@@ -8,6 +8,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **The orders are on a glass slider:** Color, Tempo, Genre, Format. A double-click on Color or Tempo sorts by both.
 - **Sections by format, high resolution first:** DSD1024 to DSD64, Hi-Res, CD.
 - **Search by format:** `format:dsd`, `format:hi-res`, `format:cd` or a file type. Typing "dsd" or "flac" suggests it.
+- **Back to the library with a click:** on the empty space around the album at the top, in the playlist too.
+- **Click an artist's name** to see only their albums.
 - **One glass bar shows the whole library:** dense where you have many albums, clear where you have few. Drag the bubble through the colors, and the covers follow. Drag beside it, and it stretches over the albums you pick.
 - **The first start after an update is as quick as any other:** your library shows at once, and what is new in it is filled in quietly afterwards, once. The old index is kept beside the new one, and opens if that is ever damaged.
 - **Large libraries open about a quarter faster.**
