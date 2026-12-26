@@ -4,6 +4,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-26
+
+- **The receiver panel closes in one smooth movement.** Before, it shrank, nothing moved for a moment, and then the buttons beside it jumped into place. Now they glide along with it, and opening goes the same way back.
+
 ## [2.0.0] - 2026-12-26
 
 All ETA projects carry the number 2.0. The protocol is the same: receivers and senders with 1.1 and 1.2 still play with it, and pairing and settings stay. Everything since 1.1.0 in one list: the [2.0.0 release](https://github.com/etaaudio/ETA/releases/tag/v2.0.0).
