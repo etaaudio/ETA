@@ -4,7 +4,7 @@ Thanks for helping. Read [PROVENANCE.md](PROVENANCE.md) first: the clean-room ru
 
 ## Where a change goes
 
-ETA links to its parts, so most changes belong in one of them: [eta-protocol](https://github.com/etaaudio/eta-protocol) (the protocol, shared code), [eta-sender](https://github.com/etaaudio/eta-sender) or [eta-receiver](https://github.com/etaaudio/eta-receiver) (with `eta-tui`), or [eta-library](https://github.com/etaaudio/eta-library) (ETA Player's library on the Mac). Here: ETA Player, installers, packages and the tests that need both ends.
+ETA links to its parts, so most changes belong in one of them: [eta-protocol](https://github.com/etaaudio/eta-protocol) (the protocol, shared code), [eta-sender](https://github.com/etaaudio/eta-sender) or [eta-receiver](https://github.com/etaaudio/eta-receiver) (with `eta-tui`), [eta-player](https://github.com/etaaudio/eta-player) (ETA Player for the Mac) or [eta-library](https://github.com/etaaudio/eta-library) (its covers and search). Here: ETA Player for Windows, installers, packages and the tests that need both ends.
 
 ## Build
 
@@ -13,7 +13,7 @@ ETA links to its parts, so most changes belong in one of them: [eta-protocol](ht
 | What | Command | Needs |
 |---|---|---|
 | Linux receiver, test sender, tools | `make -C linux` | gcc or clang, `libasound2-dev` |
-| Mac plug-in, `etad`, `eta` | `make -C mac` | Xcode or Command Line Tools |
+| Mac plug-in, `etad`, `eta` | `make -C eta-player/mac` | Xcode or Command Line Tools |
 | macOS test sender | `make -C linux eta-send-mac` | Xcode |
 | `eta-tui` | `cargo build --release` in `eta-receiver/tools/eta-tui` | Rust 1.85+ |
 
@@ -22,7 +22,7 @@ ETA links to its parts, so most changes belong in one of them: [eta-protocol](ht
 ```sh
 sh tests/run.sh                                  # unit tests (SAN=undefined on a Raspberry Pi 4)
 sh tests/ci_loopback.sh                          # Linux: bit-perfect loopback, no root needed
-make -C mac test-driver test-etad test-panel test-host                # Mac
+sh tests/mac.sh                                  # Mac: everything, installers included
 ```
 
 CI runs all of these on every push and pull request ([.github/workflows/ci.yml](.github/workflows/ci.yml)). Hardware-dependent changes (ALSA, BPF, real-time) should also say what you ran by hand; see [docs/TESTING.md](docs/TESTING.md).

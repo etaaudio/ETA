@@ -1,7 +1,6 @@
 # Build outputs
 /windows/*.exe
 /tools/eta-mkfile
-/mac/build/
 *.o
 *.dSYM/
 .DS_Store

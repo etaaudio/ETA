@@ -3,7 +3,7 @@
 # For main and every open pull request of our own whose newest commit has no Mac test yet: tests/mac.sh, and its result
 # on GitHub as the status "Mac" of that commit. An update of the parts that waits on the branch update-parts-mac
 # (update-parts.yml) is tested the same way, and main moves to it when it passed.
-# When a part of eta-sender, ETA or BAE Sender has moved, it starts that project's update-parts.yml, which by itself
+# When a part of eta-sender, eta-player, ETA or BAE Sender has moved, it starts that project's update-parts.yml, which by itself
 # looks once an hour. Not for the projects where an update ends in a beta.
 # GitHub's Macs only when asked (ci.yml with mac): since 22 December 2026 they hardly ever come.
 # It installs and releases nothing, and never runs a pull request from someone else's copy of a repository.
@@ -78,7 +78,7 @@ update() {   # repository: 0 when there was nothing to do or main moved, 1 when 
 }
 
 ask() {   # repository: start its update-parts.yml if a part moved, once for each state of main and the parts
-    case $1 in eta-sender|ETA|bae-sender) ;; *) return 0 ;; esac
+    case $1 in eta-sender|eta-player|ETA|bae-sender) ;; *) return 0 ;; esac
     old='' new=''
     for p in $(git config --blob origin/main:.gitmodules --get-regexp '\.path$' | cut -d' ' -f2); do
         n=$(git ls-remote "$HUB/$p" refs/heads/main | cut -f1); [ -n "$n" ] || return 1
@@ -132,5 +132,5 @@ one() {
 }
 
 bad=0
-for r in ${*:-eta-protocol eta-sender ETA bae-sender}; do (one "$r") || bad=1; done
+for r in ${*:-eta-protocol eta-sender eta-player ETA bae-sender}; do (one "$r") || bad=1; done
 exit $bad

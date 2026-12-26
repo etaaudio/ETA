@@ -57,9 +57,9 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: sh packaging/passed.sh eta-sender/eta-protocol || sh eta-sender/eta-protocol/tests/decode_test.sh
       - name: eta-setup and get-eta.sh (fake machines)
-        run: sudo apt-get install -y shellcheck && shellcheck -s sh eta-receiver/linux/eta-setup eta-receiver/linux/eta-tune eta-receiver/tests/tune_test.sh packaging/check-parts.sh packaging/source-tarball.sh packaging/get-eta.sh packaging/release-sums.sh packaging/passed.sh packaging/mac-updates.sh tests/mac_updates_test.sh && sh eta-receiver/tests/setup_test.sh && sh eta-receiver/tests/tune_test.sh && sh tests/get_test.sh
-      # Three groups at once, each in its own network namespace (the passes share nothing else): about
-      # 2 min instead of 5.5. ponytail: groups balanced by hand from a run's timings; rebalance if one grows.
+        run: sudo apt-get install -y shellcheck && shellcheck -s sh eta-receiver/linux/eta-setup eta-receiver/linux/eta-tune eta-receiver/tests/tune_test.sh packaging/check-parts.sh packaging/mac-pkg.sh packaging/source-tarball.sh packaging/get-eta.sh packaging/release-sums.sh packaging/passed.sh packaging/mac-updates.sh tests/mac_updates_test.sh && sh eta-receiver/tests/setup_test.sh && sh eta-receiver/tests/tune_test.sh && sh tests/get_test.sh
+      # Three parts at once, each in its own network namespace (the passes share nothing else): about
+      # 2 min instead of 5.5. ponytail: parts balanced by hand from a run's timings; rebalance if one grows.
       - name: Loopback test (every format and the file player, verified bit-perfect)
         run: |
           i=0
@@ -71,7 +71,8 @@ jobs:
           rc=0
           for i in 1 2 3; do
             eval "wait \$pid$i" || rc=1
-            echo "::group::loopback group $i"; cat "$RUNNER_TEMP/loopback$i.log"; echo "::endgroup::"
+            case $i in 1) t=formats ;; 2) t="pairing and settings" ;; 3) t="player, several receivers and DACs" ;; esac
+            echo "::group::Part $i of 3: $t"; cat "$RUNNER_TEMP/loopback$i.log"; echo "::endgroup::"
           done
           exit $rc
       - name: Build eta-tui
@@ -95,7 +96,7 @@ jobs:
       - name: Build and test everything, both packages included
         run: brew install flac && rustup target add x86_64-apple-darwin && sh tests/mac.sh
       - name: Install the .pkg, check it runs, uninstall
-        run: sudo sh tests/mac_install_test.sh dist/ETA-*-macOS.pkg
+        run: sudo sh eta-player/tests/mac_install_test.sh dist/ETA-*-macOS.pkg
       - name: Record it on the commit
         if: (success() || failure()) && !github.event.pull_request.head.repo.fork
         env: { GH_TOKEN: '${{ github.token }}', STATE: "${{ job.status == 'success' && 'success' || 'failure' }}" }
