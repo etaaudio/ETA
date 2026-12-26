@@ -13,6 +13,12 @@
 #define COBJMACROS
 #include <winsock2.h>
 #include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <stdbool.h>

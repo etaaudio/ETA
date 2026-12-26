@@ -4,6 +4,15 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **ETA Player for Windows looks and works like the Mac's.** The playing album is at the top with its cover, the window takes its color, and the player floats over the playlist, in light and in dark mode.
+- **The library, on Windows too:** flick through the covers of your music folders by color, tempo, genre or format, and drag over the glass bar to see only a part of them.
+- **Search with Ctrl+F:** songs, artists, albums and colors, and filters such as `artist:`, `bpm:` or `format:`.
+- **The receiver in one place:** a button at the top shows the PC, the receiver and the DAC, and in what color it plays. It opens the play modes Quick, Everyday and Smooth, other receivers and DACs, and "Details for Experts".
+- **A small player** that stays over other windows (Ctrl+Shift+M).
+- **Media keys** and Windows' own media controls, with the cover.
+- **Check for Updates…** in the ⋯ menu downloads the new installer, checks it and opens it.
+- Still on the Mac only: "Stored", updating a receiver and choosing the network.
+
 ## [2.0.1] - 2026-12-26
 
 - **The receiver panel closes in one smooth movement.** Before, it shrank, nothing moved for a moment, and then the buttons beside it jumped into place. Now they glide along with it, and opening goes the same way back.

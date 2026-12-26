@@ -1,0 +1,276 @@
+/* Windows' media keys and the player in its volume flyout (the Mac's MediaKeys.swift), and "Check for Updates" (CheckUpdate.swift). SPDX-License-Identifier: MIT */
+#include "app.h"
+#include "release.h"
+#include <bcrypt.h>
+#include <commctrl.h>
+#include <roapi.h>
+#include <shcore.h>
+#include <systemmediatransportcontrolsinterop.h>
+#include <winhttp.h>
+#include <winstring.h>
+
+/* ---- media keys: Windows.Media.SystemMediaTransportControls ---- */
+
+/* mingw's windows.media.h lacks these classes, so methods are called by their place in the table: six belong to IInspectable. */
+#define CALL(o, slot, types, ...) (((HRESULT (STDMETHODCALLTYPE *)types)(*(void ***)(o))[slot])(o, __VA_ARGS__))
+#define DO(o, slot) (((HRESULT (STDMETHODCALLTYPE *)(void *))(*(void ***)(o))[slot])(o))
+static const IID CONTROLS = { 0x99fa3ff4, 0x1742, 0x42a6, { 0x90, 0x2e, 0x08, 0x7d, 0x41, 0xf9, 0x65, 0xec } }, CONTROLS2 = { 0xea98d2f6, 0x7f3c, 0x4af2, { 0xa5, 0x86, 0x72, 0x88, 0x98, 0x08, 0xef, 0xb1 } },
+    INTEROP = { 0xddb0472d, 0xc911, 0x4a1f, { 0x86, 0xd9, 0xdc, 0x3d, 0x71, 0xa9, 0x5f, 0x5a } }, TIMELINE = { 0x5125316a, 0xc3a2, 0x475b, { 0x85, 0x07, 0x93, 0x53, 0x4d, 0xc8, 0x8f, 0x15 } },
+    MUSIC2 = { 0x00368462, 0x97d3, 0x44b9, { 0xb0, 0x0f, 0x00, 0x8a, 0xfc, 0xef, 0xaf, 0x18 } }, ON_BUTTON = { 0x0557e996, 0x7b23, 0x5bae, { 0xaa, 0x81, 0xea, 0x0d, 0x67, 0x11, 0x43, 0xa4 } },
+    ON_POSITION = { 0x44e34f15, 0xbdc0, 0x50a7, { 0xac, 0xe4, 0x39, 0xe9, 0x1f, 0xb7, 0x53, 0xf1 } }, STREAMS = { 0x857309dc, 0x3fbf, 0x4e7d, { 0x98, 0x6f, 0xef, 0x3b, 0x1a, 0x07, 0xa9, 0x64 } },
+    STREAM = { 0x905a0fe1, 0xbc53, 0x11df, { 0x8c, 0x49, 0x00, 0x1e, 0x4f, 0xc6, 0x86, 0xda } }, AGILE = { 0x94ea2b94, 0xe9cc, 0x49e0, { 0xc0, 0xff, 0xee, 0x64, 0xca, 0x8f, 0x5b, 0x90 } };
+static void *controls, *controls2, *shows, *streams;
+
+/* The two events. Windows calls them on a thread of its own, so they only post. */
+typedef struct handler { void **table; const IID *id; bool position; } handler;
+static HRESULT STDMETHODCALLTYPE h_query(handler *h, REFIID id, void **out) { bool ok = IsEqualIID(id, &IID_IUnknown) || IsEqualIID(id, &AGILE) || IsEqualIID(id, h->id); *out = ok ? h : NULL; return ok ? S_OK : E_NOINTERFACE; }
+static ULONG STDMETHODCALLTYPE h_ref(handler *h) { (void)h; return 1; }   /* static: they stay */
+static HRESULT STDMETHODCALLTYPE h_invoke(handler *h, void *from, void *what)
+{
+    (void)from;
+    INT64 t = 0;
+    int button = 0;
+    if (h->position) { if (SUCCEEDED(CALL(what, 6, (void *, INT64 *), &t))) PostMessageW(win, WM_APP_KEY, 100, (LPARAM)(t / 10000)); }
+    else if (SUCCEEDED(CALL(what, 6, (void *, int *), &button))) PostMessageW(win, WM_APP_KEY, (WPARAM)button, 0);
+    return S_OK;
+}
+static void *TABLE[] = { (void *)h_query, (void *)h_ref, (void *)h_ref, (void *)h_invoke };
+static handler on_button = { TABLE, &ON_BUTTON, false }, on_position = { TABLE, &ON_POSITION, true };
+
+static HRESULT named(const wchar_t *name, const IID *id, void **out, bool make)
+{
+    HSTRING s;
+    HRESULT r = WindowsCreateString(name, (UINT32)wcslen(name), &s);
+    if (FAILED(r)) return r;
+    if (!make) r = RoGetActivationFactory(s, id, out);
+    else { IInspectable *i = NULL; r = RoActivateInstance(s, &i); if (SUCCEEDED(r)) { r = IInspectable_QueryInterface(i, id, out); IInspectable_Release(i); } }
+    WindowsDeleteString(s);
+    return r;
+}
+void keys_start(void)
+{
+    void *f = NULL;
+    INT64 token;
+    if (FAILED(named(L"Windows.Media.SystemMediaTransportControls", &INTEROP, &f, false))) return;   /* no media keys then */
+    if (FAILED(CALL(f, 6, (void *, HWND, REFIID, void **), win, &CONTROLS, &controls))) controls = NULL;
+    IUnknown_Release((IUnknown *)f);
+    if (!controls) return;
+    static const int ON[] = { 13, 15, 17, 25, 27 };   /* play, stop, pause, previous, next */
+    for (size_t i = 0; i < N(ON); i++) CALL(controls, ON[i], (void *, boolean), TRUE);
+    CALL(controls, 32, (void *, void *, INT64 *), &on_button, &token);
+    CALL(controls, 8, (void *, void **), &shows);
+    if (SUCCEEDED(IUnknown_QueryInterface((IUnknown *)controls, &CONTROLS2, &controls2))) CALL(controls2, 13, (void *, void *, INT64 *), &on_position, &token);
+    named(L"Windows.Storage.Streams.RandomAccessStreamReference", &STREAMS, &streams, false);
+    CALL(controls, 11, (void *, boolean), FALSE);
+}
+
+static void put_string(void *o, int slot, const wchar_t *s) { HSTRING h; if (SUCCEEDED(WindowsCreateString(s, (UINT32)wcslen(s), &h))) { CALL(o, slot, (void *, HSTRING), h); WindowsDeleteString(h); } }
+static void put_cover(const song *s)
+{
+    size_t n = 0;
+    uint8_t *file = s && art && streams ? cover_file(s->path, &n) : NULL;
+    IStream *mem = file ? SHCreateMemStream(file, (UINT)n) : NULL;
+    void *stream = NULL, *ref = NULL;
+    free(file);
+    if (mem && SUCCEEDED(CreateRandomAccessStreamOverStream(mem, BSOS_DEFAULT, &STREAM, &stream))) CALL(streams, 8, (void *, void *, void **), stream, &ref);
+    CALL(shows, 11, (void *, void *), ref);
+    if (ref) IUnknown_Release((IUnknown *)ref);
+    if (stream) IUnknown_Release((IUnknown *)stream);
+    if (mem) IStream_Release(mem);
+}
+/* Told only what changed: Windows moves the position on by itself. */
+void keys_tell(void)
+{
+    static wchar_t told[1000];
+    static int state = -1;
+    static bool told_art;
+    static double at_, since, of;
+    if (!controls || !shows) return;
+    const song *s = now_row >= 0 && now_row < ntracks ? tracks[now_row] : NULL;
+    int st = !playing ? 0 : paused ? 4 : 3;
+    wchar_t what[1000];
+    swprintf(what, N(what), L"%.299ls\n%.599ls", now_title, now_more);
+    bool other = playing && (wcscmp(what, told) || told_art != art);
+    if (st != state) {
+        CALL(controls, 11, (void *, boolean), playing);
+        CALL(controls, 7, (void *, int), st);
+    }
+    if (other) {
+        void *m = NULL, *m2 = NULL;
+        wcscpy(told, what);
+        told_art = art;
+        CALL(shows, 7, (void *, int), 1);   /* music */
+        if (SUCCEEDED(CALL(shows, 12, (void *, void **), &m)) && m) {
+            put_string(m, 7, now_title);
+            put_string(m, 11, s ? W(s->artist) : L"");
+            if (SUCCEEDED(IUnknown_QueryInterface((IUnknown *)m, &MUSIC2, &m2))) { put_string(m2, 7, s ? W(s->album) : L""); IUnknown_Release((IUnknown *)m2); }
+            IUnknown_Release((IUnknown *)m);
+        }
+        put_cover(s);
+        DO(shows, 17);
+    }
+    double now = now_s(), due = at_ + (state == 3 ? now - since : 0);
+    if (playing && controls2 && (other || st != state || of != duration || fabs(position - due) >= 2)) {
+        void *t = NULL;
+        at_ = position; since = now; of = duration;
+        if (SUCCEEDED(named(L"Windows.Media.SystemMediaTransportControlsTimelineProperties", &TIMELINE, &t, true))) {
+            CALL(t, 7, (void *, INT64), 0);
+            CALL(t, 9, (void *, INT64), (INT64)(duration * 1e7));
+            CALL(t, 11, (void *, INT64), 0);
+            CALL(t, 13, (void *, INT64), (INT64)(duration * 1e7));
+            CALL(t, 15, (void *, INT64), (INT64)(position * 1e7));
+            CALL(controls2, 12, (void *, void *), t);
+            IUnknown_Release((IUnknown *)t);
+        }
+    }
+    if (!playing) told[0] = 0;
+    state = st;
+}
+
+/* ---- updates: ETA's releases on GitHub ---- */
+
+enum { MOST = 256 << 20 };
+#define HOST L"github.com"
+#define RELEASES L"/etaaudio/ETA/releases/"
+typedef struct { bool got, test, nothing; char version[40], sum[65]; wchar_t error[200], file[LONG_PATH]; } answer;
+static bool busy;
+
+/* One request. Returns the status code, 0 with *why when there was no answer. Into *out, or the file f with its checksum; or only where it leads (to). */
+static int fetch(const wchar_t *path, char **out, size_t most, HANDLE f, uint8_t sum[32], wchar_t *to, const wchar_t **why)
+{
+    int code = 0;
+    DWORD c = 0, n = sizeof c;
+    size_t len = 0;
+    char *buf = NULL, *part = malloc(65536);
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_HASH_HANDLE hash = NULL;
+    HINTERNET s = WinHttpOpen(L"ETA", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0), h = s ? WinHttpConnect(s, HOST, 443, 0) : NULL;
+    HINTERNET r = h ? WinHttpOpenRequest(h, to ? L"HEAD" : L"GET", path, NULL, NULL, NULL, WINHTTP_FLAG_SECURE) : NULL;
+    *why = L"GitHub isn't answering. Try again later.";
+    if (!r || !part) goto end;
+    WinHttpSetTimeouts(r, 10000, 10000, 15000, 30000);
+    if (to) { DWORD no = WINHTTP_DISABLE_REDIRECTS; WinHttpSetOption(r, WINHTTP_OPTION_DISABLE_FEATURE, &no, sizeof no); }
+    if (!WinHttpSendRequest(r, NULL, 0, NULL, 0, 0, 0) || !WinHttpReceiveResponse(r, NULL)) {
+        DWORD e = GetLastError();
+        if (e == ERROR_WINHTTP_NAME_NOT_RESOLVED || e == ERROR_WINHTTP_CANNOT_CONNECT) *why = L"No internet connection.";
+        goto end;
+    }
+    if (!WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &c, &n, NULL)) goto end;
+    if (to) { n = 600 * sizeof(wchar_t); if (!WinHttpQueryHeaders(r, WINHTTP_QUERY_LOCATION, NULL, to, &n, NULL)) to[0] = 0; code = (int)c; goto end; }
+    if (c != 200) { code = (int)c; goto end; }
+    if (f && (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) || BCryptCreateHash(alg, &hash, NULL, 0, NULL, 0, 0))) goto end;
+    for (;;) {
+        DWORD got = 0, put = 0;
+        if (!WinHttpReadData(r, part, 65536, &got)) goto end;   /* cut off */
+        if (!got) break;
+        if (len + got > most) { *why = L"The file is far too large."; goto end; }
+        if (f) {
+            BCryptHashData(hash, (PUCHAR)part, got, 0);
+            if (!WriteFile(f, part, got, &put, NULL) || put != got) { *why = L"The file couldn't be saved on this PC."; goto end; }
+        } else {
+            char *b = realloc(buf, len + got + 1);
+            if (!b) goto end;
+            buf = b;
+            memcpy(buf + len, part, got);
+            buf[len + got] = 0;
+        }
+        len += got;
+    }
+    if (f && BCryptFinishHash(hash, sum, 32, 0)) goto end;
+    if (out) { *out = buf ? buf : _strdup(""); buf = NULL; }
+    code = 200;
+end:
+    free(buf); free(part);
+    if (hash) BCryptDestroyHash(hash);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    if (r) WinHttpCloseHandle(r);
+    if (h) WinHttpCloseHandle(h);
+    if (s) WinHttpCloseHandle(s);
+    return code;
+}
+static void refused(answer *a, int code, const wchar_t *why)
+{
+    if (code) swprintf(a->error, N(a->error), L"GitHub refused to answer (%d). Try again later.", code); else swprintf(a->error, N(a->error), L"%ls", why);
+}
+
+static DWORD WINAPI newest(void *arg)
+{
+    answer *a = arg;
+    const wchar_t *why;
+    wchar_t to[600] = L"", path[300];
+    char *feed = NULL, *sums = NULL, latest[80] = "", file[100];
+    int c = fetch(RELEASES L"latest", NULL, 0, NULL, NULL, to, &why);
+    wchar_t *tag = wcsstr(to, L"/releases/tag/v");
+    if (!c || (c != 404 && (c < 300 || c > 399))) { refused(a, c, why); goto done; }
+    if (tag) utf8(tag + 15, latest, 40);
+    if ((c = fetch(L"/etaaudio/ETA/releases.atom", &feed, 4 << 20, NULL, NULL, NULL, &why)) != 200) { refused(a, c, why); goto done; }
+    if (!rel_pick(latest, feed, ETA_VERSION, a->version, &a->test)) goto done;
+    snprintf(file, sizeof file, "ETA-%s-windows-setup.exe", a->version);
+    swprintf(path, N(path), RELEASES L"download/v%hs/SHA256SUMS", a->version);
+    c = fetch(path, &sums, 1 << 20, NULL, NULL, NULL, &why);
+    if (c != 200 && c != 404) refused(a, c, why); else a->nothing = c == 404 || !rel_sum(sums, file, a->sum);
+done:
+    free(feed); free(sums);
+    PostMessageW(win, WM_APP_RELEASE, 0, (LPARAM)a);
+    return 0;
+}
+static DWORD WINAPI get(void *arg)
+{
+    answer *a = arg;
+    const wchar_t *why;
+    wchar_t dir[LONG_PATH], id[40], path[300];
+    uint8_t sum[32];
+    char hex[65];
+    GUID g;
+    a->got = true;
+    CoCreateGuid(&g);
+    StringFromGUID2(&g, id, N(id));
+    DWORD n = GetTempPathW(N(dir) - 100, dir);
+    swprintf(dir + n, N(dir) - n, L"ETA %ls", id);
+    swprintf(a->file, N(a->file), L"%ls\\ETA-%hs-windows-setup.exe", dir, a->version);
+    HANDLE f = n && CreateDirectoryW(dir, NULL) ? CreateFileW(a->file, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL) : INVALID_HANDLE_VALUE;
+    if (f == INVALID_HANDLE_VALUE) { wcscpy(a->error, L"The file couldn't be saved on this PC."); goto done; }
+    swprintf(path, N(path), RELEASES L"download/v%hs/ETA-%hs-windows-setup.exe", a->version, a->version);
+    int c = fetch(path, NULL, MOST, f, sum, NULL, &why);
+    CloseHandle(f);
+    if (c != 200) { if (c) swprintf(a->error, N(a->error), L"GitHub didn't give the file (%d). Try again later.", c); else wcscpy(a->error, why); }
+    else {
+        for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", sum[i]);
+        if (strcmp(hex, a->sum)) wcscpy(a->error, L"The download is damaged. Try again.");
+    }
+    if (a->error[0]) { DeleteFileW(a->file); RemoveDirectoryW(dir); }
+done:
+    PostMessageW(win, WM_APP_RELEASE, 0, (LPARAM)a);
+    return 0;
+}
+static void on_thread(LPTHREAD_START_ROUTINE f, answer *a) { HANDLE t = a ? CreateThread(NULL, 0, f, a, 0, NULL) : NULL; if (t) CloseHandle(t); else { free(a); busy = false; } }
+void update_check(void)
+{
+    if (busy) return;
+    busy = true;
+    on_thread(newest, calloc(1, sizeof(answer)));
+}
+static bool say(const wchar_t *title, const wchar_t *text, const wchar_t *yes)   /* true for `yes` */
+{
+    TASKDIALOG_BUTTON b[] = { { 100, yes }, { IDCANCEL, L"Not Now" } };
+    TASKDIALOGCONFIG c = { .cbSize = sizeof c, .hwndParent = small_win ? small_win : win, .dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW, .pszWindowTitle = L"ETA Player", .pszMainInstruction = title, .pszContent = text };
+    if (yes) { c.pButtons = b; c.cButtons = 2; c.nDefaultButton = 100; } else c.dwCommonButtons = TDCBF_OK_BUTTON;
+    int r = 0;
+    TaskDialogIndirect(&c, &r, NULL, NULL);
+    return r == 100;
+}
+void update_answer(LPARAM lp)
+{
+    answer *a = (answer *)lp;
+    if (a->got) {
+        if (a->error[0]) say(L"Couldn't get the update", a->error, NULL);
+        else if ((INT_PTR)ShellExecuteW(win, L"open", a->file, NULL, NULL, SW_SHOWNORMAL) > 32) DestroyWindow(win);   /* the installer replaces this program */
+        else say(L"Couldn't open the installer", L"Nothing was changed.", NULL);
+    } else if (a->error[0]) say(L"Couldn't check for updates", a->error, NULL);
+    else if (!a->version[0]) say(L"ETA is up to date", F(L"You have version %hs.", ETA_VERSION), NULL);
+    else if (a->nothing) say(F(L"ETA %hs is available", a->version), F(L"It has no installer for Windows. You have version %hs.", ETA_VERSION), NULL);
+    else if (say(F(L"ETA %hs is available", a->version), F(L"%lsYou have version %hs.\n\nETA Player closes and the installer opens. Windows asks for permission, and the music stops for a moment. Pairing and settings stay.",
+                                                              a->test ? L"It is a test version. " : L"", ETA_VERSION), L"Install")) { on_thread(get, a); return; }
+    free(a);
+    busy = false;
+}

@@ -10,10 +10,15 @@ sender:
 	sh ../packaging/check-parts.sh
 	$(MAKE) -C ../eta-sender/windows
 
-# ETA Player (player.c): playlist, status, pairing and settings, over eta-send's status socket.
-eta-player.exe: player.c buffer_fit.h eta-player.rc eta-player.ico eta-player.manifest
+# ETA Player (app.h says which part is where); the covers' order and the search are the Mac's own (eta-library).
+PARTS   = player send decode scan covers panel small system access draw library tags
+LIBRARY = ../eta-player/eta-library
+LIBS    = -lws2_32 -lcomctl32 -lshell32 -lshlwapi -lole32 -loleaut32 -luuid -loleacc -ladvapi32 -lgdi32 -ld2d1 -ldwrite -lwindowscodecs -ldwmapi \
+          -lmfplat -lmfreadwrite -lmfuuid -lwinhttp -lbcrypt -lruntimeobject -lshcore -liphlpapi
+
+eta-player.exe: $(PARTS:%=%.c) $(LIBRARY)/LibraryCore.c $(wildcard *.h) $(LIBRARY)/LibraryCore.h ../VERSION eta-player.rc eta-player.ico eta-player.manifest
 	windres eta-player.rc -o eta-player.res.o
-	$(CC) $(CFLAGS) -municode -mwindows player.c eta-player.res.o -o $@ -lws2_32 -lcomctl32 -lcomdlg32 -lshell32 -lshlwapi -lole32 -ladvapi32 -lmfplat -lmfreadwrite -lmfuuid -static
+	$(CC) $(CFLAGS) -D_Nullable= -D_Nonnull= -DETA_VERSION='"$(shell cat ../VERSION)"' -I$(LIBRARY) -municode -mwindows $(PARTS:%=%.c) $(LIBRARY)/LibraryCore.c eta-player.res.o -o $@ $(LIBS) -static
 	rm -f eta-player.res.o
 
 clean:

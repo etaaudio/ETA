@@ -1,5 +1,6 @@
 /* Direct2D, DirectWrite and WIC: see draw.h. SPDX-License-Identifier: MIT */
 #include "draw.h"
+static const IID DWRITE_FACTORY = { 0xb859ee5a, 0xd838, 0x4b5b, { 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48 } };   /* mingw's libraries have none */
 #include "tags.h"
 #include "library.h"
 #include "util.h"
@@ -26,7 +27,7 @@ static bool has_font(const wchar_t *name)
 
 bool draw_start(void)
 {
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &IID_ID2D1Factory, NULL, (void **)&d2d)) || FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &IID_IDWriteFactory, (IUnknown **)&dw))) return false;
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &IID_ID2D1Factory, NULL, (void **)&d2d)) || FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &DWRITE_FACTORY, (IUnknown **)&dw))) return false;
     if (has_font(L"Segoe UI Variable Text")) face = L"Segoe UI Variable Text";   /* Windows 11's */
     if (has_font(L"Segoe Fluent Icons")) icons = L"Segoe Fluent Icons";
     return true;
