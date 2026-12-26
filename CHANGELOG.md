@@ -131,7 +131,7 @@ Receivers join the music by themselves. Tested on computers with pretend DACs, n
 
 Small buffers play far better from a Mac, and "Details for experts" has a new look. Receivers can stay as they are.
 
-- **Fixed on the Mac: buffers of 2 to 4 ms ran empty again and again.** Every 2 s ETA looked up the names of the Mac's network adapters, about 33 ms in which the receiver's reports waited. They then made the buffer look too full, and ETA slowed the music down. The names are now looked up once, and a single report that is far off is left out. On a real Raspberry Pi 4 with βETA OS, 1 minute each: 4 ms without a gap, 2 and 3 ms with 0 to 4 gaps, where there were up to thousands ([all results](https://github.com/etaaudio/beta-os/blob/main/docs/results/small-buffers/README.md)).
+- **Fixed on the Mac: buffers of 2 to 4 ms ran empty again and again.** Every 2 s ETA looked up the names of the Mac's network adapters, about 33 ms in which the receiver's reports waited. They then made the buffer look too full, and ETA slowed the music down. The names are now looked up once, and a single report that is far off is left out. On a real Raspberry Pi 4 with βETA OS, 1 minute each: 4 ms without a gap, 2 and 3 ms with 0 to 4 gaps, where there were up to thousands.
 - **New in ETA Player on the Mac: "Details for experts" shows its readings as tiles** and its settings with icons.
 - Fixed in ETA Player on the Mac: in the picture of the buffers, long sizes no longer run over the bars.
 
@@ -455,7 +455,7 @@ First development release. Private; not yet for general use (see [SECURITY.md](S
 ### Known limitations
 - No authentication or encryption (SECURITY.md).
 - Real-time `busy` mode (PREEMPT_RT, isolated core) is written but untested.
-- Wi-Fi works but is experimental: bursts of up to ~42 ms cause occasional dropouts with the 50 ms buffer (docs/spikes/M0.md).
+- Wi-Fi works but is experimental: bursts of up to ~42 ms cause occasional dropouts with the 50 ms buffer.
 - Pairing follows MAC addresses; changing adapters or a rotating Private Wi-Fi Address needs re-pairing.
 - macOS builds are ad-hoc signed (development installs only); no notarized installer yet.
 - No DSD; no Windows sender yet.
