@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **New: a small window for ETA Player on the Mac**, for while you do other things. Click the cover in the player, or View > Small Player (⇧⌘M). It stays above the other windows and shows the cover, the song, the position, the way to the DAC and the buttons. The arrow on the cover folds it to the cover alone; then the rest shows with the mouse over it. The green button brings the large window back.
+
 ## [1.2.8] - 2026-12-25
 
 Changes ETA Player on the Mac only. Receivers can stay as they are.
