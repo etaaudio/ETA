@@ -281,6 +281,21 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
         }
     }
 
+    /// An album from the library: it joins the end of the playlist, unless it is in there already, and plays.
+    func play(album: [URL], from: Int) {
+        if let at = tracks.indices.first(where: { tracks[$0...].prefix(album.count).map(\.url.path) == album.map(\.path) }) { return play(row: at + from) }
+        loading += 1
+        Task.detached {
+            let new = album.map(Track.init)
+            await MainActor.run {
+                self.loading -= 1
+                self.tracks += new
+                self.save()
+                self.play(row: self.tracks.count - new.count + from)
+            }
+        }
+    }
+
     func playPause(selected: Int?) {
         if player != nil { run("play toggle") } else { play(row: selected ?? tracks.firstIndex { $0.playable } ?? 0) }
     }
@@ -324,6 +339,8 @@ struct ContentView: View {
     @State private var over = false   // the mouse, over the icons in the bar
     @State private var scrollBar: CGFloat = 0   // the ✕ keeps clear of it
     @AppStorage("albumArt") private var art = true
+    @AppStorage("showsLibrary") private var browsing = false   // the library's covers in place of the playlist (eta-library)
+    @StateObject private var library = MusicLibrary()
 
     var selectedRow: Int? { p.tracks.firstIndex { sel.contains($0.id) } }
 
@@ -344,7 +361,7 @@ struct ContentView: View {
     var beside: some View {
         VStack(spacing: 0) {
             if parts.state != .ok { InstallBanner(parts: parts) }
-            playlist.overlay(alignment: .topTrailing) { if !folded { receiver } }
+            Group { if browsing { covers } else { playlist } }.overlay(alignment: .topTrailing) { if !folded { receiver } }
         }
         .overlay(alignment: .topTrailing) {   // what they stand for, below the bar
             if over, !panel { EtaPanel(p: p, tag: true).padding(.top, 6).padding(.trailing, 8).allowsHitTesting(false).transition(.opacity) }
@@ -354,6 +371,13 @@ struct ContentView: View {
         .background { Wash(url: art ? current?.url : nil) }
         .toolbar { bar }
         .toolbarBackground(.hidden, for: .windowToolbar)
+    }
+
+    /// The library, beside the receiver and above the player.
+    var covers: some View {
+        LibraryView(library: library) { p.play(album: $0, from: $1) }
+            .safeAreaInset(edge: .bottom) { NowPlaying(p: p, track: current, selected: nil).padding(.horizontal, 28).padding(.bottom, 16) }
+            .safeAreaPadding(.trailing, folded ? 0 : 362)
     }
 
     /// The receiver: glass over the songs' right end, as tall as what it shows, so that nothing behind it moves. It ends above the player.
@@ -374,10 +398,13 @@ struct ContentView: View {
     var current: Track? { p.currentRow.flatMap { p.tracks.indices.contains($0) ? p.tracks[$0] : nil } }
 
     @ToolbarContentBuilder var bar: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Picker("Show", selection: $browsing) { Text("Playlist").tag(false); Text("Library").tag(true) }.pickerStyle(.segmented).labelsHidden()
+        }
         ToolbarItem(placement: .principal) { Spacer() }   // the buttons to the right
         ToolbarItemGroup(placement: .primaryAction) {
             if p.loading > 0 { ProgressView().controlSize(.small) }
-            Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders")
+            if !browsing { Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders") }   // the library has its own folders
             Menu {
                 if Remote.used { Button("iPhone Remote…") { phone = true } }
                 Button("Update Receiver from a File…") { updateFile = nil; updating = true }

@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **New: a library in ETA Player on the Mac.** Choose Library at the top left and add your music folders, on the Mac or a NAS: the albums stand in a row of covers to flick through, sorted by tempo, by the cover's color or by both. The search looks through titles, artists, albums, genres, composers, years and file names, and takes `bpm:118-126`, `color:blue` or `year:1970-1979`. An album you play joins the end of the playlist. Albums without a BPM tag are listened to; such a tempo shows "≈" and can be half or double. DSD files have no tempo yet.
+
 ## [1.2.5] - 2026-12-25
 
 Groundwork in ETA Player on the Mac for something that isn't out yet. Nothing changes in how it looks or plays, and receivers can stay as they are.
