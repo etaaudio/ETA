@@ -13,7 +13,7 @@ When a song starts, ETA Player sends all of it to the receiver, as fast as the n
 ```text
 Today    ▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪   a small send every 0.5 to 4 ms, all the time
 
-Ahead    ████████························   a song of 5 minutes in about 75 s, then rest
+Stored   ████████························   a song of 5 minutes in about 75 s, then rest
 ```
 
 Live sound from the Mac (video, games, streaming apps) stays as it is.
@@ -155,12 +155,12 @@ What applies to these streams only:
 
 ### Where the user finds it
 
-**A fourth play mode** (the owner's choice, 2026-12-25). The slider becomes: Quick, Everyday, Smooth, Ahead. "Ahead" is a working name; name and symbol change in a later release.
+**A fourth play mode** (the owner's choice, 2026-12-25). The slider becomes: Quick, Everyday, Smooth, Stored.
 
 *   **Mouse-over text:** "For songs on weak Wi-Fi. Sends whole songs ahead."
 *   **BAE Player shares this slider.** It keeps three places until its own service can do this: the fourth appears only when the service says so
 *   **Live sound in this mode** uses Everyday's sizes: 20 ms on the cable, 200 ms on Wi-Fi.
-*   **The receiver can't do it, or several play together:** the place on the slider is grey, and the mouse-over text says why. If Ahead was already chosen, songs play with Everyday's sizes.
+*   **The receiver can't do it, or several play together:** the place on the slider is grey, and the mouse-over text says why. If Stored was already chosen, songs play with Everyday's sizes.
 *   **It is a choice of its own,** kept on the Mac. The other three modes are only a buffer and a send size, so ETA can tell them from those two numbers. This one it can't.
 
 Not chosen: making it part of Smooth, or using it for every song without a setting.
