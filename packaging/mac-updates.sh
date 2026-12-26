@@ -7,6 +7,11 @@
 # looks once an hour. Not for the projects where an update ends in a beta.
 # GitHub's Macs only when asked (ci.yml with mac): since 22 December 2026 they hardly ever come.
 # It installs and releases nothing, and never runs a pull request from someone else's copy of a repository.
+# One test for each change: a commit that has a result is left alone, and so is a merge with the files of a pull request
+# that passed. A session that tests a change itself takes the same lock, and says so on GitHub once the commit is there:
+#   lockf -k ~/Library/Caches/eta-mac-updates/lock sh tests/mac.sh
+#   gh api repos/etaaudio/<repository>/statuses/<commit> -f context=Mac -f state=success -f description="tests/mac.sh on our own Mac"
+# launchd must start it with ProcessType Interactive: it slows other jobs down, and then the timing tests fail.
 # One test at a time, at low priority. It uses this computer's own GitHub sign-in (git and gh), and tells GitHub
 # nothing about this computer.
 # shellcheck disable=SC2015,SC2048,SC2143   # names here have no spaces, and each "a && b || c" means just that
@@ -21,6 +26,9 @@ mkdir -p "$WORK" || exit 1
 [ -n "${LOCKED:-}" ] || LOCKED=1 exec lockf -kt 0 "$WORK/lock" sh "$0" "$@"   # another one is running: leave
 
 mac() { gh api "repos/etaaudio/$1/commits/$2/status" -q '[.statuses[]|select(.context=="Mac")][0].state // ""'; }
+say() { gh api "repos/etaaudio/$1/statuses/$2" -f context=Mac -f state="$3" -f description="$4" --silent; }
+# <repository> <merge>: 0 if it holds the same files as the pull request it merged, and that one passed
+same() { p=$(git rev-parse -q --verify "$2^2") && git diff --quiet "$2" "$p" && [ "$(mac "$1" "$p")" = success ]; }
 
 # <repository> <commit>: 0 if tests/mac.sh passes, and says so on GitHub. Twice, as a busy Mac can fail a timing test.
 try() {
@@ -31,7 +39,7 @@ try() {
     echo "$1: testing $(git log -1 --format='%h %s')"
     state=failure
     for _ in 1 2; do nice -n 15 sh tests/mac.sh > "$WORK/$1.log" 2>&1 && { state=success; break; }; done
-    gh api "repos/etaaudio/$1/statuses/$2" -f context=Mac -f state=$state -f description="tests/mac.sh on our own Mac" --silent
+    say "$1" "$2" $state "tests/mac.sh on our own Mac"
     echo "$1: $state"
     [ $state = success ] || { echo "See $WORK/$1.log"; tail -5 "$WORK/$1.log"; return 1; }
 }
@@ -89,6 +97,7 @@ one() {
         git rev-parse origin/main); do
         [ -n "$(git branch -r --contains "$sha" 2>/dev/null)" ] || continue   # not on a branch of ours
         s=$(mac "$1" "$sha") && [ -z "$s" ] || continue
+        if same "$1" "$sha"; then say "$1" "$sha" success "Passed before it was merged"; continue; fi
         try "$1" "$sha"; [ $? != 1 ] || bad=1
     done
     return $bad
