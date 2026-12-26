@@ -4,7 +4,17 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-26
+
+All ETA projects carry the number 2.0. The protocol is the same: receivers and senders with 1.1 and 1.2 still play with it, and pairing and settings stay. Everything since 1.1.0 in one list: the [2.0.0 release](https://github.com/etaaudio/ETA/releases/tag/v2.0.0).
+
 - **ETA Player for the Mac has [its own project](https://github.com/etaaudio/eta-player).** The installers stay here, and "Check for Updates…" works as before.
+- **By format, the order is finer:** DSD first, then the sample rate from high to low, then the file type, and the bits last.
+- **The library's bar keeps its colors while you scroll,** and the window takes the color of a cover only once you stop there. Both changed with every cover before.
+- **Scroll on the bar** to move the bubble.
+- **One scroll bar at a time** while the receiver panel is open.
+- **Fixed: ETA Player could close** when you resized the window with the receiver panel open.
+- **"Stored" with the cable out:** on a real Raspberry Pi with βETA OS, music at 192 kHz played on without a gap while the network cable was out for 38 seconds.
 
 ## [1.2.12] - 2026-12-26
 
