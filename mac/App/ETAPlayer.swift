@@ -322,6 +322,7 @@ struct ContentView: View {
     @State private var folded = !ContentView.opens   // its icons are in the bar
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var over = false   // the mouse, over the icons in the bar
+    @State private var scrollBar: CGFloat = 0   // the ✕ keeps clear of it
     @AppStorage("albumArt") private var art = true
 
     var selectedRow: Int? { p.tracks.firstIndex { sel.contains($0.id) } }
@@ -359,7 +360,7 @@ struct ContentView: View {
     var receiver: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         return Grow(open: panel, still: still, done: { folded = !panel }) {
-            EtaPanel(p: p, pairedRow: { AnyView(CheckUpdate(p: p, name: $0, caption: $1, toggle: $2)) }, sidebar: true).scrollContentBackground(.hidden)
+            EtaPanel(p: p, pairedRow: { AnyView(CheckUpdate(p: p, name: $0, caption: $1, toggle: $2)) }, sidebar: true).scrollContentBackground(.hidden).modifier(Bar(width: $scrollBar))
                 .background { Wash(url: art ? current?.url : nil).opacity(0.7) }   // the album's colour, and the text on it stays readable
                 .background(.regularMaterial).clipShape(shape)
                 .overlay { shape.strokeBorder(.white.opacity(0.18)).allowsHitTesting(false) }
@@ -395,7 +396,7 @@ struct ContentView: View {
         if folded { EtaPanel(p: p, pill: { show(true) }, over: $over).accessibilityHint("Shows the receiver") }
         else {
             Button { show(false) } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).frame(width: 28, height: 28).contentShape(Circle()) }
-                .buttonStyle(.plain).modifier(Round()).help("Hide the receiver").accessibilityLabel("Hide Receiver").padding(.trailing, 20).frame(width: 364, alignment: .trailing)
+                .buttonStyle(.plain).modifier(Round()).help("Hide the receiver").accessibilityLabel("Hide Receiver").padding(.trailing, 20 + scrollBar).frame(width: 364, alignment: .trailing)
         }
     }
 
@@ -565,6 +566,18 @@ struct Floating: ViewModifier {
         }
         .overlay { Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(dark ? 0.3 : 0.9), .white.opacity(dark ? 0.08 : 0.4)], startPoint: .top, endPoint: .bottom), lineWidth: 1).allowsHitTesting(false) }
         .shadow(color: .black.opacity(dark ? 0.4 : 0.2), radius: 16, y: 6)
+    }
+}
+
+/// How wide the scroll bar is that stays beside a list (with a mouse, or set to always), 0 without one. Before macOS 15: 0.
+struct Bar: ViewModifier {
+    @Binding var width: CGFloat
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content.onScrollGeometryChange(for: Bool.self) { $0.contentSize.height + $0.contentInsets.top + $0.contentInsets.bottom > $0.containerSize.height + 1 } action: { _, long in
+                width = long && NSScroller.preferredScrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+            }
+        } else { content }
     }
 }
 
