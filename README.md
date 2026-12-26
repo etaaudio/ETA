@@ -17,12 +17,12 @@
 
 1. **Get the Pi ready.** Put [ODE](https://github.com/etaaudio/open-design-endpoint-gentoo#set-it-up) on the SD card. It turns the Pi into a player with ETA already on it.
 2. **Install ETA on your computer**, from the [download page](https://github.com/etaaudio/ETA/releases/latest):
-   - **Mac** (Apple Silicon): the file that ends in `macOS.pkg`. If macOS blocks it, go to System Settings → Privacy & Security and choose **Open Anyway**.
+   - **Mac** (Apple Silicon, macOS 14 or later): the file that ends in `macOS.pkg`. If macOS blocks it, go to System Settings → Privacy & Security and choose **Open Anyway**.
    - **Windows** 10 or 11: the file that ends in `windows-setup.exe`.
 3. **Turn your amp down.** ETA plays at full level and has no volume control, so the sound stays untouched.
-4. **Open ETA Player**, drag music onto it, and double-click a song. Turn the amp up slowly.
+4. **Open ETA Player**, drag music onto it, and double-click a song. Turn the amp up slowly. On a Mac, use FLAC, Apple Lossless, WAV or AIFF files: MP3 and AAC don't play in ETA Player.
 
-On a Mac you can also play from any app: choose **ETA** in System Settings → Sound → Output.
+On a Mac you can also play from any app: choose **ETA** in System Settings → Sound → Output. Most apps are then not bit for bit, as macOS mixes their sound first; ETA Player is.
 
 ## Your albums as covers
 
