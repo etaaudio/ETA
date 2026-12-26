@@ -2,7 +2,7 @@
 # Build the macOS installer package:  sh packaging/macos-pkg.sh [outdir]
 # For this Mac's chip; for the other one: ARCH=x86_64 (Intel) or ARCH=arm64 (Apple Silicon).
 # Double-click to install: ETA Player in Applications, then the driver, etad and the commands.
-# Ad-hoc signed, not notarized: macOS asks you to allow it (System Settings > Privacy & Security > Open Anyway).
+# Signed with a key of our own (mac-sign.sh), not notarized: macOS asks you to allow it (System Settings > Privacy & Security > Open Anyway).
 # TODO(release): with an Apple Developer ID, sign with productsign/--sign and notarize (design item 53).
 set -eu
 cd "$(dirname "$0")/.."

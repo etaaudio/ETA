@@ -4,6 +4,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **ETA Player on the Mac: a click beside the receiver panel closes it.** It always starts closed now.
+- **Fixed: the receiver panel stayed purple in the library** when nothing played, whatever the colour of the window.
+- **ETA Player on the Mac: macOS no longer asks again after every update** whether it may read your music folders. The first version with this asks once more; from then on macOS keeps your answer. "Open Anyway" stays: ETA is still not notarized.
+
 ## [1.2.9] - 2026-12-26
 
 Changes ETA Player on the Mac only. Receivers can stay as they are.
