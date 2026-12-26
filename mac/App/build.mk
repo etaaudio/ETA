@@ -5,7 +5,7 @@
 # TUI=<path to eta-tui> adds eta-tui to them: by default a local cargo build, if there is one.
 TUI ?= $(wildcard ../eta-receiver/tools/eta-tui/target/release/eta-tui)
 APP := $(OUT)/ETA Player.app
-LIBRARY := $(addprefix ../eta-library/,Library.swift Tempo.swift CoverFlow.swift)   # it uses App/Cover.swift, CoverHue.swift and DSDTags.swift
+LIBRARY := $(addprefix ../eta-library/,Library.swift FolderScan.swift FLACHeader.swift Tempo.swift CoverFlow.swift)   # it uses App/Cover.swift, CoverHue.swift and DSDTags.swift
 
 app: $(OUT)/eta-player driver daemon cli
 	rm -rf "$(APP)" && mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources/Install"
