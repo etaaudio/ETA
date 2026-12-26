@@ -59,3 +59,13 @@ waits five five a; waits six six a; waits seven five b; check 2 "a third that co
 : > "$ASKED.pulls"; base=$(git -C "$S" rev-parse HEAD)
 waits eight eight a; waits nine tests/mac.sh "echo x >> '$d/ran'; [ ! -e eight ]"
 check 4 "broken only together: each by itself, and both pass"   # twice together, once each
+# a stack: the upper one builds on the lower one
+: > "$ASKED.pulls"; base=$(git -C "$S" rev-parse HEAD)
+waits ten ten a; base=$(git -C "$S" rev-parse ten); waits eleven eleven a; check 1 "a stack of two: one test"
+git -C "$S" merge -q --no-ff eleven -m "Merge the stack"; git -C "$S" rev-parse HEAD > "$d/main"; : > "$ASKED.pulls"; check 0 "the stack merged: main isn't tested again" "$d/main"
+# an update of the parts that brings files main already has, and one that brings others
+moves() { git -C "$S" checkout -q -f main; git -C "$S" checkout -q -B update-parts-mac; git -C "$S" update-index --cacheinfo "160000,$(git -C "$HUB/eta-protocol" rev-parse HEAD),eta-protocol"
+    git -C "$S" commit -q -m "Update parts"; git -C "$S" rev-parse HEAD > "$d/update"; git -C "$S" checkout -q -f --detach; check "$1" "$2" "$d/update"
+    [ "$(git -C "$S" rev-parse main)" = "$(cat "$d/update")" ] || { echo "FAIL: $2: main didn't move"; cat "$d/out"; exit 1; }; }
+part fifth; moves 0 "newer parts with the same files: main moves without a test"
+echo 2 > "$HUB/eta-protocol/two"; git -C "$HUB/eta-protocol" add two; git -C "$HUB/eta-protocol" commit -q -m two; moves 1 "newer parts with other files: tested once"
