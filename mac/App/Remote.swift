@@ -146,7 +146,7 @@ import SwiftUI
 
         n.receiver = p.status["paired"] as? Bool == true ? p.status["receiver"] as? String ?? "" : ""
         n.receivers = e.receiverChoices.map { Receiver(id: $0.id, name: $0.name, on: $0.on) }
-        n.mode = (want.flatMap { w in PlayMode.allCases.first { $0.cycle == w.cycle && $0.buffer(min: e.minUs) == w.buffer } } ?? e.mode)?.name
+        n.mode = (want.flatMap { PlayMode.of(buffer: $0.buffer, cycle: $0.cycle, min: e.minUs, wifi: e.wifi == true) } ?? e.mode)?.name
         let tell = e.tell
         n.trouble = tell.kind == .bad ? "\(tell.title). \(tell.text)" : nil
         let list = p.tracks.map { Song(id: $0.id.uuidString, title: $0.title, artist: $0.artist, format: $0.format, seconds: $0.seconds, playable: $0.playable) }
@@ -204,7 +204,8 @@ import SwiftUI
             if let c = EtaPanel(p: p).receiverChoices.first(where: { $0.id == k.id }) { p.run(c.command) }   // only one from the list
         case (.mode, _):
             guard let m = PlayMode.allCases.first(where: { $0.name == k.id }) else { return }
-            want = Want(buffer: m.buffer(min: EtaPanel(p: p).minUs), cycle: m.cycle, until: ProcessInfo.processInfo.systemUptime + 8)
+            let e = EtaPanel(p: p), wifi = e.wifi == true
+            want = Want(buffer: m.buffer(min: e.minUs, wifi: wifi), cycle: m.cycle(wifi: wifi), until: ProcessInfo.processInfo.systemUptime + 8)
             tick()
         case (.song, _):
             guard let r = p.tracks.firstIndex(where: { $0.id.uuidString == k.id }) else { return }
