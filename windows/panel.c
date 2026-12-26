@@ -90,7 +90,7 @@ static void receivers(const char *j)
             memset(r, 0, sizeof *r);
             strcpy(r->id, id);
             jstr(o, "name", r->name, N(r->name));
-            char utf[100];
+            char utf[80];
             jraw(o, "name", utf, sizeof utf);
             snprintf(r->sel, sizeof r->sel, "%s", strchr(id, ':') ? utf : id);   /* one known only by address goes by its name */
             if (!l) jraw(o, "select", r->sel, sizeof r->sel);
@@ -206,7 +206,7 @@ void panel_peers(const char *p) { snprintf(peers_j, sizeof peers_j, "%s", p); re
 const wchar_t *panel_waiting(void)
 {
     for (int i = 0; i < nwait; i++) if (!strstr(told, waits[i].id)) {
-        snprintf(told + strlen(told), sizeof told - strlen(told), "%s ", waits[i].id);
+        snprintf(told + strlen(told), sizeof told - strlen(told), "%.39s ", waits[i].id);
         if (strlen(told) > sizeof told - 50) told[0] = 0;
         return F(L"%ls asks to pair with %ls. Open ETA Player to allow it.", waits[i].name, rx_name[0] ? rx_name : L"the receiver");
     }
@@ -621,16 +621,16 @@ void panel_draw(view *v, box b)
 static void switch_rx(int i, bool on)   /* `group a,b`: the first leads the clock; one stays on */
 {
     char l[900] = "";
-    for (int k = 0; k < nrx; k++) if (rxs[k].on && (on || k != i)) snprintf(l + strlen(l), sizeof l - strlen(l), "%s%s", l[0] ? "," : "", rxs[k].sel);
-    if (on) snprintf(l + strlen(l), sizeof l - strlen(l), "%s%s", l[0] ? "," : "", rxs[i].sel);
+    for (int k = 0; k < nrx; k++) if (rxs[k].on && (on || k != i)) snprintf(l + strlen(l), sizeof l - strlen(l), "%s%.79s", l[0] ? "," : "", rxs[k].sel);
+    if (on) snprintf(l + strlen(l), sizeof l - strlen(l), "%s%.79s", l[0] ? "," : "", rxs[i].sel);
     if (l[0]) run("group %s", l);
 }
 static void switch_dac(int i, bool on)
 {
     char l[900] = "";
     int n = 0;
-    for (int k = 0; k < ndac; k++) if (dacs[k].on && (on || k != i)) { snprintf(l + strlen(l), sizeof l - strlen(l), " %s", dacs[k].id); n++; }
-    if (on) { snprintf(l + strlen(l), sizeof l - strlen(l), " %s", dacs[i].id); n++; }
+    for (int k = 0; k < ndac; k++) if (dacs[k].on && (on || k != i)) { snprintf(l + strlen(l), sizeof l - strlen(l), " %.79s", dacs[k].id); n++; }
+    if (on) { snprintf(l + strlen(l), sizeof l - strlen(l), " %.79s", dacs[i].id); n++; }
     if (n && n <= 4) run("rx output%s", l);
 }
 static void choose(const char *command, const char *key, const wchar_t *const *names, const char *const *words, int otherwise)
