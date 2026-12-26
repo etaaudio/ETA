@@ -6,6 +6,8 @@
 TUI ?= $(wildcard ../eta-receiver/tools/eta-tui/target/release/eta-tui)
 APP := $(OUT)/ETA Player.app
 LIBRARY := $(addprefix ../eta-library/,Library.swift FolderScan.swift FLACHeader.swift Tempo.swift CoverFlow.swift)   # it uses App/Cover.swift, CoverHue.swift and DSDTags.swift
+# The library's innermost loops, in C.
+LIBCORE := ../eta-library/LibraryCore
 
 app: $(OUT)/eta-player driver daemon cli
 	rm -rf "$(APP)" && mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources/Install"
@@ -21,9 +23,13 @@ app: $(OUT)/eta-player driver daemon cli
 	date +%s > "$(APP)/Contents/Resources/Install/build"   # which parts are newer: ETA Player never installs older ones
 	codesign -s - -f "$(APP)"
 
-$(OUT)/eta-player: App/ETAPlayer.swift App/DSDTags.swift App/Cover.swift App/CoverHue.swift App/Install.swift App/UpdateReceiver.swift App/CheckUpdate.swift App/Remote.swift App/RemoteBell.swift App/RemoteLink.swift App/MusicApp.swift App/MediaKeys.swift $(SENDER)/App/EtaPanel.swift $(LIBRARY) App/Info.plist App/ETAPlayer.icns App/Assets.car
+$(OUT)/LibraryCore.o: $(LIBCORE).c $(LIBCORE).h
 	@mkdir -p $(OUT)
-	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/ETAPlayer.swift App/DSDTags.swift App/Cover.swift App/CoverHue.swift App/Install.swift App/UpdateReceiver.swift App/CheckUpdate.swift App/Remote.swift App/RemoteBell.swift App/RemoteLink.swift App/MusicApp.swift App/MediaKeys.swift $(SENDER)/App/EtaPanel.swift $(LIBRARY) -o $@
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -target $(ARCH)-apple-macos14.0 -c $(LIBCORE).c -o $@
+
+$(OUT)/eta-player: App/ETAPlayer.swift App/DSDTags.swift App/Cover.swift App/CoverHue.swift App/Install.swift App/UpdateReceiver.swift App/CheckUpdate.swift App/Remote.swift App/RemoteBell.swift App/RemoteLink.swift App/MusicApp.swift App/MediaKeys.swift $(SENDER)/App/EtaPanel.swift $(LIBRARY) $(OUT)/LibraryCore.o App/Info.plist App/ETAPlayer.icns App/Assets.car
+	@mkdir -p $(OUT)
+	swiftc -O -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 -import-objc-header $(LIBCORE).h App/ETAPlayer.swift App/DSDTags.swift App/Cover.swift App/CoverHue.swift App/Install.swift App/UpdateReceiver.swift App/CheckUpdate.swift App/Remote.swift App/RemoteBell.swift App/RemoteLink.swift App/MusicApp.swift App/MediaKeys.swift $(SENDER)/App/EtaPanel.swift $(LIBRARY) $(OUT)/LibraryCore.o -o $@
 
 # Which release "Check for update" offers, on answers like GitHub's (nothing is asked over the network).
 test-app:
