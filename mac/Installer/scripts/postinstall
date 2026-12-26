@@ -1,6 +1,0 @@
-#!/bin/sh
-# After Installer has put ETA Player in Applications: install the system parts it carries, the same
-# way the app's own Install button does (Installer/install.sh). SPDX-License-Identifier: MIT
-set -eu
-I="/Applications/ETA Player.app/Contents/Resources/Install"
-exec sh "$I/install.sh" "$I"

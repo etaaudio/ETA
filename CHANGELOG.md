@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **ETA Player for the Mac has [its own project](https://github.com/etaaudio/eta-player).** The installers stay here, and "Check for Updates…" works as before.
+
 ## [1.2.12] - 2026-12-26
 
 Changes ETA Player on the Mac only. Receivers can stay as they are.
