@@ -8,7 +8,7 @@
 # GitHub's Macs only when asked (ci.yml with mac): since 22 December 2026 they hardly ever come.
 # It installs and releases nothing, and never runs a pull request from someone else's copy of a repository.
 # Pull requests that wait at the same time and don't conflict are tested once, merged together, and each gets the result.
-# Drafts aren't part of that. When it fails, each is tested by itself; so is one that conflicts. When all are merged,
+# So is a stack, pull requests that build on each other: its top holds them all. Drafts aren't part of that. When it fails, each is tested by itself; so is one that conflicts. When all are merged,
 # main holds what was tested, and isn't tested again.
 # One test for each change: a commit that has a result is left alone, and so is a merge with the files of a pull request
 # that passed. A session that tests a change itself takes the same lock, and says so on GitHub once the commit is there:
@@ -59,10 +59,14 @@ update() {   # repository: 0 when there was nothing to do or main moved, 1 when 
     # only links to parts, and the release number that comes with them, may differ from main
     [ -z "$(git diff --raw "$main" "$sha" | grep -v -e '^:160000 160000 ' -e '[[:blank:]]VERSION$')" ] || { echo "$1: the update changes more than links; left alone"; return 1; }
     git checkout -q -f "$sha" && git submodule -q sync && git submodule -q update --init --force || return 1
+    new=0
     for p in $(git config -f .gitmodules --get-regexp '\.path$' | cut -d' ' -f2); do
+        git -C "$p" diff --quiet "$(git rev-parse "$main:$p")" HEAD 2>/dev/null || new=1
         git -C "$p" fetch -q origin main && git -C "$p" merge-base --is-ancestor HEAD FETCH_HEAD \
             || { echo "$1: $p isn't on its own main; left alone"; return 1; }
     done
+    # only merged since: main was tested with the very same files
+    [ $new = 1 ] || ! git diff --quiet "$main" "$sha" -- VERSION || [ "$(mac "$1" "$main")" != success ] || say "$1" "$sha" success "The same files as before"
     [ "$(mac "$1" "$sha")" = success ] || try "$1" "$sha" || {
         # on update-parts, GitHub knows it as one that failed and doesn't offer it again
         git push -q -f origin "$sha:refs/heads/update-parts" && git push -q origin :refs/heads/update-parts-mac
