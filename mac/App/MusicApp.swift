@@ -38,7 +38,12 @@ final class MusicApp: @unchecked Sendable {
     func cover() -> Data? {
         guard running, let t = app?.value(forKey: "currentTrack") as? SBObject,
               let a = (t.value(forKey: "artworks") as? SBElementArray)?.firstObject as? SBObject else { return nil }
-        return a.value(forKey: "rawData") as? Data ?? (a.value(forKey: "data") as? NSImage)?.tiffRepresentation
+        for key in ["rawData", "data"] {
+            // For a streamed song Music gives no raw data, and the file itself inside a descriptor where its dictionary promises a picture.
+            let v = a.value(forKey: key), d = v as? Data ?? (v as? NSAppleEventDescriptor)?.data ?? (v as? NSImage)?.tiffRepresentation
+            if let d, !d.isEmpty { return d }
+        }
+        return nil
     }
 
     func press(_ k: Press.Key, at: Double?) {

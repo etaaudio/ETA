@@ -164,8 +164,18 @@ import SwiftUI
             self.broadcast(self.pictures[s]!)
         }
         pictures[s] = nil
-        if s == .music { queue.async { [music] in let d = music.cover(); DispatchQueue.main.async { MainActor.assumeIsolated { show(d) } } } }
+        if s == .music { musicCover(name, 0, show) }
         else if let url { Task { show(await Cover.large(url)?.tiffRepresentation) } }
+    }
+
+    /// A streamed song's cover can come a moment after the song.
+    private func musicCover(_ name: String, _ tries: Int, _ show: @escaping @MainActor (Data?) -> Void) {
+        queue.asyncAfter(deadline: .now() + [0.0, 1, 2, 4][tries]) { [music] in
+            let d = music.cover()
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                if d == nil, tries < 3, name == self.sent.music.cover { self.musicCover(name, tries + 1, show) } else { show(d) }
+            } }
+        }
     }
 
     nonisolated static func jpeg(_ d: Data) -> Data? {
