@@ -19,6 +19,7 @@ import SwiftUI
     private var wires: [ObjectIdentifier: Wire<Press>] = [:]
     private var timer: Timer?, awake: NSObjectProtocol?
     private let bell = RemoteBell()
+    let shelf = RemoteLibrary()
     private var sentAt = Date()
     private let music = MusicApp(), queue = DispatchQueue(label: "com.etaaudio.player.music")
     private var sent = Now(), songs: [Song] = [], pictures: [Source: News] = [:]
@@ -82,12 +83,12 @@ import SwiftUI
                     w.send(News(now: self.sent, songs: self.songs))
                     self.pictures.values.forEach { w.send($0) }
                     self.count()
-                case .failed, .cancelled: self.wires[me] = nil; self.count()
+                case .failed, .cancelled: self.wires[me] = nil; self.shelf.gone(me); self.count()
                 default: break
                 }
             }
         }
-        w.got = { [weak self] k in MainActor.assumeIsolated { self?.press(k) } }
+        w.got = { [weak self, weak w] k in MainActor.assumeIsolated { if let w { self?.press(k, w) } } }
         w.start()
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { if c.state != .ready { c.cancel() } }   // a stranger without the key
     }
@@ -125,6 +126,7 @@ import SwiftUI
             }
         }
         tell()
+        shelf.tell(wires.values.filter { $0.c.state == .ready })
     }
 
     private func tell() {
@@ -197,7 +199,7 @@ import SwiftUI
         p.run("play stop")
     }
 
-    private func press(_ k: Press) {
+    private func press(_ k: Press, _ w: Wire<Press>) {
         guard let p else { return }
         switch (k.key, k.source) {
         case (.receiver, _):
@@ -212,6 +214,14 @@ import SwiftUI
             guard let r = p.tracks.firstIndex(where: { $0.id.uuidString == k.id }) else { return }
             pauseMusic(); left = nil
             p.play(row: r)
+        case (.library, _), (.cover, _): shelf.asked(k, w)
+        case (.album, _):
+            guard let a = shelf.album(k.id) else { return }
+            pauseMusic(); left = nil
+            p.play(album: a.songs.map(\.url), from: k.at.flatMap { Int(exactly: $0) }.map { min(max($0, 0), a.songs.count - 1) } ?? 0)
+        case (.add, _):
+            guard let a = shelf.album(k.id) else { return }
+            p.add(urls: (k.songs ?? Array(a.songs.indices)).filter(a.songs.indices.contains).map { a.songs[$0].url })
         case (.play, .files):
             pauseMusic()
             if p.player != nil { p.run("play resume") }
