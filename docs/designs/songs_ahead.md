@@ -211,7 +211,7 @@ In this order. Each step is tested before the next one starts.
 
 ### Step 0: is it worth it? Done, 2026-12-25
 
-A test program sent 192 kHz music without a break from the owner's busy Mac over Wi-Fi, beside silence that played as today. [All numbers](https://github.com/etaaudio/beta-os/blob/main/docs/results/README.md) are in βETA OS's diary.
+A test program sent 192 kHz music without a break from the owner's busy Mac over Wi-Fi, beside silence that played as today.
 
 *   **The Wi-Fi carries it:** nothing lost at 2, 3 and 8 times playing speed (98 Mbit/s). At 4 times, the stream ended twice at about 20 s and was clean the third time. The second stop was the test program standing still for 1.7 s, not the network. Why is not known.
 *   **It isn't needed on a good evening:** normal sending was clean too, with no pause over 0.25 s from the Wi-Fi itself. The rule was to stop here and ask. The owner chose to build it, for the protection when a Mac stands still or the Wi-Fi is gone.
