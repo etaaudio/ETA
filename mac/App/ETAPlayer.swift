@@ -373,11 +373,10 @@ struct ContentView: View {
         .toolbarBackground(.hidden, for: .windowToolbar)
     }
 
-    /// The library, beside the receiver and above the player.
+    /// The library, above the player. The receiver floats over it, as over the songs: opening it moves nothing.
     var covers: some View {
         LibraryView(library: library) { p.play(album: $0, from: $1) }
             .safeAreaInset(edge: .bottom) { NowPlaying(p: p, track: current, selected: nil).padding(.horizontal, 28).padding(.bottom, 16) }
-            .safeAreaPadding(.trailing, folded ? 0 : 362)
     }
 
     /// The receiver: glass over the songs' right end, as tall as what it shows, so that nothing behind it moves. It ends above the player.
