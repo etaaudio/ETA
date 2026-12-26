@@ -4,6 +4,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-25
+
+Changes ETA Player on the Mac only. Receivers can stay as they are.
+
 - **New: Apple's own media controls for ETA Player on the Mac.** The song shows in Control Center's Now Playing with its cover and position, and the media keys and headphone buttons steer it.
 - **ETA Player on the Mac: more covers.** It reads the ones inside DSD files, and shows song and cover again after a restart while the music played on.
 - **Fixed: the menus under Details for Experts work again.** In ETA Player 1.2.1 to 1.2.3 the choices for DSD, Network and Sender were grey, each with an empty line below, and none could be picked.
