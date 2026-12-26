@@ -6,6 +6,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 - **A default for Wi-Fi.** When the receiver is reached over Wi-Fi, "Everyday" is a 200 ms buffer with 4 ms sends; back on the cable it is 20 ms with 0.5 ms again. The Mac and Linux senders change it by themselves. A buffer or send cycle you chose yourself stays, and so do Quick and Smooth.
 
+## [1.2.5] - 2026-12-25
+
+Groundwork in ETA Player on the Mac for something that isn't out yet. Nothing changes in how it looks or plays, and receivers can stay as they are.
+
 ## [1.2.4] - 2026-12-25
 
 Changes ETA Player on the Mac only. Receivers can stay as they are.
