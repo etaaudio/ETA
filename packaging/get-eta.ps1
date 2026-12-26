@@ -45,5 +45,5 @@
 
     $p = Start-Process $path -Wait -PassThru
     if ($p.ExitCode -eq 0) { Write-Host 'ETA is installed. Choose Speakers (ETA) as the output, or open ETA Player from the Start menu.' -ForegroundColor Green }
-    else { Stop-Eta "the setup ended with code $($p.ExitCode) (cancelled, or test signing is off: see https://github.com/etaaudio/ETA#sender-windows)." }
+    else { Stop-Eta "the setup ended with code $($p.ExitCode) (cancelled, or test signing is off: see https://github.com/etaaudio/ETA/blob/main/docs/ADVANCED.md#sender-windows)." }
 }
