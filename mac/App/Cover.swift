@@ -33,8 +33,11 @@ enum Cover {
     }
 
     private static func small(_ s: CGImageSource?, _ most: Int) -> NSImage? {
-        guard let s, let i = CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: most,
-                                                                        kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return nil }
+        // Shrinking opens the whole picture: a small file with huge dimensions can need gigabytes
+        guard let s, let p = CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any],
+              let w = p[kCGImagePropertyPixelWidth] as? Double, let h = p[kCGImagePropertyPixelHeight] as? Double, w * h <= 50e6,
+              let i = CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: most,
+                                                                 kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return nil }
         return NSImage(cgImage: i, size: .zero)
     }
 }
