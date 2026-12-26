@@ -13,5 +13,8 @@
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.music</string>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSAppleEventsUsageDescription</key><string>For the iPhone remote: play, pause and skip in the Music app.</string>
+	<key>NSLocalNetworkUsageDescription</key><string>For the iPhone remote: your phone reaches ETA Player over your home network.</string>
+	<key>NSBonjourServices</key><array><string>_eta-remote._tcp</string></array>
 </dict>
 </plist>
