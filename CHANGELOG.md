@@ -8,8 +8,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **Filters suggest themselves.** Type "col" and *Color* comes up; click it, and the colors of your library are listed, those with the most albums first. Genre, year, tempo, artist and composer work the same way.
 - **Colors find names too:** "blue" finds albums with a blue cover first, then those with blue in a name, a title or another tag.
 - **Typos are forgiven:** when nothing fits, "mornign" finds *Morning*.
-- **The library's folders are in the bar**, beside **…**.
-- **The library's orders are on a glass slider:** Tempo, Color, Genre. A double-click on Tempo or Color sorts by both.
+- **More room for the covers:** the library's folders and orders are in the bar at the top.
+- **The orders are on a glass slider:** Tempo, Color, Genre. A double-click on Tempo or Color sorts by both.
+- **The colors below the covers look like glass.**
 - **Fixed: songs added while music played never got their turn.** They now follow when the songs before them end, after a short pause.
 
 ## [1.2.10] - 2026-12-26
