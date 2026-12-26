@@ -1,0 +1,30 @@
+# Were exactly these files tested already, as the pull request that this merge took in? Then main needs no second run.
+# "true" only when that is certain; in every other case the tests run. In a ci.yml, here or in another project:
+#   tested: { if: github.event_name == 'push', uses: etaaudio/ETA/.github/workflows/tested.yml@main }
+#   linux:  { needs: tested, if: "!cancelled() && needs.tested.outputs.same != 'true'", ... }
+name: Tested already
+on:
+  workflow_call:
+    outputs:
+      same: { value: "${{ jobs.look.outputs.same }}" }
+permissions:
+  contents: read
+jobs:
+  look:
+    name: Tested already?
+    runs-on: ubuntu-latest
+    outputs:
+      same: ${{ steps.look.outputs.same }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R: repos/${{ github.repository }}/commits
+          SHA: ${{ github.sha }}
+        run: |
+          p=$(gh api "$R/$SHA" -q '.parents[1].sha // ""'); [ -n "$p" ] || { echo "Not a merge: the tests run."; exit 0; }
+          [ "$(gh api "$R/$SHA" -q .commit.tree.sha)" = "$(gh api "$R/$p" -q .commit.tree.sha)" ] || { echo "Other files than in the pull request: the tests run."; exit 0; }
+          # every check of the pull request is over, none went wrong, and at least one passed
+          ok=$(gh api "$R/$p/check-runs?per_page=100" -q '[.check_runs[]|.conclusion // "none"]|(index("success") != null) and all(.[]; . == "success" or . == "skipped" or . == "neutral")')
+          [ "$ok" = true ] || { echo "Not everything passed there: the tests run."; exit 0; }
+          echo "The same files passed as $p."; echo "same=true" >> "$GITHUB_OUTPUT"

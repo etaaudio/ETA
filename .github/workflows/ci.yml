@@ -24,7 +24,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  tested:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/tested.yml
+
   linux:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     name: Linux (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -96,6 +102,8 @@ jobs:
         run: gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f context=Mac -f state=$STATE -f description="tests/mac.sh on GitHub's Mac" --silent
 
   windows:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     name: Windows
     runs-on: windows-latest
     defaults:
