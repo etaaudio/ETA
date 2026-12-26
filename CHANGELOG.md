@@ -5,6 +5,11 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 ## [Unreleased]
 
 - **New: an iPhone remote for ETA Player on the Mac.** "iPhone Remote…" in the ... menu shows a code to scan with the new ETA Remote app (`ios/`, to install with Xcode). It plays, pauses and skips your files or the Mac's Music app, and chooses the receiver and the play mode. The music never goes through the phone. Off until switched on.
+
+## [1.2.2] - 2026-12-25
+
+Changes ETA Player on the Mac only. Receivers can stay as they are.
+
 - **ETA Player shows your Mac, the receiver and the DAC with the sidebar hidden too:** three small icons at the top, with the status as the colour of the lines between them. A click opens the sidebar. With the sidebar open they show only there.
 - **The icons in ETA Player's sidebar are one colour.** Colour is for the bars and the status.
 
