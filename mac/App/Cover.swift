@@ -18,34 +18,8 @@ enum Cover {
     /// For the top of the window: sharp, and not kept.
     static func large(_ url: URL) async -> NSImage? { await Task.detached(priority: .userInitiated) { await read(url, 700) }.value }
 
-    /// The hue of the cover's strongest colour: a black cover with a gold seal gives gold. None for a cover without colour.
-    static func hue(_ url: URL) async -> Double? {
-        guard let i = await of(url)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let n = 24
-        var px = [UInt8](repeating: 0, count: n * n * 4)
-        let drawn = px.withUnsafeMutableBytes { b -> Bool in
-            guard let c = CGContext(data: b.baseAddress, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-            c.draw(i, in: CGRect(x: 0, y: 0, width: n, height: n)); return true
-        }
-        guard drawn else { return nil }
-        return strongest(px)
-    }
-
-    /// Twelve hues, each weighed by how much strong colour of it there is. They start half a step early, so that red isn't split at zero.
-    static func strongest(_ px: [UInt8]) -> Double? {
-        var weight = [Double](repeating: 0, count: 12), hue = weight
-        for k in stride(from: 0, to: px.count - 3, by: 4) {
-            let c = NSColor(deviceRed: CGFloat(px[k]) / 255, green: CGFloat(px[k + 1]) / 255, blue: CGFloat(px[k + 2]) / 255, alpha: 1)
-            let w = Double(c.saturationComponent * c.brightnessComponent)
-            guard w > 0.12 else { continue }
-            let h = (Double(c.hueComponent) + 1.0 / 24).truncatingRemainder(dividingBy: 1), b = Int(h * 12) % 12
-            let v = w * Double(c.saturationComponent)   // the vivid parts decide: a red car, not its brown seats
-            weight[b] += v; hue[b] += h * v
-        }
-        guard let b = weight.indices.max(by: { weight[$0] < weight[$1] }), weight[b] > 0 else { return nil }
-        return (hue[b] / weight[b] - 1.0 / 24 + 1).truncatingRemainder(dividingBy: 1)
-    }
+    /// The colour the cover gives the window (CoverHue.swift).
+    static func hue(_ url: URL) async -> Double? { await of(url)?.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap(CoverHue.of) }
 
     private static func read(_ url: URL, _ most: Int = 160) async -> NSImage? {   // AVFoundation: AudioToolbox finds none in a WAV
         let tags = (try? await AVURLAsset(url: url).load(.metadata)) ?? []
