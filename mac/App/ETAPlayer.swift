@@ -174,11 +174,21 @@ func audioFiles(_ urls: [URL]) -> [URL] {
             let p = slow ? Etad.ask("peers") : nil, i = slow ? Etad.ask("interfaces") : nil
             await MainActor.run {
                 // redraw only on a change: an idle status is the same poll after poll
+                let was = self.player
                 if !(s as NSDictionary).isEqual(to: self.status) { self.status = s }
+                if !s.isEmpty { self.goOn(after: was) }
                 if let p, !(p as NSDictionary).isEqual(to: self.peers) { self.peers = p }
                 if let i, !(i as NSDictionary).isEqual(to: self.interfaces) { self.interfaces = i }
             }
         }
+    }
+
+    /// etad gets its queue when a song is started. When it ends, whatever stands below it in the playlist comes next: songs added meanwhile, or a list longer than etad takes.
+    private func goOn(after was: [String: Any]?) {
+        guard player == nil, let was, was["state"] as? String == "playing", let i = was["index"] as? Int, i > 0, i == queueRows.count, let last = queueRows.last,
+              let at = was["position_s"] as? Double, let long = was["duration_s"] as? Double, long > 0, at > long - 3,   // not when it was stopped
+              let next = tracks.indices.first(where: { $0 > last && tracks[$0].playable }) else { return }
+        play(row: next)
     }
 
     /// A socket command; shows the error if it fails.
@@ -310,6 +320,7 @@ struct ContentView: View {
     @State private var dropping = false
     @State private var updating = false     // the receiver's update window (UpdateReceiver.swift)
     @State private var updateFile: URL?
+    @State private var finding = false      // the search bubble (eta-library)
     @State private var phone = false        // the iPhone remote (Remote.swift)
     @Environment(\.colorScheme) private var scheme
     @State private var panel = false
@@ -354,7 +365,7 @@ struct ContentView: View {
 
     /// The library, above the player. The receiver floats over it, as over the songs: opening it moves nothing.
     var covers: some View {
-        LibraryView(library: library, play: { p.play(album: $0, from: $1) }, drop: drop, removed: { p.remove(folder: $0) })
+        LibraryView(library: library, play: { p.play(album: $0, from: $1) }, drop: drop, removed: { p.remove(folder: $0) }, field: false)
             .safeAreaInset(edge: .bottom) { NowPlaying(p: p, track: current, selected: nil).padding(.horizontal, 28).padding(.bottom, 16) }
     }
 
@@ -380,6 +391,12 @@ struct ContentView: View {
             Picker("Show", selection: $browsing) { Text("Playlist").tag(false); Text("Library").tag(true) }.pickerStyle(.segmented).labelsHidden()
         }
         ToolbarItem(placement: .principal) { Spacer() }   // the buttons to the right
+        ToolbarItem(placement: .primaryAction) {   // by itself: in the group, the wheel that comes and goes would close the bubble
+            Button { finding.toggle() } label: { Label("Search", systemImage: "magnifyingglass") }.keyboardShortcut("f").help("Search your music (⌘F)").popover(isPresented: $finding, arrowEdge: .bottom) {
+                let there = Set(p.tracks.map(\.url.path))
+                SearchBubble(library: library, has: { there.contains($0.path) }, add: { p.add(urls: $0) }) { finding = false; library.show($0.id); browsing = true }
+            }
+        }
         ToolbarItemGroup(placement: .primaryAction) {
             if p.loading > 0 { ProgressView().controlSize(.small).padding(.leading, 10) }   // clear of the glass's round end
             if !browsing { Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders") }   // the library has its own folders
