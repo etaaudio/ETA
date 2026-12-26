@@ -291,6 +291,7 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
     private var queueRows: [Int] = []   // etad's queue index -> row in tracks
     private var timer: Timer?
     private var ticks = 0
+    var watched = false   // by a phone (Remote.swift)
 
     init() {
         add(urls: (UserDefaults.standard.stringArray(forKey: "playlist") ?? []).map { URL(fileURLWithPath: $0) }, save: false)
@@ -306,10 +307,18 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
         return queueRows[i - 1]
     }
 
+    /// "Bit-perfect · 16-bit / 44.1 kHz". A DSD track: its own rate and how it travels, not the DoP carrier's 24-bit PCM rate.
+    var quality: String? {
+        guard let pl = player, let f = pl["format"] as? String, let r = pl["rate"] as? Int else { return nil }
+        let dsd = pl["dsd_rate"] as? Int ?? 0, dop = pl["dop"] as? Bool ?? false
+        return dsd > 0 ? "Bit-perfect · \(dsdName(dsd)) · \(dop ? "DoP" : "native DSD")"
+                       : "Bit-perfect · \(f.prefix { $0.isNumber })-bit / \(String(format: "%g", Double(r) / 1000)) kHz"
+    }
+
     func poll() {
         // Each status redraws the whole window, track table included: once a second (the clock shows
         // seconds), and not at all while no window of ours can be seen.
-        guard NSApp.windows.contains(where: { $0.isVisible && $0.occlusionState.contains(.visible) }) else { return }
+        guard watched || NSApp.windows.contains(where: { $0.isVisible && $0.occlusionState.contains(.visible) }) else { return }
         ticks += 1
         let slow = ticks % 2 == 1   // pairing and network lists: every 2 s
         Task.detached {
@@ -357,7 +366,7 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
     func save() { UserDefaults.standard.set(tracks.map(\.url.path), forKey: "playlist") }
 
     /// Play from this row. etad takes up to 200 tracks: a window around it.
-    func play(row: Int) {
+    func play(row: Int, at: Double = 0) {
         guard tracks.indices.contains(row) else { return }
         let lo = max(0, row - 50)
         let rows = Array(lo..<min(tracks.count, lo + 200)).filter { tracks[$0].playable || $0 == row }
@@ -366,6 +375,7 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
         queueRows = rows
         Task.detached {
             let e = Etad.play(urls, start: start)
+            if e == nil, at > 0 { _ = Etad.ask("play seek \(at)") }
             await MainActor.run { if let e { self.message = e }; self.poll() }
         }
     }
@@ -403,6 +413,7 @@ struct ContentView: View {
     @State private var dropping = false
     @State private var updating = false     // the receiver's update window (UpdateReceiver.swift)
     @State private var updateFile: URL?
+    @State private var phone = false        // the iPhone remote (Remote.swift)
     @Environment(\.colorScheme) private var scheme
     @AppStorage("receiverPanel") private var panel = true
     @State private var over = false   // the mouse, over the icons in the bar
@@ -419,6 +430,7 @@ struct ContentView: View {
         .alert("ETA", isPresented: Binding(get: { p.message != nil }, set: { if !$0 { p.message = nil } })) {
             Button("OK") { p.message = nil }
         } message: { Text(p.message ?? "") }
+        .onAppear { Remote.shared.p = p }
         .sheet(isPresented: $updating) { UpdateReceiver(p: p, file: $updateFile) }
     }
 
@@ -456,10 +468,11 @@ struct ContentView: View {
             if p.loading > 0 { ProgressView().controlSize(.small) }
             Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders")
             Menu {
+                Button("iPhone Remote…") { phone = true }
                 Button("Update Receiver from a File…") { updateFile = nil; updating = true }
                 Button("Stop") { p.run("play stop") }.disabled(p.player == nil)
                 Toggle("Show Album Art", isOn: $art)
-            } label: { Label("More", systemImage: "ellipsis") }.menuIndicator(.hidden)
+            } label: { Label("More", systemImage: "ellipsis") }.menuIndicator(.hidden).popover(isPresented: $phone) { RemoteView(r: .shared) }
         }
     }
 
@@ -663,14 +676,6 @@ struct NowPlaying: View {
     @State private var scrub: Double?
     @AppStorage("albumArt") private var art = true
 
-    /// "Bit-perfect · 16-bit / 44.1 kHz". A DSD track: its own rate and how it travels, not the DoP carrier's 24-bit PCM rate.
-    var quality: String? {
-        guard let pl = p.player, let f = pl["format"] as? String, let r = pl["rate"] as? Int else { return nil }
-        let dsd = pl["dsd_rate"] as? Int ?? 0, dop = pl["dop"] as? Bool ?? false
-        return dsd > 0 ? "Bit-perfect · \(dsdName(dsd)) · \(dop ? "DoP" : "native DSD")"
-                       : "Bit-perfect · \(f.prefix { $0.isNumber })-bit / \(String(format: "%g", Double(r) / 1000)) kHz"
-    }
-
     var body: some View {
         let pl = p.player
         let pos = pl?["position_s"] as? Double ?? 0, dur = pl?["duration_s"] as? Double ?? 0
@@ -692,7 +697,7 @@ struct NowPlaying: View {
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 0) {
                         Text("\(mmss(scrub ?? pos)) / \(mmss(dur))").monospacedDigit()
-                        if let quality { Text(quality) }
+                        if let q = p.quality { Text(q) }
                     }.font(.caption).foregroundStyle(.secondary)
                 }.lineLimit(1)
                 Line(at: scrub ?? pos, of: dur) { s, done in
