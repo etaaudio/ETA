@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **New: a fourth play mode for weak Wi-Fi, "Ahead", in ETA Player on the Mac.** It sends whole songs ahead into the receiver's memory, all of it but 100 MB, so the music plays on for minutes without a network, and lost packets are sent again. For files from ETA Player; other sound plays as with Everyday. It needs a receiver that can store songs, a coming Lyte OS or βETA OS; with others it is grey. Tested so far with the real sender and receiver code on one computer, not on a Raspberry Pi. The command line has it as `eta ahead on` and `off`.
+- **Fixed: up to 2 s of silence between two songs of different sample rates.** When the receiver answered very fast, ETA on the Mac missed it and waited.
 - **New: a library in ETA Player on the Mac.** Choose Library at the top left and add your music folders, on the Mac or a NAS: the albums stand in a row of covers to flick through, sorted by tempo, by the cover's color or by both. The search looks through titles, artists, albums, genres, composers, years and file names, and takes `bpm:118-126`, `color:blue` or `year:1970-1979`. An album you play joins the end of the playlist. Albums without a BPM tag are listened to; such a tempo shows "≈" and can be half or double. DSD files have no tempo yet.
 - **A default for Wi-Fi.** When the receiver is reached over Wi-Fi, "Everyday" is a 200 ms buffer with 4 ms sends; back on the cable it is 20 ms with 0.5 ms again. The Mac and Linux senders change it by themselves. A buffer or send cycle you chose yourself stays, and so do Quick and Smooth.
 

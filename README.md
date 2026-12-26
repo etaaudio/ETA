@@ -203,8 +203,18 @@ Change it on the sender: `eta-tui` → `c` (Mac, Windows), `eta cycle <µs>` (Ma
 | **ETA** | 20 ms | 0.5 ms | Live sound over a cable: what we test with. A receiver without a real-time kernel may need more |
 | **ETA on Wi-Fi** | 200 ms | 4 ms | Music over Wi-Fi, which delivers in bursts |
 | **Smooth** | 300 ms | 4 ms | The fewest packets, also for a weak network. A third of a second behind |
+| **Ahead** (ETA Player on the Mac) | minutes of songs | whole songs | Weak Wi-Fi: the receiver stores the songs and plays on without a network. Not for live sound |
 
 Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands over several packets at a time. On Lyte OS it makes no difference to the interrupts yet: about 107 a second with either (Raspberry Pi 4, 44.1 and 192 kHz). The Mac and Linux senders change between the first two by themselves when the receiver is reached over Wi-Fi instead of the cable, or back. Pick any other buffer or send cycle and it is your own setting: it stays on both. A receiver just installed still starts at 50 ms.
+
+### Questions about "Ahead" in ETA Player
+
+- **What does it do?** ETA Player sends whole songs, up to four times faster than they play, and the receiver keeps them in its memory. If the network goes away, the music plays on. Lost packets are sent again.
+- **How much fits?** All of the receiver's memory but 100 MB. Calculated for a Raspberry Pi with 1 GB: about half an hour at 44.1 kHz or 7 minutes at 192 kHz; with 4 GB nearly 3 hours or 38 minutes.
+- **Does it sound better?** No. The same samples arrive, only earlier.
+- **Why is it grey?** The receiver can't store songs, or several play together. Lyte OS and βETA OS learn it with their next releases. Hold the mouse over it to see the reason.
+- **I pressed pause and it plays on?** Then the network is gone, and the receiver hasn't heard of the pause. ETA Player says "Pausing…" and tells it as soon as it can.
+- **What about sound that isn't from ETA Player?** It plays as with Everyday.
 
 ### Questions about "Details for Experts" in ETA Player
 
