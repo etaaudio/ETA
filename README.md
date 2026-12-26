@@ -133,7 +133,7 @@ Building from source, configuration and real-time tuning: **[docs/INSTALL.md](do
 
 macOS mixes every app through its own audio system, so most players (Apple Music, Spotify) can't be bit-perfect. ETA's built-in player bypasses it and sends a file's own samples, at its own rate and bit depth, straight to the DAC.
 
-**ETA Player** (in Applications after installing) is that player with a window: drag files or whole folders onto the playlist, double-click to play. Each track is read into RAM before it plays (and the next one while it plays), so playback never waits on the disk. The panel beside the playlist shows what eta-tui shows (receiver, DAC, buffer level, clock, glitches) and holds its settings: send cycle, receiver buffer, receiver DAC, network path and pairing. There's no volume control on purpose: set the level on the DAC or amplifier, so the samples stay untouched.
+**ETA Player** (in Applications after installing) is that player with a window: drag files or whole folders onto it, double-click to play. A folder also joins the library: one album shows there, several go to the playlist as well. Each track is read into RAM before it plays (and the next one while it plays), so playback never waits on the disk. The panel beside the playlist shows what eta-tui shows (receiver, DAC, buffer level, clock, glitches) and holds its settings: send cycle, receiver buffer, receiver DAC, network path and pairing. There's no volume control on purpose: set the level on the DAC or amplifier, so the samples stay untouched.
 
 From the command line:
 
@@ -212,7 +212,7 @@ Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands ove
 - **What does it do?** ETA Player sends whole songs, up to four times faster than they play, and the receiver keeps them in its memory. If the network goes away, the music plays on. Lost packets are sent again.
 - **How much fits?** All of the receiver's memory but 100 MB. Calculated for a Raspberry Pi with 1 GB: about half an hour at 44.1 kHz or 7 minutes at 192 kHz; with 4 GB nearly 3 hours or 38 minutes.
 - **Does it sound better?** No. The same samples arrive, only earlier.
-- **Why is it grey?** The receiver can't store songs, or several play together. Lyte OS and βETA OS learn it with their next releases. Hold the mouse over it to see the reason.
+- **Why is it grey?** The receiver can't store songs, or several receivers or DACs play together. Lyte OS, βETA OS and ODE learn it with their next releases; a receiver on Linux needs the newest ETA. Hold the mouse over it to see the reason.
 - **I pressed pause and it plays on?** Then the network is gone, and the receiver hasn't heard of the pause. ETA Player says "Pausing…" and tells it as soon as it can.
 - **What about sound that isn't from ETA Player?** It plays as with Everyday.
 

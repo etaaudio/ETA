@@ -171,8 +171,8 @@ func audioFiles(_ urls: [URL]) -> [URL] {
         var dir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: u.path, isDirectory: &dir) else { return [] }
         if !dir.boolValue { return Track.extensions.contains(u.pathExtension.lowercased()) ? [u] : [] }
-        let all = FileManager.default.enumerator(at: u, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
-        return all.filter { Track.extensions.contains($0.pathExtension.lowercased()) }
+        let all = FileManager.default.enumerator(at: u, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)?.compactMap { $0 as? URL } ?? []
+        return all.filter { Track.extensions.contains($0.pathExtension.lowercased()) && !$0.pathComponents.contains("@eaDir") }   // @eaDir: a Synology's own copies
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 }
@@ -376,7 +376,7 @@ struct ContentView: View {
 
     /// The library, above the player. The receiver floats over it, as over the songs: opening it moves nothing.
     var covers: some View {
-        LibraryView(library: library) { p.play(album: $0, from: $1) }
+        LibraryView(library: library, play: { p.play(album: $0, from: $1) }, drop: drop)
             .safeAreaInset(edge: .bottom) { NowPlaying(p: p, track: current, selected: nil).padding(.horizontal, 28).padding(.bottom, 16) }
     }
 
@@ -496,17 +496,7 @@ struct ContentView: View {
         .safeAreaInset(edge: .bottom) { NowPlaying(p: p, track: current, selected: selectedRow).padding(.horizontal, 28).padding(.bottom, 16) }
         .contextMenu(forSelectionType: Track.ID.self) { actions($0) } primaryAction: { play($0) }   // double-click
         .onDeleteCommand { p.remove(sel) }
-        .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
-            for pr in providers {
-                _ = pr.loadObject(ofClass: URL.self) { u, _ in
-                    guard let u else { return }
-                    Task { @MainActor in
-                        if u.pathExtension.lowercased() == "update" { updateFile = u; updating = true } else { p.add(urls: [u]) }
-                    }
-                }
-            }
-            return true
-        }
+        .dropDestination(for: URL.self) { u, _ in drop(u); return true } isTargeted: { dropping = $0 }
         .overlay {
             if p.tracks.isEmpty && p.loading == 0 {
                 ContentUnavailableView("Drop music here", systemImage: "music.note.list",
@@ -514,6 +504,28 @@ struct ContentView: View {
             }
         }
         .overlay { if dropping { RoundedRectangle(cornerRadius: 8).stroke(.tint, lineWidth: 3).padding(4) } }
+    }
+
+    /// Files join the playlist. Folders join the library: one album shows there, several are a playlist too.
+    func drop(_ urls: [URL]) {
+        let urls = urls.filter(\.isFileURL)
+        if let u = urls.first(where: { $0.pathExtension.lowercased() == "update" }) { updateFile = u; updating = true; return }
+        let dirs = urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }, files = urls.filter { !dirs.contains($0) }
+        if !files.isEmpty { p.add(urls: files); browsing = false }
+        guard !dirs.isEmpty else { return }
+        p.loading += 1
+        Task {
+            let (new, albums) = await Task.detached {
+                let t = audioFiles(dirs.map { realpath($0.path, nil).map { defer { free($0) }; return URL(fileURLWithPath: String(cString: $0)) } ?? $0 }).map(Track.init)   // as the library names them
+                var ids = Set<Album.ID>()
+                for t in t where t.format != "unreadable" && ids.count < 2 { ids.insert(await LibrarySong.read(t.url, changed: 0).albumID) }
+                return (t, ids)
+            }.value
+            p.loading -= 1
+            guard !new.isEmpty else { p.message = "There is no music in this folder that ETA Player can play."; return }
+            library.add(dirs)
+            if albums.count == 1, files.isEmpty { library.show(albums.first!); browsing = true } else { p.tracks += new; p.save(); browsing = false }
+        }
     }
 
     func addWithPanel() {
