@@ -1,17 +1,17 @@
 # Songs, sent ahead whole
 
 *   **Author:** ETA Audio
-*   **Status:** Approved by the owner on 2026-12-25, first with pieces of 15 seconds, then changed by them to whole songs. Nothing is built; Step 0, the test over Wi-Fi, decides whether it will be
+*   **Status:** Approved by the owner on 2026-12-25, first with pieces of 15 seconds, then changed by them to whole songs and 800 MB of memory. Nothing is built; Step 0, the test over Wi-Fi, decides whether it will be
 *   **Date:** 2026-12-25
 
 --------------------------------------------------------------------------------
 
 ## Overview
 
-When a song starts, ETA Player sends all of it to the receiver, as fast as the network carries it well. The receiver keeps it in memory and plays from there. After that the network has nothing to do until the next song.
+When a song starts, ETA Player sends all of it to the receiver, as fast as the network carries it well. The receiver keeps it in memory and plays from there. The next songs follow, until 800 MB of its memory are full. After that the network has little to do.
 
 ```text
-Today    ▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪   a small send every 0.5 to 4 ms, for the whole song
+Today    ▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪   a small send every 0.5 to 4 ms, all the time
 
 Ahead    ████████························   a song of 5 minutes in about 75 s, then rest
 ```
@@ -69,8 +69,8 @@ song file ─► whole song ──── at once ───► memory for the son
 1.  **The receiver says how much it can store.** A new field in its description (CAPS) gives the memory in bytes. Without that field the Mac never uses this way of sending.
 2.  **The Mac asks for it** with a new field when it opens the stream (OPEN).
 3.  **Playing starts early.** The DAC starts when 0.5 s has arrived, not after the whole song. So in the first seconds of a song, only a short network pause can be ridden out. With every second of sending, about 3 more are safe.
-4.  **The Mac sends until the whole song is gone.** A song that is larger than the memory fills it, and the rest follows as the DAC makes room. The receiver already reports what it has played 10 times a second, so nothing new is needed for this.
-5.  **The next song** follows 30 s before the end of the current one, so there is no gap between them. Not earlier: the user may still choose something else.
+4.  **The Mac sends until the whole song is gone, and then the next ones, until the memory is full.** Only songs in the same format can follow in one stream. With another format, the next song starts when the current one has been played, with a short pause, as today.
+5.  **Then it rests** until the whole next song fits, but 30 s before the end of what is stored at the latest. This way the network is used in blocks, not all the time. The receiver already reports what it has played 10 times a second, so nothing new is needed for this.
 6.  **Lost packets are sent again.** Every packet already carries its exact place in the song. The receiver lists the places it is missing, and the Mac sends those again.
 
 ### How fast
@@ -88,18 +88,19 @@ A network packet holds about 1,440 bytes, and that can't grow. A whole song is m
 
 ### Memory on the receiver
 
-The receiver offers half of its free memory. It holds this much music:
+The owner's choice (2026-12-25): the receiver fills 800 MB with music. A Raspberry Pi with 1 GB doesn't have that much left. It offers what is free, but always keeps 100 MB for itself.
 
 | Raspberry Pi 4 with | Memory for music | 44.1 kHz | 96 kHz | 192 kHz | DSD256 |
 |---|---|---|---|---|---|
-| 1 GB | about 400 MB | 18 min | 8 min | 4 min | 2 min |
-| 2 GB | about 900 MB | 41 min | 19 min | 9 min | 5 min |
-| 4 GB and more | capped at 1.2 GB | 55 min | 25 min | 12 min | 7 min |
+| 1 GB | about 700 MB | 32 min | 15 min | 7 min | 4 min |
+| 2 GB and more | 800 MB | 37 min | 17 min | 8 min | 4 min |
+| Filling 800 MB takes | | 9 min | 4 min | 2 min | 2 min |
 
 *   These are calculated, not measured. How much each system can really give is part of Step 2.
 *   **It is used only while a song plays this way,** and then grows with what has arrived. Otherwise the systems need as little memory as today: about 90 MB in βETA OS.
 *   One bit per sample marks what has arrived.
-*   **A song that doesn't fit** still plays, protected by as much as the memory holds.
+*   **A song that doesn't fit** still plays: it fills the memory, and the rest follows as the DAC makes room.
+*   **While it plays, the receiver's memory reading goes up** by up to 800 MB. That is the music, not a fault.
 
 ### Lost packets
 
@@ -118,7 +119,7 @@ Two rules today would end the song, so they change for these streams only:
 | The receiver ends a stream after 2 s without packets | It ends 2 s after its stored music has run out |
 | The Mac gives up after 0.5 s without an answer | It keeps the stream as long as the receiver still has music stored, and looks for it meanwhile |
 
-*   **The whole song has arrived:** it plays to its end, even with the Mac asleep, out of reach or switched off.
+*   **What has arrived plays to its end,** even with the Mac asleep, out of reach or switched off.
 *   **The network goes away while sending:** what has arrived plays on. When the network is back, the Mac asks what is missing and goes on.
 *   **It doesn't come back in time:** the music stops when the memory is empty. ETA Player then says that the receiver isn't answering, as today. It resumes where the DAC stopped.
 *   **From Wi-Fi to the cable in the middle of a song:** the stream starts again at the place that was heard, with a short pause, as today.
@@ -129,19 +130,20 @@ Two rules today would end the song, so they change for these streams only:
 *   The Mac closes the stream, as today. The new rule: for these streams, the receiver throws away what it stored, after a 10 ms fade.
 *   Today the Mac makes that fade. It can't here, as the music has long been sent. The receiver makes it for normal music (PCM). For DSD it goes to DSD silence.
 *   Going on means a new stream, from the place the DAC had reached.
-*   **Weak point:** if the network is gone at that moment, the receiver doesn't hear about the pause and plays on, up to the end of the song. ETA Player shows "Pausing…" and keeps trying until the receiver confirms. This is the price of storing whole songs, and it can last minutes.
-*   **Skipping wastes network:** what was sent of a song is thrown away. Five skips in a row send the starts of five songs.
+*   **Weak point:** if the network is gone at that moment, the receiver doesn't hear about the pause and plays on, up to the end of what is stored: 8 minutes at 192 kHz, over half an hour at 44.1 kHz. ETA Player shows "Pausing…" and keeps trying until the receiver confirms. The owner accepted this on 2026-12-25.
+*   **Next song:** if it is stored already, it still starts as a new stream and is sent again. That is simpler, and wastes some network.
+*   **Changing the queue** while later songs are stored: the Mac tells the receiver to forget everything after the current song (FORGET_FROM), waits for its answer, then sends the new songs. The current song plays on without a pause.
 
 ### What ETA Player shows
 
 *   **The song and the time** follow what the DAC has played, not what was sent. Otherwise the time would run at 4 times its speed.
-*   **The receiver's buffer** under Details for Experts shows how much of the song has arrived, such as "62 %", then "whole song".
+*   **The receiver's buffer** under Details for Experts shows how much music is stored, such as "6 min".
 
 ### Where the user finds it
 
 **A fourth play mode** (the owner's choice, 2026-12-25). The slider becomes: Quick, Everyday, Smooth, Ahead. "Ahead" is a working name.
 
-*   **Mouse-over text:** "For songs on weak Wi-Fi. Sends the whole song ahead."
+*   **Mouse-over text:** "For songs on weak Wi-Fi. Sends whole songs ahead."
 *   **Live sound in this mode** uses Everyday's sizes: 20 ms on the cable, 200 ms on Wi-Fi.
 *   **The receiver can't do it, or several play together:** the place on the slider is grey, and the mouse-over text says why. If Ahead was already chosen, songs play with Everyday's sizes.
 *   **It is a choice of its own,** kept on the Mac. The other three modes are only a buffer and a send size, so ETA can tell them from those two numbers. This one it can't.
@@ -157,6 +159,7 @@ Revision 1.19. Old senders and receivers ignore all of it.
 | AHEAD_BYTES (tag `0x2E`) | CAPS | 4 bytes: the memory for music, in bytes |
 | AHEAD_FRAMES (tag `0x2F`) | OPEN and OPEN_OK | 4 bytes: how far ahead the sender may send, in frames. The receiver repeats it to agree |
 | MISSING (tag `0x30`) | NACK (type `0x21`) | up to 20 times: place (8 bytes), frames (4 bytes) |
+| FORGET_FROM (tag `0x31`) | OPEN repeated in the same generation, and its OPEN_OK | 8 bytes: from this place on, nothing is stored any more. Never before the place the DAC has reached |
 
 For a stream with AHEAD_FRAMES:
 
@@ -196,7 +199,7 @@ A test program sends 4 minutes of 192 kHz silence without a break from the Mac o
 
 | File | Change | Why |
 |---|---|---|
-| `eta-protocol/docs/SPEC.md` | Revision 1.19: the three tags, NACK, and the exceptions in Sections 4.2, 4.3, 7.3, 8.1, 10.2 and 12 | Others can build it from this |
+| `eta-protocol/docs/SPEC.md` | Revision 1.19: the four tags, NACK, and the exceptions in Sections 4.2, 4.3, 7.3, 8.1, 10.2 and 12 | Others can build it from this |
 | `eta-protocol/common/eta_proto.h`, `eta_proto.c` | The tags, and reading and writing NACK | Shared by all senders and receivers |
 | `eta-protocol/common/eta_ahead.h` (new) | Pure rules: how much fits, when to send, what to ask for again | One place, testable without a network |
 | `eta-protocol/tests` | A test for each rule, and one that loses, swaps and doubles packets at random and compares every sample | The check for goal 2 |
@@ -238,6 +241,8 @@ A test program sends 4 minutes of 192 kHz silence without a break from the Mac o
 | Network gone once the whole song has arrived | The same, to the end of the song |
 | Network gone early in a song, for longer than what has arrived | The music stops, then resumes where the DAC stopped |
 | A song larger than the memory | The same, no gap |
+| The queue is changed while the next song is stored | The current song plays on, then the new one. Never a sample of the old one |
+| 800 MB full on a real Pi, for an hour | No gaps, no restart, and the memory is free again after stopping |
 | Pause, next, jump, 20 times quickly | Heard within 0.3 s, never the old song again |
 | Three songs in one format | No gap between them, the names change on time |
 | Old receiver, new Mac, and the other way round | Plays as today |
