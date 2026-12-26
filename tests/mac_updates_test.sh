@@ -11,7 +11,8 @@ cat > "$d/bin/gh" <<'G'
 case "$*" in
     *"workflow run"*) echo x >> "$ASKED" ;;
     "run list"*) cat "$RUNNING" ;;
-    *"/status "*) echo success ;;
+    *"/status "*) [ ! -e "$ASKED.new" ] || case "$*" in *"$(cat "$ASKED.new")"*) exit 0 ;; esac; echo success ;;
+    *"/statuses/"*) echo "$*" >> "$ASKED.said" ;;
 esac
 G
 chmod +x "$d/bin/gh"
@@ -32,3 +33,13 @@ git -C "$S" checkout -q -b update-parts; git -C "$S" update-index --cacheinfo "1
 expect 1 "this update failed on GitHub"
 part fourth; expect 2 "a newer part after a failed one"
 git -C "$S" commit -q --allow-empty -m "main moved"; expect 3 "main moved, the part is still behind"
+# a merge with the files of a pull request that passed gets its result; one with other files is tested. tests/mac.sh would leave a mark
+git -C "$S" submodule -q update --init; mkdir -p "$S/tests"; echo "echo x >> '$d/ran'" > "$S/tests/mac.sh"; git -C "$S" add tests; git -C "$S" commit -q -m tests
+merged() { git -C "$S" checkout -q -b "$1"; echo "$1" > "$S/$1"; git -C "$S" add "$1"; git -C "$S" commit -q -m "$1"; git -C "$S" checkout -q main
+    [ "$2" = same ] || { echo 1 > "$S/between"; git -C "$S" add between; git -C "$S" commit -q -m between; }
+    git -C "$S" merge -q --no-ff "$1" -m "Merge $1"; git -C "$S" rev-parse HEAD > "$ASKED.new"; rm -f "$ASKED.said"; : > "$d/ran"
+    sh "$here/packaging/mac-updates.sh" eta-sender > "$d/out" 2>&1 || { cat "$d/out"; exit 1; }
+    n=$(grep -c x "$d/ran" || true); grep -q "$(cat "$ASKED.new").*state=success" "$ASKED.said" || n="$n, no result"
+    [ "$n" = "$3" ] || { echo "FAIL: $4: tested $n times, not $3"; cat "$d/out"; exit 1; }; echo "ok: $4"; }
+merged one same 0 "merged with the same files: not tested again"
+merged two other 1 "merged with other files: tested once"
