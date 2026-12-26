@@ -8,6 +8,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **The library: the covers follow the cursor** while you drag along the strip.
 - **The library is faster.** Its search and its album lists run in C, and finding a tempo uses the graphics chip. It opens in about 60% of the time and saves in a third. Its index is now `library.json`; 1.2.6 and 1.2.7 keep their own, so you can go back to them.
 - **Fixed: files that hang no longer stop the library**, for example on a NAS that doesn't answer.
+- **ETA Player on the Mac: with "Stored", the send row in the details says "Whole songs".** It showed the send cycle, which stored songs don't use. The slider for it is gone in that mode.
 
 ## [1.2.7] - 2026-12-25
 
