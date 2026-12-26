@@ -15,6 +15,10 @@ enum Link {
     /// The Bonjour name of the Mac with this key: tells Macs apart and gives away neither its name nor the key.
     static func name(_ key: Data) -> String { "ETA " + SHA256.hash(data: Data("name".utf8) + key).prefix(6).map { String(format: "%02x", $0) }.joined() }
 
+    /// The Mac's Bluetooth service, named after the key as well, and the bell in it (RemoteBell.swift).
+    static func service(_ key: Data) -> UUID { SHA256.hash(data: Data("bell".utf8) + key).withUnsafeBytes { NSUUID(uuidBytes: $0.bindMemory(to: UInt8.self).baseAddress!) as UUID } }
+    static let bell = UUID(uuidString: "6E1D6B0A-52C4-4B0E-9E53-0E7A3C1F2B60")!
+
     static func parameters(_ key: Data) -> NWParameters {
         let tls = NWProtocolTLS.Options(), sec = tls.securityProtocolOptions
         let secret = key.withUnsafeBytes { DispatchData(bytes: $0) }, id = Data("eta-remote".utf8).withUnsafeBytes { DispatchData(bytes: $0) }
@@ -54,6 +58,16 @@ struct Now: Codable, Equatable {
     var receiver = "", receivers: [Receiver] = []   // empty: nothing else to choose
     var mode: String?                               // nil: the user's own values
     var trouble: String?
+
+    /// Whether a sleeping phone must hear of it: another song, play or pause, or a jump. The clock running on is no news.
+    func news(since o: Now, after s: Double) -> Bool {
+        func other(_ n: Playing, _ o: Playing) -> Bool {
+            if n.playing != o.playing || n.title != o.title || n.cover != o.cover || n.of != o.of { return true }
+            let expected: Double = o.playing ? o.at + s : o.at
+            return abs(n.at - expected) > 3
+        }
+        return other(files, o.files) || other(music, o.music)
+    }
 }
 
 /// Mac to phone. Each line carries what changed.

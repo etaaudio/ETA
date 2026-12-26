@@ -18,6 +18,13 @@ import Network
               && Link.key(URL(string: "etaremote://pair?key=00")!) == nil, "other codes are refused")
         check(Link.name(key) != Link.name(other) && !Link.name(key).contains(Link.url(key).query!.suffix(8)), "the announced name is the key's own and doesn't show it")
 
+        // What rings the bell for a sleeping phone, and what doesn't.
+        let was = Now(files: Playing(playing: true, title: "A", at: 10, of: 200, cover: "f1"))
+        func then(_ change: (inout Playing) -> Void) -> Bool { var n = was; change(&n.files); return n.news(since: was, after: 1) }
+        check(!then { $0.at = 11 }, "the clock running on is no news")
+        check(then { $0.title = "B"; $0.at = 0 } && then { $0.playing = false; $0.at = 11 } && then { $0.at = 90 } && then { $0 = Playing() }, "another song, pause, a jump and stop are")
+        check(Link.service(key) == Link.service(key) && Link.service(key) != Link.service(other), "the Bluetooth name is the key's own")
+
         let p = Link.parameters(key)
         p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let l = try NWListener(using: p)
