@@ -33,5 +33,21 @@ func release(_ s: String) { let fd = open(s, O_RDWR | O_NONBLOCK); usleep(700_00
         check(p.tracks.count == 6 && !p.tracks.contains { $0.url.path == junk }, "all songs, without a Synology's own copies")
         p.save()
         check(UserDefaults.standard.stringArray(forKey: "playlist") == p.tracks.map(\.url.path), "saved as it shows")
+
+        // A folder removed from the library, while one of its songs hangs.
+        let nas = dir.appendingPathComponent("nas").path, near = file("nas.wav")
+        try FileManager.default.createDirectory(atPath: nas, withIntermediateDirectories: true)
+        let n1 = file("nas/1.wav"), n2 = file("nas/2.wav"), hung = nas + "/hung.wav", slow3 = dir.appendingPathComponent("slow3.wav").path
+        for s in [hung, slow3] { mkfifo(s, 0o600) }
+        UserDefaults.standard.set([a, n1, slow3, hung, n2, near, c], forKey: "playlist")
+        let q = Player()
+        await Task.detached { release(slow3) }.value
+        try await wait("reads up to the song that hangs") { q.tracks.count == 3 && q.loading == 1 }
+        q.remove(folder: nas)
+        check(!q.tracks.contains { $0.url.path == n1 }, "its songs leave the playlist at once")
+        try await wait("and the others are read, without waiting for it") { q.loading == 0 }
+        check(q.tracks.map(\.url.path) == [a, slow3, near, c] && UserDefaults.standard.stringArray(forKey: "playlist") == [a, slow3, near, c], "only its songs are gone, for good")
+        await Task.detached { release(hung) }.value; try await Task.sleep(nanoseconds: 300_000_000)
+        check(q.tracks.count == 4 && q.loading == 0, "also when it answers after all")
     }
 }
