@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- macOS runs only widgets in a sandbox. This one may also read what ETA Player leaves for it. etad it may ask as every program may: its socket is in /var/run. -->
+	<key>com.apple.security.app-sandbox</key><true/>
+	<key>com.apple.security.temporary-exception.files.home-relative-path.read-only</key><array><string>/Library/Application Support/ETA Player/</string></array>
+</dict>
+</plist>
