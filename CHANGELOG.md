@@ -4,6 +4,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-25
+
+Groundwork in ETA Player on the Mac for something that isn't out yet. Nothing changes in how it looks or plays, and receivers can stay as they are.
+
 ## [1.2.4] - 2026-12-25
 
 Changes ETA Player on the Mac only. Receivers can stay as they are.
