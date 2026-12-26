@@ -4,7 +4,7 @@ Thanks for helping. Read [PROVENANCE.md](PROVENANCE.md) first: the clean-room ru
 
 ## Where a change goes
 
-ETA links to its parts, so most changes belong in one of them: [eta-protocol](https://github.com/etaaudio/eta-protocol) (the protocol, shared code), [eta-sender](https://github.com/etaaudio/eta-sender) or [eta-receiver](https://github.com/etaaudio/eta-receiver) (with `eta-tui`). Here: ETA Player, installers, packages and the tests that need both ends.
+ETA links to its parts, so most changes belong in one of them: [eta-protocol](https://github.com/etaaudio/eta-protocol) (the protocol, shared code), [eta-sender](https://github.com/etaaudio/eta-sender) or [eta-receiver](https://github.com/etaaudio/eta-receiver) (with `eta-tui`). Here: ETA Player, installers, packages and the tests that need both ends. Every project, and when to start a new one: [docs/PROJECTS.md](docs/PROJECTS.md).
 
 ## Build
 

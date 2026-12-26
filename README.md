@@ -38,6 +38,8 @@ eta-protocol ─▶ eta-sender ───▶ ETA, BAE Sender
 - [eta-sender](https://github.com/etaaudio/eta-sender): the Mac, Windows and Linux senders
 - [eta-receiver](https://github.com/etaaudio/eta-receiver): the receiver, `eta-setup` and `eta-tui`
 
+Every project, with its status: [docs/PROJECTS.md](docs/PROJECTS.md).
+
 ## Platforms
 
 | | Sender (plays to ETA) | Receiver (drives the DAC) |
