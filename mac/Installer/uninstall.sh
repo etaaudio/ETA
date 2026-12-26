@@ -13,5 +13,5 @@ rm -f /Library/LaunchDaemons/com.etaaudio.etad.plist /usr/local/bin/eta /usr/loc
 if dscl . -read /Users/_eta >/dev/null 2>&1; then dscl . -delete /Users/_eta; fi
 if dscl . -read /Groups/_eta >/dev/null 2>&1; then dscl . -delete /Groups/_eta; fi
 pkgutil --forget com.etaaudio.pkg >/dev/null 2>&1 || true
-killall coreaudiod 2>/dev/null || true
+killall coreaudiod PlayerWidget 2>/dev/null || true
 echo "removed ETA (daemon, driver, CLI, state, _eta user)"

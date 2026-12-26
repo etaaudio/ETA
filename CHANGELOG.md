@@ -4,7 +4,16 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.2.9] - 2026-12-26
+
+Changes ETA Player on the Mac only. Receivers can stay as they are.
+
 - **New: a small window for ETA Player on the Mac**, for while you do other things. Click the cover in the player, or View > Small Player (⇧⌘M). It stays above the other windows and shows the cover, the song, the position, the way to the DAC and the buttons. The arrow on the cover folds it to the cover alone; then the rest shows with the mouse over it. The green button brings the large window back.
+- **New: widgets for the Mac's desktop and Notification Center**, small and medium. They show the song, its position and the way to the DAC, and have buttons: play and pause on the small one, previous and next too on the medium one. They work while ETA Player is closed. After an update, open ETA Player once; then right-click the desktop, choose Edit Widgets and search for ETA. macOS decides how often a widget may refresh, so a change may show a moment late.
+- **ETA Player on the Mac: the receiver panel starts closed**, as its three icons in the bar. Click them to open it; left open, it is open the next time too.
+- **Fixed: ETA Player on the Mac loaded for ever** when the playlist held songs of a folder that no longer answers, such as on a NAS that is off, even after that folder was removed from the library. Removing a folder now takes its songs off the playlist; a song that is playing plays on.
+- **The library: a folder that you remove and add again shows at once.** Only changed files are read.
+- **The library: changed or added album art shows** after *Look for Changed Files*. A known cover was never looked at again.
 
 ## [1.2.8] - 2026-12-25
 
