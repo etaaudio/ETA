@@ -14,6 +14,7 @@
 	<key>LSApplicationCategoryType</key><string>public.app-category.music</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSAppleEventsUsageDescription</key><string>For the iPhone remote: play, pause and skip in the Music app.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key><string>For the iPhone remote: wakes your phone when the song changes.</string>
 	<key>NSLocalNetworkUsageDescription</key><string>For the iPhone remote: your phone reaches ETA Player over your home network.</string>
 	<key>NSBonjourServices</key><array><string>_eta-remote._tcp</string></array>
 </dict>
