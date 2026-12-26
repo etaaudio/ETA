@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **ETA Player on the Mac: the three icons take the sidebar button's place.** With the sidebar hidden they stand at the far right, and a click opens it; the button to hide it shows only while it is open. Hold the mouse over the icons to see the receiver, its connection, the DAC and its sample rate, or what to do when something is wrong.
+
 ## [1.2.3] - 2026-12-25
 
 Changes ETA Player on the Mac only. Receivers can stay as they are.
