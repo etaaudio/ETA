@@ -3,7 +3,8 @@
 # Also run on the owner's Mac by packaging/mac-updates.sh. Needs flac and Rust's x86_64-apple-darwin target.
 set -eux
 cd "$(dirname "$0")/.."
-make -C mac ARCH=arm64
+# rustup's cargo before Homebrew's, which can't build for Intel
+c=$(rustup which cargo 2>/dev/null) && PATH="$(dirname "$c"):$PATH" && export PATH
 sh packaging/passed.sh eta-sender || make -C mac ARCH=arm64 test-driver test-etad test-panel test-host
 sh packaging/passed.sh eta-sender/eta-protocol || sh eta-sender/eta-protocol/tests/decode_test.sh
 make -C mac ARCH=arm64 test-app
@@ -13,5 +14,5 @@ sh tests/mac_updates_test.sh
 (cd eta-receiver/tools/eta-tui && cargo build --release --locked)
 rm -rf dist
 ARCH=x86_64 sh packaging/macos-pkg.sh dist   # cross-compiled, not run
-ARCH=arm64 sh packaging/macos-pkg.sh dist
+ARCH=arm64 sh packaging/macos-pkg.sh dist   # the one build of ETA Player for this chip: the tests above make their own programs
 sh tests/marked_test.sh "mac/build/arm64/ETA Player.app"   # as downloaded with a browser
