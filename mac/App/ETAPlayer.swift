@@ -317,8 +317,8 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
 
     func poll() {
         // Each status redraws the whole window, track table included: once a second (the clock shows
-        // seconds), and not at all while no window of ours can be seen.
-        guard watched || NSApp.windows.contains(where: { $0.isVisible && $0.occlusionState.contains(.visible) }) else { return }
+        // seconds), and not at all while nothing is loaded and no window of ours can be seen.
+        guard watched || player != nil || NSApp.windows.contains(where: { $0.isVisible && $0.occlusionState.contains(.visible) }) else { return }
         ticks += 1
         let slow = ticks % 2 == 1   // pairing and network lists: every 2 s
         Task.detached {
@@ -430,7 +430,7 @@ struct ContentView: View {
         .alert("ETA", isPresented: Binding(get: { p.message != nil }, set: { if !$0 { p.message = nil } })) {
             Button("OK") { p.message = nil }
         } message: { Text(p.message ?? "") }
-        .onAppear { Remote.shared.p = p }
+        .onAppear { Remote.shared.p = p; MediaKeys.shared.p = p }
         .sheet(isPresented: $updating) { UpdateReceiver(p: p, file: $updateFile) }
     }
 
