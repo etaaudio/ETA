@@ -239,7 +239,7 @@ Most of these are answered by Milestone 0. Each says what changes if the answer 
     *   Zero gaps and zero underruns.
     *   The buffer level stays within ±10 ms of 50 ms throughout; the predicted peak error is about 2 ms.
     *   The clock offset settles near +80 ppm within about 5 minutes and is saved for the next session.
-    *   **Measured in `test_clock` (2026-12-04):** peak level error 1.9 ms at ±80 ppm and 6.9 ms at ±300 ppm; the offset estimate settles within ±2 ppm in 280–345 s. Starting from a saved offset, the peak is 0.1 ms.
+    *   **Measured in `test_clock`:** peak level error 1.9 ms at ±80 ppm and 6.9 ms at ±300 ppm; the offset estimate settles within ±2 ppm in 280–345 s. Starting from a saved offset, the peak is 0.1 ms.
 
 ### CUJ 7: Developer verifies the link
 
