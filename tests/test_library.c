@@ -212,7 +212,26 @@ static void test_release(void)
     char sum[65];
     static const char *const SUMS = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  ETA-1.2.0-macOS.pkg\r\n"
                                     "FEDCBA9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *ETA-1.2.0-windows-setup.exe\n";
-    assert(rel_sum(SUMS, "ETA-1.2.0-windows-setup.exe", sum) && !strncmp(sum, "fedcba98", 8) && !rel_sum(SUMS, "setup.exe", sum) && !rel_sum("12  x\n", "x", sum));
+    char name[100];
+    assert(!rel_sum(SUMS, NULL, sum, name));
+    static const char *const RX = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  beta-os.img.xz\nfedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210  ../x.update\n"
+                                  "aedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210  beta-os-1.3.0.update";
+    assert(rel_sum(RX, NULL, sum, name) && sum[0] == 'a' && !strcmp(name, "beta-os-1.3.0.update"));
+    static const char *const API = "{\"name\":\"1.3.0\",\"assets\":[{\"name\":\"x.img.xz\",\"digest\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},"
+                                   "{\"name\": \"b.update\",\"digest\": \"sha256:AEDCBA9876543210fedcba9876543210fedcba9876543210fedcba9876543210\"}]}";
+    assert(rel_described(API, sum, name) && !strncmp(sum, "aedc", 4) && !strcmp(name, "b.update"));
+    assert(!rel_described("{\"name\":\"b.update\",\"digest\":null},{\"name\":\"c\",\"digest\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}", sum, name));   /* another file's */
+    rel_rx r = { 0 };
+    rel_row w = rel_says(&r, "beta-os", "1.2.3", "failed", "1.3.0", 100, "It went back.");
+    assert(!w.note[0] && !strcmp(w.button, "Check for Update") && strstr(w.title, "ETA OS 1.2.3"));   /* an older update's failure */
+    r.started = true;
+    w = rel_says(&r, "beta-os", "1.2.3", "failed", "1.3.0", 100, "It went back."); assert(w.red && !strcmp(w.note, "It went back."));
+    w = rel_says(&r, "beta-os", "1.2.3", "sending", "1.3.0", 42, ""); assert(strstr(w.title, "1.3.0") && strstr(w.title, " 42%") && !w.button && w.busy);
+    r = (rel_rx){ .found = REL_NEW, .version = "1.3.0" };
+    w = rel_says(&r, "beta-os", "1.2.3", "", "", 0, ""); assert(!strcmp(w.button, "Install") && !strcmp(w.title, "1.3.0 is available") && !w.red);
+    r.found = REL_NO_FILE; w = rel_says(&r, "beta-os", "1.2.3", "", "", 0, ""); assert(strstr(w.note, "by hand"));
+    assert(rel_repo("beta-os") && !rel_repo("lyte-os") && !rel_runs("") && !rel_runs("done") && rel_runs("writing"));
+    assert(rel_sum(SUMS, "ETA-1.2.0-windows-setup.exe", sum, name) && !strncmp(sum, "fedcba98", 8) && !rel_sum(SUMS, "setup.exe", sum, name) && !rel_sum("12  x\n", "x", sum, name));
     printf("ok   library: which release to offer, and its checksum\n");
 }
 

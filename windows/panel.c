@@ -1,9 +1,10 @@
 /* The receiver: how it plays, the way the music goes, and the settings (the Mac's EtaPanel.swift). SPDX-License-Identifier: MIT */
 #include "app.h"
 #include "modes.h"
+#include "release.h"
 #include <iphlpapi.h>
 
-enum { R_NOTHING = ID_PANEL, R_CLOSE, R_ALLOW, R_STOP, R_MODE, R_DSD, R_SENDER, R_MOVE, R_DETAILS, R_RX, R_DAC, R_OTHER, R_POP, R_SIZE, R_ONLY, R_SCROLL };
+enum { R_NOTHING = ID_PANEL, R_CLOSE, R_ALLOW, R_STOP, R_MODE, R_DSD, R_SENDER, R_MOVE, R_DETAILS, R_RX, R_DAC, R_OTHER, R_POP, R_SIZE, R_ONLY, R_SCROLL, R_NET, R_UPDATE };
 enum { GOOD, BAD, READY };
 typedef struct { int kind; const wchar_t *title; wchar_t text[200]; bool quiet, lost; } verdict;
 typedef struct { char id[80], sel[80], status[16]; wchar_t name[100], about[300]; bool on, paired; } heard;
@@ -19,7 +20,8 @@ static asks waits[4];
 static int nrx, ndac, nwait, non, ndacon;   /* non: receivers that play */
 static double waiting_until;   /* a request drops out of rx_waiting between two answers: Allow must not move from under the mouse */
 static char told[200];
-static bool up, paired, details, other_dacs, auto_switch, usb_auto;
+extern rel_rx rx_new;   /* system.c */
+static bool up, updating, paired, details, other_dacs, auto_switch, usb_auto;
 static int buffer = 50000, cycle = 500, min_us = 10000, usb, usb_most, rate, dsd_rate, wifi = -1, ahead = -1;
 static double level, ppm;
 static wchar_t rx_name[100], dac_name[100], problem_text[200], switched[300], notice[300];
@@ -48,6 +50,7 @@ static void judge(const char *j)
 #define SAY(k, t, x, q, l) do { now.kind = k; now.title = t; swprintf(now.text, N(now.text), L"%ls", x); now.quiet = q; now.lost = l; } while (0)
     if (!up) SAY(BAD, L"ETA isn't running", L"It starts at logon: Task Scheduler, \"ETA sender\".", false, true);
     else if (!paired) SAY(READY, L"No receiver yet", L"Switch one on. To pair this PC, choose Allow in ETA Player on a computer that's paired, or use eta-tui on the receiver (key p).", false, true);
+    else if (updating) SAY(READY, L"Updating the receiver", L"Leave it switched on. The music stays off until it's done.", false, false);
     else if (!strcmp(sm, "standby")) SAY(READY, L"Standby", L"Nothing is sent until you press play", true, false);
     else if (!strcmp(st, "STREAMING") && jbool(rx, "output_running")) {
         int recent = drops_recent(&drops, now_s());
@@ -180,6 +183,8 @@ void panel_status(const char *j)
     if (jstr(j, "switched_from", w, N(w))[0]) swprintf(switched, N(switched), L"Switched to %ls: %ls is gone", rx_name, w);   /* SPEC 11.5: said for 10 minutes */
     jstr(j, "notice", notice, N(notice));
     if (jstr(j, "interface", w, N(w))[0]) wifi = over_air(w);
+    jsub(j, "update", s, sizeof s);
+    updating = rel_runs(jraw(s, "state", a, sizeof a));
 
     jsub(j, "rx", s, sizeof s);
     snprintf(k, sizeof k, "%s %d %d", jraw(j, "peer_id", a, sizeof a), buffer, cycle);
@@ -201,6 +206,7 @@ void panel_status(const char *j)
     outputs(j);
     receivers(j);
 }
+bool panel_updating(void) { return updating; }
 void panel_peers(const char *p) { snprintf(peers_j, sizeof peers_j, "%s", p); receivers(status_j); }
 
 const wchar_t *panel_waiting(void)
@@ -394,7 +400,10 @@ static float expert(view *v, float x, float y, float w)
     reading(v, at(x + 2 * tw + 16, y, tw, 88), 0xE950, L"Buffer", level > 0 ? F(L"%.1f ms", level) : L"\u2014", level > 0 ? u : L"Nothing is playing", READY);
     y += 98;
     y = setting_row(v, x, y, w, 0xE8D6, L"DSD", DSD_NAMES[word_of("dsd", DSD_WORDS, 3, 0)], up && jfind(status_j, "dsd") ? R_DSD : 0);
-    if (jstr(status_j, "interface", u, N(u))[0]) y = setting_row(v, x, y, w, 0xE968, L"Network", u, 0);   /* chosen at install */
+    if (jstr(status_j, "interface", u, N(u))[0]) {
+        bool any = jfind(status_j, "ahead");   /* an eta-send that can change it */
+        y = setting_row(v, x, y, w, 0xE968, L"Network", any && !strcmp(jraw(status_j, "interface_mode", q, sizeof q), "auto") ? F(L"Auto (%ls)", u) : u, up && any ? R_NET : 0);
+    }
     y = setting_row(v, x, y, w, 0xE724, L"Sender", SENDER_NAMES[word_of("sender_mode", SENDER_WORDS, 3, 1)], up ? R_SENDER : 0);
     if (up && jfind(status_j, "auto_switch")) {
         spot_add(v, at(x, y, w, 40), R_MOVE, 0, ROLE_CHECK, L"Move to another receiver when this one is gone. The other amp may be louder")->on = auto_switch;
@@ -415,6 +424,33 @@ static float dac_row(view *v, float x, float y, float w, int i)
     switch_box(v, x + w - 34, y + 5, dacs[i].on);
     return y + 32;
 }
+/* The paired receiver's system: a newer version of it, and how far an update is (the Mac's CheckUpdate.swift) */
+static float update_row(view *v, float x, float y, float w)
+{
+    char system[60], version[40], u[1024], state[20], to[40], of[120], e[400];
+    wchar_t we[200];
+    jsub(status_j, "update", u, sizeof u);
+    jraw(u, "state", state, sizeof state);
+    jraw(u, "version", to, sizeof to);
+    jraw(status_j, "rx_system", system, sizeof system);
+    if (!system[0] && updating) jraw(u, "system", system, sizeof system);
+    jraw(status_j, "rx_version", version, sizeof version);
+    if (!rel_repo(system)) return y;
+    snprintf(of, sizeof of, "%s %s", system, version);
+    if (rx_new.of[0] && strcmp(rx_new.of, of) && !rx_new.checking && !rx_new.getting && !updating) rx_new = (rel_rx){ .started = rx_new.started };   /* another receiver, or the new version: afresh */
+    rel_row r = rel_says(&rx_new, system, version, state, to, (int)jnum_or(u, "percent", 0), utf8(jstr(u, "error", we, N(we)), e, sizeof e));
+    float bw = r.button ? text_width(W(r.button), 13, REGULAR) + 24 : 0;
+    text(v, at(x, y, w - bw - 8, 28), W(r.title), 13, REGULAR, LEFT, fg(0.8f));
+    if (r.button) {
+        box b = at(x + w - bw, y + 1, bw, 26);
+        spot_add(v, b, R_UPDATE, 0, ROLE_BUTTON, W(r.button));
+        round_box(v, b, 13, fg(is_hot(v, R_UPDATE, 0) ? 0.2f : 0.1f));
+        text(v, b, W(r.button), 13, REGULAR, CENTRE, fg(1));
+    }
+    y += 28;
+    if (r.note[0]) y += para(v, x, y, w, W(r.note), 12, REGULAR, LEFT, 4, r.red ? dark ? rgba(1, 0.45f, 0.4f, 1) : rgba(0.78f, 0.1f, 0.1f, 1) : fg(0.6f)) + 2;
+    return y + 6;
+}
 static float receiver_rows(view *v, float x, float y, float w)
 {
     y = heading(v, x, y, L"Receivers");
@@ -431,6 +467,7 @@ static float receiver_rows(view *v, float x, float y, float w)
         if (can) switch_box(v, x + w - 34, y + 11, r->on);
         y += 46;
         if (!r->paired && wcscmp(r->name, rx_name)) continue;
+        y = update_row(v, x + 36, y, w - 36);
         int rest = ndac - ndacon;
         if (ndac > 1) for (int k = 0; k < ndac; k++) if (dacs[k].on) y = dac_row(v, x + 36, y, w - 36, k);
         if (rest > 0) {
@@ -482,7 +519,7 @@ static float inside(view *v, float x, float y, float w)
     if (notice[0]) y = warn(v, x, y, w, notice, orange(), false);
     y += 8;
     if (details) y = expert(v, x, y, w);
-    if (details || now.lost) y = receiver_rows(v, x, y, w);
+    if (details || now.lost || updating) y = receiver_rows(v, x, y, w);
     return y;
 }
 
@@ -640,6 +677,37 @@ static void choose(const char *command, const char *key, const wchar_t *const *n
     int r = menu(win, names, ids, 3);
     if (r) run("%s %s", command, words[r - 1]);
 }
+static DWORD WINAPI nets(void *arg)   /* a busy eta-send never stalls the window */
+{
+    char *j = arg;
+    if (ask("interfaces", j, 16384)) j[0] = 0;
+    if (!PostMessageW(win, WM_APP_NETS, 0, (LPARAM)j)) free(j);
+    return 0;
+}
+void panel_nets(char *j)
+{
+    static char list[16384];
+    static wchar_t t[25][240];
+    char o[1024], names[25][100], mode[100];
+    wchar_t n[100], l[120];
+    const wchar_t *items[25] = { L"Auto" };
+    int ids[25], k = 1;
+    jsub(j, "interfaces", list, sizeof list);
+    jraw(j, "mode", mode, sizeof mode);
+    strcpy(names[0], "auto");
+    for (const char *p = list, *e = p + strlen(p); k < 25 && jnext(&p, e, o, sizeof o);) {
+        if (!jstr(o, "name", n, N(n))[0]) continue;
+        utf8(n, names[k], sizeof names[k]);
+        jstr(o, "label", l, N(l));
+        swprintf(t[k], N(t[k]), L"%ls%ls%ls%ls%ls", n, l[0] && wcscmp(l, n) ? L" (" : L"", l[0] && wcscmp(l, n) ? l : L"", l[0] && wcscmp(l, n) ? L")" : L"", jbool(o, "link") ? L"" : L", no link");
+        items[k] = t[k];
+        k++;
+    }
+    for (int i = 0; i < k; i++) ids[i] = strcmp(names[i], mode) ? i + 1 : -i - 1;
+    if (!j[0]) message(L"ETA's service isn't running.");
+    else { int r = menu(win, items, ids, k); if (r) run("interface %s", names[r - 1]); }
+    free(j);
+}
 void panel_click(view *v, int id, int arg)
 {
     switch (id) {
@@ -650,6 +718,13 @@ void panel_click(view *v, int id, int arg)
     case R_MODE: wish = want_mode((mode)arg, min_us, wifi == 1, ahead, now_s()); { char c[60]; if (want_next(&wish, buffer, cycle, ahead, now_s(), c, sizeof c)) run("%s", c); } break;
     case R_DSD: choose("dsd", "dsd", DSD_NAMES, DSD_WORDS, 0); break;
     case R_SENDER: choose("sender", "sender_mode", SENDER_NAMES, SENDER_WORDS, 1); break;
+    case R_NET: { char *j = calloc(1, 16384); HANDLE t = j ? CreateThread(NULL, 0, nets, j, 0, NULL) : NULL; if (t) CloseHandle(t); else free(j); break; }
+    case R_UPDATE: {
+        char s[60], n[40];
+        jraw(status_j, "rx_version", n, sizeof n);
+        if (rx_new.found == REL_NEW) rx_install(); else rx_check(jraw(status_j, "rx_system", s, sizeof s), n);
+        break;
+    }
     case R_MOVE: run("autoswitch %s", auto_switch ? "off" : "on"); break;
     case R_DETAILS: details = !details; pop = 0; break;
     case R_OTHER: other_dacs = !other_dacs; break;

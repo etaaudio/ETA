@@ -3,7 +3,8 @@
 #include <afunix.h>
 #include <stdarg.h>
 
-int ask(const char *cmd, char *out, size_t cap)
+int ask(const char *cmd, char *out, size_t cap) { return ask_within(2000, cmd, out, cap); }
+int ask_within(int ms, const char *cmd, char *out, size_t cap)
 {
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     const char *base = getenv("LOCALAPPDATA");
@@ -12,7 +13,7 @@ int ask(const char *cmd, char *out, size_t cap)
     size_t n = 0, len = strlen(cmd);
     int r = -1;
     if (s != INVALID_SOCKET && !connect(s, (struct sockaddr *)&a, sizeof a)) {
-        DWORD to = 2000;
+        DWORD to = (DWORD)ms;
         setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&to, sizeof to);
         setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&to, sizeof to);
         size_t sent = 0;

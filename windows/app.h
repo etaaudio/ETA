@@ -11,7 +11,7 @@
 #include <math.h>
 #include <wchar.h>
 
-enum { WM_APP_STATUS = WM_APP + 1, WM_APP_ERROR, WM_APP_TRAY, WM_APP_PEERS, WM_APP_COVER, WM_APP_READ, WM_APP_ADDED, WM_APP_SHELF, WM_APP_DOING, WM_APP_KEY, WM_APP_RELEASE, WM_APP_PRESS };
+enum { WM_APP_STATUS = WM_APP + 1, WM_APP_ERROR, WM_APP_TRAY, WM_APP_PEERS, WM_APP_COVER, WM_APP_READ, WM_APP_ADDED, WM_APP_SHELF, WM_APP_DOING, WM_APP_KEY, WM_APP_RELEASE, WM_APP_PRESS, WM_APP_NETS };
 /* What can be clicked: each part has its own hundred. */
 enum { ID_PLAYER = 1, ID_COVERS = 100, ID_PANEL = 200, ID_SMALL = 300 };
 enum { PRESS, MOVE, RELEASE };
@@ -69,6 +69,7 @@ int  menu(HWND h, const wchar_t *const *items, const int *ids, int n);   /* at t
 
 /* ---- send.c: eta-send's status socket ---- */
 int ask(const char *cmd, char *out, size_t cap);
+int ask_within(int ms, const char *cmd, char *out, size_t cap);
 const char *jfind(const char *j, const char *key);
 void jsub(const char *j, const char *key, char *out, size_t cap);
 double jnum(const char *j, const char *key);         /* NAN: not there */
@@ -148,6 +149,8 @@ bool panel_wheel(float x, float y, float notches);
 bool panel_key(view *v, int id, int arg, int step);
 const wchar_t *panel_waiting(void);                  /* a computer that asks to pair, not told yet */
 const wchar_t *panel_says(void);
+void panel_nets(char *j);                            /* the network menu; j: eta-send's `interfaces` */
+bool panel_updating(void);                           /* the receiver gets an update */
 extern char status_j[16384];
 
 /* ---- small.c ---- */
@@ -161,6 +164,9 @@ void keys_start(void);
 void keys_tell(void);
 void update_check(void);
 void update_answer(LPARAM lp);
+void rx_check(const char *system, const char *version);   /* a newer version of the receiver's system; panel.c shows what comes of it */
+void rx_install(void);
+bool rx_file(const char *path);                     /* a dropped update file; false: it isn't one */
 
 /* ---- access.c ---- */
 LRESULT access_object(view *v, WPARAM wp, LPARAM lp);

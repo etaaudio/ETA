@@ -354,8 +354,9 @@ static void dropped(HDROP d)
     int k = 0;
     for (UINT i = 0; p && i < n; i++) if (DragQueryFileW(d, i, NULL, 0) < N(w) && DragQueryFileW(d, i, w, N(w)) && (p[k] = _strdup(utf8(w, u, sizeof u)))) k++;
     DragFinish(d);
-    if (k) { loading++; add_paths(p, k, true); } else free(p);
     SetForegroundWindow(win);
+    if (k == 1 && rx_file(p[0])) { free(p[0]); k = 0; }
+    if (k) { loading++; add_paths(p, k, true); } else free(p);
 }
 
 /* ---- what plays ---- */
@@ -376,7 +377,8 @@ static void on_player(const char *j)
         for (int i = 0; t[0] && row < 0 && i < ntracks; i++) { const char *f = strrchr(tracks[i]->path, '\\'); f = f ? f + 1 : tracks[i]->path; if (!strncmp(f, t, strlen(t)) && (!f[strlen(t)] || f[strlen(t)] == '.')) row = i; }
     }
     jraw(pl, "state", k, sizeof k);
-    paused = !strcmp(k, "paused");
+    bool pausing = !strcmp(k, "pausing");   /* the receiver doesn't answer, and plays the songs it has stored */
+    paused = pausing || !strcmp(k, "paused");
     bool runs = playing && !paused && strcmp(k, "loading");
     if (row != now_row && row >= 0 && idx >= 0) {   /* decoded songs: what is kept moves along */
         const char *p[5];
@@ -395,6 +397,7 @@ static void on_player(const char *j)
     double dsd = jnum_or(pl, "dsd_rate", 0), rate = jnum_or(pl, "rate", 0);
     now_quality[0] = 0;
     if (jstr(pl, "error", w, N(w))[0]) swprintf(now_quality, N(now_quality), L"%ls", w);
+    else if (pausing) wcscpy(now_quality, L"Pausing\u2026");
     else if (!strcmp(k, "loading")) wcscpy(now_quality, L"Loading into RAM\u2026");
     else if (s && lossy(s)) swprintf(now_quality, N(now_quality), L"%hs, decoded by Windows: not bit-perfect \u00b7 %g kHz", s->f.kind, rate / 1000);
     else if (dsd > 0) swprintf(now_quality, N(now_quality), L"Bit-perfect \u00b7 DSD%g \u00b7 %ls", dsd / 44100, jbool(pl, "dop") ? L"DoP" : L"native DSD");
@@ -1021,7 +1024,8 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_ADDED: added_here((added *)lp); return 0;
     case WM_APP_SHELF: covers_news((news *)lp); redraw(); return 0;
     case WM_APP_DOING: covers_doing((wchar_t *)lp); redraw(); return 0;
-    case WM_APP_RELEASE: update_answer(lp); return 0;
+    case WM_APP_RELEASE: update_answer(lp); redraw(); return 0;
+    case WM_APP_NETS: panel_nets((char *)lp); redraw(); return 0;
     case WM_APP_KEY:   /* the media keys (system.c) */
         if (!playing) return 0;
         if (wp == 6) run("play next"); else if (wp == 7) run("play prev"); else if (wp == 2) run("play stop");

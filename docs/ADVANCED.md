@@ -117,7 +117,7 @@ From source: `git clone --recurse-submodules https://github.com/etaaudio/ETA`, t
 
 Install with the [one command](#or-one-command) or `ETA-<version>-windows-setup.exe` from the [latest release](https://github.com/etaaudio/ETA/releases/latest); building it yourself: [windows/driver/README.md](https://github.com/etaaudio/eta-sender/blob/main/windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
 
-**ETA Player** (Start menu) looks and works like the Mac's. Drop files or folders on its playlist: they play bit-perfect (MP3, AAC, WMA and Apple Lossless are decoded by Windows). **Library** shows the covers of your music folders, on this PC or a NAS, by color, tempo, genre or format; **Ctrl+F** searches it. The button at the top right with the PC, the receiver and the DAC opens the receiver: the play mode, other receivers and DACs, computers waiting to pair (**Allow**) and, under **Details for Experts**, every setting. **⋯** has the small player (**Ctrl+Shift+M**), **Check for Updates…** and **Keep in Notification Area**, which starts it with Windows. **Stored**, updating a receiver and choosing the network are on the Mac only so far.
+**ETA Player** (Start menu) looks and works like the Mac's. Drop files or folders on its playlist: they play bit-perfect (MP3, AAC, WMA and Apple Lossless are decoded by Windows). **Library** shows the covers of your music folders, on this PC or a NAS, by color, tempo, genre or format; **Ctrl+F** searches it. The button at the top right with the PC, the receiver and the DAC opens the receiver: the play mode, other receivers and DACs, computers waiting to pair (**Allow**) and, under **Details for Experts**, every setting, the network to use and, for βETA OS, **Check for Update**. **⋯** has the small player (**Ctrl+Shift+M**), **Check for Updates…** and **Keep in Notification Area**, which starts it with Windows. To update a receiver from a file, drop the `.update` file on the window.
 
 Settings live where Windows keeps audio settings: **Win+R → `mmsys.cpl` → Speakers (ETA) → Properties → ETA** (or Settings → Sound → More sound settings) has the send cycle and the receiver's buffer level ([Settings](#settings-send-cycle-and-buffer-level)).
 
@@ -209,7 +209,7 @@ Change it on the sender: `eta-tui` → `c` (Mac, Windows), `eta cycle <µs>` (Ma
 | **ETA** | 20 ms | 0.5 ms | Live sound over a cable: what we test with. A receiver without a real-time kernel may need more |
 | **ETA on Wi-Fi** | 200 ms | 4 ms | Music over Wi-Fi, which delivers in bursts |
 | **Smooth** | 300 ms | 4 ms | The fewest packets, also for a weak network. A third of a second behind |
-| **Stored** (ETA Player on the Mac) | minutes of songs | whole songs | Weak Wi-Fi: the receiver stores the songs and plays on without a network. Not for live sound |
+| **Stored** (ETA Player) | minutes of songs | whole songs | Weak Wi-Fi: the receiver stores the songs and plays on without a network. Not for live sound |
 
 Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands over several packets at a time. On Lyte OS it makes no difference to the interrupts yet: about 107 a second with either (Raspberry Pi 4, 44.1 and 192 kHz). The Mac and Linux senders change between the first two by themselves when the receiver is reached over Wi-Fi instead of the cable, or back. Pick any other buffer or send cycle and it is your own setting: it stays on both. A receiver just installed still starts at 50 ms.
 

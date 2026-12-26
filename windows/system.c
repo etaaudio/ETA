@@ -131,12 +131,13 @@ void keys_tell(void)
 
 enum { MOST = 256 << 20 };
 #define HOST L"github.com"
-#define RELEASES L"/etaaudio/ETA/releases/"
-typedef struct { bool got, test, nothing; char version[40], sum[65]; wchar_t error[200], file[LONG_PATH]; } answer;
+/* kind: what was asked. ETA's own releases (repo: ETA) and the receiver's system are looked for in the same way. */
+typedef struct { enum { CHECK, GET, LOOK, START } kind; bool rx, test, nothing; char repo[40], running[40], version[40], sum[65], name[100], path[3 * LONG_PATH]; wchar_t error[400], file[LONG_PATH]; } answer;
 static bool busy;
+rel_rx rx_new;   /* the receiver's row: the window's thread only */
 
 /* One request. Returns the status code, 0 with *why when there was no answer. Into *out, or the file f with its checksum; or only where it leads (to). */
-static int fetch(const wchar_t *path, char **out, size_t most, HANDLE f, uint8_t sum[32], wchar_t *to, const wchar_t **why)
+static int fetch(const wchar_t *host, const wchar_t *path, char **out, size_t most, HANDLE f, uint8_t sum[32], wchar_t *to, const wchar_t **why)
 {
     int code = 0;
     DWORD c = 0, n = sizeof c;
@@ -144,7 +145,7 @@ static int fetch(const wchar_t *path, char **out, size_t most, HANDLE f, uint8_t
     char *buf = NULL, *part = malloc(65536);
     BCRYPT_ALG_HANDLE alg = NULL;
     BCRYPT_HASH_HANDLE hash = NULL;
-    HINTERNET s = WinHttpOpen(L"ETA", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0), h = s ? WinHttpConnect(s, HOST, 443, 0) : NULL;
+    HINTERNET s = WinHttpOpen(L"ETA", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0), h = s ? WinHttpConnect(s, host, 443, 0) : NULL;
     HINTERNET r = h ? WinHttpOpenRequest(h, to ? L"HEAD" : L"GET", path, NULL, NULL, NULL, WINHTTP_FLAG_SECURE) : NULL;
     *why = L"GitHub isn't answering. Try again later.";
     if (!r || !part) goto end;
@@ -190,7 +191,8 @@ end:
 }
 static void refused(answer *a, int code, const wchar_t *why)
 {
-    if (code) swprintf(a->error, N(a->error), L"GitHub refused to answer (%d). Try again later.", code); else swprintf(a->error, N(a->error), L"%ls", why);
+    if (code == 403 || code == 429) wcscpy(a->error, L"GitHub is busy for your internet connection. Try again later.");
+    else if (code) swprintf(a->error, N(a->error), L"GitHub refused to answer (%d). Try again later.", code); else swprintf(a->error, N(a->error), L"%ls", why);
 }
 
 static DWORD WINAPI newest(void *arg)
@@ -198,19 +200,43 @@ static DWORD WINAPI newest(void *arg)
     answer *a = arg;
     const wchar_t *why;
     wchar_t to[600] = L"", path[300];
-    char *feed = NULL, *sums = NULL, latest[80] = "", file[100];
-    int c = fetch(RELEASES L"latest", NULL, 0, NULL, NULL, to, &why);
+    char *feed = NULL, *sums = NULL, *api = NULL, latest[80] = "";
+    swprintf(path, N(path), L"/%hs/releases/latest", a->repo);
+    int c = fetch(HOST, path, NULL, 0, NULL, NULL, to, &why);
     wchar_t *tag = wcsstr(to, L"/releases/tag/v");
     if (!c || (c != 404 && (c < 300 || c > 399))) { refused(a, c, why); goto done; }
     if (tag) utf8(tag + 15, latest, 40);
-    if ((c = fetch(L"/etaaudio/ETA/releases.atom", &feed, 4 << 20, NULL, NULL, NULL, &why)) != 200) { refused(a, c, why); goto done; }
-    if (!rel_pick(latest, feed, ETA_VERSION, a->version, &a->test)) goto done;
-    snprintf(file, sizeof file, "ETA-%s-windows-setup.exe", a->version);
-    swprintf(path, N(path), RELEASES L"download/v%hs/SHA256SUMS", a->version);
-    c = fetch(path, &sums, 1 << 20, NULL, NULL, NULL, &why);
-    if (c != 200 && c != 404) refused(a, c, why); else a->nothing = c == 404 || !rel_sum(sums, file, a->sum);
+    swprintf(path, N(path), L"/%hs/releases.atom", a->repo);
+    if ((c = fetch(HOST, path, &feed, 4 << 20, NULL, NULL, NULL, &why)) != 200) { refused(a, c, why); goto done; }
+    if (!rel_pick(latest, feed, a->running, a->version, &a->test)) goto done;
+    if (!a->rx) snprintf(a->name, sizeof a->name, "ETA-%s-windows-setup.exe", a->version);
+    swprintf(path, N(path), L"/%hs/releases/download/v%hs/SHA256SUMS", a->repo, a->version);
+    c = fetch(HOST, path, &sums, 1 << 20, NULL, NULL, NULL, &why);
+    a->nothing = c == 404 || (c == 200 && !rel_sum(sums, a->rx ? NULL : a->name, a->sum, a->name));
+    if (c == 404 && a->rx) {   /* a release without SHA256SUMS */
+        swprintf(path, N(path), L"/repos/%hs/releases/tags/v%hs", a->repo, a->version);
+        c = fetch(L"api.github.com", path, &api, 4 << 20, NULL, NULL, NULL, &why);
+        a->nothing = c == 404 || (c == 200 && !rel_described(api, a->sum, a->name));
+    }
+    if (c != 200 && c != 404) refused(a, c, why);
 done:
-    free(feed); free(sums);
+    free(feed); free(sums); free(api);
+    PostMessageW(win, WM_APP_RELEASE, 0, (LPARAM)a);
+    return 0;
+}
+/* Hands a file to eta-send, which reads it whole and checks it before anything stops. */
+static void give(answer *a, const char *command, const char *path)
+{
+    char c[3 * LONG_PATH + 40], r[1024];
+    snprintf(c, sizeof c, "%s %s", command, path);
+    if (ask_within(60000, c, r, sizeof r)) wcscpy(a->error, L"ETA's service isn't running.");
+    else if (!jbool(r, "ok") && !jstr(r, "error", a->error, N(a->error))[0]) wcscpy(a->error, L"The update failed.");
+    else if (a->kind == LOOK) jraw(r, "version", a->version, sizeof a->version);
+}
+static DWORD WINAPI dropped_file(void *arg)
+{
+    answer *a = arg;
+    give(a, a->kind == LOOK ? "rx update-check" : "rx update", a->path);
     PostMessageW(win, WM_APP_RELEASE, 0, (LPARAM)a);
     return 0;
 }
@@ -222,33 +248,75 @@ static DWORD WINAPI get(void *arg)
     uint8_t sum[32];
     char hex[65];
     GUID g;
-    a->got = true;
+    a->kind = GET;
     CoCreateGuid(&g);
     StringFromGUID2(&g, id, N(id));
     DWORD n = GetTempPathW(N(dir) - 100, dir);
     swprintf(dir + n, N(dir) - n, L"ETA %ls", id);
-    swprintf(a->file, N(a->file), L"%ls\\ETA-%hs-windows-setup.exe", dir, a->version);
+    swprintf(a->file, N(a->file), L"%ls\\%hs", dir, a->name);
     HANDLE f = n && CreateDirectoryW(dir, NULL) ? CreateFileW(a->file, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL) : INVALID_HANDLE_VALUE;
     if (f == INVALID_HANDLE_VALUE) { wcscpy(a->error, L"The file couldn't be saved on this PC."); goto done; }
-    swprintf(path, N(path), RELEASES L"download/v%hs/ETA-%hs-windows-setup.exe", a->version, a->version);
-    int c = fetch(path, NULL, MOST, f, sum, NULL, &why);
+    swprintf(path, N(path), L"/%hs/releases/download/v%hs/%hs", a->repo, a->version, a->name);
+    int c = fetch(HOST, path, NULL, MOST, f, sum, NULL, &why);
     CloseHandle(f);
     if (c != 200) { if (c) swprintf(a->error, N(a->error), L"GitHub didn't give the file (%d). Try again later.", c); else wcscpy(a->error, why); }
     else {
         for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", sum[i]);
         if (strcmp(hex, a->sum)) wcscpy(a->error, L"The download is damaged. Try again.");
     }
-    if (a->error[0]) { DeleteFileW(a->file); RemoveDirectoryW(dir); }
+    if (a->rx && !a->error[0]) give(a, "rx update", utf8(a->file, a->path, sizeof a->path));
+    if (a->rx || a->error[0]) { DeleteFileW(a->file); RemoveDirectoryW(dir); }
 done:
     PostMessageW(win, WM_APP_RELEASE, 0, (LPARAM)a);
     return 0;
 }
-static void on_thread(LPTHREAD_START_ROUTINE f, answer *a) { HANDLE t = a ? CreateThread(NULL, 0, f, a, 0, NULL) : NULL; if (t) CloseHandle(t); else { free(a); busy = false; } }
+static bool on_thread(LPTHREAD_START_ROUTINE f, answer *a) { HANDLE t = a ? CreateThread(NULL, 0, f, a, 0, NULL) : NULL; if (t) CloseHandle(t); else free(a); return t != NULL; }
 void update_check(void)
 {
-    if (busy) return;
-    busy = true;
-    on_thread(newest, calloc(1, sizeof(answer)));
+    answer *a = busy ? NULL : calloc(1, sizeof *a);
+    if (!a) return;
+    strcpy(a->repo, "etaaudio/ETA");
+    strcpy(a->running, ETA_VERSION);
+    busy = on_thread(newest, a);
+}
+void rx_check(const char *system, const char *version)
+{
+    const char *repo = rel_repo(system);
+    if (!repo || rx_new.checking || rx_new.getting) return;
+    rx_new = (rel_rx){ 0 };
+    snprintf(rx_new.of, sizeof rx_new.of, "%s %s", system, version);
+    snprintf(rx_new.repo, sizeof rx_new.repo, "%s", repo);
+    answer *a = calloc(1, sizeof *a);
+    if (!a) return;
+    a->rx = true;
+    snprintf(a->repo, sizeof a->repo, "%s", repo);
+    snprintf(a->running, sizeof a->running, "%s", version);
+    rx_new.checking = on_thread(newest, a);
+}
+void rx_install(void)
+{
+    if (rx_new.found != REL_NEW || rx_new.getting || rx_new.checking) return;
+    answer *a = calloc(1, sizeof *a);
+    if (!a) return;
+    a->rx = true;
+    strcpy(a->repo, rx_new.repo);
+    strcpy(a->version, rx_new.version);
+    strcpy(a->name, rx_new.name);
+    strcpy(a->sum, rx_new.sum);
+    rx_new.error[0] = 0;
+    rx_new.getting = on_thread(get, a);
+}
+bool rx_file(const char *path)
+{
+    char e[8];
+    if (strcmp(ext_of(path, e, sizeof e), "update")) return false;
+    answer *a = calloc(1, sizeof *a);
+    if (!a) return true;
+    a->rx = true;
+    a->kind = LOOK;
+    snprintf(a->path, sizeof a->path, "%s", path);
+    on_thread(dropped_file, a);
+    return true;
 }
 static bool say(const wchar_t *title, const wchar_t *text, const wchar_t *yes)   /* true for `yes` */
 {
@@ -259,10 +327,38 @@ static bool say(const wchar_t *title, const wchar_t *text, const wchar_t *yes)  
     TaskDialogIndirect(&c, &r, NULL, NULL);
     return r == 100;
 }
+static void rx_answer(answer *a)
+{
+    rel_rx *r = &rx_new;
+    if (a->kind == CHECK) {
+        r->checking = false;
+        r->found = a->error[0] ? REL_FAILED : !a->version[0] ? REL_UP_TO_DATE : a->nothing ? REL_NO_FILE : REL_NEW;
+        r->test = a->test;
+        strcpy(r->version, a->version); strcpy(r->name, a->name); strcpy(r->sum, a->sum);
+        utf8(a->error, r->error, sizeof r->error);
+    } else if (a->kind == GET) {
+        r->getting = false;
+        utf8(a->error, r->error, sizeof r->error);
+        if (!a->error[0]) { r->started = true; r->found = REL_NONE; }
+    } else if (a->error[0]) say(L"The receiver can't be updated with this file", a->error, NULL);
+    else if (a->kind == START) { *r = (rel_rx){ .started = true }; panel_show(true); }
+    else {
+        char system[60], now[40], v[40];
+        wchar_t name[100], os[60];
+        jraw(status_j, "rx_system", system, sizeof system);
+        jraw(status_j, "rx_version", now, sizeof now);
+        jstr(status_j, "receiver", name, N(name));
+        strcpy(v, a->version);
+        if (say(F(L"Update %ls?", name[0] ? name : L"the receiver"), F(L"%ls %hs becomes %hs.\n\nThe music stops, and the receiver restarts. It takes about a minute. If the new version doesn't work, the old one comes back by itself.",
+                                                                       wide(rel_system(system), os, N(os)), now, v), L"Stop Music and Update")) { a->kind = START; on_thread(dropped_file, a); return; }
+    }
+    free(a);
+}
 void update_answer(LPARAM lp)
 {
     answer *a = (answer *)lp;
-    if (a->got) {
+    if (a->rx) { rx_answer(a); return; }
+    if (a->kind == GET) {
         if (a->error[0]) say(L"Couldn't get the update", a->error, NULL);
         else if ((INT_PTR)ShellExecuteW(win, L"open", a->file, NULL, NULL, SW_SHOWNORMAL) > 32) DestroyWindow(win);   /* the installer replaces this program */
         else say(L"Couldn't open the installer", L"Nothing was changed.", NULL);
@@ -270,7 +366,10 @@ void update_answer(LPARAM lp)
     else if (!a->version[0]) say(L"ETA is up to date", F(L"You have version %hs.", ETA_VERSION), NULL);
     else if (a->nothing) say(F(L"ETA %hs is available", a->version), F(L"It has no installer for Windows. You have version %hs.", ETA_VERSION), NULL);
     else if (say(F(L"ETA %hs is available", a->version), F(L"%lsYou have version %hs.\n\nETA Player closes and the installer opens. Windows asks for permission, and the music stops for a moment. Pairing and settings stay.",
-                                                              a->test ? L"It is a test version. " : L"", ETA_VERSION), L"Install")) { on_thread(get, a); return; }
+                                                              a->test ? L"It is a test version. " : L"", ETA_VERSION), L"Install")) {
+        if (!panel_updating()) { busy = on_thread(get, a); return; }
+        say(L"The receiver is being updated", L"Wait until that is done, then update ETA.", NULL);
+    }
     free(a);
     busy = false;
 }
