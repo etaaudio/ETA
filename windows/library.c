@@ -77,12 +77,13 @@ void plain_text(const char *s, char *out, size_t cap)
     for (int i = 0; i < l; i++) if (d[i] < 0x300 || d[i] > 0x36F) d[j++] = d[i];   /* without its accents */
     CharLowerBuffW(d, (DWORD)j);
     if (WideCharToMultiByte(CP_UTF8, 0, d, -1, out, (int)cap, NULL, NULL) <= 0) out[cap - 1] = 0;
-#else   /* for the tests: Latin letters */
+#else   /* for the tests: Latin letters and the wide colon */
     static const char BASE[] = "aaaaaaaceeeeiiiidnooooo oouuuuypsaaaaaaaceeeeiiiidnooooo oouuuuypy";
     size_t o = 0;
     for (size_t i = 0; i < n && o + 2 < cap; i++) {
         uint8_t c = (uint8_t)s[i], e = (uint8_t)s[i + 1];
         if (c == 0xC3 && e >= 0x80 && e < 0xC0 && BASE[e - 0x80] != ' ') out[o++] = BASE[e - 0x80], i++;
+        else if (!strncmp(s + i, "\xEF\xBC\x9A", 3)) out[o++] = ':', i += 2;   /* a full-width colon, as Windows does */
         else out[o++] = (char)(c < 0x80 ? tolower(c) : c);
     }
     out[o] = 0;
@@ -849,6 +850,16 @@ int search_row(search *s, const shelf *all, order o, album ***out)
     return n;
 }
 
+/* The bytes up to and with the first colon as typed: the wide, small and vertical ones are ':' in plain_text. */
+static size_t to_colon(const char *w, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (w[i] == ':') return i + 1;
+        if (i + 3 <= n && (!memcmp(w + i, "\xEF\xBC\x9A", 3) || !memcmp(w + i, "\xEF\xB9\x95", 3) || !memcmp(w + i, "\xEF\xB8\x93", 3))) return i + 3;
+    }
+    return n;
+}
+
 int search_boxes(const char *q)
 {
     size_t at = 0, end = 0;
@@ -857,7 +868,7 @@ int search_boxes(const char *q)
         size_t n = word_at(q + at);
         snprintf(w, sizeof w, "%.*s", (int)n, q + at);
         plain_text(w, p, sizeof p);
-        if (field_of(p) >= 0) end = at + (space(q[at + n - 1]) ? n : (size_t)(strchr(q + at, ':') - (q + at)) + 1);   /* still being typed: only its name in a box */
+        if (field_of(p) >= 0) end = at + (space(q[at + n - 1]) ? n : to_colon(q + at, n));   /* still being typed: only its name in a box */
         at += n;
     }
     return (int)end;

@@ -164,6 +164,8 @@ static void test_library(void)
     n = search_hints("color:b", s, BY_TEMPO, h, 40); assert(n == 2 && h[0].l.known);
     n = search_hints("bpm:", s, BY_TEMPO, h, 40); assert(n == 2);
     assert(search_boxes("miles color:blue so") == 17 && search_boxes("genre:ja") == 6 && !search_boxes("miles davis") && search_boxes("artist:\"miles davis\" ") == 21);
+    /* a full-width colon, as Chinese and Japanese keyboards type it */
+    assert(search_boxes("bpm\xEF\xBC\x9A") == 6 && search_boxes("genre\xEF\xBC\x9Aja") == 8 && search_boxes("bpm\xEF\xBC\x9A" "90 a") == 9 && search_boxes("bpm\xEF\xBC\x9A" "9:0") == 6);
 
     for (int o = BY_COLOUR; o <= BY_BOTH; o++) {
         album **row;
