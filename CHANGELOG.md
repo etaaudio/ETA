@@ -4,7 +4,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-- **New: an iPhone remote for ETA Player on the Mac.** "iPhone Remote…" in the ... menu shows a code to scan with the new ETA Remote app (`ios/`, to install with Xcode). It plays, pauses and skips your files or the Mac's Music app, and chooses the receiver and the play mode. The music never goes through the phone. Off until switched on.
+- **New: an iPhone remote for ETA Player on the Mac.** "iPhone Remote…" in the ... menu shows a code to scan with the new ETA Remote app (`ios/`, to install with Xcode). It plays, pauses and skips your files or the Mac's Music app, and chooses the receiver and the play mode. Its background takes the colour of the album cover, and a Live Activity puts the song and its buttons on the Lock Screen and in the Dynamic Island. The music never goes through the phone. Off until switched on.
 
 ## [1.2.3] - 2026-12-25
 

@@ -2,30 +2,37 @@
 // SPDX-License-Identifier: MIT
 import Network
 import SwiftUI
+#if os(iOS)
+import ActivityKit
+#endif
 
 #if canImport(UIKit)
 typealias Picture = UIImage
 extension Image { init(_ p: Picture) { self.init(uiImage: p) } }
+extension Picture { var pixels: CGImage? { cgImage } }
 #else   // the tests run the same app on a Mac
 typealias Picture = NSImage
 extension Image { init(_ p: Picture) { self.init(nsImage: p) } }
+extension Picture { var pixels: CGImage? { cgImage(forProposedRect: nil, context: nil, hints: nil) } }
 #endif
 
 // MARK: - The connection
 
 @MainActor final class Mac: ObservableObject {
+    static let shared = Mac()
     enum State { case unknown, looking, there }
     @Published var state = State.unknown
     @Published var now = Now()
     @Published var songs: [Song] = []
     @Published var pictures: [String: Picture] = [:]
+    @Published var hues: [String: Double] = [:]   // of those pictures; none for one without colour
     @Published var refused = false      // iPhone doesn't let the app use the local network
     private(set) var heard = Date()     // when `now` came: the clock runs on from there
     private var key: Data?, wire: Wire<News>?
 
     init() {
         key = UserDefaults.standard.data(forKey: "key")
-        connect()
+        state = key == nil ? .unknown : .looking
     }
 
     /// The code from the Mac's screen.
@@ -65,15 +72,79 @@ extension Image { init(_ p: Picture) { self.init(nsImage: p) } }
         drop(); state = .looking
         Task { try? await Task.sleep(for: .seconds(2)); if wire == nil, active { connect() } }
     }
-    var active = true
+    var active: Bool { front || steering > 0 }
+    var front = false
+    private var steering = 0
+
+    /// A press on the Lock Screen: the app is woken for it, finds the Mac, presses, shows what came of it and goes back to sleep.
+    func steer(_ key: String, _ source: String) async {
+        steering += 1
+        defer { steering -= 1; if !active { drop() } }
+        if wire == nil { fresh = false }
+        connect()
+        guard await until(8, { self.fresh && self.state == .there }) else { return show(lost: true) }
+        if let k = Press.Key(rawValue: key) {
+            let s = Source(rawValue: source) ?? .files, was = playing(s)
+            press(k, s)
+            _ = await until(3) { let p = self.playing(s); return p.playing != was.playing || p.title != was.title || p.song != was.song || p.at < was.at }
+        }
+        show()
+        _ = await until(2) { self.pictures[self.playing(self.shown).cover] != nil }   // its cover comes after it
+        show()
+    }
+    private var fresh = false   // the Mac has said what plays, on this connection
+    private func until(_ seconds: Double, _ ok: () -> Bool) async -> Bool {
+        let end = Date.now + seconds
+        while !ok() { if .now > end { return false }; try? await Task.sleep(for: .milliseconds(50)) }
+        return true
+    }
+    private func playing(_ s: Source) -> Playing { s == .files ? now.files : now.music }
+
+    /// What the Live Activity shows: what plays, or else what played last.
+    private var shown = Source.files
+    private var last: Shown?, art: (name: String, data: Data?) = ("", nil)
+    func show(lost: Bool = false) {
+        #if os(iOS)
+        if fresh { if now.music.playing { shown = .music } else if now.files.playing { shown = .files } }
+        let p = playing(shown), running = Activity<RemoteActivity>.activities.first
+        var s: Shown
+        if fresh {
+            if art.name != p.cover || art.data == nil { art = (p.cover, pictures[p.cover].flatMap(Self.small)) }
+            s = Shown(source: shown.rawValue, playing: p.playing, title: p.title.isEmpty ? "Not Playing" : String(p.title.prefix(60)), artist: String(p.artist.prefix(60)), start: heard - p.at, of: p.of, at: p.at,
+                      picture: art.data, hue: pictures[p.cover] == nil ? CoverHue.eta : hues[p.cover])
+        } else if let r = running { s = r.content.state } else { return }
+        s.lost = lost
+        guard running == nil || last.map({ !$0.same(s) }) ?? true else { return }
+        let c = ActivityContent(state: s, staleDate: s.playing && s.of > 0 ? s.start + s.of + 2 : nil)
+        if let r = running { last = s; Task { await r.update(c) } }
+        else if front, s.playing, ActivityAuthorizationInfo().areActivitiesEnabled, (try? Activity.request(attributes: RemoteActivity(), content: c)) != nil { last = s }
+        #endif
+    }
+    #if os(iOS)
+    // ponytail: the picture travels inside the state, 2.4 KB at most; a shared App Group folder would allow a sharp one
+    private static func small(_ p: Picture) -> Data? {
+        let side = min(p.size.width, p.size.height)
+        guard side > 0 else { return nil }
+        for (n, q) in [(112.0, 0.5), (96, 0.45), (80, 0.4), (64, 0.3), (48, 0.3)] {
+            let f = UIGraphicsImageRendererFormat(); f.scale = 1
+            let w = p.size.width * n / side, h = p.size.height * n / side
+            let d = UIGraphicsImageRenderer(size: .init(width: n, height: n), format: f).image { _ in p.draw(in: .init(x: (n - w) / 2, y: (n - h) / 2, width: w, height: h)) }.jpegData(compressionQuality: q)
+            if let d, d.count <= 2400 { return d }
+        }
+        return nil
+    }
+    #endif
 
     private func take(_ n: News) {
         if let s = n.songs { songs = s }
-        if let x = n.now { heard = .now; now = x }
+        if let x = n.now { heard = .now; now = x; fresh = true }
         if let name = n.cover {
             pictures = pictures.filter { $0.key == now.files.cover || $0.key == now.music.cover }   // only what is on screen
             pictures[name] = n.picture.flatMap(Picture.init(data:))
+            hues = hues.filter { pictures[$0.key] != nil }
+            hues[name] = pictures[name]?.pixels.flatMap(CoverHue.of)
         }
+        if steering == 0 { show() }
     }
 
     func press(_ k: Press.Key, _ s: Source = .files, at: Double? = nil, id: String? = nil) { wire?.send(Press(key: k, source: s, at: at, id: id)) }
@@ -82,8 +153,10 @@ extension Image { init(_ p: Picture) { self.init(nsImage: p) } }
 // MARK: - The screen
 
 @main struct ETARemote: App {
-    @StateObject private var mac = Mac()
+    @StateObject private var mac = Mac.shared
     @Environment(\.scenePhase) private var phase
+
+    init() { PressIntent.steer = { await Mac.shared.steer($0, $1) } }
 
     var body: some Scene {
         WindowGroup {
@@ -91,9 +164,10 @@ extension Image { init(_ p: Picture) { self.init(nsImage: p) } }
                 .preferredColorScheme(.dark).tint(.white)
                 .onOpenURL { mac.pair($0) }
                 .onChange(of: phase) { _, p in
-                    mac.active = p != .background
-                    if p == .background { mac.drop() } else { mac.connect() }
+                    mac.front = p != .background
+                    if mac.active { mac.connect() } else { mac.drop() }
                 }
+                .onAppear { mac.front = phase != .background; if mac.front { mac.connect() } }
         }
     }
 }
@@ -105,15 +179,15 @@ struct Welcome: View {
             Text("Connect to Your Mac").font(.title.bold())
             Text("In ETA Player on your Mac, choose iPhone Remote in the ⋯ menu at the top and switch it on. Then scan the code with this iPhone's Camera app.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
-        }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity).background(Ground(source: .files))
+        }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity).background(Ground())
     }
 }
 
+/// One colour behind everything: the album's, as in ETA Player. ETA's purple while there is no cover, grey for a cover without colour.
 struct Ground: View {
-    let source: Source
+    var hue: Double? = CoverHue.eta
     var body: some View {
-        LinearGradient(colors: source == .files ? [Color(red: 0.36, green: 0.29, blue: 0.64), Color(red: 0.14, green: 0.11, blue: 0.32)]
-                                                : [Color(red: 0.15, green: 0.43, blue: 0.50), Color(red: 0.05, green: 0.18, blue: 0.23)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
+        LinearGradient(colors: [tone(hue, 0.42), tone(hue, 0.2)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
     }
 }
 
@@ -122,8 +196,10 @@ struct Player: View {
     @AppStorage("source") private var source = Source.files
     @State private var scrub: Double?
     @State private var list = false
+    @Environment(\.accessibilityReduceMotion) private var still
 
     var play: Playing { source == .files ? mac.now.files : mac.now.music }
+    var hue: Double? { mac.pictures[play.cover] == nil ? CoverHue.eta : mac.hues[play.cover] }
     var empty: Bool { source == .files && play.title.isEmpty }
 
     var body: some View {
@@ -145,7 +221,7 @@ struct Player: View {
         .padding(.horizontal, 24).padding(.vertical, 12).frame(maxWidth: 520).frame(maxWidth: .infinity, maxHeight: .infinity)
         .disabled(mac.state != .there).opacity(mac.state == .there ? 1 : 0.35)
         .overlay { if mac.state == .looking { looking } }
-        .background(Ground(source: source).animation(.easeInOut, value: source))
+        .background(Ground(hue: hue).animation(still ? nil : .easeInOut(duration: 1), value: hue))
         .sheet(isPresented: $list) { Songs(mac: mac) }
         .onAppear { if mac.now.music.playing { source = .music } }
     }

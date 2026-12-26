@@ -2,7 +2,7 @@
 
 An iPhone app that steers ETA Player on your Mac, and Apple's Music app through it. It sends button presses, never music.
 
-**Status:** first version, not released. Tested on a Mac only, not on an iPhone yet.
+**Status:** first version, not released. It connects on a real iPhone; the Live Activity is new and was only tested on a Mac so far.
 
 ## Put it on your own iPhone
 
@@ -11,11 +11,15 @@ An iPhone app that steers ETA Player on your Mac, and Apple's Music app through 
 3. Click **ETA Remote** at the top left, then **Signing & Capabilities**, and choose your team.
 4. Choose your iPhone at the top and press the play button.
 
-With a free account the app must be installed again every 7 days.
+The iPhone needs Settings > Privacy & Security > Developer Mode. With a free account the app must be installed again every 7 days.
 
 ## Connect
 
-In ETA Player, choose "iPhone Remote…" in the ... menu at the top and switch it on. Scan the code with the iPhone's Camera app. Both must be on the same network.
+In ETA Player, choose "iPhone Remote…" in the ... menu at the top and switch it on. Scan the code with the iPhone's Camera app. Both must be on the same network. If the Mac's firewall is on, it must let ETA Player accept incoming connections (System Settings > Network > Firewall > Options).
+
+## On the Lock Screen and in the Dynamic Island
+
+Open the app while music plays, and the song stays there with its buttons. iOS lets the app sleep in the background, so each press wakes it for a moment. When the Mac goes to the next song by itself, the iPhone doesn't hear of it: "Show what plays now" or any button brings it up to date. Doing that by itself needs Apple's push service, which free accounts don't have.
 
 ## How it is protected
 
