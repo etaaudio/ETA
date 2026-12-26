@@ -7,6 +7,8 @@ import SwiftUI
 
 @MainActor final class Remote: ObservableObject {
     static let shared = Remote()
+    /// Until the app is out, only a Mac where the remote was switched on or off before shows it. Or: defaults write com.etaaudio.player iphoneRemote -bool true
+    static var used: Bool { UserDefaults.standard.object(forKey: "iphoneRemote") != nil }
     @Published private(set) var phones = 0
     @Published private(set) var trouble: String?
     @Published private(set) var key: Data
