@@ -4,6 +4,17 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-26
+
+**ETA Player for the Mac**
+
+- **Copies of an album are one as soon as you open ETA Player.** 2.0.2 had to look at every cover again first, and waited while music played.
+- **Discs are one album:** "(Disc 1)" and "(Disc 2)" become one, without the number.
+- **Mono and stereo** with the same cover are one album; both versions stay, by name.
+- **A copy without its cover** joins the album with the same artist and title.
+
+**ETA Player for Windows, all new.** It has not been tried on a real Windows PC yet.
+
 - **ETA Player for Windows looks and works like the Mac's.** The playing album is at the top with its cover, the window takes its color, and the player floats over the playlist, in light and in dark mode.
 - **The library, on Windows too:** flick through the covers of your music folders by color, tempo, genre or format, and drag over the glass bar to see only a part of them. As on the Mac, albums with the same cover are one, the tempo order also goes by key, and the bar is always full.
 - **Search with Ctrl+F:** songs, artists, albums and colors, and filters such as `artist:`, `bpm:` or `format:`.
