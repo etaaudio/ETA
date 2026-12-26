@@ -4,6 +4,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [1.2.12] - 2026-12-26
+
+Changes ETA Player on the Mac only. Receivers can stay as they are.
+
 - **More room for the covers:** the library's folders and orders are in the bar at the top.
 - **The orders are on a glass slider:** Color, Tempo, Genre, Format. A double-click on Color or Tempo sorts by both.
 - **Sections by format, high resolution first:** DSD1024 to DSD64, Hi-Res, CD.
