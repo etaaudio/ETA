@@ -4,6 +4,12 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-26
+
+- **Albums with the same cover are one.** If they have the same artist or the same title, copies, deluxe editions and compilations split by artist show as one album. A song that is there twice in the same format, sample rate and bit depth shows once. The same album in another format stands under its own heading, the best first, and Play plays that one. Your files are never changed.
+- **By tempo, albums also go by key.** In each step of 10 BPM they run round the Camelot wheel, each key with its color. ETA Player listens for the key by itself.
+- **The library's bar is always full:** each album has the same share. By format it has a color for each sample rate, by genre the colors of the covers.
+
 ## [2.0.1] - 2026-12-26
 
 - **The receiver panel closes in one smooth movement.** Before, it shrank, nothing moved for a moment, and then the buttons beside it jumped into place. Now they glide along with it, and opening goes the same way back.
