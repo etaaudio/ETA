@@ -8,7 +8,7 @@ ETA is an open protocol and a set of small programs. A **sender** (a Mac, a Linu
 
 ![The sender's view in eta-tui: a FLAC album playing bit-perfect at 16-bit/44.1 kHz, no dropouts](images/tui-sender.png)
 
-> **Status: 1.2.6.** Works end to end on the hardware in [docs/HARDWARE.md](HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](../SECURITY.md)): use it on a direct cable or a home network you trust.
+> **Status: 1.2.7.** Works end to end on the hardware in [docs/HARDWARE.md](HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](../SECURITY.md)): use it on a direct cable or a home network you trust.
 
 ## The ETA system
 
@@ -209,7 +209,7 @@ Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands ove
 - **What does it do?** ETA Player sends whole songs, up to four times faster than they play, and the receiver keeps them in its memory. If the network goes away, the music plays on. Lost packets are sent again.
 - **How much fits?** All of the receiver's memory but 100 MB. Calculated for a Raspberry Pi with 1 GB: about half an hour at 44.1 kHz or 7 minutes at 192 kHz; with 4 GB nearly 3 hours or 38 minutes.
 - **Does it sound better?** No. The same samples arrive, only earlier.
-- **Why is it grey?** The receiver can't store songs, or several receivers or DACs play together. Lyte OS, βETA OS and ODE learn it with their next releases; a receiver on Linux needs the newest ETA. Hold the mouse over it to see the reason.
+- **Why is it grey?** The receiver can't store songs, or several receivers or DACs play together. βETA OS can from 1.2.3 and a receiver on Linux from ETA 1.2.7; Lyte OS and ODE learn it with their next releases. Hold the mouse over it to see the reason.
 - **I pressed pause and it plays on?** Then the network is gone, and the receiver hasn't heard of the pause. ETA Player says "Pausing…" and tells it as soon as it can.
 - **What about sound that isn't from ETA Player?** It plays as with Everyday.
 
