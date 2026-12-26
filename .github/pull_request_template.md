@@ -2,7 +2,7 @@
 
 ## How it was tested
 
-<!-- Commands run (tests/run.sh, tests/ci_loopback.sh, make -C mac test-driver test-etad) and any hardware runs: sender, receiver, DAC, results. -->
+<!-- Commands run (tests/run.sh, tests/ci_loopback.sh, make -C eta-sender/mac test-driver test-etad) and any hardware runs: sender, receiver, DAC, results. -->
 
 ## Checklist
 
