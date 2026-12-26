@@ -103,7 +103,7 @@ bool path_inside(const char *path, const char *folder)
 
 /* ---- songs ---- */
 
-static song *make(const char *path, double changed, const char *const v[6], const tags *t, bool heard)
+static song *make(const char *path, double changed, const char *const v[6], const tags *t, bool heard, int key)
 {
     char text[4096], w[1100], year[16] = "";
     size_t n = 0;
@@ -123,19 +123,19 @@ static song *make(const char *path, double changed, const char *const v[6], cons
     if (!s) abort();
     char *p = (char *)(s + 1), **to[] = { &s->path, &s->title, &s->artist, &s->album, &s->album_artist, &s->genre, &s->composer, &s->text };
     for (size_t i = 0; i < NEL(in); i++) { size_t l = strlen(in[i]) + 1; *to[i] = memcpy(p, in[i], l); p += l; }
-    s->changed = changed; s->seconds = t->seconds; s->bpm = t->bpm; s->year = t->year; s->track = t->track; s->heard = heard; s->f = t->f; s->refs = 1;
+    s->changed = changed; s->seconds = t->seconds; s->bpm = t->bpm; s->year = t->year; s->track = t->track; s->heard = heard; s->key = key; s->f = t->f; s->refs = 1;
     return s;
 }
 song *song_new(const char *path, double changed, const tags *t, bool heard)
 {
 #define S(x) ((x) ? (x) : "")
-    return make(path, changed, (const char *const[]){ S(t->title), S(t->artist), S(t->album), S(t->album_artist), S(t->genre), S(t->composer) }, t, heard);
+    return make(path, changed, (const char *const[]){ S(t->title), S(t->artist), S(t->album), S(t->album_artist), S(t->genre), S(t->composer) }, t, heard, UNHEARD);
 #undef S
 }
-song *song_tempo(const song *s, double bpm)
+song *song_heard(const song *s, double bpm, int key)
 {
-    tags t = { .year = s->year, .track = s->track, .seconds = s->seconds, .bpm = bpm, .f = s->f };
-    return make(s->path, s->changed, (const char *const[]){ s->title, s->artist, s->album, s->album_artist, s->genre, s->composer }, &t, true);
+    tags t = { .year = s->year, .track = s->track, .seconds = s->seconds, .bpm = s->bpm ? s->bpm : bpm, .f = s->f };
+    return make(s->path, s->changed, (const char *const[]){ s->title, s->artist, s->album, s->album_artist, s->genre, s->composer }, &t, s->heard || !s->bpm, key);
 }
 song *song_ref(song *s) { __atomic_add_fetch(&s->refs, 1, __ATOMIC_RELAXED); return s; }
 void song_drop(song *s) { if (s && !__atomic_sub_fetch(&s->refs, 1, __ATOMIC_ACQ_REL)) free(s); }
@@ -156,7 +156,14 @@ void album_id(const song *s, char *out, size_t cap)
 /* ---- what is kept ---- */
 
 void keep_put(keep *k, song *s) { void **v = map_at(&k->songs, s->path, true); song_drop(*v); *v = s; }
-void keep_look(keep *k, const char *id, look l) { void **v = map_at(&k->looks, id, true); if (!*v && !(*v = malloc(sizeof l))) abort(); *(look *)*v = l; }
+void keep_look(keep *k, const char *id, look l, const uint8_t *small)
+{
+    void **v = map_at(&k->looks, id, true);
+    if (!*v && !(*v = malloc(sizeof(sight)))) abort();
+    sight *s = *v;
+    s->l = l; s->has = small;
+    if (small) memcpy(s->small, small, THUMB);
+}
 
 void keep_remove(keep *k, const char *f)
 {
@@ -196,13 +203,15 @@ bool keep_save(const keep *k, FILE *f)
     for (int i = 0; i < k->nfolders; i++) fprintf(f, "F\t%s\n", k->folders[i]);
     for (size_t i = 0; i < k->songs.cap; i++) if (k->songs.k[i]) {
         const song *s = k->songs.v[i];
-        fprintf(f, "S\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.3f\t%.3f\t%g\t%d\t%d\t%d\t%s\t%d\t%d\t%d\n", s->path, s->title, s->artist, s->album, s->album_artist, s->genre, s->composer,
-                s->changed, s->seconds, s->bpm, s->year, s->track, s->heard, s->f.kind, s->f.rate, s->f.bits, s->f.channels);
+        fprintf(f, "S\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.3f\t%.3f\t%g\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%d\n", s->path, s->title, s->artist, s->album, s->album_artist, s->genre, s->composer,
+                s->changed, s->seconds, s->bpm, s->year, s->track, s->heard, s->f.kind, s->f.rate, s->f.bits, s->f.channels, s->key);
     }
     for (size_t i = 0; i < k->looks.cap; i++) if (k->looks.k[i]) {   /* the album's name has a line of its own: its key has a line break */
-        const look *l = k->looks.v[i];
+        const sight *l = k->looks.v[i];
+        char hex[2 * THUMB + 1] = "";
+        for (int j = 0; l->has && j < THUMB; j++) snprintf(hex + 2 * j, 3, "%02x", l->small[j]);
         const char *nl = strchr(k->looks.k[i], '\n');
-        fprintf(f, "L\t%.*s\t%s\t%g\t%g\t%d\n", (int)(nl - k->looks.k[i]), k->looks.k[i], nl + 1, l->hue, l->light, l->known);
+        fprintf(f, "L\t%.*s\t%s\t%g\t%g\t%d\t%s\n", (int)(nl - k->looks.k[i]), k->looks.k[i], nl + 1, l->l.hue, l->l.light, l->l.known, hex);
     }
     fprintf(f, "end\n");
     return !ferror(f);
@@ -213,6 +222,14 @@ static int cut_line(char *l, char **v, int most)
     l[strcspn(l, "\r\n")] = 0;
     for (char *p = l; p && n < most;) { v[n++] = p; if ((p = strchr(p, '\t'))) *p++ = 0; }
     return n;
+}
+static int key_kept(int k) { return k >= UNHEARD && k < 24 ? k : UNHEARD; }
+static int nibble(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
+static bool unhex(const char *s, uint8_t out[THUMB])
+{
+    if (strlen(s) != 2 * THUMB) return false;
+    for (int i = 0; i < THUMB; i++, s += 2) { int a = nibble(s[0]), b = nibble(s[1]); if (a < 0 || b < 0) return false; out[i] = (uint8_t)(a << 4 | b); }
+    return true;
 }
 /* C numbers whatever the PC's language: this program never calls setlocale. False: not a whole file; what was read is there. */
 bool keep_load(keep *k, FILE *f)
@@ -225,13 +242,14 @@ bool keep_load(keep *k, FILE *f)
     while (fgets(l, (int)CAP, f)) {
         int n = cut_line(l, v, NEL(v));
         if (n == 2 && *v[0] == 'F') keep_add(k, v[1]);
-        else if (n == 18 && *v[0] == 'S') {
+        else if ((n == 18 || n == 19) && *v[0] == 'S') {   /* 18, and 6 below: from before the keys and the small covers */
             tags t = { .seconds = atof(v[9]), .bpm = atof(v[10]), .year = atoi(v[11]), .track = atoi(v[12]), .f = { .rate = atoi(v[15]), .bits = atoi(v[16]), .channels = atoi(v[17]) } };
             snprintf(t.f.kind, sizeof t.f.kind, "%s", v[14]);
-            keep_put(k, make(v[1], atof(v[8]), (const char *const *)v + 2, &t, atoi(v[13]) != 0));
-        } else if (n == 6 && *v[0] == 'L') {
+            keep_put(k, make(v[1], atof(v[8]), (const char *const *)v + 2, &t, atoi(v[13]) != 0, n == 19 ? key_kept(atoi(v[18])) : UNHEARD));
+        } else if ((n == 6 || n == 7) && *v[0] == 'L') {
+            uint8_t small[THUMB];
             snprintf(id, sizeof id, "%s\n%s", v[1], v[2]);
-            keep_look(k, id, (look){ atof(v[3]), atof(v[4]), atoi(v[5]) != 0 });
+            keep_look(k, id, (look){ atof(v[3]), atof(v[4]), atoi(v[5]) != 0 }, n == 7 && unhex(v[6], small) ? small : NULL);
         } else if (n == 1 && !strcmp(v[0], "end")) whole = true;
     }
     free(l);
@@ -267,6 +285,15 @@ double sound_worth(sound f)
     while (i < NEL(KINDS) && strcmp(KINDS[i], f.kind)) i++;
     return (f.bits == 1 ? 2e13 : f.bits > 0 ? 1e13 : 0) + f.rate * 1e4 + (double)(NEL(KINDS) - i) * 100 + f.bits;
 }
+const float *sound_tint(const char *n)
+{
+    static const struct { const char *name; float c[3]; } T[] = { { "44.1 kHz", { .90f, .28f, .21f } }, { "48 kHz", { .93f, .61f, .22f } }, { "88.2 kHz", { .92f, .86f, .27f } }, { "96 kHz", { .46f, .75f, .32f } },
+        { "176.4 kHz", { .45f, .78f, .82f } }, { "192 kHz", { .29f, .45f, .76f } }, { "352.8 kHz", { .72f, .31f, .65f } }, { "384 kHz", { .52f, .41f, .73f } }, { "705.6 kHz", { .80f, .68f, .79f } }, { "768 kHz", { .80f, .68f, .79f } } };
+    static const float DSD[] = { .86f, .87f, .87f };
+    if (!strncmp(n, "DSD", 3)) return DSD;
+    for (size_t i = 0; i < NEL(T); i++) if (!strcmp(T[i].name, n)) return T[i].c;
+    return NULL;
+}
 static void bare(const char *s, char *out, size_t cap) { size_t n = 0; for (; *s && n + 1 < cap; s++) if (isalnum((unsigned char)*s) || (*s & 0x80)) out[n++] = (char)tolower((unsigned char)*s); out[n] = 0; }
 static bool sound_fits(sound f, const char *v)
 {
@@ -277,6 +304,20 @@ static bool sound_fits(sound f, const char *v)
     bare(f.kind, b, sizeof b);
     return !strncmp(b, w, strlen(w));
 }
+
+/* ---- keys ---- */
+
+int key_place(int k) { return ((k % 12 + (k < 12 ? 0 : 3)) * 7 + 7) % 12 * 2 + (k < 12); }
+const char *key_name(int k, char out[4]) { int p = key_place(k); snprintf(out, 4, "%u%c", (unsigned)(p / 2 + 1) % 100, p & 1 ? 'B' : 'A'); return out; }
+const float *key_tint(int k)
+{
+    static const float C[2][12][3] = {
+        { { .71f, 1, .88f }, { .77f, 1, .74f }, { .82f, .97f, .66f }, { .88f, .89f, .65f }, { .96f, .77f, .67f }, { .99f, .69f, .72f }, { .96f, .68f, .80f }, { .89f, .68f, .91f }, { .82f, .69f, .98f }, { .76f, .77f, .99f }, { .71f, .90f, .99f }, { .69f, .99f, .98f } },
+        { { .55f, 1, .82f }, { .63f, 1, .61f }, { .71f, .96f, .46f }, { .82f, .81f, .45f }, { .94f, .63f, .47f }, { .99f, .50f, .55f }, { .94f, .49f, .69f }, { .82f, .49f, .86f }, { .70f, .50f, .99f }, { .63f, .62f, 1 }, { .55f, .83f, .99f }, { .50f, .99f, .97f } } };
+    int p = key_place(k);
+    return C[p & 1][p / 2];
+}
+
 static double sound_rank(const char *n)   /* what format: lists, high to low */
 {
     static const char *const R[] = { "Hi-Res", "CD", "FLAC", "ALAC", "WAV", "AIFF" };
@@ -315,7 +356,7 @@ static void fill(album *a, struct block **m)
     const song *s = a->songs[0];
     char w[1100], b[1100];
     int n = a->n < 200 ? a->n : 200, nt = 0, nb = 0;   /* a folder with thousands of loose songs is no album: its start speaks for it */
-    double tagged[200], all[200], worth[200];
+    double tagged[200], all[200], worth[200] = { 0 };
     char (*v)[40] = malloc(200 * sizeof *v), (*g)[40] = malloc(200 * sizeof *g);
     if (!v || !g) abort();
     bool one = true;
@@ -332,6 +373,10 @@ static void fill(album *a, struct block **m)
     qsort(tagged, (size_t)nt, sizeof *tagged, by_number); qsort(all, (size_t)nb, sizeof *all, by_number);
     a->heard = !nt && nb;
     a->bpm = nt ? tagged[nt / 2] : nb ? all[nb / 2] : 0;
+    int often[24] = { 0 };
+    a->key = NO_KEY;
+    for (int i = 0; i < n; i++) if (a->songs[i]->key >= 0) often[a->songs[i]->key]++;
+    for (int i = 0; i < n; i++) { int k = a->songs[i]->key; if (k >= 0 && (a->key < 0 || often[k] > often[a->key])) a->key = k; }
 
     for (int i = 0; i < n; i++) {   /* the genre most of its songs have; of "Jazz; Fusion" the first */
         const char *p = a->songs[i]->genre + strspn(a->songs[i]->genre, "; ");
@@ -365,7 +410,7 @@ static void fill(album *a, struct block **m)
     free(v); free(g);
 }
 
-shelf *shelf_make(const keep *k)
+shelf *shelf_parts(const keep *k)
 {
     shelf *h = calloc(1, sizeof *h);
     filed *f = malloc((k->songs.n + 1) * sizeof *f);
@@ -395,11 +440,20 @@ shelf *shelf_make(const keep *k)
             album *a = &h->a[h->n++];
             a->id = text_in(&h->mem, f[i].id); a->songs = all + i;
             void **l = map_at((map *)&k->looks, a->id, false);
-            if (l && *l) a->l = *(look *)*l;
+            if (l && *l) {
+                const sight *w = *l;
+                a->l = w->l;
+                if (w->l.known && w->has) a->small = memcpy(take(&h->mem, THUMB), w->small, THUMB);
+            }
         }
         h->a[h->n - 1].n++;
     }
-    for (int i = 0; i < h->n; i++) fill(&h->a[i], &h->mem);
+    for (int i = 0; i < h->n; i++) {
+        album *a = &h->a[i];
+        fill(a, &h->mem);
+        a->versions = memset(take(&h->mem, sizeof(int)), 0, sizeof(int)); a->nversions = 1;
+        *map_at(&h->home, a->id, true) = (void *)(uintptr_t)(i + 1);
+    }
     while (tmp) { struct block *b = tmp->next; free(tmp); tmp = b; }
     free(f);
     return h;
@@ -409,7 +463,185 @@ void shelf_free(shelf *s)
     if (!s) return;
     for (int i = 0; i < s->n; i++) for (int j = 0; j < s->a[i].n; j++) song_drop(s->a[i].songs[j]);
     while (s->mem) { struct block *b = s->mem->next; free(s->mem); s->mem = b; }
-    free(s->a); free(s);
+    map_free(&s->home); free(s->a); free(s);
+}
+int shelf_find(const shelf *s, const char *id) { void **v = map_at((map *)&s->home, id, false); return v ? (int)(uintptr_t)*v - 1 : -1; }
+void album_version(const album *a, int i, int *from, int *to)
+{
+    *from = 0; *to = a->n;
+    for (int k = 0; k < a->nversions; k++) { if (a->versions[k] <= i) *from = a->versions[k]; else { *to = a->versions[k]; break; } }
+}
+
+/* ---- albums with the same cover are one (the Mac's SameCover.swift) ---- */
+
+/* Do two small covers differ by at most this in every spot? The same cover in another size or quality stays within 30, different covers are above 130; but those
+ * with only a few small words changed can be as near as 0 to 17. */
+static bool alike(const uint8_t *a, const uint8_t *b, int limit) { for (int i = 0; i < THUMB; i++) if (abs(a[i] - b[i]) > limit) return false; return true; }
+
+/* "Kind of Blue (Legacy Edition)" begins with "Kind of Blue", but "Volume 10" not with "Volume 1". */
+static bool begins(const char *l, const char *s)
+{
+    size_t n = strlen(s);
+    if (strncmp(l, s, n)) return false;
+    const uint8_t *c = (const uint8_t *)l + n;
+    if (*c < 0x80) return !isalnum(*c);
+    return (*c == 0xE2 && c[1] == 0x80) || (*c == 0xE3 && c[1] == 0x80) || (*c == 0xEF && c[1] == 0xBC && c[2] < 0x90);   /* a dash or a quote; a bracket as in Japanese */
+}
+
+/* As Explorer sorts: "CD 2" before "CD 10". */
+static int natural(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+            a += strspn(a, "0"); b += strspn(b, "0");
+            size_t x = strspn(a, "0123456789"), y = strspn(b, "0123456789");
+            if (x != y) return x < y ? -1 : 1;
+            int c = strncmp(a, b, x);
+            if (c) return c;
+            a += x; b += y;
+        } else {
+            int c = tolower((unsigned char)*a) - tolower((unsigned char)*b);
+            if (c) return c;
+            a++; b++;
+        }
+    }
+    return (*a != 0) - (*b != 0);
+}
+
+typedef struct { const char *key, *title, *id; int i; } named;
+static int by_named(const void *a, const void *b)   /* the shortest title first: the others may begin with it */
+{
+    const named *x = a, *y = b;
+    int c = strcmp(x->key, y->key);
+    if (!c) c = (strlen(x->title) > strlen(y->title)) - (strlen(x->title) < strlen(y->title));
+    return c ? c : strcmp(x->id, y->id);
+}
+typedef struct { album *a; bool away; int v, from, n; } part;   /* v: the version it is in; its songs in `in` */
+static int by_best(const void *a, const void *b)   /* what can be played now, then the best format, then the most songs: "Deluxe" before the plain one */
+{
+    const part *x = a, *y = b;
+    int c = x->away - y->away;
+    if (!c) c = (x->a->worth < y->a->worth) - (x->a->worth > y->a->worth);
+    if (!c) c = (x->a->n < y->a->n) - (x->a->n > y->a->n);
+    return c ? c : strcmp(x->a->id, y->a->id);
+}
+static song *const *parts_in;   /* for by_first: the songs of the parts. Only the thread that reads folders gets here */
+static int by_first(const void *a, const void *b) { const part *x = a, *y = b; int c = x->v - y->v; return c ? c : natural(parts_in[x->from]->path, parts_in[y->from]->path); }
+static int by_track(const void *a, const void *b) { return (*(song *const *)a)->track - (*(song *const *)b)->track; }
+
+static album one(part *p, int np, struct block **m)
+{
+    album a = { 0 };
+    map there = { 0 }, *names = calloc((size_t)np, sizeof *names);   /* there: each song's name, to the last one of `in` with it, from there to the one before in `next` */
+    struct block *tmp = NULL;
+    int most_ = 0, n = 0, k = 0, out = 0;
+    qsort(p, (size_t)np, sizeof *p, by_best);
+    for (int i = 0; i < np; i++) most_ += p[i].a->n;
+    song **in = malloc((size_t)most_ * sizeof *in);
+    int *next = malloc((size_t)most_ * sizeof *next);
+    char **name = malloc((size_t)most_ * sizeof *name);
+    if (!names || !in || !next || !name) abort();
+    for (int i = 0; i < np; i++) {
+        p[i].from = n; p[i].n = 0;
+        for (int j = 0; j < p[i].a->n; j++) {   /* a song that is there already in the same type, sample rate and bits stays out; its file isn't touched */
+            song *s = p[i].a->songs[j];
+            char w[2300], t[1100], cut[1000];
+            snprintf(cut, sizeof cut, "%s", s->title); plain_text(cut, t, sizeof t);
+            size_t l = (size_t)snprintf(w, sizeof w, "%s\n", t);
+            snprintf(cut, sizeof cut, "%s", s->artist); plain_text(cut, w + l, sizeof w - l);
+            void **at = map_at(&there, w, false);
+            bool twice = false;
+            for (int q = at ? (int)(uintptr_t)*at : 0; q && !twice; q = next[q - 1]) {
+                const song *o = in[q - 1];
+                twice = q <= p[i].from && s->f.kind[0] && !strcmp(o->f.kind, s->f.kind) && o->f.rate == s->f.rate && o->f.bits == s->f.bits && fabs(o->seconds - s->seconds) <= 2;
+            }
+            if (twice) { song_drop(s); continue; }
+            at = map_at(&there, w, true);
+            next[n] = (int)(uintptr_t)*at; name[n] = text_in(&tmp, w); in[n++] = s;
+            *at = (void *)(uintptr_t)n;
+        }
+        p[i].n = n - p[i].from;
+        if (!p[i].n) { p[i].v = np; continue; }   /* nothing of it is new */
+        /* The same songs in another format are another version; other songs belong to the first: a compilation kept in a folder for each artist, or disc 2. */
+        int v = 0;
+        for (; v < k; v++) { int had = 0; for (int j = p[i].from; j < n; j++) had += map_at(&names[v], name[j], false) != NULL; if (had * 2 < p[i].n) break; }
+        if (v == k) k++;
+        for (int j = p[i].from; j < n; j++) map_at(&names[v], name[j], true);
+        p[i].v = v;
+    }
+    a.id = p[0].a->id; a.l = p[0].a->l; a.small = p[0].a->small; a.n = n;
+    a.songs = take(m, (size_t)n * sizeof *a.songs);
+    a.versions = take(m, (size_t)k * sizeof(int)); a.nversions = k;
+    int real = 0;
+    for (int i = 0; i < np; i++) if (p[i].n) p[real++] = p[i];
+    parts_in = in;
+    qsort(p, (size_t)real, sizeof *p, by_first);
+    for (int i = 0; i < real;) {
+        int v = p[i].v, start = out, many = 0;
+        for (; i < real && p[i].v == v; i++, many++) { memcpy(a.songs + out, in + p[i].from, (size_t)p[i].n * sizeof *in); out += p[i].n; }
+        a.versions[v] = start;
+        if (many < 2) continue;
+        int len = out - start;   /* by track, if every one has another number */
+        song **by = malloc((size_t)len * sizeof *by);
+        if (!by) abort();
+        memcpy(by, a.songs + start, (size_t)len * sizeof *by);
+        qsort(by, (size_t)len, sizeof *by, by_track);
+        bool own = by[0]->track > 0;
+        for (int j = 1; j < len; j++) own &= by[j]->track != by[j - 1]->track;
+        if (own) memcpy(a.songs + start, by, (size_t)len * sizeof *by);
+        free(by);
+    }
+    for (int i = 0; i < k; i++) map_free(&names[i]);
+    while (tmp) { struct block *b = tmp->next; free(tmp); tmp = b; }
+    map_free(&there); free(names); free(in); free(next); free(name);
+    fill(&a, m);
+    return a;
+}
+
+static int root(const int *into, int i) { while (into[i] != i) i = into[i]; return i; }
+shelf *shelf_make(const keep *k, bool (*away)(const song *, void *), void *arg)
+{
+    shelf *h = shelf_parts(k);
+    size_t cap = (size_t)h->n + 1;
+    int *into = malloc(cap * sizeof *into), *firsts = malloc(2 * cap * sizeof *firsts), nn = 0, count = 0;
+    named *g = malloc(2 * cap * sizeof *g);
+    part *p = malloc(cap * sizeof *p);
+    album *a = calloc(cap, sizeof *a);
+    struct block *tmp = NULL;
+    char w[1101], cut[1000];
+    if (!into || !firsts || !g || !p || !a) abort();
+    for (int i = 0; i < h->n; i++) {
+        into[i] = i;
+        if (!h->a[i].small) continue;
+        w[0] = 't';
+        snprintf(cut, sizeof cut, "%s", h->a[i].title); plain_text(cut, w + 1, sizeof w - 1);
+        char *t = text_in(&tmp, w);
+        g[nn++] = (named){ t, t + 1, h->a[i].id, i };
+        w[0] = 'a';
+        snprintf(cut, sizeof cut, "%s", h->a[i].artist); plain_text(cut, w + 1, sizeof w - 1);
+        if (w[1] && strcmp(h->a[i].artist, "Various Artists")) g[nn++] = (named){ text_in(&tmp, w), t + 1, h->a[i].id, i };
+    }
+    qsort(g, (size_t)nn, sizeof *g, by_named);
+    for (int i = 0, nf = 0; i < nn; i++) {
+        if (i && strcmp(g[i].key, g[i - 1].key)) nf = 0;
+        int f = 0;
+        while (f < nf && !alike(h->a[g[firsts[f]].i].small, h->a[g[i].i].small, begins(g[i].title, g[firsts[f]].title) ? 32 : 3)) f++;
+        if (f < nf) into[root(into, g[i].i)] = root(into, g[firsts[f]].i); else firsts[nf++] = i;
+    }
+    /* The parts of each, one after the other: firsts and into are lists now. */
+    int *head = firsts, *next = firsts + cap;
+    for (int i = 0; i < h->n; i++) head[i] = -1;
+    for (int i = h->n; i-- > 0;) { int r = root(into, i); next[i] = head[r]; head[r] = i; }
+    for (int r = 0; r < h->n; r++) {
+        if (head[r] < 0) continue;
+        int np = 0;
+        for (int i = head[r]; i >= 0; i = next[i]) { p[np++] = (part){ .a = &h->a[i], .away = away && away(h->a[i].songs[0], arg) }; *map_at(&h->home, h->a[i].id, true) = (void *)(uintptr_t)(count + 1); }
+        a[count++] = np == 1 ? *p[0].a : one(p, np, &h->mem);
+    }
+    while (tmp) { struct block *b = tmp->next; free(tmp); tmp = b; }
+    free(into); free(firsts); free(g); free(p); free(h->a);
+    h->a = a; h->n = count;
+    return h;
 }
 
 /* ---- order ---- */
@@ -434,14 +666,16 @@ const char *shelf_name(order o, const album *a, char *out, size_t cap)
     return out;
 }
 
+/* Tempo: shelves of 10 BPM, each round the Camelot wheel, then by colour where no key is known. Both: the same shelves, each by colour. Genre: A to Z, each by
+ * colour. Format: the best first, each by artist, then year. What isn't known comes last. */
 static int cmp(double x, double y) { return (x > y) - (x < y); }
 static int by_order(order o, const album *a, const album *b)
 {
     int c = 0;
     double ta = a->bpm ? a->bpm : INFINITY, tb = b->bpm ? b->bpm : INFINITY, ca = look_place(a->l), cb = look_place(b->l);
-    if (o == BY_GENRE) { if (!(c = !a->genre_id[0] - !b->genre_id[0])) c = strcmp(a->genre_id, b->genre_id); }
+    if (o == BY_GENRE) { if (!(c = !a->genre_id[0] - !b->genre_id[0]) && !(c = strcmp(a->genre_id, b->genre_id))) c = cmp(ca, cb); }
     else if (o == BY_FORMAT) c = cmp(b->worth, a->worth);
-    else if (o == BY_TEMPO) { if (!(c = cmp(ta, tb))) c = cmp(ca, cb); }
+    else if (o == BY_TEMPO) { if (!(c = cmp(floor(ta / 10), floor(tb / 10))) && !(c = cmp(a->key < 0 ? 99 : key_place(a->key), b->key < 0 ? 99 : key_place(b->key)))) c = a->key < 0 ? cmp(ca, cb) : cmp(ta, tb); }
     else if (o == BY_COLOUR) { if (!(c = cmp(ca, cb))) c = cmp(ta, tb); }
     else if (!(c = cmp(floor(ta / 10), floor(tb / 10)))) c = cmp(ca, cb);
     if (!c) c = strcmp(a->artist, b->artist);
@@ -746,71 +980,39 @@ int search_hints(const char *q, const shelf *all, order o, hint *out, int cap)
 /* ---- the strip ---- */
 
 static double clamp(double x, double lo, double hi) { return x < lo ? lo : x > hi ? hi : x; }
-static double strip_colour(const album *a) { return !a->l.known ? 1 : a->l.hue < 0 ? 0.9 + 0.09 * (1 - clamp(a->l.light, 0, 1)) : 0.86 * clamp(look_place(a->l), 0, 1); }
-
+static bool same_shelf(order o, const album *a, const album *b)   /* do they stand on the same one? */
+{
+    return o == BY_GENRE ? !strcmp(a->genre_id, b->genre_id) : o == BY_FORMAT ? !strcmp(a->section, b->section) : (a->bpm ? (int)(a->bpm / 10) : -1) == (b->bpm ? (int)(b->bpm / 10) : -1);
+}
 strip strip_make(album *const *row, int n, order o)
 {
     strip s = { calloc((size_t)n + 1, sizeof(double)), n, NULL, 0 };
     if (!s.at) abort();
-    double low = INFINITY, high = 0;
-    for (int i = 0; i < n; i++) if (row[i]->bpm) { low = fmin(low, row[i]->bpm); high = fmax(high, row[i]->bpm); }
-    if (!high) low = 0;
-    double span = fmax(high - low, 1), first = floor(low / 10), tens = floor((low + span) / 10) - first + 2;
-    for (int i = 0; i < n; i++) {
-        double b = row[i]->bpm;
-        if (o == BY_COLOUR) s.at[i] = strip_colour(row[i]);
-        if (o == BY_TEMPO) s.at[i] = b ? 0.01 + 0.93 * (b - low) / span : 0.99;
-        if (o == BY_BOTH) s.at[i] = ((b ? floor(b / 10) - first : tens - 1) + strip_colour(row[i])) / tens;
-    }
-    if (o != BY_GENRE && o != BY_FORMAT) return s;
+    for (int i = 0; i < n; i++) s.at[i] = (i + 0.5) / n;
+    if (o == BY_COLOUR || o == BY_BOTH) return s;
     if (!(s.from = calloc((size_t)n + 1, sizeof(int)))) abort();
-#define SHELF(i) (o == BY_GENRE ? row[i]->genre_id : row[i]->section)
-    for (int i = 0; i < n; i++) if (!i || strcmp(SHELF(i), SHELF(i - 1))) s.from[s.nshelves++] = i;
+    for (int i = 0; i < n; i++) if (!i || !same_shelf(o, row[i], row[i - 1])) s.from[s.nshelves++] = i;
     s.from[s.nshelves] = n;
-    for (int k = 0; k < s.nshelves; k++) for (int i = s.from[k]; i < s.from[k + 1]; i++) s.at[i] = (k + (i - s.from[k] + 0.5) / (s.from[k + 1] - s.from[k])) / s.nshelves;
     return s;
 }
 void strip_free(strip *s) { free(s->at); free(s->from); memset(s, 0, sizeof *s); }
-
-static double between(const strip *s, double x)
-{
-    if (!s->n || x <= s->at[0]) return 0;
-    int a = 0, b = s->n;   /* the first one after x */
-    while (a < b) { int m = (a + b) / 2; if (s->at[m] > x) b = m; else a = m + 1; }
-    return a >= s->n ? s->n - 1 : a - 1 + (x - s->at[a - 1]) / (s->at[a] - s->at[a - 1]);
-}
-double strip_place(const strip *s, double x)
-{
-    if (!s->nshelves) return between(s, x);
-    int k = (int)clamp(floor(x * s->nshelves), 0, s->nshelves - 1);   /* not on the next shelf before x is there */
-    return fmin(clamp(between(s, x), fmax(s->from[k] - 0.49, 0), s->from[k + 1] - 0.51), s->n - 1);
-}
-void strip_crowd(const strip *s, int n, double *out)
-{
-    double *c = calloc((size_t)n, 2 * sizeof *c), *o = c + n, top = 0;
-    if (!c) abort();
-    for (int i = 0; i < s->n; i++) c[(int)clamp(s->at[i] * n, 0, n - 1)]++;
-    for (int i = 0; i < n; i++) { out[i] = 0; for (int d = -9; d <= 9; d++) if (i + d >= 0 && i + d < n) out[i] += c[i + d] * exp(-d * d / 8.0); top = fmax(top, out[i]); }
-    memcpy(o, out, (size_t)n * sizeof *o);
-    qsort(o, (size_t)n, sizeof *o, by_number);
-    double full = fmax(fmax(o[n * 9 / 10], top * 0.35), 1e-9);
-    for (int i = 0; i < n; i++) out[i] = fmin(out[i] / full, 1);
-    free(c);
-}
+double strip_place(const strip *s, double x) { return s->n ? clamp(x * s->n - 0.5, 0, s->n - 1) : 0; }
+int strip_album(const strip *s, double x) { return (int)floor(strip_place(s, x) + 0.5); }
 void strip_hues(const strip *s, album *const *row, int n, double *hue, double *clear)
 {
-    double (*c)[3] = calloc((size_t)n, sizeof *c);
-    int wide = n / 24, reach = 3 * wide;
-    if (!c) abort();
+    double (*c)[3] = calloc((size_t)n, sizeof *c), *weight = malloc((size_t)n * sizeof *weight);
+    int wide = n / 24;
+    if (!c || !weight) abort();
+    for (int i = 0; i < n; i++) weight[i] = exp(-(double)(i * i) / (2 * wide * wide));   /* to both ends: a place without a colour takes the nearest one's */
     for (int i = 0; i < s->n; i++) if (row[i]->l.known && row[i]->l.hue >= 0) { double *p = c[(int)clamp(s->at[i] * n, 0, n - 1)]; p[0] += cos(2 * M_PI * row[i]->l.hue); p[1] += sin(2 * M_PI * row[i]->l.hue); p[2]++; }
     for (int i = 0; i < n; i++) {
         double x = 0, y = 0, z = 0;
-        for (int d = -reach; d <= reach; d++) if (i + d >= 0 && i + d < n) { double w = exp(-(double)(d * d) / (2 * wide * wide)); x += w * c[i + d][0]; y += w * c[i + d][1]; z += w * c[i + d][2]; }
+        for (int k = 0; k < n; k++) { double w = weight[abs(i - k)]; x += w * c[k][0]; y += w * c[k][1]; z += w * c[k][2]; }
         double turn = atan2(y, x) / (2 * M_PI);
-        hue[i] = z < 1e-6 ? 0 : turn < 0 ? turn + 1 : turn;
-        clear[i] = z < 1e-6 ? 0 : 0.5 + 0.5 * fmin(sqrt(x * x + y * y) / z, 1);
+        hue[i] = z < 1e-300 ? 0 : turn < 0 ? turn + 1 : turn;
+        clear[i] = z < 1e-300 ? 0 : 0.5 + 0.5 * fmin(sqrt(x * x + y * y) / z, 1);
     }
-    free(c);
+    free(c); free(weight);
 }
 
 /* ---- the cover's colour (the Mac's CoverHue.swift) ---- */
@@ -843,21 +1045,29 @@ look look_of(const uint8_t *px, int n)
     }
     return (look){ coloured * 6 < n ? -1 : hue_of(px, n), light / n, true };   /* a white cover with a little gold text stands with the white ones */
 }
-
-/* ---- tempo (the Mac's Tempo.swift) ---- */
-
-enum { SPAN = 1024, HOP = 256 };
-static void fft(double *re, double *im)
+void small_of(const uint8_t *px, uint8_t out[THUMB])
 {
-    for (int i = 1, j = 0; i < SPAN; i++) {
-        int b = SPAN >> 1;
+    enum { ROW = 2 * SPOTS * 4 };
+    for (int i = 0; i < SPOTS * SPOTS; i++) for (int c = 0; c < 3; c++) {   /* the mean of 2 x 2 */
+        const uint8_t *p = px + i / SPOTS * 2 * ROW + i % SPOTS * 8 + 2 - c;
+        out[3 * i + c] = (uint8_t)((p[0] + p[4] + p[ROW] + p[ROW + 4]) / 4);
+    }
+}
+
+/* ---- tempo and key (the Mac's Tempo.swift) ---- */
+
+enum { SPAN = 1024, HOP = 256, KEY_SPAN = 8192, KEY_HOP = 4096 };
+static void fft(double *re, double *im, int size)
+{
+    for (int i = 1, j = 0; i < size; i++) {
+        int b = size >> 1;
         for (; j & b; b >>= 1) j ^= b;
         j ^= b;
         if (i < j) { double t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
     }
-    for (int len = 2; len <= SPAN; len <<= 1) {
+    for (int len = 2; len <= size; len <<= 1) {
         double cr = cos(2 * M_PI / len), ci = -sin(2 * M_PI / len);
-        for (int i = 0; i < SPAN; i += len) {
+        for (int i = 0; i < size; i += len) {
             double wr = 1, wi = 0;
             for (int k = i; k < i + len / 2; k++) {
                 int m = k + len / 2;
@@ -868,7 +1078,7 @@ static void fft(double *re, double *im)
         }
     }
 }
-double tempo_of(float *x, int n)
+double tempo_of(const float *x, int n)
 {
     int frames = (n - SPAN) / HOP;
     if (frames <= 500) return 0;
@@ -879,7 +1089,7 @@ double tempo_of(float *x, int n)
     if (!starts) return 0;
     for (int f = 0; f < frames; f += 1) {   /* how much louder each moment is than the one before, over all pitches: where notes start */
         for (int i = 0; i < SPAN; i++) re[i] = x[f * HOP + i] / peak * (0.5 - 0.5 * cos(2 * M_PI * i / SPAN)), im[i] = 0;
-        fft(re, im);
+        fft(re, im, SPAN);
         for (int i = 0; i < SPAN / 2; i++) { double l = log1p(2 * hypot(re[i], im[i])); if (f && l > last[i]) starts[f] += l - last[i]; last[i] = l; }   /* 2: as the Mac's vDSP scales it, for the thresholds below */
         mean += starts[f] / frames;
     }
@@ -896,4 +1106,53 @@ double tempo_of(float *x, int n)
         if (score > best) best = score, bpm = b;
     }
     return best > 0.08 * same[0] ? bpm : 0;
+}
+
+/* Which of the twelve notes sound how much, low and high apart, compared with what each key has. Measured on the Mac: 65% right, 70% the right Camelot number. */
+int key_of(const float *x, int n)
+{
+    /* From C on, for C major and C minor: below 52 (E3), then above. */
+    static const double FITS[2][24] = {
+        { 5.75, 1.04, -1.18, 0.48, -0.11, -0.87, 2.01, 1.27, -0.03, 1.34, -1.58, -3.35, 21.77, -20.63, -4.23, -22.01, 26.40, -11.02, -1.02, 25.80, -7.58, -14.43, 4.28, 1.99 },
+        { 8.79, -3.94, -2.78, -1.89, -0.60, -3.77, 1.10, 1.86, -1.49, 0.39, -1.58, -0.84, 17.54, -13.01, 5.50, 15.48, -4.17, -7.30, -6.01, 17.46, -8.74, -21.64, 9.82, -4.25 } }, BIAS[] = { -1.475, 1.475 };
+    const double step = 22050.0 / KEY_SPAN;
+    const int low = (int)(50 / step), high = (int)(2100 / step), wide = high - low + 3, frames = (n - KEY_SPAN) / KEY_HOP;
+    float peak = 0;
+    for (int i = 0; i < n; i++) peak = fmaxf(peak, fabsf(x[i]));
+    if (frames <= 20 || peak <= 1e-4f) return NO_KEY;
+    double *m = malloc((size_t)frames * (size_t)wide * sizeof *m), *re = malloc(2 * KEY_SPAN * sizeof *re), *im = re + KEY_SPAN, top = 0, tx = 0, ty = 0, notes[2][12] = { 0 }, had[24];
+    if (!m || !re) { free(m); free(re); return NO_KEY; }
+    for (int f = 0; f < frames; f++) {   /* how loud each pitch from one below `low` to one above `high` is */
+        for (int i = 0; i < KEY_SPAN; i++) re[i] = x[f * KEY_HOP + i] * (0.5 - 0.5 * cos(2 * M_PI * i / KEY_SPAN)), im[i] = 0;
+        fft(re, im, KEY_SPAN);
+        for (int i = 0; i < wide; i++) { double l = hypot(re[low - 1 + i], im[low - 1 + i]); m[f * wide + i] = l; top = fmax(top, l); }
+    }
+    free(re);
+    double tuning = 0;
+    for (int pass = 0; pass < 2; pass++) {   /* first how far from 440 Hz its A is, then the notes */
+        for (int f = 0; f < frames; f++) {
+            double now[2][12] = { 0 };
+            for (int i = 1; i < wide - 1; i++) {
+                double a = m[f * wide + i - 1], b = m[f * wide + i], c = m[f * wide + i + 1];
+                if (b <= 0.004 * top || b <= a || b < c) continue;
+                double pitch = 69 + 12 * log2((i + low - 1 + 0.5 * (a - c) / (a - 2 * b + c)) * step / 440), loud = sqrt(b);   /* between two bins, as MIDI counts */
+                if (!pass) { tx += loud * cos(2 * M_PI * pitch); ty += loud * sin(2 * M_PI * pitch); continue; }
+                double note = round(pitch - tuning), off = cos(M_PI * (pitch - tuning - note));
+                now[note >= 52][((int)note % 12 + 12) % 12] += loud * off * off;
+            }
+            for (int b = 0; b < 2; b++) { double t = 0; for (int i = 0; i < 12; i++) t += now[b][i]; if (t > 0) for (int i = 0; i < 12; i++) notes[b][i] += now[b][i] / sqrt(t); }   /* a loud moment counts for less than it is loud */
+        }
+        if (!pass) tuning = atan2(ty, tx) / (2 * M_PI);
+    }
+    free(m);
+    double sum = 0, best = -INFINITY;
+    for (int b = 0; b < 2; b++) { double t = 0; for (int i = 0; i < 12; i++) t += notes[b][i]; sum += t; for (int i = 0; i < 12; i++) had[12 * b + i] = sqrt(notes[b][i] / fmax(t, 1e-9)); }
+    if (sum <= 0) return NO_KEY;
+    int key = NO_KEY;
+    for (int k = 0; k < 24; k++) {
+        double s = BIAS[k / 12];
+        for (int i = 0; i < 24; i++) s += FITS[k / 12][i] * had[i / 12 * 12 + (i + k) % 12];
+        if (s > best) best = s, key = k;
+    }
+    return key;
 }

@@ -92,7 +92,7 @@ void decode_start(void);
 void decode_want(const char *const *paths, int n);   /* keep these decoded and nothing else */
 void play_files(const char *const *paths, int n, int start);
 int  decode_check(const wchar_t *from, const wchar_t *to);
-double listen_tempo(const char *path, double seconds);
+void listen_to(const char *path, double seconds, double *bpm, int *key);   /* 0 and NO_KEY: none found, or Windows can't read it */
 
 /* ---- scan.c ---- */
 song *read_song(const char *path, double changed);
@@ -108,6 +108,8 @@ enum { LOOK_CHANGED = 1, LOOK_EVERYTHING };
 void library_add(const char *folder);
 void library_remove(const char *folder);
 void library_look(int what);
+enum { ON_SCREEN, IN_QUEUE, NEAR_MOST = 12 };
+void library_near(int which, const char *const *ids, int n);   /* these albums' keys are listened for first; while music plays only the queue's */
 
 /* ---- covers.c ---- */
 extern news *lib;

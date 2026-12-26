@@ -5,7 +5,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 ## [Unreleased]
 
 - **ETA Player for Windows looks and works like the Mac's.** The playing album is at the top with its cover, the window takes its color, and the player floats over the playlist, in light and in dark mode.
-- **The library, on Windows too:** flick through the covers of your music folders by color, tempo, genre or format, and drag over the glass bar to see only a part of them.
+- **The library, on Windows too:** flick through the covers of your music folders by color, tempo, genre or format, and drag over the glass bar to see only a part of them. As on the Mac, albums with the same cover are one, the tempo order also goes by key, and the bar is always full.
 - **Search with Ctrl+F:** songs, artists, albums and colors, and filters such as `artist:`, `bpm:` or `format:`.
 - **The receiver in one place:** a button at the top shows the PC, the receiver and the DAC, and in what color it plays. It opens the play modes, other receivers and DACs, and "Details for Experts".
 - **A small player** that stays over other windows (Ctrl+Shift+M).

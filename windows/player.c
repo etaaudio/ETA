@@ -264,17 +264,33 @@ void play_row(int row)
     decode_want(p + (start ? start - 1 : 0), n - (start ? start - 1 : 0) < 5 ? n - (start ? start - 1 : 0) : 5);
     play_files(p, n, start);
 }
-/* An album from the library: it joins the end of the playlist, unless it is there already, and plays. */
-void play_album(const album *a, int from)
+static void near_queue(int at_)   /* what plays and what comes next: their keys are heard while music plays */
 {
-    for (int i = 0; i + a->n <= ntracks; i++) {
+    static char id[NEAR_MOST][2300];
+    const char *p[NEAR_MOST];
+    int n = 0;
+    for (int i = at_ < 0 ? 0 : at_; i < nqueue && n < NEAR_MOST; i++) {
+        if (queue[i] < 0) continue;
+        album_id(tracks[queue[i]], id[n], sizeof id[n]);
+        if (!n || strcmp(id[n], id[n - 1])) { p[n] = id[n]; n++; }
+    }
+    library_near(IN_QUEUE, p, n);
+}
+/* An album from the library, in the format that song is in: it joins the end of the playlist, unless it is there already, and plays. */
+void play_album(const album *a, int song_)
+{
+    int from, n;
+    album_version(a, song_, &from, &n);
+    song *const *s = a->songs + from;
+    n -= from;
+    for (int i = 0; i + n <= ntracks; i++) {
         int k = 0;
-        while (k < a->n && !strcmp(tracks[i + k]->path, a->songs[k]->path)) k++;
-        if (k == a->n) { play_row(i + from); return; }
+        while (k < n && !strcmp(tracks[i + k]->path, s[k]->path)) k++;
+        if (k == n) { play_row(i + song_ - from); return; }
     }
     int at_ = ntracks;
-    add_songs(a->songs, a->n);
-    play_row(at_ + from);
+    add_songs(s, n);
+    play_row(at_ + song_ - from);
 }
 static int first_picked(void) { for (int i = 0; i < ntracks; i++) if (picked[i]) return i; return -1; }
 void play_pause(void)
@@ -385,6 +401,7 @@ static void on_player(const char *j)
         int n = 0;
         for (int i = idx > 0 ? idx - 1 : 0; i < nqueue && n < 5; i++) if (queue[i] >= 0) p[n++] = tracks[queue[i]]->path;
         decode_want(p, n);
+        near_queue(idx);
     }
     now_row = row;
     position = playing ? jnum_or(pl, "position_s", 0) : 0;

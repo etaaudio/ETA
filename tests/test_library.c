@@ -5,6 +5,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef struct { uint8_t b[8192]; size_t n; } buf;
 static void raw(buf *o, const void *p, size_t n) { assert(o->n + n <= sizeof o->b); memcpy(o->b + o->n, p, n); o->n += n; }
@@ -112,7 +113,7 @@ static keep some(void)
     put(&k, "M:\\a\\bj\\1.dsf", "J\xC3\xB3ga", "Bj\xC3\xB6rk", "Homogenic", "Electronic", 1997, 90, DS);
     put(&k, "M:\\away\\1.flac", "Hidden", "Nobody", "Gone", "", 0, 0, CD);
     char id[200];
-    for (size_t i = 0; i < k.songs.cap; i++) if (k.songs.k[i]) { const song *s = k.songs.v[i]; album_id(s, id, sizeof id); keep_look(&k, id, !strcmp(s->album, "Discovery") ? (look){ 0.6, 0.4, true } : !strcmp(s->album, "Homogenic") ? (look){ 0, 0.5, true } : (look){ -1, 0.1, true }); }
+    for (size_t i = 0; i < k.songs.cap; i++) if (k.songs.k[i]) { const song *s = k.songs.v[i]; album_id(s, id, sizeof id); keep_look(&k, id, !strcmp(s->album, "Discovery") ? (look){ 0.6, 0.4, true } : !strcmp(s->album, "Homogenic") ? (look){ 0, 0.5, true } : (look){ -1, 0.1, true }, NULL); }
     return k;
 }
 static void end(keep *k)
@@ -121,6 +122,7 @@ static void end(keep *k)
     for (size_t i = 0; i < k->looks.cap; i++) if (k->looks.k[i]) free(k->looks.v[i]);
     for (int i = 0; i < k->nfolders; i++) free(k->folders[i]);
     free(k->folders); map_free(&k->songs); map_free(&k->looks);
+    *k = (keep){ 0 };
 }
 static const char *names(const char *q, const shelf *s, order o)
 {
@@ -138,7 +140,7 @@ static bool not_gone(const song *s, void *arg) { (void)arg; return strcmp(s->tit
 static void test_library(void)
 {
     keep k = some();
-    shelf *s = shelf_make(&k);
+    shelf *s = shelf_make(&k, NULL, NULL);
     assert(s->n == 3);
     assert(!strcmp(names("", s, BY_TEMPO), "Homogenic|Discovery|Kind of Blue") && !strcmp(names("", s, BY_COLOUR), "Homogenic|Discovery|Kind of Blue"));
     assert(!strcmp(names("", s, BY_FORMAT), "Homogenic|Kind of Blue|Discovery") && !strcmp(names("", s, BY_GENRE), "Homogenic|Discovery|Kind of Blue"));
@@ -168,13 +170,13 @@ static void test_library(void)
         search f = search_parse("");
         n = search_row(&f, s, (order)o, &row);
         strip p = strip_make(row, n, (order)o);
-        double c[160], u[160], v[160];
-        for (int i = 0; i < n; i++) assert(p.at[i] >= 0 && p.at[i] <= 1 && (!i || p.at[i] >= p.at[i - 1]) && fabs(strip_place(&p, p.at[i]) - i) < 0.02);
-        strip_crowd(&p, 160, c); strip_hues(&p, row, 160, u, v);
-        for (int i = 0; i < 160; i++) assert(c[i] >= 0 && c[i] <= 1 && u[i] >= 0 && u[i] <= 1);
+        double u[160], v[160];
+        for (int i = 0; i < n; i++) assert(p.at[i] >= 0 && p.at[i] <= 1 && (!i || p.at[i] >= p.at[i - 1]) && fabs(strip_place(&p, p.at[i]) - i) < 1e-9);
+        strip_hues(&p, row, 160, u, v);
+        for (int i = 0; i < 160; i++) assert(v[i] >= 0.5 && u[i] >= 0 && u[i] <= 1);
         strip_free(&p); free(row);
     }
-    shelf *none = shelf_make(&(keep){ 0 });
+    shelf *none = shelf_make(&(keep){ 0 }, NULL, NULL);
     assert(!none->n && !strcmp(names("x", none, BY_TEMPO), ""));
     strip p = strip_make(NULL, 0, BY_FORMAT); assert(strip_place(&p, 0.5) <= 0.01); strip_free(&p);
     shelf_free(none);
@@ -184,7 +186,7 @@ static void test_library(void)
     keep b = { 0 };
     f = fmemopen(text, len, "rb"); assert(keep_load(&b, f)); fclose(f);
     assert(b.songs.n == 6 && b.looks.n == 4 && b.nfolders == 1);
-    shelf *t = shelf_make(&b);
+    shelf *t = shelf_make(&b, NULL, NULL);
     assert(!strcmp(names("bjork", t, BY_TEMPO), "Homogenic") && !strcmp(names("blue", t, BY_TEMPO), "Discovery|Kind of Blue"));
     keep_filter(&b, not_gone, NULL); assert(b.songs.n == 5 && b.looks.n == 3 && !strcmp(names("so what", t, BY_TEMPO), "Kind of Blue"));   /* the shelf still has its songs */
     assert(!keep_add(&b, "M:\\a\\blue") && keep_add(&b, "M:\\") && b.nfolders == 1);
@@ -192,6 +194,178 @@ static void test_library(void)
     f = fmemopen(text, len / 2, "rb"); b = (keep){ 0 }; assert(!keep_load(&b, f)); fclose(f); end(&b); free(text);
     shelf_free(s); end(&k);
     printf("ok   library: albums, search, orders, hints, strip and index\n");
+}
+
+/* ---- albums with the same cover ---- */
+
+static void pic(uint8_t out[THUMB], int n, int off) { for (int i = 0; i < THUMB; i++) out[i] = (uint8_t)(((unsigned)(i + 1) * 7919u ^ (unsigned)n * 104729u) * 2654435761u >> 8) % 200 + (i == 7 ? off : 0); }
+/* An album in a folder of its own: its songs with a | between them. cover 0: none; off: how much one spot of it differs. */
+typedef struct { const char *dir, *title, *songs; sound f; const char *artist; int cover, off, from; double longer; } alb;
+static void on(keep *k, alb a)
+{
+    char all[200], path[300], id[600];
+    uint8_t small[THUMB];
+    int i = a.from ? a.from : 1;
+    snprintf(all, sizeof all, "%s", a.songs);
+    for (char *p = strtok(all, "|"); p; p = strtok(NULL, "|"), i++) {
+        tags t = { .title = p, .artist = (char *)(a.artist ? a.artist : "Miles"), .album = (char *)a.title, .track = i, .seconds = 200 + i + a.longer, .f = a.f };
+        snprintf(path, sizeof path, "/m/%s/%d", a.dir, i);
+        song *s = song_new(path, 0, &t, false);
+        album_id(s, id, sizeof id);
+        keep_put(k, s);
+    }
+    pic(small, a.cover, a.off);
+    keep_look(k, id, (look){ -1, 0.5, a.cover != 0 }, a.cover ? small : NULL);
+}
+static bool there(const song *s, void *arg) { return !strncmp(s->path, arg, strlen(arg)); }
+static shelf *one(const alb *a, int n, const char *away)
+{
+    keep k = { 0 };
+    keep_add(&k, "/m");
+    for (int i = 0; i < n; i++) on(&k, a[i]);
+    shelf *s = shelf_make(&k, away ? there : NULL, (void *)away);
+    end(&k);
+    return s;
+}
+static const char *songs(const album *a) { static char out[300]; out[0] = 0; for (int i = 0; i < a->n; i++) snprintf(out + strlen(out), sizeof out - strlen(out), "%s%s", i ? "|" : "", a->songs[i]->title); return out; }
+#define ONE(away, ...) one((alb[]){ __VA_ARGS__ }, (int)NEL(((alb[]){ __VA_ARGS__ })), away)
+static int count_of(shelf *s) { int n = s->n; shelf_free(s); return n; }
+
+static void test_same_cover(void)
+{
+    const alb plain = { "a", "Blue", "So What|Freddie", CD, .cover = 1 };
+    int a, b;
+    shelf *s = ONE(NULL, plain, { "b", "Blue", "So What|Freddie", CD, .cover = 1 }, { "c", "Blue (Deluxe)", "So What|Freddie|Take 2", CD, .cover = 1, .off = 25 });
+    assert(s->n == 1 && !strcmp(songs(s->a), "So What|Freddie|Take 2") && s->a->nversions == 1);   /* each song once */
+    assert(!shelf_find(s, "/m/a\nblue") && !shelf_find(s, "/m/b\nblue") && !shelf_find(s, "/m/c\nblue (deluxe)") && shelf_find(s, "/m/d\nblue") < 0);
+    shelf_free(s);
+    s = ONE(NULL, plain, { "d", "Blue", "So What|Freddie", DS, .cover = 1, .longer = 1 }, { "h", "Blue", "So What|Freddie", HI, .cover = 1 });   /* other formats stay, the best first, and each plays by itself */
+    assert(s->n == 1 && s->a->n == 6 && s->a->nversions == 3 && s->a->versions[1] == 2 && s->a->versions[2] == 4 && s->a->songs[0]->f.bits == 1 && s->a->songs[2]->f.bits == 24 && s->a->songs[4]->f.bits == 16);
+    album_version(s->a, 3, &a, &b); assert(a == 2 && b == 4);
+    album_version(s->a, 5, &a, &b); assert(a == 4 && b == 6);
+    album_version(s->a, 0, &a, &b); assert(a == 0 && b == 2);
+    shelf_free(s);
+    s = ONE(NULL, plain, { "b", "Blue", "So What|Freddie", CD, .cover = 1, .longer = 60 }); assert(s->n == 1 && s->a->n == 4); shelf_free(s);   /* another recording */
+    s = ONE(NULL, { "a", "Blue", "So What", .cover = 1 }, { "b", "Blue", "So What", .cover = 1 }); assert(s->n == 1 && s->a->n == 2); shelf_free(s);   /* a format that isn't known */
+    assert(count_of(ONE(NULL, { "a", "Live in Paris", "A", CD, .cover = 1 }, { "b", "Live in Tokyo", "B", CD, .cover = 1, .off = 9 })) == 2);   /* a word or two on the cover differ */
+    assert(count_of(ONE(NULL, { "a", "Live in Paris", "A", CD, .cover = 1 }, { "b", "Live in Tokyo", "B", CD, .cover = 1 })) == 1);
+    assert(count_of(ONE(NULL, { "a", "Volume 1", "A", CD, .cover = 1 }, { "b", "Volume 10", "B", CD, .cover = 1, .off = 9 })) == 2);
+    assert(count_of(ONE(NULL, { "a", "Blue", "A", CD, .cover = 1 }, { "b", "Blue\xEF\xBC\x88" "SACD\xEF\xBC\x89", "B", CD, .cover = 1, .off = 9 })) == 1);
+    assert(count_of(ONE(NULL, { "a", "Blue", "A", CD, .cover = 1 }, { "b", "Blue\xC3\xA9", "B", CD, .cover = 1, .off = 9 })) == 2);
+    assert(count_of(ONE(NULL, plain, { "b", "Other", "X", CD, "Shop", .cover = 1 }, { "c", "Third", "Y", CD, "Else", .cover = 1 })) == 3);   /* the same picture on everything */
+    assert(count_of(ONE(NULL, plain, { "b", "Blue", "B", CD, .cover = 2 }, { "c", "Blue", "C", CD, .cover = 0 }, { "e", "Blue", "E", CD, .cover = 0 })) == 4);   /* another cover, or none */
+    s = ONE(NULL, { "x", "Hits", "C", CD, "Z", .cover = 1, .from = 3 }, { "y", "Hits", "A", CD, "Y", .cover = 1 }, { "z", "Hits", "B", CD, "X", .cover = 1, .from = 2 });   /* a compilation in a folder for each artist */
+    assert(s->n == 1 && !strcmp(songs(s->a), "A|B|C") && !strcmp(s->a->artist, "Various Artists") && s->a->nversions == 1); shelf_free(s);
+    s = ONE(NULL, { "box 10", "Box", "E|F", CD, .cover = 1 }, { "box 2", "Box", "C|D", CD, .cover = 1 }, { "box 1", "Box", "A|B", CD, .cover = 1 }); assert(s->n == 1 && !strcmp(songs(s->a), "A|B|C|D|E|F")); shelf_free(s);
+    s = ONE("/m/a", plain, { "b", "Blue", "So What|Freddie", CD, .cover = 1 }); assert(s->n == 1 && s->a->n == 2 && !strncmp(s->a->songs[0]->path, "/m/b", 4)); shelf_free(s);   /* of two the one that can be read now */
+
+    keep k = { 0 };   /* ten thousand albums of one artist */
+    keep_add(&k, "/m");
+    for (int i = 0; i < 10000; i++) { char d[20], t[20]; snprintf(d, sizeof d, "%d", i); snprintf(t, sizeof t, "T%d", i); on(&k, (alb){ d, t, "A", CD, "Same", .cover = i + 1 }); }
+    clock_t at = clock();
+    s = shelf_make(&k, NULL, NULL);
+    printf("     10,000 albums of one artist: %d ms\n", (int)((double)(clock() - at) / CLOCKS_PER_SEC * 1000));
+    assert(s->n == 10000 && (double)(clock() - at) / CLOCKS_PER_SEC < 10);
+    shelf_free(s); end(&k);
+
+    char *text; size_t len;   /* the small covers and the keys are kept, and an index from before them opens */
+    on(&k, plain);
+    keep_put(&k, song_heard(*map_at(&k.songs, "/m/a/1", false), 0, 21));
+    keep_add(&k, "/m");
+    FILE *f = open_memstream(&text, &len); assert(keep_save(&k, f)); fclose(f);
+    keep c = { 0 };
+    f = fmemopen(text, len, "rb"); assert(keep_load(&c, f)); fclose(f); free(text);
+    const sight *x = *map_at(&k.looks, "/m/a\nblue", false), *y = *map_at(&c.looks, "/m/a\nblue", false);
+    assert(y->has && !memcmp(x->small, y->small, THUMB));
+    int keys = 0;
+    for (size_t i = 0; i < c.songs.cap; i++) if (c.songs.k[i]) { const song *g = c.songs.v[i]; keys += g->key == 21; assert(g->key == 21 || g->key == UNHEARD); }
+    assert(keys == 1);
+    end(&k); end(&c);
+    static char OLD[] = "ETA library 1\nF\t/m\nS\t/m/a/1\tT\tA\tB\t\t\t\t5.000\t9.000\t120\t1999\t1\t0\tFLAC\t44100\t16\t2\nL\t/m/a\tb\t0.5\t0.5\t1\nend\n";
+    f = fmemopen(OLD, sizeof OLD - 1, "rb"); c = (keep){ 0 }; assert(keep_load(&c, f)); fclose(f);
+    y = *map_at(&c.looks, "/m/a\nb", false);
+    assert(((song *)*map_at(&c.songs, "/m/a/1", false))->key == UNHEARD && y->l.known && !y->has);
+    end(&c);
+    printf("ok   library: albums with the same cover are one\n");
+}
+
+/* ---- keys, and the bar ---- */
+
+static void keyed(keep *k, const char *id, double bpm, int n, const int *key, look l, const char *genre)
+{
+    char p[60];
+    for (int i = 0; i < n; i++) {
+        tags t = { .title = "x", .artist = (char *)"X", .album = (char *)id, .genre = (char *)genre, .bpm = bpm, .f = CD };
+        snprintf(p, sizeof p, "/m/%s/%d", id, i);
+        song *s = song_new(p, 0, &t, false);
+        if (key) { song *h = song_heard(s, 77, key[i]); assert(h->bpm == (bpm ? bpm : 77) && h->heard == !bpm); song_drop(s); s = h; }   /* a tempo from a tag stays */
+        keep_put(k, s);
+    }
+    snprintf(p, sizeof p, "/m/%s\n%s", id, id);
+    keep_look(k, p, l, NULL);
+}
+static void test_bar(void)
+{
+    static const char *const NAME[] = { "8B", "8A", "9B", "12B", "6A", "7B" };
+    static const int KEY[] = { 0, 21, 7, 4, 19, 5 };
+    char w[4];
+    for (int i = 0; i < 6; i++) assert(!strcmp(key_name(KEY[i], w), NAME[i]));
+    unsigned all = 0;
+    for (int i = 0; i < 24; i++) { all |= 1u << key_place(i); assert(key_tint(i)[0] >= 0.5f); }
+    assert(all == 0xFFFFFF);
+    assert(sound_tint("44.1 kHz") && sound_tint("DSD64") == sound_tint("DSD512") && sound_tint("96 kHz") != sound_tint("192 kHz") && !sound_tint("Other") && !sound_tint(""));
+
+    keep k = { 0 };
+    const look no = { 0 };
+    keep_add(&k, "/m");
+    keyed(&k, "a", 121, 1, (int[]){ NO_KEY }, no, ""); keyed(&k, "b", 122, 1, (int[]){ 0 }, no, ""); keyed(&k, "c", 129, 1, (int[]){ 21 }, no, ""); keyed(&k, "d", 124, 1, (int[]){ 21 }, no, "");
+    keyed(&k, "e", 131, 1, (int[]){ 21 }, no, ""); keyed(&k, "f", 119, 3, (int[]){ 4, 0, 4 }, no, ""); keyed(&k, "g", 0, 1, NULL, no, "");
+    shelf *s = shelf_make(&k, NULL, NULL);
+    assert(!strcmp(names("", s, BY_TEMPO), "f|d|c|b|a|e|g"));   /* in each 10 BPM round the wheel, then slow to fast, no key last */
+    album **row;
+    search f = search_parse("");
+    int n = search_row(&f, s, BY_TEMPO, &row);
+    assert(row[0]->key == 4 && row[4]->key == NO_KEY);
+    strip p = strip_make(row, n, BY_TEMPO);
+    assert(p.nshelves == 4 && p.from[1] == 1 && p.from[2] == 5 && p.from[3] == 6 && p.from[4] == 7);   /* each 10 BPM as long as it has albums */
+    assert(fabs(p.at[0] - 0.5 / 7) < 1e-9 && strip_album(&p, -1) == 0 && strip_album(&p, 2) == 6 && strip_album(&p, 0.5) == 3);
+    strip_free(&p); free(row); shelf_free(s); end(&k);
+
+    keep_add(&k, "/m");
+    keyed(&k, "a", 0, 1, NULL, (look){ 0.6, 0, true }, "Rock"); keyed(&k, "b", 0, 1, NULL, (look){ -1, 0, true }, "Jazz"); keyed(&k, "c", 0, 1, NULL, (look){ 0.3, 0, true }, "Jazz");
+    keyed(&k, "d", 0, 1, NULL, (look){ 0.1, 0, true }, "Rock"); keyed(&k, "e", 0, 1, NULL, (look){ 0, 0, true }, "Jazz");
+    s = shelf_make(&k, NULL, NULL);
+    assert(!strcmp(names("", s, BY_GENRE), "e|c|b|d|a"));   /* in each genre by colour, black last */
+    shelf_free(s); end(&k);
+
+    double h[160], c[160];   /* where no cover has a colour, that of the nearest */
+    album r = { .l = { 0, 0, true } }, g = { .l = { -1, 0, true } }, b = { .l = { 0.6, 0, true } };
+    p = strip_make((album *[]){ &r, &g, &g, &b }, 4, BY_BOTH);
+    strip_hues(&p, (album *[]){ &r, &g, &g, &b }, 160, h, c);
+    for (int i = 0; i < 160; i++) assert(c[i] >= 0.5);
+    assert(fmin(h[60], 1 - h[60]) < 0.01 && fabs(h[100] - 0.6) < 0.01 && !p.nshelves);
+    strip_hues(&p, (album *[]){ &g, &g, &g, &g }, 160, h, c); assert(!c[0] && !c[159]);
+    strip_free(&p);
+    printf("ok   library: orders by key and by colour, and the bar\n");
+}
+static void test_key(void)   /* I, IV, V, I in every one, a little out of tune */
+{
+    enum { N_ = 22050 * 12 };
+    float *x = malloc(N_ * sizeof *x);
+    static const int R[] = { 0, 5, 7, 0 };
+    assert(x);
+    for (int key = 0; key < 24; key++) {
+        for (int i = 0; i < N_; i++) {
+            double t = i / 22050.0, v = 0;
+            int r = R[(int)(t / 0.75) % 4], c[] = { r - 24, r, r + (key >= 12 && r != 7 ? 3 : 4), r + 7 };
+            for (int n = 0; n < 4; n++) { double f = 264.2 * pow(2, (c[n] + key % 12) / 12.0); for (int o = 1; o <= 4; o++) v += sin(2 * 3.14159265358979 * f * o * t) / (o * o); }
+            x[i] = (float)(v / 8);
+        }
+        assert(key_of(x, N_) == key);
+    }
+    memset(x, 0, N_ * sizeof *x); assert(key_of(x, N_) == NO_KEY && key_of(x, 2) == NO_KEY);
+    free(x);
+    printf("ok   library: hears all 24 keys\n");
 }
 
 static void test_tempo(void)
@@ -210,6 +384,8 @@ static void test_tempo(void)
     for (int i = 0; i < 24 * 24; i++) memcpy(px + 4 * i, i < 200 ? "\20\20\360\0" : "\0\0\0\0", 4);
     look l = look_of(px, 24 * 24); assert(l.known && (l.hue < 0.02 || l.hue > 0.98) && !strcmp(look_name(l), "Red"));
     memset(px, 250, sizeof px); l = look_of(px, 24 * 24); assert(l.hue < 0 && !strcmp(look_name(l), "White"));
+    for (int i = 0; i < 24 * 24; i++) memcpy(px + 4 * i, (uint8_t[]){ 10, 20, (uint8_t)(i % 2 ? 40 : 30), 0 }, 4);
+    uint8_t small[THUMB]; small_of(px, small); assert(small[0] == 35 && small[1] == 20 && small[2] == 10 && small[THUMB - 3] == 35 && small[THUMB - 1] == 10);
     printf("ok   library: tempo and the covers' colours\n");
 }
 
@@ -246,4 +422,4 @@ static void test_release(void)
     printf("ok   library: which release to offer, and its checksum\n");
 }
 
-int main(void) { test_tags(); test_library(); test_tempo(); test_release(); }
+int main(void) { test_tags(); test_library(); test_same_cover(); test_bar(); test_key(); test_tempo(); test_release(); }

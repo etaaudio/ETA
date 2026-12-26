@@ -149,16 +149,21 @@ static HANDLE wake;
 static volatile LONG stop;   /* something else is wanted: leave off, the next look goes on */
 static keep K;
 static int nmissing;
+static char **gone;   /* folders that couldn't be listed in the last look */
+static int ngone;
+static char near_ids[2][NEAR_MOST][2300];
+static int nnear[2];
 static bool unsaved;
 
 void news_free(news *n) { if (!n) return; shelf_free(n->s); for (int i = 0; i < n->nfolders; i++) free(n->folders[i]); free(n->folders); free(n); }
 
+static bool is_gone(const song *s, void *arg) { (void)arg; for (int i = 0; i < ngone; i++) if (path_inside(s->path, gone[i])) return true; return false; }
 static void publish(void)
 {
     news *n = calloc(1, sizeof *n);
     if (!n || !(n->folders = calloc((size_t)K.nfolders + 1, sizeof(char *)))) abort();
     for (int i = 0; i < K.nfolders; i++) n->folders[n->nfolders++] = _strdup(K.folders[i]);
-    n->s = shelf_make(&K);
+    n->s = shelf_make(&K, is_gone, NULL);
     n->nmissing = nmissing;
     if (!PostMessageW(win, WM_APP_SHELF, 0, (LPARAM)n)) news_free(n);
 }
@@ -183,6 +188,68 @@ static bool stays(const song *s, void *arg)   /* there, or in a folder that can'
     return true;
 }
 
+static void hear(const song *g)
+{
+    double bpm;
+    int key;
+    listen_to(g->path, g->seconds, &bpm, &key);
+    keep_put(&K, song_heard(g, bpm, key));
+}
+
+void library_near(int which, const char *const *ids, int n)
+{
+    EnterCriticalSection(&mu);
+    nnear[which] = n = n < NEAR_MOST ? n : NEAR_MOST;
+    for (int i = 0; i < n; i++) snprintf(near_ids[which][i], sizeof near_ids[which][i], "%s", ids[i]);
+    LeaveCriticalSection(&mu);
+}
+
+static const song *unheard(const album *a, int i)   /* song i of the three that speak for an album, if its key isn't known yet */
+{
+    void **v = i < a->n ? map_at(&K.songs, a->songs[i]->path, false) : NULL;
+    return v && ((song *)*v)->key == UNHEARD ? *v : NULL;
+}
+static bool quiet(void) { return !playing || paused; }
+/* The keys take the longest, so they come last: first the albums on screen, and while music plays only those in the queue. */
+static void listen_for_keys(const shelf *s)
+{
+    wchar_t w[LONG_PATH], t[120];
+    char *todo = calloc((size_t)s->n + 1, 1);
+    int left = 0, many, at_ = 0;
+    bool some = false, said = false;
+    ULONGLONG shown = GetTickCount64(), saved = shown;
+    if (!todo) return;
+    for (int i = 0; i < s->n; i++) if (unheard(&s->a[i], 0) || unheard(&s->a[i], 1) || unheard(&s->a[i], 2)) todo[i] = 1, left++;
+    for (many = left; left && !stop;) {
+        int i = -1, which = quiet() ? ON_SCREEN : IN_QUEUE;
+        EnterCriticalSection(&mu);
+        for (int k = 0; k < nnear[which] && i < 0; k++) { int f = shelf_find(s, near_ids[which][k]); if (f >= 0 && todo[f]) i = f; }
+        LeaveCriticalSection(&mu);
+        if (i < 0 && which == ON_SCREEN) { while (!todo[at_]) at_++; i = at_; }
+        if (i < 0) {   /* music plays, and its keys are known */
+            if (some) { publish(); some = false; }
+            if (unsaved) save();
+            if (said) { doing(L""); said = false; }
+            Sleep(500);
+            continue;
+        }
+        todo[i] = 0; left--;
+        swprintf(t, N(t), L"Listening for keys, %d of %d", many - left, many); doing(t);
+        said = true;
+        for (int j = 0; j < 3 && !stop; j++) {
+            const song *g = unheard(&s->a[i], j);
+            if (!g || GetFileAttributesW(wide(g->path, w, N(w))) == INVALID_FILE_ATTRIBUTES) continue;   /* its folder is away: next time */
+            hear(g);
+            unsaved = some = true;
+        }
+        if (some && GetTickCount64() - shown > 5000) { publish(); shown = GetTickCount64(); some = false; }
+        if (unsaved && GetTickCount64() - saved > 30000) { save(); saved = GetTickCount64(); }
+    }
+    if (some) publish();
+    if (unsaved) save();
+    free(todo);
+}
+
 static void look_through(int what)
 {
     files all = { 0 };
@@ -195,6 +262,10 @@ static void look_through(int what)
     if (what) doing(L"Looking for music\u2026");
     nmissing = 0;
     for (int i = 0; i < K.nfolders && !stop; i++) { int was = all.nunread; list_folder(&all, wide(K.folders[i], w, N(w)), 0, &stop); nmissing += all.nunread > was; }
+    for (int i = 0; i < ngone; i++) free(gone[i]);
+    free(gone);
+    gone = calloc((size_t)all.nunread + 1, sizeof *gone);
+    for (ngone = 0; gone && ngone < all.nunread; ngone++) if (!(gone[ngone] = _strdup(all.unread[ngone]))) break;
     for (int i = 0; i < all.n && !stop; i++) {
         void **v = map_at(&K.songs, all.f[i].path, false);
         if (v && ((song *)*v)->changed == all.f[i].changed && what != LOOK_EVERYTHING) continue;
@@ -218,14 +289,16 @@ static void look_through(int what)
     }
     if (some || nmissing) publish();
 
-    shelf *s = shelf_make(&K);
+    shelf *s = shelf_parts(&K);
     for (int i = 0; i < s->n && !stop; i++) {   /* the covers' colours */
-        uint8_t px[24 * 24 * 4];
+        uint8_t px[24 * 24 * 4], small[THUMB];
         const char *first = s->a[i].songs[0]->path;
         void **l = map_at(&K.looks, s->a[i].id, false);
-        if (l && *l && !map_at(&fresh, s->a[i].id, false) && !(what && !((look *)*l)->known)) continue;
+        if (l && *l && !map_at(&fresh, s->a[i].id, false) && !(what && !((sight *)*l)->l.known) && !(((sight *)*l)->l.known && !((sight *)*l)->has)) continue;   /* known, but from before there were small ones: once more */
         if (GetFileAttributesW(wide(first, w, N(w))) == INVALID_FILE_ATTRIBUTES) continue;   /* its folder is away */
-        keep_look(&K, s->a[i].id, cover_look(first, px) ? look_of(px, 24 * 24) : (look){ -1, 0, false });
+        bool is = cover_look(first, px);
+        if (is) small_of(px, small);
+        keep_look(&K, s->a[i].id, is ? look_of(px, 24 * 24) : (look){ -1, 0, false }, is ? small : NULL);
         unsaved = some = true;
         if (GetTickCount64() - shown > 1500) { swprintf(t, N(t), L"Looking at covers, %d of %d", i + 1, s->n); doing(t); publish(); shown = GetTickCount64(); }
     }
@@ -239,7 +312,7 @@ static void look_through(int what)
             const song *g = s->a[i].songs[j];
             if (g->heard || GetFileAttributesW(wide(g->path, w, N(w))) == INVALID_FILE_ATTRIBUTES) continue;
             swprintf(t, N(t), L"Listening for tempo, %d of %d", i + 1, s->n); doing(t);
-            keep_put(&K, song_tempo(g, listen_tempo(g->path, g->seconds)));
+            hear(g);
             unsaved = some = true;
         }
         if (some && GetTickCount64() - shown > 5000) { publish(); shown = GetTickCount64(); some = false; }
@@ -247,6 +320,7 @@ static void look_through(int what)
     }
     if (some) publish();
     if (unsaved) save();
+    listen_for_keys(s);
     shelf_free(s); files_free(&all); map_free(&fresh);
     doing(L"");
 }

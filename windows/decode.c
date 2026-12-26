@@ -233,19 +233,20 @@ int decode_check(const wchar_t *from, const wchar_t *to)
     return mf_decode(from, to, NULL, 0) ? 0 : 1;
 }
 
-/* A minute of the song from its first quarter on, mono at 22050 Hz, to tempo_of. 0: no clear beat, or Windows can't read it (DSF, DFF, AIFF). */
-double listen_tempo(const char *path, double seconds)
+/* A minute of the song from its first quarter on, mono at 22050 Hz, for its tempo and its key. Windows can't read DSF, DFF and AIFF. */
+void listen_to(const char *path, double seconds, double *bpm, int *key)
 {
+    *bpm = 0; *key = NO_KEY;
     const DWORD S = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM;
     enum { MOST = 60 * 22050 };
     wchar_t w[LONG_PATH];
     IMFSourceReader *r = NULL;
     IMFMediaType *t = NULL;
     UINT32 rate = 0, ch = 0;
-    double bpm = 0, sum = 0, part = 0;
+    double sum = 0, part = 0;
     int n = 0, in = 0;
     float *x = malloc(MOST * sizeof *x);
-    if (!x || FAILED(MFCreateSourceReaderFromURL(wide(path, w, N(w)), NULL, &r))) { free(x); return 0; }
+    if (!x || FAILED(MFCreateSourceReaderFromURL(wide(path, w, N(w)), NULL, &r))) { free(x); return; }
     if (FAILED(MFCreateMediaType(&t))) goto out;
     IMFMediaType_SetGUID(t, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
     IMFMediaType_SetGUID(t, &MF_MT_SUBTYPE, &MFAudioFormat_Float);
@@ -283,10 +284,10 @@ double listen_tempo(const char *path, double seconds)
         if (s) IMFSample_Release(s);
         if (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM)) break;
     }
-    bpm = tempo_of(x, n);
+    *bpm = tempo_of(x, n);
+    *key = key_of(x, n);
 out:
     if (t) IMFMediaType_Release(t);
     IMFSourceReader_Release(r);
     free(x);
-    return bpm;
 }
