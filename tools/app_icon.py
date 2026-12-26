@@ -1,7 +1,9 @@
 # The app icon in layers, for Liquid Glass: draws mac/App/ETAPlayer.icon (open it in Icon Composer to see it).
 # Then, with Xcode 26 or newer, compile it in mac/App; ETAPlayer.icns is the one for older Macs:
 #   xcrun actool ETAPlayer.icon --compile . --app-icon ETAPlayer --platform macosx --minimum-deployment-target 14.0 --output-partial-info-plist /dev/null
-import json,math,os
+# Needs Pillow and rsvg-convert.
+import io,json,math,os,subprocess
+from PIL import Image,ImageChops,ImageFilter
 def make(d,outer,inner,wave,bg,w=62):
     os.makedirs(d+'/Assets',exist_ok=True)
     O="0,-70 66.6,-21.6 41.1,56.6 -41.1,56.6 -66.6,-21.6"; I="0,-35 33.3,-10.8 20.6,28.3 -20.6,28.3 -33.3,-10.8"
@@ -18,8 +20,15 @@ def make(d,outer,inner,wave,bg,w=62):
     h=w/2; up=[(x+h*dy,y-h*dx) for x,y,dx,dy in pts]; dn=[(x-h*dy,y+h*dx) for x,y,dx,dy in pts][::-1]
     p=lambda q:' '.join(f'{x:.1f} {y:.1f}' for x,y in q)
     svg('3-wave',f'<path fill="#fff" d="M{p(up[:1])} L{p(up[1:])} A{h} {h} 0 0 1 {p(dn[:1])} L{p(dn[1:])} A{h} {h} 0 0 1 {p(up[:1])} Z"/>')
+    # Each layer casts its own shadow on the one below, further down and softer the higher it floats; Icon Composer's
+    # own shadow is too faint to part them. Cut out under the layer itself, or it would show through the glass as grey.
+    def shadow(n,down,blur,op):
+        a=Image.open(io.BytesIO(subprocess.run(['rsvg-convert',f'{d}/Assets/{n}.svg'],stdout=subprocess.PIPE,check=True).stdout)).convert('RGBA').getchannel('A')
+        s=Image.new('L',a.size); s.paste(a,(0,down)); s=s.filter(ImageFilter.GaussianBlur(blur)).point(lambda v:int(v*op))
+        im=Image.new('RGBA',a.size,(8,4,40,0)); im.putalpha(ImageChops.multiply(s,ImageChops.invert(a))); im.save(f'{d}/Assets/{n}-shadow.png')
+    shadow('3-wave',56,18,.7); shadow('2-core',52,24,.8); shadow('1-pentagon',60,34,.95)
     c=lambda h,a=1:'extended-srgb:'+','.join(f'{int(h[i:i+2],16)/255:.5f}' for i in(1,3,5))+f',{a:.5f}'
-    def g(n,col,op,tr): return {"layers":[{"image-name":n+".svg","name":n,"fill":{"solid":c(col)},"glass":True,"opacity":op}],"shadow":{"kind":"neutral","opacity":0.5},"specular":True,"translucency":{"enabled":tr>0,"value":tr}}
-    json.dump({"fill":{"linear-gradient":[c(bg[0]),c(bg[1])]},"groups":[g('3-wave',wave,1,0.2),g('2-core',inner,.85,.5),g('1-pentagon',outer,.6,.5)],"supported-platforms":{"squares":"shared"}},open(d+'/icon.json','w'),indent=2)
+    def g(n,col,op,tr): return {"layers":[{"image-name":n+".svg","name":n,"fill":{"solid":c(col)},"glass":True,"opacity":op},{"image-name":n+"-shadow.png","name":n+"-shadow","glass":False}],"shadow":{"kind":"neutral","opacity":0.6},"specular":True,"translucency":{"enabled":tr>0,"value":tr}}
+    json.dump({"fill":{"linear-gradient":[c(bg[0]),c(bg[1])]},"groups":[g('3-wave',wave,1,0.2),g('2-core',inner,.95,.5),g('1-pentagon',outer,.7,.5)],"supported-platforms":{"squares":"shared"}},open(d+'/icon.json','w'),indent=2)
 os.chdir(os.path.dirname(os.path.abspath(__file__))+'/../mac/App')
-make('ETAPlayer.icon','#a99cf5','#d6cfff','#f2c65a',('#5b45d6','#1e1b4b'))
+make('ETAPlayer.icon','#a99cf5','#d6cfff','#f2c65a',('#6650e6','#2a2468'))
