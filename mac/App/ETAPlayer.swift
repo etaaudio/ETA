@@ -189,12 +189,14 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
     @Published var message: String?
     @Published var loading = 0
     private var unread: [String] = []   // the saved playlist's files that are not in tracks yet
+    private var restoring: Task<Void, Never>?
     private var queueRows: [Int] = []   // etad's queue index -> row in tracks
     private var timer: Timer?
     private var ticks = 0
     var watched = false   // by a phone (Remote.swift)
 
     init() {
+        unread = UserDefaults.standard.stringArray(forKey: "playlist") ?? []
         restore()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
@@ -251,19 +253,18 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
     /// The saved playlist, showing as it is read: on a NAS thousands of files take minutes.
     // ponytail: one file after another, and a song played meanwhile queues only what shows; read several at once if that is too slow
     private func restore() {
-        unread = UserDefaults.standard.stringArray(forKey: "playlist") ?? []
         let paths = unread
         loading += 1
-        Task.detached {
+        restoring = Task.detached {
             var new: [Track] = [], done = 0, shown = Date()
-            for (i, path) in paths.enumerated() {
+            for (i, path) in paths.enumerated() where !Task.isCancelled {
                 new += audioFiles([URL(fileURLWithPath: path)]).map(Track.init)
                 guard i + 1 == paths.count || shown.timeIntervalSinceNow < -0.5 else { continue }
                 let batch = new, n = i + 1 - done
-                await MainActor.run { self.tracks += batch; self.unread.removeFirst(n) }
+                await MainActor.run { if !Task.isCancelled { self.tracks += batch; self.unread.removeFirst(n) } }
                 (new, done, shown) = ([], i + 1, Date())
             }
-            await MainActor.run { self.loading -= 1 }
+            await MainActor.run { if !Task.isCancelled { self.loading -= 1; self.restoring = nil } }
         }
     }
 
@@ -280,9 +281,21 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
     }
 
     func remove(_ ids: Set<Track.ID>) {
+        if ids.isEmpty { return }
         tracks.removeAll { ids.contains($0.id) }
         queueRows = []   // the playing queue no longer maps to rows
         save()
+    }
+
+    /// Takes a folder's songs off the playlist, also those still to be read: these would be waited for, on a NAS that is off for ever.
+    func remove(folder: String) {
+        func inside(_ path: String) -> Bool { path.hasPrefix(folder.hasSuffix("/") ? folder : folder + "/") }
+        remove(Set(tracks.filter { inside($0.url.path) }.map(\.id)))
+        guard let old = restoring, unread.contains(where: inside) else { return }
+        old.cancel(); loading -= 1   // it may hang in one of them
+        unread.removeAll(where: inside)
+        save()
+        restore()
     }
 
     /// With the files still to be read: a change made meanwhile must not lose them.
@@ -400,7 +413,7 @@ struct ContentView: View {
 
     /// The library, above the player. The receiver floats over it, as over the songs: opening it moves nothing.
     var covers: some View {
-        LibraryView(library: library, play: { p.play(album: $0, from: $1) }, drop: drop)
+        LibraryView(library: library, play: { p.play(album: $0, from: $1) }, drop: drop, removed: { p.remove(folder: $0) })
             .safeAreaInset(edge: .bottom) { NowPlaying(p: p, track: current, selected: nil).padding(.horizontal, 28).padding(.bottom, 16) }
     }
 
