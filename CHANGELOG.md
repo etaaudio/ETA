@@ -11,6 +11,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **More room for the covers:** the library's folders and orders are in the bar at the top.
 - **The orders are on a glass slider:** Tempo, Color, Genre. A double-click on Tempo or Color sorts by both.
 - **The colors below the covers look like glass.**
+- **An album opens in the library.** Click the cover in the middle: the album shows with its songs, like the playlist. A click beside it, or Escape, goes back to the covers. The cover no longer starts to play by itself; *Play* or a double-click on a song does. Drop an album on the player that is in your library already, and it opens there.
+- **Search what is on the covers:** `cover:hat` finds albums with a hat on the cover, and typing "hat" suggests it. macOS recognizes the pictures on the Mac itself, while your music is being added. It misses things, and only counts what it is fairly sure of. While music plays, only albums on the playlist are looked at; the others wait.
+- **Faster search in large libraries:** the graphics chip finds the words, and the albums are sorted beforehand. With 100,000 songs a search with a typo takes under 0.01 seconds on an M1, before up to 0.04.
 - **Fixed: songs added while music played never got their turn.** They now follow when the songs before them end, after a short pause.
 
 ## [1.2.10] - 2026-12-26
