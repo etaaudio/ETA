@@ -28,8 +28,8 @@ app: $(OUT)/eta-player $(OUT)/PlayerWidget driver daemon cli
 	for k in CFBundleShortVersionString CFBundleVersion; do plutil -replace $$k -string "$$(cat ../VERSION)" "$(WIDGET)/Info.plist"; done   # macOS remembers a widget by its version
 	cp $(OUT)/PlayerWidget "$(WIDGET)/MacOS/"
 	cp -R $(OUT)/Metadata.appintents "$(WIDGET)/Resources/"
-	codesign -s - -f --entitlements App/Widget.entitlements "$(WIDGET:/Contents=)"
-	codesign -s - -f "$(APP)"
+	sh ../packaging/mac-sign.sh --entitlements App/Widget.entitlements "$(WIDGET:/Contents=)"
+	sh ../packaging/mac-sign.sh "$(APP)"
 
 $(OUT)/LibraryCore.o: $(LIBCORE).c $(LIBCORE).h
 	@mkdir -p $(OUT)
