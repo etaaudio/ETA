@@ -4,6 +4,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **New: a library in ETA Player on the Mac.** Choose Library at the top left and add your music folders, on the Mac or a NAS: the albums stand in a row of covers to flick through, sorted by tempo, by the cover's color or by both. The search looks through titles, artists, albums, genres, composers, years and file names, and takes `bpm:118-126`, `color:blue` or `year:1970-1979`. An album you play joins the end of the playlist. Albums without a BPM tag are listened to; such a tempo shows "≈" and can be half or double. DSD files have no tempo yet.
 - **A default for Wi-Fi.** When the receiver is reached over Wi-Fi, "Everyday" is a 200 ms buffer with 4 ms sends; back on the cable it is 20 ms with 0.5 ms again. The Mac and Linux senders change it by themselves. A buffer or send cycle you chose yourself stays, and so do Quick and Smooth.
 
 ## [1.2.5] - 2026-12-25
