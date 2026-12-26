@@ -4,6 +4,12 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **More room for the covers:** the library's folders and orders are in the bar at the top.
+- **The orders are on a glass slider:** Color, Tempo, Genre, Format. A double-click on Color or Tempo sorts by both.
+- **Sort by format, high resolution first:** DSD1024 to DSD64, then 384 kHz / 32-bit down to 44.1 kHz / 16-bit. ETA Player notes the format of the songs it knows already by itself, once, and waits while music plays.
+- **One glass bar shows the whole library:** dense where you have many albums, clear where you have few. Drag the bubble through the colors, and the covers follow. Drag beside it, and it stretches over the albums you pick.
+- **Fixed: ETA Player could close** when you picked a few albums of a large library while the covers were still moving.
+
 ## [1.2.11] - 2026-12-26
 
 Changes ETA Player on the Mac only. Receivers can stay as they are.
@@ -12,9 +18,6 @@ Changes ETA Player on the Mac only. Receivers can stay as they are.
 - **Filters suggest themselves.** Type "col" and *Color* comes up; click it, and the colors of your library are listed, those with the most albums first. Genre, year, tempo, artist and composer work the same way.
 - **Colors find names too:** "blue" finds albums with a blue cover first, then those with blue in a name, a title or another tag.
 - **Typos are forgiven:** when nothing fits, "mornign" finds *Morning*.
-- **More room for the covers:** the library's folders and orders are in the bar at the top.
-- **The orders are on a glass slider:** Tempo, Color, Genre. A double-click on Tempo or Color sorts by both.
-- **One glass bar shows the whole library:** dense where you have many albums, clear where you have few. Drag the bubble through the colors, and the covers follow.
 - **An album opens in the library.** Click the cover in the middle: the album shows with its songs, like the playlist. A click beside it, or Escape, goes back to the covers. The cover no longer starts to play by itself; *Play* or a double-click on a song does. Drop an album on the player that is in your library already, and it opens there.
 - **Search what is on the covers:** `cover:hat` finds albums with a hat on the cover, and typing "hat" suggests it. macOS recognizes the pictures on the Mac itself, while your music is being added. It misses things, and only counts what it is fairly sure of. While music plays, only albums on the playlist are looked at; the others wait.
 - **Faster search in large libraries:** the graphics chip finds the words, and the albums are sorted beforehand. With 100,000 songs a search with a typo takes under 0.01 seconds on an M1, before up to 0.04.
