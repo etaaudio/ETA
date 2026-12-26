@@ -2,7 +2,7 @@
 
 An iPhone app that steers ETA Player on your Mac, and Apple's Music app through it. It sends button presses, never music.
 
-**Status:** first version, not released. It connects on a real iPhone; the Live Activity is new and was only tested on a Mac so far.
+**Status:** first version, not released. Tried on a real iPhone: it connects, and the buttons work in the app and on the Lock Screen.
 
 ## Put it on your own iPhone
 
