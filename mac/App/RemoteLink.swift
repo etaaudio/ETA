@@ -74,13 +74,27 @@ struct Now: Codable, Equatable {
 struct News: Codable {
     var now: Now?, songs: [Song]?
     var cover: String?, picture: Data?   // a JPEG; no picture: that song has none
+    var album: String?, large: Bool?     // the picture is this album's in the library, as it was asked for
+    var library: Data?, version: String? // see Shelved
+}
+
+/// The library as it travels: its songs and what their covers look like, packed. The phone keeps it, and says at the next connection which one it has.
+enum Shelved {
+    static func pack(_ v: some Encodable) -> (data: Data, version: String)? {
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys   // the same library is always the same version
+        guard let d = try? e.encode(v), let z = try? (d as NSData).compressed(using: .lzfse) as Data else { return nil }
+        return (z, SHA256.hash(data: d).prefix(8).map { String(format: "%02x", $0) }.joined())
+    }
+    static func open<T: Decodable>(_ d: Data) -> T? { (try? (d as NSData).decompressed(using: .lzfse) as Data).flatMap { try? JSONDecoder().decode(T.self, from: $0) } }
 }
 
 /// Phone to Mac. This list is all a phone can do: no pairing, updates, settings or files.
 struct Press: Codable {
-    enum Key: String, Codable { case play, pause, next, previous, seek, song, receiver, mode }
+    enum Key: String, Codable { case play, pause, next, previous, seek, song, receiver, mode, library, cover, album, add }
     var key: Key, source = Source.files
     var at: Double?, id: String?
+    var songs: [Int]?   // of the album `id`, to add to the playlist; none: all of them
 }
 
 /// A connection that carries lines of JSON. Everything on the main queue.
@@ -105,10 +119,11 @@ final class Wire<In: Decodable> {
     private func read() {
         c.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { [weak self] d, _, done, e in
             guard let self else { return }
+            var from = rest.count   // nothing before it ends a line: a library is long
             rest.append(d ?? Data())
-            while let i = rest.firstIndex(of: 10) {
-                let line = rest[rest.startIndex..<i]
-                rest = Data(rest[(i + 1)...])
+            while let i = rest[from...].firstIndex(of: 10) {
+                let line = rest[..<i]
+                rest = Data(rest[(i + 1)...]); from = 0
                 if let v = try? JSONDecoder().decode(In.self, from: line) { got(v) }   // what we don't know is left alone: a newer app
             }
             if done || e != nil || rest.count > most { return c.cancel() }
