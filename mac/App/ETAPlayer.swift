@@ -465,12 +465,12 @@ struct ContentView: View {
         ToolbarItemGroup(placement: .primaryAction) {
             if p.loading > 0 { ProgressView().controlSize(.small) }
             Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders")
-            Button { phone.toggle() } label: { Label("iPhone Remote", systemImage: "iphone") }.help("Steer ETA Player from an iPhone").popover(isPresented: $phone) { RemoteView(r: .shared) }
             Menu {
+                Button("iPhone Remote…") { phone = true }
                 Button("Update Receiver from a File…") { updateFile = nil; updating = true }
                 Button("Stop") { p.run("play stop") }.disabled(p.player == nil)
                 Toggle("Show Album Art", isOn: $art)
-            } label: { Label("More", systemImage: "ellipsis") }.menuIndicator(.hidden)
+            } label: { Label("More", systemImage: "ellipsis") }.menuIndicator(.hidden).popover(isPresented: $phone) { RemoteView(r: .shared) }
         }
     }
 

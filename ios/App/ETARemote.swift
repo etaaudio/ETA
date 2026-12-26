@@ -103,7 +103,7 @@ struct Welcome: View {
         VStack(spacing: 18) {
             Image(systemName: "qrcode.viewfinder").font(.system(size: 76, weight: .light)).foregroundStyle(Color(red: 0.91, green: 0.78, blue: 0.45))
             Text("Connect to Your Mac").font(.title.bold())
-            Text("In ETA Player on your Mac, press the iPhone button at the top and switch the remote on. Then scan the code with this iPhone's Camera app.")
+            Text("In ETA Player on your Mac, choose iPhone Remote in the ⋯ menu at the top and switch it on. Then scan the code with this iPhone's Camera app.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
         }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity).background(Ground(source: .files))
     }

@@ -15,7 +15,7 @@ With a free account the app must be installed again every 7 days.
 
 ## Connect
 
-In ETA Player, press the iPhone button at the top and switch the remote on. Scan the code with the iPhone's Camera app. Both must be on the same network.
+In ETA Player, choose "iPhone Remote…" in the ... menu at the top and switch it on. Scan the code with the iPhone's Camera app. Both must be on the same network.
 
 ## How it is protected
 

@@ -219,7 +219,7 @@ import SwiftUI
     }
 }
 
-/// The window under the toolbar's iPhone button.
+/// The window under the ... menu.
 struct RemoteView: View {
     @ObservedObject var r: Remote
 
