@@ -36,7 +36,7 @@ eta-library ──▶ eta-player
 - [eta-protocol](https://github.com/etaaudio/eta-protocol): the protocol and the code every program shares
 - [eta-sender](https://github.com/etaaudio/eta-sender): the Mac, Windows and Linux senders
 - [eta-receiver](https://github.com/etaaudio/eta-receiver): the receiver, `eta-setup` and `eta-tui`
-- [eta-player](https://github.com/etaaudio/eta-player): ETA Player for the Mac and what installs it; [eta-library](https://github.com/etaaudio/eta-library) is its covers and search
+- [eta-player](https://github.com/etaaudio/eta-player): ETA Player for the Mac and Windows, and what installs it on the Mac; [eta-library](https://github.com/etaaudio/eta-library) is its covers and search
 
 ## Platforms
 
@@ -117,7 +117,7 @@ From source: `git clone --recurse-submodules https://github.com/etaaudio/ETA`, t
 
 Install with the [one command](#or-one-command) or `ETA-<version>-windows-setup.exe` from the [latest release](https://github.com/etaaudio/ETA/releases/latest); building it yourself: [windows/driver/README.md](https://github.com/etaaudio/eta-sender/blob/main/windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
 
-**ETA Player** (Start menu) plays files bit-perfect from a drag-and-drop playlist (and MP3, AAC, WMA and Apple Lossless, decoded by Windows) and shows the receiver, other computers waiting to pair (**Allow**) and the settings, like the Mac's ETA Player. **ETA → Keep in notification area** starts it with Windows, in the tray.
+**ETA Player** (Start menu) looks and works like the Mac's. Drop files or folders on its playlist: they play bit-perfect (MP3, AAC, WMA and Apple Lossless are decoded by Windows). **Library** shows the covers of your music folders, on this PC or a NAS, by color, tempo and key, genre or format, and [works like the Mac's](https://github.com/etaaudio/eta-library/blob/main/docs/ADVANCED.md): albums with the same cover are one, with a heading for each format, and Play plays the best. **Ctrl+F** searches it. The button at the top right with the PC, the receiver and the DAC opens the receiver: the play mode, other receivers and DACs, computers waiting to pair (**Allow**) and, under **Details for Experts**, every setting, the network to use and, for βETA OS, **Check for Update**. **⋯** has the small player (**Ctrl+Shift+M**), **Check for Updates…** and **Keep in Notification Area**, which starts it with Windows. To update a receiver from a file, drop the `.update` file on the window.
 
 Settings live where Windows keeps audio settings: **Win+R → `mmsys.cpl` → Speakers (ETA) → Properties → ETA** (or Settings → Sound → More sound settings) has the send cycle and the receiver's buffer level ([Settings](#settings-send-cycle-and-buffer-level)).
 
@@ -209,7 +209,7 @@ Change it on the sender: `eta-tui` → `c` (Mac, Windows), `eta cycle <µs>` (Ma
 | **ETA** | 20 ms | 0.5 ms | Live sound over a cable: what we test with. A receiver without a real-time kernel may need more |
 | **ETA on Wi-Fi** | 200 ms | 4 ms | Music over Wi-Fi, which delivers in bursts |
 | **Smooth** | 300 ms | 4 ms | The fewest packets, also for a weak network. A third of a second behind |
-| **Stored** (ETA Player on the Mac) | minutes of songs | whole songs | Weak Wi-Fi: the receiver stores the songs and plays on without a network. Not for live sound |
+| **Stored** (ETA Player) | minutes of songs | whole songs | Weak Wi-Fi: the receiver stores the songs and plays on without a network. Not for live sound |
 
 Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands over several packets at a time. On Lyte OS it makes no difference to the interrupts yet: about 107 a second with either (Raspberry Pi 4, 44.1 and 192 kHz). The Mac and Linux senders change between the first two by themselves when the receiver is reached over Wi-Fi instead of the cable, or back. Pick any other buffer or send cycle and it is your own setting: it stays on both. A receiver just installed still starts at 50 ms.
 
@@ -284,8 +284,8 @@ Keys: `b` buffer level (10–500 ms, from 1 ms in busy mode; smaller is lower la
 |---|---|
 | `eta-sender/` | Link to [eta-sender](https://github.com/etaaudio/eta-sender): `eta-send`, the Mac plug-in, `etad` and `eta`, the Windows sender, driver and ETA Direct. Holds `eta-protocol/` |
 | `eta-receiver/` | Link to [eta-receiver](https://github.com/etaaudio/eta-receiver): `eta-rx`, `eta-setup`, `eta-tune`, `eta-tui`. Holds the same `eta-protocol/` |
-| `eta-player/` | Link to [eta-player](https://github.com/etaaudio/eta-player): ETA Player for the Mac, with the same `eta-sender/` and [eta-library](https://github.com/etaaudio/eta-library) |
-| `linux/`, `windows/` | Build the parts for each system; ETA Player for Windows (`windows/player.c`) |
+| `eta-player/` | Link to [eta-player](https://github.com/etaaudio/eta-player): ETA Player for the Mac (`mac/`) and Windows (`windows/`), with the same `eta-sender/` and [eta-library](https://github.com/etaaudio/eta-library) |
+| `linux/`, `windows/` | Build the parts for each system |
 | `tests/` | Tests that need both ends (`ci_loopback.sh`), and `run.sh`, which runs every part's own |
 | `packaging/` | Installers, packages and the release's source file |
 

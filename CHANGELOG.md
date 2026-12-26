@@ -4,6 +4,17 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **ETA Player for Windows looks and works like the Mac's.** The playing album is at the top with its cover, the window takes its color, and the player floats over the playlist, in light and in dark mode.
+- **The library, on Windows too:** flick through the covers of your music folders by color, tempo, genre or format, and drag over the glass bar to see only a part of them. As on the Mac, albums with the same cover are one, the tempo order also goes by key, and the bar is always full.
+- **Search with Ctrl+F:** songs, artists, albums and colors, and filters such as `artist:`, `bpm:` or `format:`.
+- **The receiver in one place:** a button at the top shows the PC, the receiver and the DAC, and in what color it plays. It opens the play modes, other receivers and DACs, and "Details for Experts".
+- **A small player** that stays over other windows (Ctrl+Shift+M).
+- **Media keys** and Windows' own media controls, with the cover.
+- **Check for Updates…** in the ⋯ menu downloads the new installer, checks it and opens it.
+- **"Stored" on Windows:** the fourth play mode, for weak Wi-Fi. The receiver stores whole songs and plays on without a network. It has not been tried with a real receiver and DAC yet.
+- **Update a βETA OS receiver from Windows:** "Check for Update" beside the receiver, or drop an update file on the window. The old version comes back by itself if the new one doesn't work.
+- **Choose the network on Windows:** in "Details for Experts". "Auto" takes a cable before Wi-Fi and never changes while music plays.
+
 ## [2.0.2] - 2026-12-26
 
 - **Albums with the same cover are one.** If they have the same artist or the same title, copies, deluxe editions and compilations split by artist show as one album. A song that is there twice in the same format, sample rate and bit depth shows once. The same album in another format stands under its own heading, the best first, and Play plays that one. Your files are never changed.
