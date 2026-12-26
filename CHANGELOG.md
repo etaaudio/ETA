@@ -4,6 +4,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **New: Apple's own media controls for ETA Player on the Mac.** The song shows in Control Center's Now Playing with its cover and position, and the media keys and headphone buttons steer it.
 - **New: an iPhone remote for ETA Player on the Mac.** "iPhone Remote…" in the ... menu shows a code to scan with the ETA Remote app, which has its own repository and is not out yet. It plays, pauses and skips your files or the Mac's Music app, and chooses the receiver and the play mode. Its background takes the colour of the album cover, and a Live Activity puts the song and its buttons on the Lock Screen and in the Dynamic Island. The music never goes through the phone. Off until switched on.
 - **ETA Player on the Mac: the three icons take the sidebar button's place.** With the sidebar hidden they stand at the far right, and a click opens it; the button to hide it shows only while it is open. Hold the mouse over the icons to see the receiver, its connection, the DAC and its sample rate, or what to do when something is wrong.
 
