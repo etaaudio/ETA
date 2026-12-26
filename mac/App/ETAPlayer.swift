@@ -335,7 +335,10 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
         WindowGroup("ETA Player") { ContentView(parts: parts) }.defaultSize(width: 1240, height: 760)
             .windowToolbarStyle(.unified(showsTitle: false))
             .commands {
-                CommandGroup(before: .toolbar) { Toggle("Show Album Art", isOn: $art) }   // the View menu
+                CommandGroup(before: .toolbar) {
+                    Toggle("Show Album Art", isOn: $art)
+                    Button("Small Player") { SmallPlayer.shared.shown ? SmallPlayer.shared.back() : SmallPlayer.shared.show() }.keyboardShortcut("m", modifiers: [.command, .shift])
+                }   // the View menu
                 CommandGroup(after: .appInfo) {
                     Button("Check for Updates…") { update.check() }.disabled(update.busy || parts.busy)
                     Button("Uninstall ETA…") { parts.uninstall() }.disabled(parts.busy)
@@ -375,7 +378,7 @@ struct ContentView: View {
         .alert("ETA", isPresented: Binding(get: { p.message != nil }, set: { if !$0 { p.message = nil } })) {
             Button("OK") { p.message = nil }
         } message: { Text(p.message ?? "") }
-        .onAppear { Remote.shared.p = p; MediaKeys.shared.p = p }
+        .onAppear { Remote.shared.p = p; MediaKeys.shared.p = p; SmallPlayer.shared.p = p }
         .sheet(isPresented: $updating) { UpdateReceiver(p: p, file: $updateFile) }
     }
 
@@ -431,6 +434,7 @@ struct ContentView: View {
                 Button("Update Receiver from a File…") { updateFile = nil; updating = true }
                 Button("Stop") { p.run("play stop") }.disabled(p.player == nil)
                 Toggle("Show Album Art", isOn: $art)
+                Button("Small Player") { SmallPlayer.shared.show() }
             } label: { Label("More", systemImage: "ellipsis") }.menuIndicator(.hidden).popover(isPresented: $phone) { RemoteView(r: .shared) }
         }
         if #available(macOS 26, *) {
@@ -752,7 +756,7 @@ struct NowPlaying: View {
                 }.keyboardShortcut(.space, modifiers: []).help("Play or pause")
                 Button { p.run("play next") } label: { Label("Next", systemImage: "forward.fill") }.help("Next")
             }.font(.system(size: 18)).labelStyle(.iconOnly).buttonStyle(.plain)
-            if art { CoverView(url: track?.url, side: 40) }
+            if art { Button { SmallPlayer.shared.show() } label: { CoverView(url: track?.url, side: 40) }.buttonStyle(.plain).help("Small player").accessibilityLabel("Small Player") }
             VStack(spacing: 1) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 0) {
