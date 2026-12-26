@@ -11,7 +11,8 @@ cat > "$d/bin/gh" <<'G'
 case "$*" in
     *"workflow run"*) echo x >> "$ASKED" ;;
     "run list"*) cat "$RUNNING" ;;
-    *"/status "*) [ ! -e "$ASKED.new" ] || case "$*" in *"$(cat "$ASKED.new")"*) exit 0 ;; esac; echo success ;;
+    *"/pulls?"*) cat "$ASKED.pulls" 2>/dev/null || true ;;
+    *"/status "*) [ ! -e "$ASKED.new" ] || for w in $(cat "$ASKED.new"); do case "$*" in *"$w"*) sed -n "s/.*$w .*state=\([a-z]*\) .*/\1/p" "$ASKED.said" 2>/dev/null | tail -1; exit 0 ;; esac; done; echo success ;;
     *"/statuses/"*) echo "$*" >> "$ASKED.said" ;;
 esac
 G
@@ -43,3 +44,28 @@ merged() { git -C "$S" checkout -q -b "$1"; echo "$1" > "$S/$1"; git -C "$S" add
     [ "$n" = "$3" ] || { echo "FAIL: $4: tested $n times, not $3"; cat "$d/out"; exit 1; }; echo "ok: $4"; }
 merged one same 0 "merged with the same files: not tested again"
 merged two other 1 "merged with other files: tested once"
+# several that wait: one test for those that don't conflict, and none for main once they are merged
+waits() { git -C "$S" checkout -q -b "$1" "$base"; echo "$3" > "$S/$2"; git -C "$S" add "$2"; git -C "$S" commit -q -m "$1"; git -C "$S" rev-parse HEAD >> "$ASKED.pulls"; git -C "$S" checkout -q main; }
+check() { cp "${3:-$ASKED.pulls}" "$ASKED.new"; rm -f "$ASKED.said"; : > "$d/ran"
+    sh "$here/packaging/mac-updates.sh" eta-sender > "$d/out" 2>&1 || [ -n "${4:-}" ] || { cat "$d/out"; exit 1; }
+    n=$(grep -c x "$d/ran" || true); while read -r h; do grep -q "$h.*state=${4:-success}" "$ASKED.said" || n="$n, one without a result"; done < "$ASKED.new"
+    [ "$n" = "$1" ] || { echo "FAIL: $2: tested $n times, not $1"; cat "$d/out"; exit 1; }; echo "ok: $2"; }
+base=$(git -C "$S" rev-parse HEAD)
+waits three three a; waits four four a; check 1 "two that don't conflict: one test"
+git -C "$S" merge -q --no-ff three -m "Merge three"; git -C "$S" merge -q --no-ff four -m "Merge four"
+git -C "$S" rev-parse HEAD > "$d/main"; : > "$ASKED.pulls"; check 0 "both merged: main isn't tested again" "$d/main"
+base=$(git -C "$S" rev-parse HEAD)
+waits five five a; waits six six a; waits seven five b; check 2 "a third that conflicts: tested by itself"
+: > "$ASKED.pulls"; base=$(git -C "$S" rev-parse HEAD)
+waits eight eight a; waits nine tests/mac.sh "echo x >> '$d/ran'; [ ! -e eight ]"
+check 4 "broken only together: each by itself, and both pass"   # twice together, once each
+# a stack: the upper one builds on the lower one
+: > "$ASKED.pulls"; base=$(git -C "$S" rev-parse HEAD)
+waits ten ten a; base=$(git -C "$S" rev-parse ten); waits eleven eleven a; check 1 "a stack of two: one test"
+git -C "$S" merge -q --no-ff eleven -m "Merge the stack"; git -C "$S" rev-parse HEAD > "$d/main"; : > "$ASKED.pulls"; check 0 "the stack merged: main isn't tested again" "$d/main"
+# an update of the parts that brings files main already has, and one that brings others
+moves() { git -C "$S" checkout -q -f main; git -C "$S" checkout -q -B update-parts-mac; git -C "$S" update-index --cacheinfo "160000,$(git -C "$HUB/eta-protocol" rev-parse HEAD),eta-protocol"
+    git -C "$S" commit -q -m "Update parts"; git -C "$S" rev-parse HEAD > "$d/update"; git -C "$S" checkout -q -f --detach; check "$1" "$2" "$d/update"
+    [ "$(git -C "$S" rev-parse main)" = "$(cat "$d/update")" ] || { echo "FAIL: $2: main didn't move"; cat "$d/out"; exit 1; }; }
+part fifth; moves 0 "newer parts with the same files: main moves without a test"
+echo 2 > "$HUB/eta-protocol/two"; git -C "$HUB/eta-protocol" add two; git -C "$HUB/eta-protocol" commit -q -m two; moves 1 "newer parts with other files: tested once"

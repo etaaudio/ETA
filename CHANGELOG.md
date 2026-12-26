@@ -4,6 +4,15 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **More room for the covers:** the library's folders and orders are in the bar at the top.
+- **The orders are on a glass slider:** Color, Tempo, Genre, Format. A double-click on Color or Tempo sorts by both.
+- **Sections by format, high resolution first:** DSD1024 to DSD64, Hi-Res, CD.
+- **Search by format:** `format:dsd`, `format:hi-res`, `format:cd` or a file type. Typing "dsd" or "flac" suggests it.
+- **One glass bar shows the whole library:** dense where you have many albums, clear where you have few. Drag the bubble through the colors, and the covers follow. Drag beside it, and it stretches over the albums you pick.
+- **The first start after an update is as quick as any other:** your library shows at once, and what is new in it is filled in quietly afterwards, once. The old index is kept beside the new one, and opens if that is ever damaged.
+- **Large libraries open about a quarter faster.**
+- **Fixed: ETA Player could close** when you picked a few albums of a large library while the covers were still moving.
+
 ## [1.2.11] - 2026-12-26
 
 Changes ETA Player on the Mac only. Receivers can stay as they are.

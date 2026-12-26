@@ -7,7 +7,7 @@ TUI ?= $(wildcard ../eta-receiver/tools/eta-tui/target/release/eta-tui)
 APP := $(OUT)/ETA Player.app
 WIDGET := $(APP)/Contents/PlugIns/PlayerWidget.appex/Contents
 WIDGETSRC := App/Widget.swift App/Moment.swift App/Etad.swift App/CoverHue.swift
-LIBRARY := $(addprefix ../eta-library/,Library.swift WordList.swift FolderScan.swift FLACHeader.swift Tempo.swift CoverFlow.swift SearchBubble.swift)   # it uses App/Cover.swift, CoverHue.swift and DSDTags.swift
+LIBRARY := $(addprefix ../eta-library/,Library.swift WordList.swift FolderScan.swift FLACHeader.swift SoundFormat.swift Tempo.swift CoverFlow.swift SearchBubble.swift)   # it uses App/Cover.swift, CoverHue.swift and DSDTags.swift
 # The library's innermost loops, in C.
 LIBCORE := ../eta-library/LibraryCore
 
@@ -70,7 +70,7 @@ test-app:
 	swiftc -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 $(OUT)/media_keys_test.swift -o $(OUT)/media_keys_test
 	$(OUT)/media_keys_test
 	{ sed '/^\/\/ MARK: - Views/,$$d' App/ETAPlayer.swift; cat ../tests/playlist_test.swift; } > $(OUT)/playlist_test.swift
-	swiftc -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/DSDTags.swift App/Etad.swift $(OUT)/playlist_test.swift -o $(OUT)/playlist_test
+	swiftc -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/DSDTags.swift App/Etad.swift ../eta-library/SoundFormat.swift ../eta-library/FLACHeader.swift $(OUT)/playlist_test.swift -o $(OUT)/playlist_test
 	$(OUT)/playlist_test
 	$(MAKE) $(OUT)/Tell.swift
 	swiftc -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/Moment.swift $(OUT)/Tell.swift ../tests/widget_test.swift -o $(OUT)/widget_test

@@ -7,6 +7,9 @@
 # looks once an hour. Not for the projects where an update ends in a beta.
 # GitHub's Macs only when asked (ci.yml with mac): since 22 December 2026 they hardly ever come.
 # It installs and releases nothing, and never runs a pull request from someone else's copy of a repository.
+# Pull requests that wait at the same time and don't conflict are tested once, merged together, and each gets the result.
+# So is a stack, pull requests that build on each other: its top holds them all. Drafts aren't part of that. When it fails, each is tested by itself; so is one that conflicts. When all are merged,
+# main holds what was tested, and isn't tested again.
 # One test for each change: a commit that has a result is left alone, and so is a merge with the files of a pull request
 # that passed. A session that tests a change itself takes the same lock, and says so on GitHub once the commit is there:
 #   lockf -k ~/Library/Caches/eta-mac-updates/lock sh tests/mac.sh
@@ -27,10 +30,11 @@ mkdir -p "$WORK" || exit 1
 
 mac() { gh api "repos/etaaudio/$1/commits/$2/status" -q '[.statuses[]|select(.context=="Mac")][0].state // ""'; }
 say() { gh api "repos/etaaudio/$1/statuses/$2" -f context=Mac -f state="$3" -f description="$4" --silent; }
-# <repository> <merge>: 0 if it holds the same files as the pull request it merged, and that one passed
-same() { p=$(git rev-parse -q --verify "$2^2") && git diff --quiet "$2" "$p" && [ "$(mac "$1" "$p")" = success ]; }
+# <repository> <commit>: 0 if its files passed: those of several pull requests together, or, for a merge, of the one it merged
+same() { grep -qx "$(git rev-parse "$2^{tree}")" "$WORK/$1.together" 2>/dev/null && return 0
+    p=$(git rev-parse -q --verify "$2^2") && git diff --quiet "$2" "$p" && [ "$(mac "$1" "$p")" = success ]; }
 
-# <repository> <commit>: 0 if tests/mac.sh passes, and says so on GitHub. Twice, as a busy Mac can fail a timing test.
+# <repository> <commit> [<commits to say it of, if others>]: 0 if tests/mac.sh passes, and says so on GitHub. Twice, as a busy Mac can fail a timing test.
 try() {
     git submodule -q deinit -f --all   # else a commit with other parts, or none, leaves them half there
     git checkout -q -f "$2" && git clean -qffdx && git submodule -q sync --recursive \
@@ -39,8 +43,12 @@ try() {
     echo "$1: testing $(git log -1 --format='%h %s')"
     state=failure
     for _ in 1 2; do nice -n 15 sh tests/mac.sh > "$WORK/$1.log" 2>&1 && { state=success; break; }; done
-    say "$1" "$2" $state "tests/mac.sh on our own Mac"
     echo "$1: $state"
+    if [ $# = 2 ]; then say "$1" "$2" $state "tests/mac.sh on our own Mac"
+    elif [ $state = success ]; then
+        git rev-parse "$2^{tree}" >> "$WORK/$1.together"
+        for h in $3; do say "$1" "$h" success "tests/mac.sh on our own Mac, together with the others that waited"; done
+    fi
     [ $state = success ] || { echo "See $WORK/$1.log"; tail -5 "$WORK/$1.log"; return 1; }
 }
 
@@ -51,10 +59,14 @@ update() {   # repository: 0 when there was nothing to do or main moved, 1 when 
     # only links to parts, and the release number that comes with them, may differ from main
     [ -z "$(git diff --raw "$main" "$sha" | grep -v -e '^:160000 160000 ' -e '[[:blank:]]VERSION$')" ] || { echo "$1: the update changes more than links; left alone"; return 1; }
     git checkout -q -f "$sha" && git submodule -q sync && git submodule -q update --init --force || return 1
+    new=0
     for p in $(git config -f .gitmodules --get-regexp '\.path$' | cut -d' ' -f2); do
+        git -C "$p" diff --quiet "$(git rev-parse "$main:$p")" HEAD 2>/dev/null || new=1
         git -C "$p" fetch -q origin main && git -C "$p" merge-base --is-ancestor HEAD FETCH_HEAD \
             || { echo "$1: $p isn't on its own main; left alone"; return 1; }
     done
+    # only merged since: main was tested with the very same files
+    [ $new = 1 ] || ! git diff --quiet "$main" "$sha" -- VERSION || [ "$(mac "$1" "$main")" != success ] || say "$1" "$sha" success "The same files as before"
     [ "$(mac "$1" "$sha")" = success ] || try "$1" "$sha" || {
         # on update-parts, GitHub knows it as one that failed and doesn't offer it again
         git push -q -f origin "$sha:refs/heads/update-parts" && git push -q origin :refs/heads/update-parts-mac
@@ -85,13 +97,25 @@ ask() {   # repository: start its update-parts.yml if a part moved, once for eac
     gh workflow run update-parts.yml -R "etaaudio/$1" > /dev/null && echo "$key" > "$WORK/$1.asked" && echo "$1: a part moved; asked GitHub for the update"
 }
 
+together() {   # repository: one test for all pull requests that wait and don't conflict; the rest is left to one()
+    heads='' n=0
+    git checkout -q -f origin/main && git clean -qffdx || return 0
+    for sha in $(gh api "repos/etaaudio/$1/pulls?state=open&per_page=100" -q '.[]|select(.head.repo.full_name==.base.repo.full_name and (.draft|not))|.head.sha'); do
+        [ -n "$(git branch -r --contains "$sha" 2>/dev/null)" ] || continue
+        s=$(mac "$1" "$sha") && [ -z "$s" ] || continue
+        if git -c user.name=mac-updates -c user.email=mac-updates@localhost merge -q --no-ff -m "Together" "$sha" > /dev/null 2>&1; then heads="$heads $sha" n=$((n + 1))
+        else git merge --abort 2>/dev/null || git reset -q --hard; echo "$1: $(git log -1 --format=%h "$sha") conflicts with the others: tested by itself"; fi
+    done
+    [ $n -gt 1 ] || return 0
+    echo "$1: $n pull requests together"
+    try "$1" "$(git rev-parse HEAD)" "$heads" || echo "$1: not together; each by itself now"
+}
+
 one() {
     d=$WORK/$1 bad=0
     [ -d "$d/.git" ] || git clone -q "$HUB/$1" "$d" || return 1
     cd "$d" && git fetch -q --no-recurse-submodules --prune origin || return 1
-    update "$1" || bad=1
-    git fetch -q --no-recurse-submodules --prune origin
-    ask "$1" || bad=1
+    together "$1"
     # pull requests first, newest on top: they wait for this
     for sha in $(gh api "repos/etaaudio/$1/pulls?state=open&per_page=100" -q '.[]|select(.head.repo.full_name==.base.repo.full_name)|.head.sha'
         git rev-parse origin/main); do
@@ -100,6 +124,10 @@ one() {
         if same "$1" "$sha"; then say "$1" "$sha" success "Passed before it was merged"; continue; fi
         try "$1" "$sha"; [ $? != 1 ] || bad=1
     done
+    git fetch -q --no-recurse-submodules --prune origin
+    update "$1" || bad=1   # after them: a newer part may need one of them
+    git fetch -q --no-recurse-submodules --prune origin
+    ask "$1" || bad=1
     return $bad
 }
 
