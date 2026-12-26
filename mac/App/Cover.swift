@@ -3,7 +3,6 @@ import AVFoundation
 import AppKit
 
 /// Album covers, small: the one in the file (macOS reads it), else a picture in the album's folder. Kept for the session.
-/// ponytail: a cover inside a DSD file's own tag isn't read; DSDTags.id3 would have to give its APIC frame.
 enum Cover {
     private static let kept: NSCache<NSURL, NSImage> = { let c = NSCache<NSURL, NSImage>(); c.countLimit = 500; return c }()
     private static let none = NSImage()   // looked, and there is none
@@ -25,6 +24,7 @@ enum Cover {
         let tags = (try? await AVURLAsset(url: url).load(.metadata)) ?? []
         if let art = AVMetadataItem.metadataItems(from: tags, filteredByIdentifier: .commonIdentifierArtwork).first, let d = try? await art.load(.dataValue),
            let i = small(CGImageSourceCreateWithData(d as CFData, nil), most) { return i }
+        if ["dsf", "dff"].contains(url.pathExtension.lowercased()), let d = DSDTags.read(url).picture, let i = small(CGImageSourceCreateWithData(d as CFData, nil), most) { return i }
         let dir = url.deletingLastPathComponent()
         for n in ["cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg"] {
             if let i = small(CGImageSourceCreateWithURL(dir.appendingPathComponent(n) as CFURL, nil), most) { return i }

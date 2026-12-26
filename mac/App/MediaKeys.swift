@@ -27,12 +27,7 @@ struct Told: Equatable {
 }
 
 extension Player {
-    /// The song that plays. After a restart of ETA Player its queue is unknown here: then by the file's name.
-    var track: Track? {
-        guard let pl = player else { return nil }
-        if let r = currentRow { return tracks.indices.contains(r) ? tracks[r] : nil }
-        return tracks.first { $0.url.lastPathComponent == pl["track"] as? String }
-    }
+    var track: Track? { currentRow.map { tracks[$0] } }
 }
 
 @MainActor final class MediaKeys {
