@@ -125,7 +125,7 @@ From a downloaded release zip, clear the download quarantine first: `xattr -dr c
 eta status          # READY once the receiver answers
 ```
 
-Choose **ETA** in **System Settings → Sound → Output** (or Option-click the menu-bar speaker), and play. Apps play the float system mix; for bit-perfect playback use a player with exclusive (hog) mode. Files can also be played directly: `eta play --file song.wav`, `eta play --stop`.
+Choose **ETA** in **System Settings → Sound → Output** (or Option-click the menu-bar speaker), and play. For bit-perfect playback use ETA Player, a player with exclusive (hog) mode, or Apple Music with [these settings](ADVANCED.md#bit-perfect-playback-on-the-mac). Files can also be played directly: `eta play --file song.wav`, `eta play --stop`.
 
 **Remove everything:** `sudo sh eta-player/mac/dev_install.sh --remove`.
 
