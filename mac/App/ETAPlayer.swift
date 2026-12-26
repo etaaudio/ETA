@@ -162,106 +162,6 @@ extension Track {
     }
 }
 
-/// Title, artist and album for DSD files: the ID3v2 tag (DSF keeps one at its metadata pointer, DFF may have an
-/// "ID3 " chunk), then DFF's own DIIN titles, then the file and folder names, which is often all a DSD file has.
-enum DSDTags {
-    struct Tags { var title: String?, artist: String?, album: String? }
-
-    static func read(_ url: URL) -> Tags {
-        guard let h = try? FileHandle(forReadingFrom: url) else { return Tags() }
-        defer { try? h.close() }
-        func bytes(_ at: UInt64, _ n: Int) -> [UInt8] {
-            guard (try? h.seek(toOffset: at)) != nil, let d = try? h.read(upToCount: n) else { return [] }
-            return [UInt8](d)
-        }
-        func le(_ b: [UInt8], _ i: Int, _ n: Int) -> UInt64 { (0..<n).reduce(0) { $0 | UInt64(b[i + $1]) << (8 * $1) } }
-        func be(_ b: [UInt8], _ i: Int, _ n: Int) -> UInt64 { (0..<n).reduce(0) { $0 << 8 | UInt64(b[i + $1]) } }
-        let head = bytes(0, 28)
-        guard head.count == 28 else { return Tags() }
-        if head.starts(with: Array("DSD ".utf8)) {   // DSF: metadata pointer at 20, 0 when there is none
-            let at = le(head, 20, 8)
-            return at > 0 ? id3(at, bytes) : Tags()
-        }
-        guard head.starts(with: Array("FRM8".utf8)) else { return Tags() }
-        var t = Tags(), at: UInt64 = 16
-        let end = 12 + be(head, 4, 8)
-        while at + 12 <= end {   // top-level chunks; the sound data is skipped by seeking past it
-            let c = bytes(at, 12)
-            guard c.count == 12 else { break }
-            let id = String(bytes: c[0..<4], encoding: .ascii) ?? "", len = be(c, 4, 8)
-            if id == "ID3 " { let i = id3(at + 12, bytes); t = Tags(title: i.title ?? t.title, artist: i.artist ?? t.artist, album: i.album ?? t.album) }
-            if id == "DIIN", len < 1 << 20 {   // DITI title, DIAR artist: 4-byte count, then text
-                let b = bytes(at + 12, Int(len))
-                var i = 0
-                while i + 16 <= b.count {
-                    let sid = String(bytes: b[i..<i + 4], encoding: .ascii) ?? "", sl = Int(be(b, i + 4, 8))
-                    if (sid == "DITI" || sid == "DIAR"), i + 12 + sl <= b.count, sl >= 4 {
-                        let n = min(Int(be(b, i + 12, 4)), sl - 4)
-                        let v = String(bytes: b[(i + 16)..<(i + 16 + n)], encoding: .isoLatin1)?.trimmingCharacters(in: .whitespaces)
-                        if sid == "DITI", t.title == nil, let v, !v.isEmpty { t.title = v }
-                        if sid == "DIAR", t.artist == nil, let v, !v.isEmpty { t.artist = v }
-                    }
-                    i += 12 + sl + (sl & 1)
-                }
-            }
-            at += 12 + len + (len & 1)
-        }
-        return t
-    }
-
-    /// TIT2, TPE1 (else TPE2), TALB from an ID3v2.3/2.4 tag. ponytail: unsynchronised tags (rare) are skipped.
-    private static func id3(_ at: UInt64, _ bytes: (UInt64, Int) -> [UInt8]) -> Tags {
-        let h = bytes(at, 10)
-        guard h.count == 10, h.starts(with: Array("ID3".utf8)), h[3] == 3 || h[3] == 4, h[5] & 0x80 == 0 else { return Tags() }
-        let size = Int(h[6]) << 21 | Int(h[7]) << 14 | Int(h[8]) << 7 | Int(h[9])
-        let b = bytes(at + 10, min(size, 4 << 20))
-        var f: [String: String] = [:], i = 0
-        while i + 10 <= b.count, b[i] != 0 {
-            let id = String(bytes: b[i..<i + 4], encoding: .ascii) ?? ""
-            let n = h[3] == 4 ? Int(b[i + 4]) << 21 | Int(b[i + 5]) << 14 | Int(b[i + 6]) << 7 | Int(b[i + 7])
-                              : Int(b[i + 4]) << 24 | Int(b[i + 5]) << 16 | Int(b[i + 6]) << 8 | Int(b[i + 7])
-            guard n > 0, i + 10 + n <= b.count else { break }
-            if id.hasPrefix("T") {
-                let v = Array(b[(i + 11)..<(i + 10 + n)])
-                let enc: String.Encoding = [.isoLatin1, .utf16, .utf16BigEndian, .utf8][min(Int(b[i + 10]), 3)]
-                if let s = String(bytes: v, encoding: enc)?.trimmingCharacters(in: CharacterSet(charactersIn: "\u{0}").union(.whitespaces)), !s.isEmpty { f[id] = s }
-            }
-            i += 10 + n
-        }
-        return Tags(title: f["TIT2"], artist: f["TPE1"] ?? f["TPE2"], album: f["TALB"])
-    }
-
-    /// "05 - Artist - Title (DSD256).dsf" in "Artist - Album [DSD64]/": track numbers, rate tags and underscores go,
-    /// "A - B" is artist and title, "A - B - C" artist, album and title; the folder gives the album otherwise.
-    /// Without rate labels ("(DSD256)", "[DSD64]", "_DSD128"), underscores and doubled spaces.
-    static func clean(_ s: String) -> String {
-        var s = s.replacingOccurrences(of: "_", with: " ")
-        s = s.replacingOccurrences(of: #"\s*[\(\[][^\)\]]*(DSD|DSF|DFF|SACD|DoP)[^\)\]]*[\)\]]"#, with: "", options: [.regularExpression, .caseInsensitive])
-        s = s.replacingOccurrences(of: #"\s*\b(DSD|DSF|DFF)\s?\d{2,4}\b"#, with: "", options: [.regularExpression, .caseInsensitive])
-        s = s.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
-        return s.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-_")))
-    }
-
-    static func fromName(_ url: URL) -> Tags {
-        var name = clean(url.deletingPathExtension().lastPathComponent)
-        name = name.replacingOccurrences(of: #"^(\d{1,2}[-.]?)?\d{1,3}\s*[-.)_]?\s+"#, with: "", options: .regularExpression)   // "05 - ", "1-05 ", "05. "
-        let parts = name.components(separatedBy: " - ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        var folder = clean(url.deletingLastPathComponent().lastPathComponent)
-        if ["downloads", "desktop", "documents", "music", "dsd", "sacd"].contains(folder.lowercased()) { folder = "" }   // not an album
-        let fparts = folder.components(separatedBy: " - ")
-        var t = Tags()
-        switch parts.count {
-        case 0: break
-        case 1: t.title = parts[0]
-        case 2: t.artist = parts[0]; t.title = parts[1]
-        default: t.artist = parts[0]; t.album = parts[1]; t.title = parts[2...].joined(separator: " - ")
-        }
-        if t.album == nil, !folder.isEmpty { t.album = fparts.count >= 2 ? fparts[1...].joined(separator: " - ") : folder }
-        if t.artist == nil, fparts.count >= 2 { t.artist = fparts[0] }
-        return t
-    }
-}
-
 /// "DSD256" for multiples of 2.8224 MHz, else the rate in MHz ("DSD 3.072 MHz").
 func dsdName(_ fs: Int) -> String { fs % 2822400 == 0 ? "DSD\(fs / 44100)" : "DSD \(String(format: "%.3f", Double(fs) / 1e6)) MHz" }
 
@@ -303,8 +203,9 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
     var player: [String: Any]? { status["player"] as? [String: Any] }
     var paused: Bool { player?["state"] as? String == "paused" }
     var currentRow: Int? {
-        guard let i = player?["index"] as? Int, i >= 1, i <= queueRows.count else { return nil }
-        return queueRows[i - 1]
+        guard let pl = player else { return nil }
+        if let i = pl["index"] as? Int, i >= 1, i <= queueRows.count { return tracks.indices.contains(queueRows[i - 1]) ? queueRows[i - 1] : nil }
+        return tracks.firstIndex { $0.url.lastPathComponent == pl["track"] as? String }   // etad played on while ETA Player was closed: by the file's name
     }
 
     /// "Bit-perfect · 16-bit / 44.1 kHz". A DSD track: its own rate and how it travels, not the DoP carrier's 24-bit PCM rate.
@@ -317,8 +218,8 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
 
     func poll() {
         // Each status redraws the whole window, track table included: once a second (the clock shows
-        // seconds), and not at all while no window of ours can be seen.
-        guard watched || NSApp.windows.contains(where: { $0.isVisible && $0.occlusionState.contains(.visible) }) else { return }
+        // seconds), and not at all while nothing is loaded and no window of ours can be seen.
+        guard watched || player != nil || NSApp.windows.contains(where: { $0.isVisible && $0.occlusionState.contains(.visible) }) else { return }
         ticks += 1
         let slow = ticks % 2 == 1   // pairing and network lists: every 2 s
         Task.detached {
@@ -434,7 +335,7 @@ struct ContentView: View {
         .alert("ETA", isPresented: Binding(get: { p.message != nil }, set: { if !$0 { p.message = nil } })) {
             Button("OK") { p.message = nil }
         } message: { Text(p.message ?? "") }
-        .onAppear { Remote.shared.p = p }
+        .onAppear { Remote.shared.p = p; MediaKeys.shared.p = p }
         .sheet(isPresented: $updating) { UpdateReceiver(p: p, file: $updateFile) }
     }
 
@@ -477,7 +378,7 @@ struct ContentView: View {
             if p.loading > 0 { ProgressView().controlSize(.small) }
             Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders")
             Menu {
-                Button("iPhone Remote…") { phone = true }
+                if Remote.used { Button("iPhone Remote…") { phone = true } }
                 Button("Update Receiver from a File…") { updateFile = nil; updating = true }
                 Button("Stop") { p.run("play stop") }.disabled(p.player == nil)
                 Toggle("Show Album Art", isOn: $art)

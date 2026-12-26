@@ -7,6 +7,8 @@ import SwiftUI
 
 @MainActor final class Remote: ObservableObject {
     static let shared = Remote()
+    /// Until the app is out, only a Mac where the remote was switched on or off before shows it. Or: defaults write com.etaaudio.player iphoneRemote -bool true
+    static var used: Bool { UserDefaults.standard.object(forKey: "iphoneRemote") != nil }
     @Published private(set) var phones = 0
     @Published private(set) var trouble: String?
     @Published private(set) var key: Data
@@ -119,17 +121,10 @@ import SwiftUI
         tell()
     }
 
-    /// The song that plays. After a restart of ETA Player its queue is unknown here: then by the file's name.
-    private var track: Track? {
-        guard let p, let pl = p.player else { return nil }
-        if let r = p.currentRow { return p.tracks.indices.contains(r) ? p.tracks[r] : nil }
-        return p.tracks.first { $0.url.lastPathComponent == pl["track"] as? String }
-    }
-
     private func tell() {
         guard let p else { return }
         let e = EtaPanel(p: p), pl = p.player
-        let t = track
+        let t = p.track
         var n = Now()
         n.music = musicNow
         if pl != nil {
@@ -191,7 +186,7 @@ import SwiftUI
     /// A paused file keeps the Mac's own sound out of ETA (etad's source_override), so it stops, and its place is kept.
     private func leaveFiles() {
         guard let p, let pl = p.player else { return }
-        if let t = track { left = (t.id, pl["position_s"] as? Double ?? 0) }
+        if let t = p.track { left = (t.id, pl["position_s"] as? Double ?? 0) }
         p.run("play stop")
     }
 
