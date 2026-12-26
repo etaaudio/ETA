@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **ETA Player on the Mac: with "Stored", the send row in the details says "Whole songs".** It showed the send cycle, which stored songs don't use. The slider for it is gone in that mode.
+
 ## [1.2.7] - 2026-12-25
 
 For ETA Player on the Mac and the receiver for Linux. Update a receiver only if it should store songs.
