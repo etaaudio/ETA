@@ -4,7 +4,11 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-- **New: a fourth play mode for weak Wi-Fi, "Stored", in ETA Player on the Mac.** It sends whole songs ahead into the receiver's memory, all of it but 100 MB, so the music plays on for minutes without a network, and lost packets are sent again. For files from ETA Player; other sound plays as with Everyday. It needs a receiver that can store songs: this version's receiver for Linux with one DAC, or a coming Lyte OS, βETA OS or ODE. With others it is grey. Tested so far with the real sender and receiver code on computers and in emulators, not on a Raspberry Pi with a DAC. The command line has it as `eta ahead on` and `off`.
+## [1.2.7] - 2026-12-25
+
+For ETA Player on the Mac and the receiver for Linux. Update a receiver only if it should store songs.
+
+- **New: a fourth play mode for weak Wi-Fi, "Stored", in ETA Player on the Mac.** It sends whole songs ahead into the receiver's memory, all of it but 100 MB, so the music plays on for minutes without a network, and lost packets are sent again. For files from ETA Player; other sound plays as with Everyday. It needs a receiver that can store songs: this version's receiver for Linux with one DAC, βETA OS 1.2.3, or a coming Lyte OS or ODE. With others it is grey. Tested so far with the real sender and receiver code on computers and in emulators, not on a Raspberry Pi with a DAC. The command line has it as `eta ahead on` and `off`.
 - **Fixed: up to 2 s of silence after a skip to another song, a jump within one, or between songs of different sample rates.** When the receiver opened the next stream very fast, ETA on the Mac missed it and waited. With a quick receiver about every seventh skip was hit.
 - **ETA Player's app icon on the Mac has more depth.** The two pentagons and the golden wave float one above the other, each with its own shadow on the layer below.
 
