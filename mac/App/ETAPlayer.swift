@@ -201,7 +201,8 @@ func mmss(_ s: Double) -> String { s.isFinite && s > 0 ? String(format: "%d:%02d
     }
 
     var player: [String: Any]? { status["player"] as? [String: Any] }
-    var paused: Bool { player?["state"] as? String == "paused" }
+    var paused: Bool { ["paused", "pausing"].contains(player?["state"] as? String) }
+    var pausing: Bool { player?["state"] as? String == "pausing" }   // the receiver doesn't answer, and plays the songs it has stored
     var currentRow: Int? {
         guard let pl = player else { return nil }
         if let i = pl["index"] as? Int, i >= 1, i <= queueRows.count { return tracks.indices.contains(queueRows[i - 1]) ? queueRows[i - 1] : nil }
@@ -728,7 +729,7 @@ struct NowPlaying: View {
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 0) {
                         Text("\(mmss(scrub ?? pos)) / \(mmss(dur))").monospacedDigit()
-                        if let q = p.quality { Text(q) }
+                        if p.pausing { Text("Pausing…") } else if let q = p.quality { Text(q) }
                     }.font(.caption).foregroundStyle(.secondary)
                 }.lineLimit(1)
                 Line(at: scrub ?? pos, of: dur) { s, done in
