@@ -131,7 +131,13 @@ Building from source, configuration and real-time tuning: **[docs/INSTALL.md](IN
 
 ## Bit-perfect playback on the Mac
 
-macOS passes the sound of other apps (Apple Music, Spotify) through its own audio system. Whether every bit stays the same on the way hasn't been measured yet. ETA's built-in player bypasses it and sends a file's own samples, at its own rate and bit depth, straight to the DAC.
+**Apple Music is bit-perfect** through the "ETA" output when nothing changes the sound on the way:
+
+- **Sound Check is off** (Music → Settings → Playback), or Music plays loud songs quieter. Quit Music and open it again after you change it.
+- **ETA has the song's format:** its sample rate, and at least its bit depth. Choose it in Audio MIDI Setup; it doesn't change by itself. A 24-bit song at a 16-bit setting is rounded.
+- **The volume is at 100%**, in Music and in macOS, the equalizer is off, and no other app makes a sound.
+
+ETA's built-in player needs none of this: it bypasses macOS's audio system and sends a file's own samples, at its own rate and bit depth, straight to the DAC.
 
 **ETA Player** (in Applications after installing) is that player with a window: drag files or whole folders onto it, double-click to play. A folder also joins the library: one album shows there, several go to the playlist as well. Each track is read into RAM before it plays (and the next one while it plays), so playback never waits on the disk. The panel beside the playlist shows what eta-tui shows (receiver, DAC, buffer level, clock, glitches) and holds its settings: send cycle, receiver buffer, receiver DAC, network path and pairing. There's no volume control on purpose: set the level on the DAC or amplifier, so the samples stay untouched.
 
@@ -248,7 +254,7 @@ Keys: `b` buffer level (10–500 ms, from 1 ms in busy mode; smaller is lower la
 
 | Part | State |
 |---|---|
-| **Mac sender** (Apple Silicon; Intel in beta): an "ETA" output device for any app, `etad`, `eta` CLI | Working; 🧪 **Beta** on Intel. Bit-perfect with players that use exclusive (hog) mode; the shared system mix is float |
+| **Mac sender** (Apple Silicon; Intel in beta): an "ETA" output device for any app, `etad`, `eta` CLI | Working; 🧪 **Beta** on Intel. Bit-perfect with Apple Music ([with these settings](#bit-perfect-playback-on-the-mac)) and with players that use exclusive (hog) mode |
 | **Linux receiver** `eta-rx` (any ALSA DAC; Raspberry Pi, x86-64), systemd or OpenRC | Working; verified bit-perfect in loopback tests up to 1,411.2 kHz |
 | **Pairing and discovery**: several senders per receiver, device IDs, Bonjour (DNS-SD) announcements | Working |
 | **Switching between senders**: the newest music takes over; silent senders let go | Working (protocol revision 1.7) |

@@ -22,7 +22,7 @@
 3. **Turn your amp down.** ETA plays at full level and has no volume control, so the sound stays untouched.
 4. **Open ETA Player**, drag music onto it, and double-click a song. Turn the amp up slowly. On a Mac, use FLAC, Apple Lossless, WAV or AIFF files: MP3 and AAC don't play in ETA Player.
 
-On a Mac you can also play from any app: choose **ETA** in System Settings → Sound → Output. Most apps are then not bit for bit, as macOS mixes their sound first; ETA Player is.
+On a Mac you can also play from any app: choose **ETA** in System Settings → Sound → Output. Apple Music is then bit-perfect with [a few settings](docs/ADVANCED.md#bit-perfect-playback-on-the-mac); ETA Player is by itself.
 
 ## Your albums as covers
 
