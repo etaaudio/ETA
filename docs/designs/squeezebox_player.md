@@ -310,7 +310,7 @@ Nothing below starts before Step 0 has passed. The code goes on branches called 
 *   A throwaway Python program in a temporary folder, not in any project. It connects to `127.0.0.1:3483` as a player, and saves what the server sends.
 *   Test files: quiet tones (-40 dB) with a changing pattern in the lowest bits, saved as FLAC at 44.1/16, 88.2/24, 96/24, 176.4/24 and 192/24. `eta-mkfile`'s own signal is loud noise, so it isn't used here: the user could play it to real speakers by mistake.
 *   It tries plain samples first, then FLAC.
-*   The results go into `docs/spikes/squeezebox.md`, also if they are bad.
+*   The results are written down, also if they are bad.
 
 ### Messages between `etad` and the bridge
 
@@ -384,7 +384,6 @@ A stream connection inside the Mac (`socketpair`). Every message: type (1 byte),
 | `tests/mac.sh` | Modify | Runs `test-bridge` |
 | `docs/INSTALL.md` | Modify | How to set it up in Roon and in Tune: Squeezebox support on, fixed volume, sound processing off, only one server at a time |
 | `docs/TESTING.md` | Modify | The real test below |
-| `docs/spikes/squeezebox.md` | Create | What Step 0 found |
 | `PROVENANCE.md` | Modify | It says squeezelite was rejected and nothing reused. Now: written from the public protocol page, no GPL code read or copied |
 | `README.md`, `CHANGELOG.md` | Modify | One line each |
 

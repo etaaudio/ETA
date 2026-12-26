@@ -43,11 +43,6 @@ ETA (ETA) is an open protocol and two programs that let an Apple Silicon Mac pla
 
 The protocol is open: the spec is licensed CC BY 4.0, the code MIT. There is no license fee and no NDA.
 
-**Predecessor documents:**
-
-*   [concepts_brief.md](../../concepts_brief.md): superseded where it differs from this design.
-*   [protocol_research.md](../../protocol_research.md): survey of Diretta, RAAT, NAA, DLNA, Dante and AES67.
-
 ### Milestones referred to in this document
 
 *   **Milestone 0 (M0):** feasibility tests that settle the Open Questions before product code is written. M0 can start now.
@@ -960,8 +955,6 @@ Clients choose the physical format; the HAL owns hog mode.
 
 ### Additional Resources
 
-*   [concepts_brief.md](../../concepts_brief.md), [protocol_research.md](../../protocol_research.md)
-*   Review reports in the project folder: `zoom_out_report.md`, `comprehension_report.md`, `critic_report.md`, `intermediate_zoom_out_report.md`, `implementation_readiness_report.md`, `re_review_report.md`
 *   **Apple:**
     *   `CoreAudio/AudioServerPlugIn.h` and the NullAudio sample driver
     *   `AudioWorkIntervalCreate` and `os_workgroup`
@@ -1070,7 +1063,7 @@ One repository, `eta-transport`.
     *   each milestone's exit test
     *   the test machines: Mac mini (sender), a Linux PC for `eta-send` in M1, and CM4 + i210 (receiver)
 
-##### 7. `./docs/spikes/M0.md`
+##### 7. The M0 test report
 *   **Proposed Changes**:
     *   the method and results for each M0 test
     *   a dated decision list (Mac path, host identifier, slew limit, fair-server value, `ClockAlgorithm`, deployment target, DSD rates)
@@ -1589,7 +1582,7 @@ One repository, `eta-transport`.
 
 | # | Milestone | Files | Exit test |
 |---|---|---|---|
-| **M0** | Feasibility tests | 7, throwaway code | `docs/spikes/M0.md` complete; this design revised for every conditional item and Open Question |
+| **M0** | Feasibility tests | 7, throwaway code | The report complete; this design revised for every conditional item and Open Question |
 | **M1** | **SPEC.md approved first.** Then shared code and Linux-to-Linux PCM. | 1–6, 8–11, 13–33, 54–56, 57 (format part), 58–61 (Linux job) | CI loopback passes for PCM. On reference hardware: 1 hour of Redbook from `eta-send` on a Linux PC. 99.9% of arrival spacings within 500 ± 50 µs; `--verify` exits 0. |
 | **M2** | Mac sender from a test source | 36–42, 45, 46, 48, 49, 50, 51, 61 (macOS job) | After `dev_install.sh`, `eta play --testsignal` for 1 hour → `eta-rx --verify` exits 0 |
 | **M3** | Plug-in, Redbook through a real player | 34, 35 | A 10-minute `eta-mkfile` Redbook WAV played in Audirvana (exclusive mode): `eta-rx --verify` exits 0, zero gaps. Also on an `S32_LE`-only DAC. |
