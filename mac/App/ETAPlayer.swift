@@ -26,8 +26,8 @@ struct Track: Identifiable, Hashable {
     init(_ url: URL) {
         self.url = url
         title = url.deletingPathExtension().lastPathComponent
-        if let dsd = Track.dsdInfo(url) {   // DSF/DFF: etad reads these itself (decode.c), AudioToolbox can't
-            (format, seconds, playable) = (dsd.format, dsd.seconds, dsd.playable)
+        if ["dsf", "dff"].contains(url.pathExtension.lowercased()), let dsd = DSDHeader(url) {   // DSF/DFF: etad reads these itself (decode.c), AudioToolbox can't
+            (format, seconds, playable) = ("\(dsd.format.label) \(dsd.channels == 2 ? "(beta)" : "not stereo")", dsd.seconds, dsd.channels == 2 && dsd.format.rate > 0)
             let tags = DSDTags.read(url)
             let named = DSDTags.fromName(url)
             title = tags.title.map(DSDTags.clean) ?? named.title ?? title
@@ -52,56 +52,13 @@ struct Track: Identifiable, Hashable {
             album = i[kAFInfoDictionary_Album] as? String ?? ""
         }
         // The source bit depth, as etad's decoder sees it (decode.c source_bits); 0 = lossy or float.
-        var bits: UInt32 = 0, name = url.pathExtension.uppercased()
-        switch d.mFormatID {
-        case kAudioFormatLinearPCM: bits = d.mFormatFlags & kAudioFormatFlagIsFloat != 0 ? 0 : d.mBitsPerChannel
-        case kAudioFormatFLAC, kAudioFormatAppleLossless:
-            name = d.mFormatID == kAudioFormatFLAC ? "FLAC" : "ALAC"
-            switch d.mFormatFlags {
-            case kAppleLosslessFormatFlag_16BitSourceData: bits = 16
-            case kAppleLosslessFormatFlag_20BitSourceData, kAppleLosslessFormatFlag_24BitSourceData: bits = 24
-            case kAppleLosslessFormatFlag_32BitSourceData: bits = 32
-            default: bits = 0
-            }
-        default: name = "lossy"
-        }
+        let f = SoundFormat(d, url), pcm = d.mFormatID == kAudioFormatLinearPCM
+        let bits = pcm && d.mFormatFlags & kAudioFormatFlagIsFloat != 0 ? 0 : f.bits, name = pcm ? url.pathExtension.uppercased() : ["FLAC", "ALAC"].contains(f.kind) ? f.kind : "lossy"
         let khz = d.mSampleRate.truncatingRemainder(dividingBy: 1000) == 0 ? "\(Int(d.mSampleRate / 1000))" : String(format: "%.1f", d.mSampleRate / 1000)
         playable = [16, 24, 32].contains(bits) && d.mChannelsPerFrame == 2
         format = bits == 0 ? "\(name): can't be bit-perfect" : d.mChannelsPerFrame != 2 ? "\(name) not stereo" : "\(name) \(bits)/\(khz)"
     }
 }
-
-extension Track {
-    /// "DSD64" etc., length and stereo-ness from a DSF or DFF header (the fields decode.c checks); nil if not DSD.
-    static func dsdInfo(_ url: URL) -> (format: String, seconds: Double, playable: Bool)? {
-        guard ["dsf", "dff"].contains(url.pathExtension.lowercased()),
-              let h = try? FileHandle(forReadingFrom: url), let b = try? h.read(upToCount: 4096), b.count >= 92 else { return nil }
-        let u = [UInt8](b)
-        func le(_ i: Int, _ n: Int) -> UInt64 { (0..<n).reduce(0) { $0 | UInt64(u[i + $1]) << (8 * $1) } }
-        func be(_ i: Int, _ n: Int) -> UInt64 { (0..<n).reduce(0) { $0 << 8 | UInt64(u[i + $1]) } }
-        var fs: UInt64 = 0, ch: UInt64 = 0, seconds = 0.0
-        if u.starts(with: Array("DSD ".utf8)) {   // DSF: fmt chunk at 28
-            ch = le(52, 4); fs = le(56, 4)
-            if fs > 0 { seconds = Double(le(64, 8)) / Double(fs) }
-        } else if u.starts(with: Array("FRM8".utf8)) {   // DFF: look for FS and CHNL in the first 4 KB
-            var i = 16
-            while i + 16 <= u.count {
-                let id = String(bytes: u[i..<i + 4], encoding: .ascii) ?? ""
-                if id == "FS  " { fs = be(i + 12, 4) }
-                if id == "CHNL" { ch = be(i + 12, 2) }
-                if id == "PROP" { i += 16; continue }   // step into PROP: "SND " then its sub-chunks
-                if id == "DSD ", fs > 0 { seconds = Double(be(i + 4, 8)) / 2 / (Double(fs) / 8) }
-                let len = Int(min(be(i + 4, 8), UInt64(u.count)))
-                i += 12 + len + (len & 1)
-            }
-        } else { return nil }
-        let name = fs > 0 ? dsdName(Int(fs)) : "DSD"
-        return (ch == 2 ? "\(name) (beta)" : "\(name) not stereo", seconds, ch == 2 && fs > 0)
-    }
-}
-
-/// "DSD256" for multiples of 2.8224 MHz, else the rate in MHz ("DSD 3.072 MHz").
-func dsdName(_ fs: Int) -> String { fs % 2822400 == 0 ? "DSD\(fs / 44100)" : "DSD \(String(format: "%.3f", Double(fs) / 1e6)) MHz" }
 
 /// Files and folders (recursively, in name order) to the audio files among them.
 func audioFiles(_ urls: [URL]) -> [URL] {
@@ -391,6 +348,9 @@ struct ContentView: View {
         ToolbarItem(placement: .navigation) {
             Picker("Show", selection: $browsing) { Text("Playlist").tag(false); Text("Library").tag(true) }.pickerStyle(.segmented).labelsHidden()
         }
+        if browsing {
+            if #available(macOS 26, *) { ToolbarItem(placement: .navigation) { OrderSlider() }.sharedBackgroundVisibility(.hidden) } else { ToolbarItem(placement: .navigation) { OrderSlider() } }
+        }
         ToolbarItem(placement: .principal) { Spacer() }   // the buttons to the right
         ToolbarItem(placement: .primaryAction) {   // by itself: in the group, the wheel that comes and goes would close the bubble
             Button { finding.toggle() } label: { Label("Search", systemImage: "magnifyingglass") }.keyboardShortcut("f").help("Search your music (⌘F)").popover(isPresented: $finding, arrowEdge: .bottom) {
@@ -400,7 +360,7 @@ struct ContentView: View {
         }
         ToolbarItemGroup(placement: .primaryAction) {
             if p.loading > 0 { ProgressView().controlSize(.small).padding(.leading, 10) }   // clear of the glass's round end
-            if !browsing { Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders") }   // the library has its own folders
+            if browsing { LibraryFolders(library: library) { p.remove(folder: $0) }.menuIndicator(.hidden) } else { Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders") }
             Menu {
                 if Remote.used { Button("iPhone Remote…") { phone = true } }
                 Button("Update Receiver from a File…") { updateFile = nil; updating = true }
