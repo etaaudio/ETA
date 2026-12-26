@@ -416,6 +416,7 @@ struct ContentView: View {
     @State private var phone = false        // the iPhone remote (Remote.swift)
     @Environment(\.colorScheme) private var scheme
     @AppStorage("receiverPanel") private var panel = true
+    @State private var over = false   // the mouse, over the icons in the bar
     @AppStorage("albumArt") private var art = true
 
     var selectedRow: Int? { p.tracks.firstIndex { sel.contains($0.id) } }
@@ -439,6 +440,10 @@ struct ContentView: View {
             if parts.state != .ok { InstallBanner(parts: parts) }
             playlist
         }
+        .overlay(alignment: .topTrailing) {   // what they stand for, below the bar
+            if over, !panel { EtaPanel(p: p, tag: true).padding(.top, 6).padding(.trailing, 8).allowsHitTesting(false).transition(.opacity) }
+        }
+        .animation(.easeOut(duration: 0.15), value: over)
         .navigationTitle("")
         .background { Wash(url: art ? current?.url : nil) }
         .toolbar { bar }
@@ -449,7 +454,8 @@ struct ContentView: View {
                 .inspectorColumnWidth(min: 310, ideal: 330, max: 420)
                 .toolbar {
                     Spacer()
-                    Button { panel.toggle() } label: { Label("Receiver", systemImage: "sidebar.trailing") }.help("Show or hide the receiver")
+                    if panel { Button { panel = false } label: { Label("Hide Receiver", systemImage: "sidebar.trailing") }.help("Hide the receiver") }
+                    else { EtaPanel(p: p, pill: { panel = true }, over: $over) }   // closed: the way to the DAC is the button
                 }
         }
     }
@@ -458,10 +464,6 @@ struct ContentView: View {
 
     @ToolbarContentBuilder var bar: some ToolbarContent {
         ToolbarItem(placement: .principal) { Spacer() }   // the buttons to the right
-        if !panel {   // with the panel closed: its three icons, on their own piece of glass
-            ToolbarItem(placement: .primaryAction) { EtaPanel(p: p, pill: { panel = true }) }
-            if #available(macOS 26, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
-        }
         ToolbarItemGroup(placement: .primaryAction) {
             if p.loading > 0 { ProgressView().controlSize(.small) }
             Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders")
