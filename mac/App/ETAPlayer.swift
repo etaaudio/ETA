@@ -369,7 +369,7 @@ struct ContentView: View {
             if p.loading > 0 { ProgressView().controlSize(.small) }
             Button { addWithPanel() } label: { Label("Add Music", systemImage: "plus") }.help("Add files or folders")
             Menu {
-                Button("iPhone Remote…") { phone = true }
+                if Remote.used { Button("iPhone Remote…") { phone = true } }
                 Button("Update Receiver from a File…") { updateFile = nil; updating = true }
                 Button("Stop") { p.run("play stop") }.disabled(p.player == nil)
                 Toggle("Show Album Art", isOn: $art)
