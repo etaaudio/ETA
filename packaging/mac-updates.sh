@@ -34,6 +34,10 @@ say() { gh api "repos/etaaudio/$1/statuses/$2" -f context=Mac -f state="$3" -f d
 same() { grep -qx "$(git rev-parse "$2^{tree}")" "$WORK/$1.together" 2>/dev/null && return 0
     p=$(git rev-parse -q --verify "$2^2") && git diff --quiet "$2" "$p" && [ "$(mac "$1" "$p")" = success ]; }
 
+# <commit>: 0 if it changes nothing that a Mac uses: texts, and the recipes of Arch and Gentoo
+texts() { b=$(git merge-base origin/main "$1") && [ "$b" != "$(git rev-parse "$1")" ] \
+    && [ -z "$(git diff --name-only "$b" "$1" -- . ':!*.md' ':!docs' ':!packaging/arch' ':!packaging/gentoo')" ]; }
+
 # <repository> <commit> [<commits to say it of, if others>]: 0 if tests/mac.sh passes, and says so on GitHub. Twice, as a busy Mac can fail a timing test.
 try() {
     git submodule -q deinit -f --all   # else a commit with other parts, or none, leaves them half there
@@ -122,6 +126,7 @@ one() {
         [ -n "$(git branch -r --contains "$sha" 2>/dev/null)" ] || continue   # not on a branch of ours
         s=$(mac "$1" "$sha") && [ -z "$s" ] || continue
         if same "$1" "$sha"; then say "$1" "$sha" success "Passed before it was merged"; continue; fi
+        if texts "$sha" && [ "$(mac "$1" "$(git merge-base origin/main "$sha")")" = success ]; then say "$1" "$sha" success "Nothing changed that a Mac uses"; continue; fi
         try "$1" "$sha"; [ $? != 1 ] || bad=1
     done
     git fetch -q --no-recurse-submodules --prune origin
@@ -132,5 +137,5 @@ one() {
 }
 
 bad=0
-for r in ${*:-eta-protocol eta-sender eta-player ETA bae-sender}; do (one "$r") || bad=1; done
+for r in ${*:-eta-library eta-protocol eta-sender eta-player ETA bae-sender}; do (one "$r") || bad=1; done
 exit $bad

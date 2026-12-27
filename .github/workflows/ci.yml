@@ -4,9 +4,9 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'docs/**']
+    paths-ignore: ['**.md', 'docs/**', 'packaging/arch/**', 'packaging/gentoo/**']   # packages.yml tests those two
   pull_request:
-    paths-ignore: ['**.md', 'docs/**']
+    paths-ignore: ['**.md', 'docs/**', 'packaging/arch/**', 'packaging/gentoo/**']   # packages.yml tests those two
   workflow_dispatch:
     inputs:
       mac: { type: boolean, description: "Also the Mac tests, on GitHub's Mac" }
