@@ -4,6 +4,11 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+**ETA Player**
+
+- **A color wheel in the search.** Choose Color and drag the drop: the albums below follow, and it comes to rest on the nearest color your covers have. Click the color's name to keep it and search on.
+- **Add All** adds everything a search found to the playlist.
+
 **Installing on Windows**
 
 - **The installer no longer asks for a network.** ETA uses the connected one Windows uses, and tries the others when no receiver answers there. To always use one, choose it under Network in ETA Player.
