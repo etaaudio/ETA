@@ -4,6 +4,18 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.0.5] - 2026-12-26
+
+**ETA Player for Windows plays without a receiver too**
+
+- **Play To** in the panel at the top right lists this PC's own outputs beside the ETA receivers, and remembers your choice.
+- **Bit-perfect:** ETA Player takes the device for itself (WASAPI exclusive), past Windows' mixer and volume. It plays at full level: turn your amp down first.
+- **ASIO drivers** work too, except 32-bit ones.
+- **DSD** goes as DoP, or as it is with an ASIO driver that takes it.
+- **A song the device can't play** is skipped, with the reason.
+
+On a real PC, S/PDIF up to 24-bit/192 kHz, a monitor, and ASIO up to 192 kHz with ETA Direct worked. Not tried yet: other ASIO drivers, native DSD, unplugging a device while it plays, and playing to a receiver after this change.
+
 ## [2.0.4] - 2026-12-26
 
 **ETA Player for the Mac**
