@@ -20,7 +20,7 @@
    - **Mac** (Apple Silicon, macOS 14 or later): the file that ends in `macOS.pkg`. If macOS blocks it, go to System Settings → Privacy & Security and choose **Open Anyway**.
    - **Windows** 10 or 11: the file that ends in `windows-setup.exe`.
 3. **Turn your amp down.** ETA plays at full level and has no volume control, so the sound stays untouched.
-4. **Open ETA Player**, drag music onto it, and double-click a song. Turn the amp up slowly. On a Mac, use FLAC, Apple Lossless, WAV or AIFF files: MP3 and AAC don't play in ETA Player.
+4. **Open ETA Player**, drag music onto it, and double-click a song. Turn the amp up slowly. MP3 and AAC play too, but only lossless files such as FLAC, Apple Lossless, WAV and AIFF can be bit-perfect.
 
 On a Mac you can also play from any app: choose **ETA** in System Settings → Sound → Output. Apple Music is then bit-perfect with [a few settings](docs/ADVANCED.md#bit-perfect-playback-on-the-mac); ETA Player is by itself.
 
@@ -28,7 +28,15 @@ On a Mac you can also play from any app: choose **ETA** in System Settings → S
 
 ![The library in ETA Player: Miles Davis albums as a row of covers, with Pangaea in the middle](docs/images/eta-library.png)
 
-The library is new in ETA 1.2.6, on the Mac. The pictures use sample data.
+Sort them by color, tempo, genre or format, and drag the bubble along the glass bar. The search helps with what to look for:
+
+![The search in ETA Player, open over the covers: a list of colors, each with its number of albums](docs/images/eta-search.png)
+
+The small player stays above your other windows:
+
+<p align="center"><img src="docs/images/eta-small.png" alt="The small player: the cover, the song, and the buttons" width="260"></p>
+
+The pictures show ETA Player 2.0.5 on a Mac, with sample data.
 
 ## Good to know
 
