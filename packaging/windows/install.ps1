@@ -1,10 +1,11 @@
 # ETA for Windows: install or update. SPDX-License-Identifier: MIT
 # Run in an administrator PowerShell from the unzipped folder:
-#   powershell -ExecutionPolicy Bypass -File install.ps1 -Interface "Ethernet 2"
-# -Interface: the network adapter facing the receiver (eta-send.exe --list-interfaces lists them).
+#   powershell -ExecutionPolicy Bypass -File install.ps1
+# It uses the network Windows uses, or another one where the receiver answers; ETA Player's Network menu changes that.
+# -Interface "Ethernet 2": always this adapter (eta-send.exe --list-interfaces lists them).
 # Installs to C:\Program Files\ETA, adds ETA Direct (ASIO), and starts eta-send at logon.
 # Speakers (ETA) comes only with the tester-driver zip and with test signing on: its driver is test-signed until it is attestation-signed.
-param([Parameter(Mandatory = $true)][string]$Interface)
+param([string]$Interface = 'auto')
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $dest = Join-Path $env:ProgramFiles 'ETA'
@@ -23,7 +24,7 @@ if ($tester -and -not $speaker) {
 }
 # The interface must exist (eta-send would exit straight away otherwise).
 $ifs = & (Join-Path $here 'eta-send.exe') --list-interfaces 2>&1 | Out-String
-if ($ifs -notmatch [regex]::Escape($Interface)) { Write-Host $ifs; throw "No interface named '$Interface'." }
+if ($Interface -ne 'auto' -and $ifs -notmatch [regex]::Escape($Interface)) { Write-Host $ifs; throw "No interface named '$Interface'." }
 
 # Windows can't replace a running eta-tui.exe: stop before touching anything.
 if (Get-Process eta-tui -ErrorAction SilentlyContinue) {

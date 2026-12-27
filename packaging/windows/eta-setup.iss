@@ -2,9 +2,9 @@
 ; Built twice by packaging/windows-setup.sh (iscc /DVersion=<v> /DPayload=<the zip's folder>): the normal one has no
 ; driver and never asks for Windows' test mode; with /DDriver, <name>-tester-driver.exe, it has Speakers (ETA).
 ; It runs the zip's own install.ps1 and, to remove, uninstall.ps1: one way to install ETA, not two.
-; Before anything is copied it asks which network adapter faces the receiver. The one with the driver first checks
+; It doesn't ask for a network: eta-send uses Windows' own, or another one where the receiver answers. The one with the driver first checks
 ; test signing (the driver is test-signed until it is attestation-signed: without it, install.ps1 leaves Speakers (ETA) out).
-; Unattended:  ETA-<v>-windows-setup.exe /VERYSILENT /IFACE="Ethernet 2"   (/IFACE names the adapter)
+; Unattended:  ETA-<v>-windows-setup.exe /VERYSILENT /IFACE="Ethernet 2"   (/IFACE: always this adapter)
 
 #ifndef Version
   #define Version "0.0.0"
@@ -54,8 +54,6 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Fil
 
 [Code]
 var
-  IfacePage: TInputOptionWizardPage;
-  Ifaces: TArrayOfString;
   HadDriver: Boolean;
 
 function TestSigningOn(): Boolean;
@@ -85,52 +83,6 @@ begin
 end;
 #endif
 
-{ The adapters eta-send can use: the name before " index " on each line of --list-interfaces. }
-procedure ListInterfaces();
-var
-  OutFile, Line: String;
-  Lines: TArrayOfString;
-  I, P, Code: Integer;
-begin
-  ExtractTemporaryFile('eta-send.exe');
-  OutFile := ExpandConstant('{tmp}\ifaces.txt');
-  SetArrayLength(Ifaces, 0);
-  if Exec(ExpandConstant('{cmd}'), '/C ""' + ExpandConstant('{tmp}\eta-send.exe') + '" --list-interfaces > "' + OutFile + '" 2>&1"',
-          '', SW_HIDE, ewWaitUntilTerminated, Code) and LoadStringsFromFile(OutFile, Lines) then
-    for I := 0 to GetArrayLength(Lines) - 1 do begin
-      Line := Lines[I];
-      P := Pos(' index ', Line);
-      if (P > 0) and (Copy(Line, 1, 2) = '  ') then begin
-        SetArrayLength(Ifaces, GetArrayLength(Ifaces) + 1);
-        Ifaces[GetArrayLength(Ifaces) - 1] := Trim(Copy(Line, 1, P - 1));
-        IfacePage.Add(Trim(Line));
-      end;
-    end;
-end;
-
-procedure InitializeWizard();
-var
-  Wanted: String;
-  I: Integer;
-begin
-  IfacePage := CreateInputOptionPage(wpLicense, 'Network', 'Which network adapter faces the ETA receiver?',
-    'ETA sends on this adapter. Wired Ethernet is best. To change it later, run this installer again.', True, False);
-  ListInterfaces();
-  if GetArrayLength(Ifaces) > 0 then IfacePage.SelectedValueIndex := 0;
-  Wanted := ExpandConstant('{param:IFACE|}');   { /IFACE="Ethernet 2": that adapter, for unattended installs }
-  for I := 0 to GetArrayLength(Ifaces) - 1 do
-    if CompareText(Ifaces[I], Wanted) = 0 then IfacePage.SelectedValueIndex := I;
-end;
-
-function NextButtonClick(CurPageID: Integer): Boolean;
-begin
-  Result := True;
-  if (CurPageID = IfacePage.ID) and (GetArrayLength(Ifaces) = 0) then begin
-    MsgBox('eta-send found no network adapters. Check that IPv6 is on for the adapter facing the receiver.', mbError, MB_OK);
-    Result := False;
-  end;
-end;
-
 { install.ps1 from the extracted zip: copies to C:\Program Files\ETA, adds ETA Direct and (if it is in here, and test signing is on) Speakers (ETA), starts eta-send at logon. }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
@@ -138,11 +90,7 @@ var
   Iface: String;
 begin
   if CurStep <> ssPostInstall then Exit;
-  if GetArrayLength(Ifaces) = 0 then begin   { unattended: the wizard's own check never ran }
-    SuppressibleMsgBox('eta-send found no network adapters, so ETA was not set up.', mbError, MB_OK, IDOK);
-    Exit;
-  end;
-  Iface := Ifaces[IfacePage.SelectedValueIndex];
+  Iface := ExpandConstant('{param:IFACE|auto}');
   WizardForm.StatusLabel.Caption := 'Adding ETA''s audio devices and starting eta-send...';
   if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\eta\install.ps1') +
               '" -Interface "' + Iface + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then Code := 1;

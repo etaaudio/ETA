@@ -4,6 +4,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+**Installing on Windows**
+
+- **The installer no longer asks for a network.** ETA uses the connected one Windows uses, and tries the others when no receiver answers there. To always use one, choose it under Network in ETA Player.
+
 ## [2.0.4] - 2026-12-26
 
 **ETA Player for the Mac**
