@@ -12,6 +12,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **MP3, AAC, float and mono files play.** Where that isn't bit-perfect, ETA Player says so. More than two channels are still refused.
 - **Double-click a cover** to play its album from the first song.
 - **The remote plays a whole album** when its discs or folders were put together as one, in the format you chose.
+- **Disc 1 comes first** in an album made of its discs, and each disc keeps its own track order.
 
 **ETA Player for Windows**
 
@@ -25,6 +26,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 **Installing on Windows**
 
 - **Two installers for Windows.** The normal one, `ETA-<version>-windows-setup.exe`, has no driver and says nothing of Windows' test mode anymore. `ETA-<version>-windows-setup-tester-driver.exe` adds Speakers (ETA), the beta driver that needs test mode. The zips are split the same way. `get-eta.ps1` takes the one with the driver on a PC that already has it, or with `$env:ETA_DRIVER = '1'`.
+- **Check for Updates…** keeps the kind of installer a PC has, from this version on. ETA Player 2.0.3 always takes the normal one: testers of Speakers (ETA) download the one with the driver by hand once.
 
 ## [2.0.3] - 2026-12-26
 
