@@ -28,7 +28,8 @@ foreach ($line in (pnputil /enum-drivers)) {
 Remove-Item -Recurse -Force 'HKLM:\SOFTWARE\ASIO\ETA Direct', 'HKLM:\SOFTWARE\Classes\CLSID\{23B1984D-9BF0-4401-B781-B99047AD125D}' -ErrorAction SilentlyContinue   # ETA Direct
 Remove-Item -Recurse -Force 'HKLM:\SOFTWARE\Classes\CLSID\{2E943831-5106-43A6-9038-58D7650886F2}' -ErrorAction SilentlyContinue   # the ETA tab
 Write-Host 'removing the driver certificate'
-$thumbs = @((Get-ItemProperty -Path 'HKLM:\SOFTWARE\ETA' -Name DriverCert -ErrorAction SilentlyContinue).DriverCert)   # what install.ps1 added
+$added = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\ETA' -Name DriverCert -ErrorAction SilentlyContinue).DriverCert   # what install.ps1 added
+$thumbs = @($added)
 $cer = Join-Path $dest 'driver\package.cer'
 if (Test-Path $cer) { $thumbs += (New-Object Security.Cryptography.X509Certificates.X509Certificate2 $cer).Thumbprint }
 foreach ($thumb in ($thumbs | Where-Object { $_ } | Sort-Object -Unique)) {
@@ -44,7 +45,7 @@ Remove-Item -Recurse -Force $dest
 Remove-Item -Force (Join-Path $env:LOCALAPPDATA 'ETA\eta-send.sock'), (Join-Path $env:LOCALAPPDATA 'ETA\direct.ring'), (Join-Path $env:LOCALAPPDATA 'ETA\playlist.txt') -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force (Join-Path $env:LOCALAPPDATA 'ETA\decoded') -ErrorAction SilentlyContinue
 Write-Host 'ETA removed.'
-if ((bcdedit /enum '{current}') -match 'testsigning\s+Yes') {
+if ($added -and (bcdedit /enum '{current}') -match 'testsigning\s+Yes') {
     Write-Host 'Test signing is still on, which lets any test-signed driver load. Unless another driver needs it:'
     Write-Host '  bcdedit /set testsigning off   then restart, and turn Secure Boot back on in your firmware settings.'
 }

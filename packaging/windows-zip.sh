@@ -1,8 +1,10 @@
 #!/bin/sh
-# Build the Windows zip. Run on Windows in an MSYS2 UCRT64 shell from the repo root:
+# Build the two Windows zips. Run on Windows in an MSYS2 UCRT64 shell from the repo root:
 #   sh packaging/windows-zip.sh
 # Needs MSYS2 gcc/make/rust and Visual Studio 2022 with the Driver Kit (for the driver).
-# Output: dist/eta-windows-<version>.zip with install.ps1 / uninstall.ps1.
+# Output, each with install.ps1 / uninstall.ps1:
+#   dist/eta-windows-<version>.zip                 the normal one, without the Speakers (ETA) driver
+#   dist/eta-windows-<version>-tester-driver.zip   with it: test-signed, for PCs in Windows' test mode
 set -eu
 VERSION=$(cat VERSION)
 TX=eta-sender/windows
@@ -12,17 +14,23 @@ VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
 # 10.0.26100 ships only x64 and arm64 ones (the 32-bit MSBuild fails: "Unable to load DLL x86\InfVerif.dll").
 MSBUILD=$(cygpath -u "$("$VSWHERE" -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\amd64\MSBuild.exe' | head -n 1 | tr -d '\r')")
 OUT=dist/eta-windows-$VERSION
+TESTER=$OUT-tester-driver
 
 make -C windows
 (cd eta-receiver/tools/eta-tui && cargo build --release)
 (cd $TX/driver && "$MSBUILD" SimpleAudioSample.sln -p:Configuration=Release -p:Platform=x64 -m -v:minimal -nologo)
 
-rm -rf "$OUT" "$OUT.zip"
-mkdir -p "$OUT/driver"
-cp $TX/eta-send.exe eta-player/windows/eta-player.exe $TX/drv-check.exe $TX/direct-check.exe $TX/eta-driver.exe $TX/eta-proppage.dll $TX/eta-direct.dll eta-receiver/tools/eta-tui/target/release/eta-tui.exe "$OUT/"
-cp $TX/driver/x64/Release/package/* "$OUT/driver/"
-cp $TX/driver/x64/Release/package.cer $TX/driver/LICENSE-MS-PL "$OUT/driver/"
+rm -rf "$OUT" "$OUT.zip" "$TESTER" "$TESTER.zip"
+mkdir -p "$OUT"
+cp $TX/eta-send.exe eta-player/windows/eta-player.exe $TX/direct-check.exe $TX/eta-driver.exe $TX/eta-proppage.dll $TX/eta-direct.dll eta-receiver/tools/eta-tui/target/release/eta-tui.exe "$OUT/"
 cp packaging/windows/install.ps1 packaging/windows/uninstall.ps1 LICENSE "$OUT/"
-cp $TX/driver/README.md "$OUT/README-driver.md"
-powershell -NoProfile -Command "Compress-Archive -Path '$(cygpath -w "$OUT")\\*' -DestinationPath '$(cygpath -w "$OUT").zip'"
-echo "built $OUT.zip"
+cp -r "$OUT" "$TESTER"
+mkdir "$TESTER/driver"
+cp $TX/driver/x64/Release/package/* $TX/driver/x64/Release/package.cer $TX/driver/LICENSE-MS-PL "$TESTER/driver/"
+cp $TX/drv-check.exe "$TESTER/"
+cp $TX/driver/README.md "$TESTER/README-driver.md"
+[ ! -e "$OUT/driver" ] && [ -s "$TESTER/driver/package.cer" ] || { echo "the driver is in the wrong zip"; exit 1; }
+for d in "$OUT" "$TESTER"; do
+    powershell -NoProfile -Command "Compress-Archive -Path '$(cygpath -w "$d")\\*' -DestinationPath '$(cygpath -w "$d").zip'"
+    echo "built $d.zip"
+done

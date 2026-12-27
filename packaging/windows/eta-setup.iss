@@ -1,16 +1,21 @@
 ; ETA for Windows: the installer (the Speakers (ETA) driver is beta). SPDX-License-Identifier: MIT
-; Built by packaging/windows-setup.sh (iscc /DVersion=<v> /DPayload=<the zip's folder>).
+; Built twice by packaging/windows-setup.sh (iscc /DVersion=<v> /DPayload=<the zip's folder>): the normal one has no
+; driver and never asks for Windows' test mode; with /DDriver, <name>-tester-driver.exe, it has Speakers (ETA).
 ; It runs the zip's own install.ps1 and, to remove, uninstall.ps1: one way to install ETA, not two.
-; Before anything is copied it checks test signing (the driver is test-signed until it is
-; attestation-signed: without test signing, install.ps1 adds ETA Direct (ASIO) only, no
-; Speakers (ETA)) and asks which network adapter faces the receiver.
+; Before anything is copied it asks which network adapter faces the receiver. The one with the driver first checks
+; test signing (the driver is test-signed until it is attestation-signed: without it, install.ps1 leaves Speakers (ETA) out).
 ; Unattended:  ETA-<v>-windows-setup.exe /VERYSILENT /IFACE="Ethernet 2"   (/IFACE names the adapter)
 
 #ifndef Version
   #define Version "0.0.0"
 #endif
+#ifdef Driver
+  #define Suffix "-tester-driver"
+#else
+  #define Suffix ""
+#endif
 #ifndef Payload
-  #error Pass /DPayload=<folder with eta-send.exe, install.ps1 and driver\>
+  #error Pass /DPayload=<folder with eta-send.exe and install.ps1, and driver\ with /DDriver>
 #endif
 
 [Setup]
@@ -30,7 +35,7 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-OutputBaseFilename=ETA-{#Version}-windows-setup
+OutputBaseFilename=ETA-{#Version}-windows-setup{#Suffix}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -51,6 +56,7 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Fil
 var
   IfacePage: TInputOptionWizardPage;
   Ifaces: TArrayOfString;
+  HadDriver: Boolean;
 
 function TestSigningOn(): Boolean;
 var
@@ -66,6 +72,7 @@ begin
       if (Pos('testsigning', Lowercase(Lines[I])) > 0) and (Pos('yes', Lowercase(Lines[I])) > 0) then Result := True;
 end;
 
+#ifdef Driver
 { Without test signing: ETA Direct (ASIO) only. A silent install goes ahead. }
 function InitializeSetup(): Boolean;
 begin
@@ -76,6 +83,7 @@ begin
            'run  bcdedit /set testsigning on  in an administrator Command Prompt, restart, and run this installer again.' + #13#10#13#10 +
            'Install ETA now?', mbConfirmation, MB_OKCANCEL, IDOK) = IDOK);
 end;
+#endif
 
 { The adapters eta-send can use: the name before " index " on each line of --list-interfaces. }
 procedure ListInterfaces();
@@ -123,7 +131,7 @@ begin
   end;
 end;
 
-{ install.ps1 from the extracted zip: copies to C:\Program Files\ETA, adds ETA Direct and (test signing on) Speakers (ETA), starts eta-send at logon. }
+{ install.ps1 from the extracted zip: copies to C:\Program Files\ETA, adds ETA Direct and (if it is in here, and test signing is on) Speakers (ETA), starts eta-send at logon. }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code: Integer;
@@ -151,13 +159,14 @@ begin
            'from the zip of this release.', mbError, MB_OK, IDOK);
 end;
 
-{ After uninstall: test signing lets any test-signed driver load, so offer to turn it back off.
+{ After uninstall, if Speakers (ETA) was installed: test signing lets any test-signed driver load, so offer to turn it back off.
   A silent uninstall answers No: boot settings are never changed unattended. }
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;
 begin
-  if (CurUninstallStep <> usPostUninstall) or not TestSigningOn() then Exit;
+  if CurUninstallStep = usUninstall then HadDriver := RegValueExists(HKLM, 'SOFTWARE\ETA', 'DriverCert');   { uninstall.ps1 removes it }
+  if (CurUninstallStep <> usPostUninstall) or not HadDriver or not TestSigningOn() then Exit;
   if SuppressibleMsgBox('ETA is removed. Windows is still in test-signing mode, which lets any test-signed driver load.' + #13#10#13#10 +
          'Turn test signing off now? Choose No if another driver you use needs it.', mbConfirmation, MB_YESNO, IDNO) <> IDYES then Exit;
   if Exec(ExpandConstant('{cmd}'), '/C bcdedit /set testsigning off', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then

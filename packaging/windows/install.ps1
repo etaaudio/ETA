@@ -3,7 +3,7 @@
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Interface "Ethernet 2"
 # -Interface: the network adapter facing the receiver (eta-send.exe --list-interfaces lists them).
 # Installs to C:\Program Files\ETA, adds ETA Direct (ASIO), and starts eta-send at logon.
-# Speakers (ETA) is added only with test signing on: its driver is test-signed until it is attestation-signed.
+# Speakers (ETA) comes only with the tester-driver zip and with test signing on: its driver is test-signed until it is attestation-signed.
 param([Parameter(Mandatory = $true)][string]$Interface)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -14,8 +14,10 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     throw 'Run this from an administrator PowerShell.'
 }
 # The driver is test-signed until it is attestation- or WHQL-signed: without test signing, ETA Direct only.
-$speaker = (bcdedit /enum '{current}') -match 'testsigning\s+Yes'
-if (-not $speaker) {
+# The normal zip has no driver, and leaves one that is installed as it is.
+$tester = Test-Path (Join-Path $here 'driver\package.cer')
+$speaker = $tester -and ((bcdedit /enum '{current}') -match 'testsigning\s+Yes')
+if ($tester -and -not $speaker) {
     Write-Host 'Test signing is off: installing ETA Direct (ASIO) only, without Speakers (ETA).'
     Write-Host 'For Speakers (ETA): make a restore point, turn Secure Boot off, bcdedit /set testsigning on, restart, and run this again.'
 }
@@ -46,7 +48,7 @@ foreach ($f in Get-ChildItem $dest -Filter '*.dll' -ErrorAction SilentlyContinue
 }
 Copy-Item -Recurse -Force (Join-Path $here '*') $dest
 
-Write-Host '3/5 adding ETA Direct, and Speakers (ETA) with test signing on'
+Write-Host "3/5 adding ETA Direct$(if ($speaker) { ' and Speakers (ETA)' })"
 # A pre-rename WaveField build uses the same driver: its device would keep ETA's from starting (code 10).
 Get-ScheduledTask -TaskName 'WaveField sender' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
 Get-Process wft-send -ErrorAction SilentlyContinue | Stop-Process -Force
