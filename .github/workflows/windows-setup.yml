@@ -7,6 +7,10 @@ on:
     paths: ['windows/**', 'packaging/windows*', 'packaging/windows/**', 'eta-sender', 'eta-receiver', 'eta-player', '.github/workflows/windows-setup.yml']
   workflow_dispatch:
   workflow_call:
+    inputs:
+      tidy-up:   # release.yml: with ETA Meta, the engine of Tidy Up Library. Pull requests build without it
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,12 +19,22 @@ jobs:
   setup:
     name: Windows installers (x64, normal and with the test-signed driver)
     runs-on: windows-2022
+    environment: ${{ inputs.tidy-up && 'release' || '' }}   # holds the key below, for release tags only
     defaults:
       run:
         shell: msys2 {0}
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
+      # Finished and private: its source isn't there either. The key can read this one repository and nothing else.
+      - name: ETA Meta
+        if: ${{ inputs.tidy-up }}
+        uses: actions/checkout@v5
+        with:
+          repository: etaaudio/eta-meta-builds
+          ssh-key: ${{ secrets.ETA_META_BUILDS_KEY }}
+          persist-credentials: false
+          path: dist-meta
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -30,6 +44,8 @@ jobs:
         shell: pwsh
         run: if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) { choco install innosetup -y --no-progress }
       - run: sh packaging/windows-setup.sh
+        env:
+          META: ${{ inputs.tidy-up && 'dist-meta/windows' || '' }}
       - name: What the installer holds
         run: ls -la dist dist/eta-windows-*/ dist/eta-windows-*-tester-driver/driver
       - uses: actions/upload-artifact@v4

@@ -5,6 +5,8 @@
 # Output, each with install.ps1 / uninstall.ps1:
 #   dist/eta-windows-<version>.zip                 the normal one, without the Speakers (ETA) driver
 #   dist/eta-windows-<version>-tester-driver.zip   with it: test-signed, for PCs in Windows' test mode
+# META=<folder with the finished eta-meta.exe and its licenses>: with Tidy Up Library, as in releases (packaging/windows-meta.sh).
+# Without it everything else is built as well, and ETA Player doesn't show Tidy Up.
 set -eu
 VERSION=$(cat VERSION)
 TX=eta-sender/windows
@@ -24,6 +26,7 @@ rm -rf "$OUT" "$OUT.zip" "$TESTER" "$TESTER.zip"
 mkdir -p "$OUT"
 cp $TX/eta-send.exe eta-player/windows/eta-player.exe $TX/direct-check.exe $TX/eta-driver.exe $TX/eta-proppage.dll $TX/eta-direct.dll eta-receiver/tools/eta-tui/target/release/eta-tui.exe "$OUT/"
 cp packaging/windows/install.ps1 packaging/windows/uninstall.ps1 LICENSE "$OUT/"
+[ -z "${META:-}" ] || sh packaging/windows-meta.sh "$META" "$OUT"
 cp -r "$OUT" "$TESTER"
 mkdir "$TESTER/driver"
 cp $TX/driver/x64/Release/package/* $TX/driver/x64/Release/package.cer $TX/driver/LICENSE-MS-PL "$TESTER/driver/"

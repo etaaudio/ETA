@@ -35,6 +35,8 @@ jobs:
   windows:
     name: Windows installer
     uses: ./.github/workflows/windows-setup.yml
+    with: { tidy-up: true }
+    secrets: inherit
 
   # Arch packages (AudioLinux, Arch) and tarballs (Gentoo, other Linux): get-eta.sh downloads them
   packages:

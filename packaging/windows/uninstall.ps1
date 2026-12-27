@@ -12,6 +12,7 @@ Write-Host 'stopping eta-send'
 Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
 Get-Process eta-send, eta-tui, eta-player -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process eta-meta -ErrorAction SilentlyContinue | Wait-Process -Timeout 60 -ErrorAction SilentlyContinue   # Tidy Up's engine: it ends by itself then, but may still be moving a file
 Remove-Item -Force (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\ETA Player.lnk') -ErrorAction SilentlyContinue
 # ETA Player's "Keep in notification area" (this account's; other accounts' entries just find no file)
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'ETA Player' -ErrorAction SilentlyContinue
