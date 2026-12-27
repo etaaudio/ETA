@@ -4,6 +4,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- **Two installers for Windows.** The normal one, `ETA-<version>-windows-setup.exe`, has no driver and says nothing of Windows' test mode anymore. `ETA-<version>-windows-setup-tester-driver.exe` adds Speakers (ETA), the beta driver that needs test mode. The zips are split the same way. `get-eta.ps1` takes the one with the driver on a PC that already has it, or with `$env:ETA_DRIVER = '1'`.
+
 ## [2.0.3] - 2026-12-26
 
 **ETA Player for the Mac**

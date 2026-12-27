@@ -1,8 +1,10 @@
 # get-eta.ps1: install ETA on Windows with one command, in an administrator PowerShell:
 #   irm https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.ps1 | iex
 # Downloads the latest release's ETA-<version>-windows-setup.exe, checks its SHA-256 against the
-# release's SHA256SUMS and runs it. The setup asks which network adapter faces the receiver and
-# checks test signing (the driver is test-signed). Running it again updates ETA and keeps its settings.
+# release's SHA256SUMS and runs it. The setup asks which network adapter faces the receiver.
+# Running it again updates ETA and keeps its settings.
+# $env:ETA_DRIVER = '1' first takes the setup with the Speakers (ETA) driver, for testers: it needs Windows' test mode.
+# A PC that has that driver gets it anyway.
 # $env:ETA_VERSION = '0.3.4' first picks a version. Run through iex, so it returns, never exits.
 & {
     $ErrorActionPreference = 'Stop'
@@ -12,7 +14,7 @@
     $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)
     if (-not $admin) { return Stop-Eta 'run it in an administrator PowerShell (right-click Start > Terminal (Admin)).' }
-    if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { return Stop-Eta "ETA's Windows driver is for 64-bit Intel and AMD PCs only (this is $env:PROCESSOR_ARCHITECTURE)." }
+    if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { return Stop-Eta "ETA for Windows is for 64-bit Intel and AMD PCs only (this is $env:PROCESSOR_ARCHITECTURE)." }
 
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $repo = 'https://github.com/etaaudio/ETA/releases'
@@ -24,13 +26,16 @@
     $exe = "ETA-$ver-windows-setup.exe"
     $dir = Join-Path $env:TEMP "eta-$ver"
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $path = Join-Path $dir $exe
 
     Write-Host "Downloading ETA $ver for Windows..."
     try {
-        Invoke-WebRequest "$repo/download/$tag/$exe" -OutFile $path -UseBasicParsing
         $sums = (Invoke-WebRequest "$repo/download/$tag/SHA256SUMS" -UseBasicParsing).Content
         if ($sums -is [byte[]]) { $sums = [Text.Encoding]::ASCII.GetString($sums) }
+        $tester = "ETA-$ver-windows-setup-tester-driver.exe"
+        $has = (Get-ItemProperty 'HKLM:\SOFTWARE\ETA' -Name DriverCert -ErrorAction SilentlyContinue).DriverCert   # install.ps1 sets it with the driver
+        if (($env:ETA_DRIVER -or $has) -and $sums -match [regex]::Escape($tester)) { $exe = $tester }   # releases up to 2.0.3 have one setup, with the driver
+        $path = Join-Path $dir $exe
+        Invoke-WebRequest "$repo/download/$tag/$exe" -OutFile $path -UseBasicParsing
     } catch { return Stop-Eta "download failed: $($_.Exception.Message)" }
 
     # Fail closed: no checksum line for the file, or a different hash, and nothing runs.
@@ -44,6 +49,6 @@
     Write-Host "SHA-256 checked. Starting the setup..." -ForegroundColor Green
 
     $p = Start-Process $path -Wait -PassThru
-    if ($p.ExitCode -eq 0) { Write-Host 'ETA is installed. Choose Speakers (ETA) as the output, or open ETA Player from the Start menu.' -ForegroundColor Green }
-    else { Stop-Eta "the setup ended with code $($p.ExitCode) (cancelled, or test signing is off: see https://github.com/etaaudio/ETA/blob/main/docs/ADVANCED.md#sender-windows)." }
+    if ($p.ExitCode -eq 0) { Write-Host 'ETA is installed. Open ETA Player from the Start menu.' -ForegroundColor Green }
+    else { Stop-Eta "the setup ended with code $($p.ExitCode) (cancelled?)." }
 }
