@@ -1,7 +1,7 @@
 # get-eta.ps1: install ETA on Windows with one command, in an administrator PowerShell:
 #   irm https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.ps1 | iex
 # Downloads the latest release's ETA-<version>-windows-setup.exe, checks its SHA-256 against the
-# release's SHA256SUMS and runs it. The setup asks which network adapter faces the receiver.
+# release's SHA256SUMS and runs it.
 # Running it again updates ETA and keeps its settings.
 # $env:ETA_DRIVER = '1' first takes the setup with the Speakers (ETA) driver, for testers: it needs Windows' test mode.
 # A PC that has that driver gets it anyway.

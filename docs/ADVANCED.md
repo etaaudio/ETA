@@ -98,7 +98,7 @@ Add `--yes` to accept every suggestion without questions, or `--dry-run` to see 
 irm https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.ps1 | iex
 ```
 
-It downloads the latest `ETA-<version>-windows-setup.exe`, checks its SHA-256 against the release's `SHA256SUMS` and runs it; the setup asks which network adapter faces the receiver. Running it again updates ETA. `$env:ETA_VERSION = '0.3.4'` first installs that version; `$env:ETA_DRIVER = '1'` takes the setup with the beta driver ([below](#sender-windows)).
+It downloads the latest `ETA-<version>-windows-setup.exe`, checks its SHA-256 against the release's `SHA256SUMS` and runs it. ETA uses the network Windows uses, or another one where the receiver answers. Running it again updates ETA. `$env:ETA_VERSION = '0.3.4'` first installs that version; `$env:ETA_DRIVER = '1'` takes the setup with the beta driver ([below](#sender-windows)).
 
 ### After installing
 
