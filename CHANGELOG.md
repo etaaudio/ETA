@@ -4,6 +4,24 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.0.4] - 2026-12-26
+
+**ETA Player for the Mac**
+
+- **Albums on a NAS start sooner,** mostly in under half a second instead of 3 to 12 seconds, and the last album you ask for is the one that plays.
+- **MP3, AAC, float and mono files play.** Where that isn't bit-perfect, ETA Player says so. More than two channels are still refused.
+- **Double-click a cover** to play its album from the first song.
+- **The remote plays a whole album** when its discs or folders were put together as one, in the format you chose.
+
+**ETA Player for Windows.** Not yet tried on a real Windows PC.
+
+- **It reads tags, hears tempo and key, sorts and searches with the same code as the Mac.**
+- **Another click on Tempo sorts by key,** and that is remembered after a restart. A double-click on Genre or Format sorts by both.
+- **Scrolling gets faster** after 20 albums.
+- **Discs are in the order of their numbers,** and a disc with the same songs as another one, such as live, plays along with it.
+- **A copy without its cover** joins its album, and discs that are put together lose "(Disc 1)" from their title.
+- **Tilted covers and their reflections** have smooth edges.
+
 ## [2.0.3] - 2026-12-26
 
 **ETA Player for the Mac**
