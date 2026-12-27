@@ -1,6 +1,6 @@
 name: Windows installer
 
-# Builds the driver, the sender and ETA-<version>-windows-setup.exe on a Windows runner:
+# Builds the driver, the sender and both installers, ETA-<version>-windows-setup.exe and the one with the driver, on a Windows runner:
 # on pull requests that touch Windows code or its packaging, and by hand.
 on:
   pull_request:
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   setup:
-    name: Windows installer (x64, test-signed driver)
+    name: Windows installers (x64, normal and with the test-signed driver)
     runs-on: windows-2022
     defaults:
       run:
@@ -31,7 +31,7 @@ jobs:
         run: if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) { choco install innosetup -y --no-progress }
       - run: sh packaging/windows-setup.sh
       - name: What the installer holds
-        run: ls -la dist dist/eta-windows-*/ dist/eta-windows-*/driver
+        run: ls -la dist dist/eta-windows-*/ dist/eta-windows-*-tester-driver/driver
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64

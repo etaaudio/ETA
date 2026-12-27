@@ -70,7 +70,8 @@ Get the file for each machine from the **[latest release](https://github.com/eta
 | **Raspberry Pi** (64-bit Pi OS), **Debian, Ubuntu** | `eta-receiver_<version>_arm64.deb` (`_amd64` on a PC) | `sudo apt install ./eta-receiver_*.deb`, then `sudo eta-setup` (for a sender: `sudo eta-setup sender`) |
 | **AudioLinux, Arch** | `eta-receiver-<version>-1-<arch>.pkg.tar.*` | `sudo pacman -U eta-receiver-*.pkg.tar.*`, then `sudo eta-setup` |
 | **Gentoo, GentooPlayer, other Linux** | `eta-receiver-<version>-linux-<arch>.tar.gz` | Unpack it and run `sudo sh install.sh`, which runs `eta-setup` ([docs/INSTALL.md](INSTALL.md); Gentoo also has an ebuild) |
-| **Windows 10/11** | `ETA-<version>-windows-setup.exe` | Run it, or use the one command [below](#or-one-command); the Speakers (ETA) driver is beta and needs test signing on ([below](#sender-windows)) |
+| **Windows 10/11** | `ETA-<version>-windows-setup.exe` | Run it, or use the one command [below](#or-one-command) |
+| **Windows 10/11**, for testers | `ETA-<version>-windows-setup-tester-driver.exe` | The same with the beta driver Speakers (ETA), which needs Windows' test mode ([below](#sender-windows)) |
 
 The Mac files aren't notarized yet: if macOS blocks one, allow it under System Settings → Privacy & Security → **Open Anyway**. Some releases also have a `.dmg`: drag **ETA Player** to Applications, open it and choose **Install** (macOS 14+). Every file's SHA-256 is in `SHA256SUMS`.
 
@@ -97,7 +98,7 @@ Add `--yes` to accept every suggestion without questions, or `--dry-run` to see 
 irm https://raw.githubusercontent.com/etaaudio/ETA/main/packaging/get-eta.ps1 | iex
 ```
 
-It downloads the latest `ETA-<version>-windows-setup.exe`, checks its SHA-256 against the release's `SHA256SUMS` and runs it; the setup asks which network adapter faces the receiver; without test signing it installs ETA Direct and ETA Player, without the driver ([below](#sender-windows)). Running it again updates ETA. `$env:ETA_VERSION = '0.3.4'` first installs that version.
+It downloads the latest `ETA-<version>-windows-setup.exe`, checks its SHA-256 against the release's `SHA256SUMS` and runs it; the setup asks which network adapter faces the receiver. Running it again updates ETA. `$env:ETA_VERSION = '0.3.4'` first installs that version; `$env:ETA_DRIVER = '1'` takes the setup with the beta driver ([below](#sender-windows)).
 
 ### After installing
 
@@ -113,7 +114,7 @@ From source: `git clone --recurse-submodules https://github.com/etaaudio/ETA`, t
 
 **ETA Direct (ASIO)** is the way to play from Windows: choose the ASIO driver type in your player's or DAW's audio settings, then **ETA Direct**. It bypasses the Windows mixer, follows the DAC's clock and is bit-perfect for 16/24/32-bit integer audio. It is a plain DLL (`eta-direct.dll`), not a kernel driver, so it installs on any PC.
 
-**Speakers (ETA)**, for programs without ASIO, is a Windows driver and still **beta**. It is bit-perfect for players in exclusive mode, but Microsoft hasn't signed it yet, so it only installs on PCs with test signing turned on: try it on a development machine, not your everyday PC. With test signing off the installer adds ETA Direct and ETA Player without it.
+**Speakers (ETA)**, for programs without ASIO, is a Windows driver and still **beta**. It is bit-perfect for players in exclusive mode, but Microsoft hasn't signed it yet, so it only installs on PCs with test signing turned on: try it on a development machine, not your everyday PC. It is only in the installer for testers, `ETA-<version>-windows-setup-tester-driver.exe`; with test signing off that one adds ETA Direct and ETA Player without it. The normal installer has no driver and works on any PC. On a PC that has Speakers (ETA), it updates the rest and leaves the driver as it is.
 
 Install with the [one command](#or-one-command) or `ETA-<version>-windows-setup.exe` from the [latest release](https://github.com/etaaudio/ETA/releases/latest); building it yourself: [windows/driver/README.md](https://github.com/etaaudio/eta-sender/blob/main/windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
 
