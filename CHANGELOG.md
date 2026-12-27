@@ -21,6 +21,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 - **Next and Previous end Standby on Linux and Windows too**, as on the Mac.
 - **ETA Player for Windows: + in the search** also adds songs that were found in spite of a typo.
+- **Security updates.**
 
 ## [2.0.5] - 2026-12-26
 
