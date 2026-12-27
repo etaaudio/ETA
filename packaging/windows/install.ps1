@@ -37,6 +37,7 @@ Write-Host '1/5 stopping an older copy'
 Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
 Get-Process eta-send -ErrorAction SilentlyContinue | Stop-Process -Force
 Get-Process eta-player -ErrorAction SilentlyContinue | Stop-Process -Force   # it keeps its playlist on disk
+Get-Process eta-meta -ErrorAction SilentlyContinue | Wait-Process -Timeout 60 -ErrorAction SilentlyContinue   # Tidy Up's engine: it ends by itself then, but may still be moving a file
 Start-Sleep 1
 
 Write-Host "2/5 copying to $dest"
