@@ -16,6 +16,11 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 On a real PC, S/PDIF up to 24-bit/192 kHz, a monitor, and ASIO up to 192 kHz with ETA Direct worked. Not tried yet: other ASIO drivers, native DSD, unplugging a device while it plays, and playing to a receiver after this change.
 
+**Fixed**
+
+- **An app that switches to a sample rate your DAC can't take is silent** until it plays one the DAC takes. Before, the stream went on at the old rate, and ETA still said it was bit-perfect.
+- **ETA Direct** tells programs which sample rates the DAC takes and refuses the others. Not tried from a real player yet.
+
 ## [2.0.4] - 2026-12-26
 
 **ETA Player for the Mac**
