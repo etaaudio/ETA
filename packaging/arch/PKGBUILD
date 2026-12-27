@@ -3,7 +3,7 @@
 # Or install a prebuilt package from the Releases page:  sudo pacman -U eta-receiver-*.pkg.tar.zst
 # SPDX-License-Identifier: MIT
 pkgname=eta-receiver
-pkgver=2.0.4
+pkgver=2.0.5
 pkgrel=1
 pkgdesc="ETA (aEther Transport Audio) receiver: bit-perfect audio from an ETA sender to a DAC"
 arch=('aarch64' 'x86_64' 'armv7h')
@@ -14,7 +14,7 @@ optdepends=('avahi: announce the receiver on the network (DNS-SD; provides libdn
 makedepends=('rust')
 install=eta-receiver.install
 source=("$pkgname-$pkgver.tar.gz::https://github.com/etaaudio/ETA/releases/download/v$pkgver/ETA-$pkgver-source.tar.gz")
-sha256sums=('1e3f8d3342de65eddc52d921c58b5e208b85c4d2d66637c1f298af24347a323e')
+sha256sums=('1a20230e2f5e03ccc874e5748ff8c20f554b5413cdb76ca74b176649cc6da7a4')
 
 build() {
     cd "ETA-$pkgver"

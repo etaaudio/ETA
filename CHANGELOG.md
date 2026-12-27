@@ -8,6 +8,23 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 - **The installer no longer asks for a network.** ETA uses the connected one Windows uses, and tries the others when no receiver answers there. To always use one, choose it under Network in ETA Player.
 
+## [2.0.5] - 2026-12-26
+
+**ETA Player for Windows plays without a receiver too**
+
+- **Play To** in the panel at the top right lists this PC's own outputs beside the ETA receivers, and remembers your choice.
+- **Bit-perfect:** ETA Player takes the device for itself (WASAPI exclusive), past Windows' mixer and volume. It plays at full level: turn your amp down first.
+- **ASIO drivers** work too, except 32-bit ones.
+- **DSD** goes as DoP, or as it is with an ASIO driver that takes it.
+- **A song the device can't play** is skipped, with the reason.
+
+On a real PC, S/PDIF up to 24-bit/192 kHz, a monitor, ASIO up to 192 kHz with ETA Direct, and playing to a receiver as before worked. Not tried yet: other ASIO drivers, DSD on the PC's own outputs, and unplugging a device while it plays.
+
+**Fixed**
+
+- **An app that switches to a sample rate your DAC can't take is silent** until it plays one the DAC takes. Before, the stream went on at the old rate, and ETA still said it was bit-perfect.
+- **ETA Direct** tells programs which sample rates the DAC takes and refuses the others. Not tried from a real player yet.
+
 ## [2.0.4] - 2026-12-26
 
 **ETA Player for the Mac**

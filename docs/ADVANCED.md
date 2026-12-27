@@ -8,7 +8,7 @@ ETA is an open protocol and a set of small programs. A **sender** (a Mac, a Linu
 
 ![The sender's view in eta-tui: a FLAC album playing bit-perfect at 16-bit/44.1 kHz, no dropouts](images/tui-sender.png)
 
-> **Status: 2.0.4.** Works end to end on the hardware in [docs/HARDWARE.md](HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](../SECURITY.md)): use it on a direct cable or a home network you trust.
+> **Status: 2.0.5.** Works end to end on the hardware in [docs/HARDWARE.md](HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](../SECURITY.md)): use it on a direct cable or a home network you trust.
 
 ## The ETA system
 
@@ -119,6 +119,8 @@ From source: `git clone --recurse-submodules https://github.com/etaaudio/ETA`, t
 Install with the [one command](#or-one-command) or `ETA-<version>-windows-setup.exe` from the [latest release](https://github.com/etaaudio/ETA/releases/latest); building it yourself: [windows/driver/README.md](https://github.com/etaaudio/eta-sender/blob/main/windows/driver/README.md). Reports welcome in [Issues](https://github.com/etaaudio/ETA/issues).
 
 **ETA Player** (Start menu) looks and works like the Mac's. Drop files or folders on its playlist: they play bit-perfect (MP3, AAC, WMA and Apple Lossless are decoded by Windows). **Library** shows the covers of your music folders, on this PC or a NAS, by color, tempo and key, genre or format, and [works like the Mac's](https://github.com/etaaudio/eta-library/blob/main/docs/ADVANCED.md): albums with the same cover are one, with a heading for each format, and Play plays the best. **Ctrl+F** searches it. The button at the top right with the PC, the receiver and the DAC opens the receiver: the play mode, other receivers and DACs, computers waiting to pair (**Allow**) and, under **Details for Experts**, every setting, the network to use and, for βETA OS, **Check for Update**. **⋯** has the small player (**Ctrl+Shift+M**), **Check for Updates…** and **Keep in Notification Area**, which starts it with Windows. To update a receiver from a file, drop the `.update` file on the window.
+
+**Without a receiver**, ETA Player plays on the PC's own outputs: in the panel at the top right, choose a device under **Play To**. It takes the device for itself (WASAPI exclusive), past Windows' mixer and volume, so turn your amp down first. Drivers marked **(ASIO)** work too, except 32-bit ones. A song at a sample rate or bit depth the device can't play is skipped, with the reason. DSD goes as DoP, or as it is with an ASIO driver that takes it.
 
 Settings live where Windows keeps audio settings: **Win+R → `mmsys.cpl` → Speakers (ETA) → Properties → ETA** (or Settings → Sound → More sound settings) has the send cycle and the receiver's buffer level ([Settings](#settings-send-cycle-and-buffer-level)).
 
