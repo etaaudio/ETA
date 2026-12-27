@@ -13,7 +13,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **Double-click a cover** to play its album from the first song.
 - **The remote plays a whole album** when its discs or folders were put together as one, in the format you chose.
 
-**ETA Player for Windows.** Not yet tried on a real Windows PC.
+**ETA Player for Windows**
 
 - **It reads tags, hears tempo and key, sorts and searches with the same code as the Mac.**
 - **Another click on Tempo sorts by key,** and that is remembered after a restart. A double-click on Genre or Format sorts by both.
