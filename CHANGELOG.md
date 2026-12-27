@@ -14,7 +14,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **DSD** goes as DoP, or as it is with an ASIO driver that takes it.
 - **A song the device can't play** is skipped, with the reason.
 
-On a real PC, S/PDIF up to 24-bit/192 kHz, a monitor, and ASIO up to 192 kHz with ETA Direct worked. Not tried yet: other ASIO drivers, native DSD, unplugging a device while it plays, and playing to a receiver after this change.
+On a real PC, S/PDIF up to 24-bit/192 kHz, a monitor, ASIO up to 192 kHz with ETA Direct, and playing to a receiver as before worked. Not tried yet: other ASIO drivers, DSD on the PC's own outputs, and unplugging a device while it plays.
 
 **Fixed**
 
