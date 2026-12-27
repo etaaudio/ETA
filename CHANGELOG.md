@@ -4,6 +4,30 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-27
+
+**ETA Player for Mac and Windows**
+
+- **Tidy Up Library (beta).** Unpacks .zip files, sets extra copies aside, joins split albums and sorts songs into folders. You see every list before anything moves, and Undo takes it back. Risk of data loss: make a backup first. It never goes online. ETA Meta, which does this work, is free but not open source.
+- **Album Art (beta), in Tidy Up.** See every album's cover and choose another picture from your computer.
+- **Stop** releases the output at once.
+- **The album that's playing glows** among the covers, and a click on the song's name opens it.
+- **Decade** is an order of its own.
+- **Search by sample rate**, such as 44.1 or 96.
+- **Covers show at once**, because small copies are kept on your computer.
+- **For your computer's own outputs:** choose the sample rate, convert what your device can't play, and add crossfeed for headphones or DSD.
+- **Folders dropped on the playlist** join the library too.
+- **Plainer words** in menus and messages.
+
+**New on the Mac**
+
+- **Plays without a receiver**, on the Mac's own outputs.
+- **One menu for the library**, with the folders in it.
+
+**Fixed**
+
+- **ETA Player for Mac:** a cover that disappears while it's being read no longer stops it.
+
 ## [2.0.7] - 2026-12-27
 
 **ETA Player on Macs without Liquid Glass**
