@@ -4,6 +4,18 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.0.7] - 2026-12-27
+
+**ETA Player on Macs without Liquid Glass**
+
+ETA Player has the plain look by itself where macOS has no Liquid Glass. On macOS 14 these parts of it work better now:
+
+- **The receiver panel** is only as tall as what it shows, without the large gap, and its ✕ keeps clear of a scroll bar that stays.
+- **The small player** moves when you drag its cover, not only by the upper edge, and the first click on it counts when another app is in front. Its button for the size and the receiver's icons are a little lower, clear of the title bar.
+- **Color, Tempo, Genre and Format** no longer touch the Playlist/Library switch. This one is for macOS 15 too.
+
+Tested with macOS 14's code on a newer Mac, not yet on a real Mac with macOS 14. With Liquid Glass (macOS 26 and later) nothing changes.
+
 ## [2.0.6] - 2026-12-26
 
 **ETA Player**
