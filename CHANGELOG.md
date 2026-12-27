@@ -4,14 +4,23 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.0.6] - 2026-12-26
+
 **ETA Player**
 
 - **A color wheel in the search.** Choose Color and drag the drop: the albums below follow, and it comes to rest on the nearest color your covers have. Click the color's name to keep it and search on.
 - **Add All** adds everything a search found to the playlist.
+- **The search stays over the covers** after you close it, in the same place. Click it to go on, or clear it there.
+- **Artists suggest themselves** while you type, also from part of the name: "bgees" suggests the Bee Gees. What you type after the name is kept.
 
 **Installing on Windows**
 
 - **The installer no longer asks for a network.** ETA uses the connected one Windows uses, and tries the others when no receiver answers there. To always use one, choose it under Network in ETA Player.
+
+**Fixed**
+
+- **Next and Previous end Standby on Linux and Windows too**, as on the Mac.
+- **ETA Player for Windows: + in the search** also adds songs that were found in spite of a typo.
 
 ## [2.0.5] - 2026-12-26
 
