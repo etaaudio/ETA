@@ -65,7 +65,7 @@ Write-Host "Windows build $build, test signing $(if ($signing) { 'on' } else { '
 
 try {
     Expect 'before: nothing of ETA' 0 0 ''
-    Expect 'install.ps1 stops: no such network adapter' (Run $setup '/IFACE="No such adapter"') 101 'uninstaller, empty folder'   # the setup itself makes that folder
+    Expect 'install.ps1 stops: no such network adapter' (Run $setup '/IFACE="No such adapter"') 101 'uninstaller'   # and no folder of ETA
     Expect 'installed' (Run $setup) 0 "uninstaller, files, $whole"
 
     # A file that differs, as after an update to come, and the sender's process show whether anything was touched

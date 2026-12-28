@@ -26,8 +26,8 @@ AppName=ETA
 AppVersion={#Version}
 AppPublisher=ETA Audio LLC
 AppPublisherURL=https://github.com/etaaudio/ETA
-; install.ps1 puts ETA in C:\Program Files\ETA; this is only where the uninstaller lives
-DefaultDirName={commonpf}\ETA
+; Only install.ps1 makes C:\Program Files\ETA. The setup would make it first, and leave it there empty when install.ps1 stops
+CreateAppDir=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 UninstallFilesDir={commonappdata}\ETA Setup

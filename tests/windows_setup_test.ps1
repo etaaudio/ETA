@@ -79,6 +79,7 @@ if ($IsWindows -and (Test-Path $iscc) -and -not (Test-Path "$env:ProgramFiles\ET
         $env:ETA_TEST_CODE = $c[0]
         $p = Start-Process (Join-Path $T 'setup.exe') '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
         Check "the setup, install.ps1 ends with $($c[0]): $($c[1])" ($p.ExitCode -eq $c[1]) $p.ExitCode
+        Check '  and it makes no folder of ETA itself' (-not (Test-Path "$env:ProgramFiles\ETA")) (Get-ChildItem "$env:ProgramFiles\ETA" -ErrorAction SilentlyContinue)
     }
     Start-Process "$env:ProgramData\ETA Setup\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
 }
