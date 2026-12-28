@@ -4,9 +4,9 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-## [2.3.1] - 2026-12-28
+## [2.4.0] - 2026-12-28
 
-A version for testers. ETA was searched for states it could get stuck in, and what was found is fixed.
+ETA was searched for states it could get stuck in, and what was found is fixed.
 
 **Music and receivers** (all computers)
 
