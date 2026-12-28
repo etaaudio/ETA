@@ -10,7 +10,7 @@ post_install() {
 post_upgrade() {
     sh /usr/lib/eta/migrate.sh
     systemctl daemon-reload
-    systemctl try-restart eta-rx
+    systemctl try-restart eta-rx eta-send   # what runs goes on with the new version
 }
 pre_remove() {
     systemctl disable --now eta-rx 2>/dev/null || true
@@ -18,5 +18,5 @@ pre_remove() {
 }
 post_remove() {
     systemctl daemon-reload
-    echo "eta-receiver: kept /etc/eta-rx.conf and /var/lib/eta-rx (pairing); delete them to forget everything"
+    echo "eta-receiver: kept /etc/eta-rx.conf and /var/lib/eta-rx (pairing), and a sender's /etc/default/eta-send and /var/lib/eta-send; delete them to forget everything"
 }

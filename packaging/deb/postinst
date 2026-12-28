@@ -19,6 +19,7 @@ sh /usr/lib/eta/first-config.sh
 U=${SUDO_USER:-}
 if [ -n "$U" ] && [ "$U" != root ]; then usermod -aG eta "$U" && echo "eta-receiver: added $U to group eta (log in again for eta-tui)"; fi
 systemctl daemon-reload
+systemctl try-restart eta-send || true   # a sender goes on with the new version
 [ $new = 0 ] || systemctl enable eta-rx >/dev/null 2>&1
 if systemctl is-enabled --quiet eta-rx 2>/dev/null; then
     systemctl restart eta-rx

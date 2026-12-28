@@ -22,7 +22,7 @@ if [ "${1:-}" = "--remove" ]; then
     # shellcheck disable=SC2086   # a list
     rm -f /usr/bin/eta-rx /usr/bin/eta-send /usr/bin/eta-tui /usr/bin/eta-setup $SENDER
     rm -rf /usr/lib/eta /usr/share/eta
-    echo "removed eta-rx (kept /etc/eta-rx.conf and /var/lib/eta-rx)"
+    echo "removed ETA (kept /etc/eta-rx.conf and /var/lib/eta-rx, and a sender's /etc/default/eta-send and /var/lib/eta-send)"
     exit 0
 fi
 
