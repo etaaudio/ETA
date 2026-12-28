@@ -69,12 +69,18 @@ else expect "the tarball's sender without systemd: stopped, with the reason" "ne
 
 mkdir "$T/bin"
 echo 'echo 0' > "$T/bin/id"
-echo 'case $* in *SHA256SUMS*) exit 22 ;; esac; : > "$5"' > "$T/bin/curl"
+echo 'case $* in *SHA256SUMS*) cat "$SUMS" > "$5" 2>/dev/null || exit 22 ;; *) : > "$5" ;; esac' > "$T/bin/curl"
+echo "$(sha256sum < /dev/null | cut -d' ' -f1)  eta-receiver_9.9.9_amd64.deb" > "$T/sums"; export SUMS="$T/sums"
 echo ': > "$ETA_CONF"' > "$T/bin/apt-get"   # the package writes a config, whatever the role
 echo '[ "$1" != is-enabled ] || [ -e "$ON" ]' > "$T/bin/systemctl"
 echo 'echo "eta-setup $*."' > "$T/bin/eta-setup"
 for f in "$T/bin/"*; do { echo '#!/bin/sh'; cat "$f"; } > "$T/x"; cat "$T/x" > "$f"; chmod +x "$f"; done
-setup desk receiver
+SUMS=$T/none; setup desk receiver
+expect "the release's checksums can't be had: not installed" "can't be checked.*Nothing was installed"
+echo "0  another.deb" > "$T/other"; SUMS=$T/other; setup desk receiver
+expect "a file without a checksum: not installed" "can't be checked.*Nothing was installed"
+[ ! -e "$T/desk/eta-rx.conf" ] || { echo "FAIL: installed all the same"; fails=$((fails + 1)); rm "$T/desk/eta-rx.conf"; }
+SUMS=$T/sums; setup desk receiver
 expect "first install of a receiver: goes through the choices" "^eta-setup receiver --reconfigure --yes\.$"
 : > "$T/desk/on"; setup desk receiver
 expect "a receiver again: only checks" "^eta-setup check\.$"

@@ -288,14 +288,12 @@ fetch "$BASE/$ASSET" "$TMP/$ASSET" || stop "download failed: $BASE/$ASSET
   (does release v$VERSION have a package for this machine? https://github.com/$REPO/releases)"
 SHA="sha256sum"
 command -v sha256sum >/dev/null 2>&1 || SHA="shasum -a 256"
-if fetch "$BASE/SHA256SUMS" "$TMP/SHA256SUMS" 2>/dev/null && grep -q " \*\{0,1\}$ASSET\$" "$TMP/SHA256SUMS"; then
-    want=$(grep " \*\{0,1\}$ASSET\$" "$TMP/SHA256SUMS" | cut -d' ' -f1)
-    have=$($SHA "$TMP/$ASSET" | cut -d' ' -f1)
-    [ "$want" = "$have" ] || stop "the download's SHA-256 doesn't match the release's SHA256SUMS: not installing it."
-    ok "SHA-256 matches the release's SHA256SUMS"
-else
-    say "note  release v$VERSION has no SHA256SUMS entry for it; installing over HTTPS without one"
-fi
+fetch "$BASE/SHA256SUMS" "$TMP/SHA256SUMS" || stop "couldn't get the SHA256SUMS of release v$VERSION, so the download can't be checked. Nothing was installed."
+want=$(grep " \*\{0,1\}$ASSET\$" "$TMP/SHA256SUMS" | cut -d' ' -f1)
+[ -n "$want" ] || stop "the SHA256SUMS of release v$VERSION has no line for $ASSET, so it can't be checked. Nothing was installed."
+have=$($SHA "$TMP/$ASSET" | cut -d' ' -f1)
+[ "$want" = "$have" ] || stop "the download's SHA-256 doesn't match the release's SHA256SUMS: not installing it."
+ok "SHA-256 matches the release's SHA256SUMS"
 
 # ---------------------------------------------------------------- install and set up
 

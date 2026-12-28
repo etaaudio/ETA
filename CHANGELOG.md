@@ -9,6 +9,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **Updating a Linux sender** with the `.deb` no longer turns its receiver back on.
 - **`get-eta.sh --receiver` on a machine that was a sender** turns the receiver on, and keeps its settings.
 - **The Linux tarball installs the sender too**, on systems with systemd such as Fedora. On others `get-eta.sh --sender` says at once that it can't.
+- **`get-eta.sh` installs nothing it can't check**: without a line for the file in the release's `SHA256SUMS` it stops, as on Windows.
 - **Updating a Linux sender** with `apt` or `pacman` restarts it, so the new version sends right away.
 - **Removing ETA from a Linux sender** stops the sender as well, and `apt purge` removes its settings too.
 - **A Windows setup that didn't finish says so**, on its last page and in `get-eta.ps1`, which no longer calls ETA installed. Unattended, it returns 101, or 102 while eta-tui is open.
