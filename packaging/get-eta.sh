@@ -49,8 +49,8 @@ why()  { echo "        - $*"; }
 stop() { echo; echo "get-eta: $*" >&2; exit 1; }
 
 # Questions come from the terminal: piped from curl, stdin is this script.
-TTY=""
-if [ "$YES" = 0 ] && [ "$FAKE" = 0 ] && { : < /dev/tty; } 2>/dev/null; then TTY=/dev/tty; fi
+TTY=""   # in ( ), as where there is none, sh would end here without a word
+if [ "$YES" = 0 ] && [ "$FAKE" = 0 ] && ( : < /dev/tty ) 2>/dev/null; then TTY=/dev/tty; fi
 ask() {   # ask <question> <default>: REPLY
     REPLY=$2
     [ -n "$TTY" ] || return 0

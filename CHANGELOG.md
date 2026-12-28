@@ -10,6 +10,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **`get-eta.sh --receiver` on a machine that was a sender** turns the receiver on, and keeps its settings.
 - **The Linux tarball installs the sender too**, on systems with systemd such as Fedora. On others `get-eta.sh --sender` says at once that it can't.
 - **`get-eta.sh` installs nothing it can't check**: without a line for the file in the release's `SHA256SUMS` it stops, as on Windows.
+- **`get-eta.sh` without a terminal**, as from `ssh` with a command, installs what it suggests. It ended without a word.
 - **`get-eta.sh` knows the version the tarball installed**, so it no longer replaces a newer one with the latest release unasked.
 - **Updating a Linux sender** with `apt` or `pacman` restarts it, so the new version sends right away.
 - **Removing ETA from a Linux sender** stops the sender as well, and `apt purge` removes its settings too.

@@ -89,6 +89,10 @@ expect "a sender that is to be a receiver: turned on, with the config it has" "^
 setup desk sender
 expect "a sender" "^eta-setup sender --yes\.$"
 
+# this machine itself, or what its message says of it, and no terminal: as from ssh with a command, or a script
+OUT=$(ETA_VERSION_LATEST=9.9.9 setsid -w sh packaging/get-eta.sh --dry-run --receiver < /dev/null 2>&1)
+expect "without a terminal: goes on with what it suggests" "ETA 9.9.9|^get-eta: "
+
 OUT=$(ETA_INSTALLED=10.0.0 ETA_PROCFS=$T/desk/proc ETA_DT=$T/desk/dt ETA_OS_RELEASE=$T/desk/os ETA_UNAME_M=x86_64 ETA_DPKG_ARCH=amd64 ETA_DESKTOP=1 ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run 2>&1)
 expect "never downgrades without --version" "ETA 10.0.0 is installed, newer than the latest release \(9.9.9\)"
 OUT=$(ETA_INSTALLED=0.1.0 ETA_PROCFS=$T/desk/proc ETA_DT=$T/desk/dt ETA_OS_RELEASE=$T/desk/os ETA_UNAME_M=x86_64 ETA_DPKG_ARCH=amd64 ETA_DESKTOP=1 ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run 2>&1)
