@@ -7,6 +7,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 **Fixed**
 
 - **Updating a Linux sender** with the `.deb` no longer turns its receiver back on.
+- **`get-eta.sh --receiver` on a machine that was a sender** turns the receiver on, and keeps its settings.
+- **The Linux tarball installs the sender too**, on systems with systemd such as Fedora. On others `get-eta.sh --sender` says at once that it can't.
 - **Removing ETA from a Linux sender** stops the sender as well.
 
 ## [2.3.0] - 2026-12-28

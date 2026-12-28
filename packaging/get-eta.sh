@@ -16,7 +16,7 @@
 #                                         --yes         ask nothing, take the suggestions
 #                                         --dry-run     say what it would do, change nothing
 # Tests fake the machine with ETA_UNAME_S, ETA_UNAME_M, ETA_DPKG_ARCH, ETA_OS_RELEASE, ETA_PROCFS,
-# ETA_DT, ETA_DESKTOP (1/0), ETA_VERSION_LATEST and ETA_INSTALLED. SPDX-License-Identifier: MIT
+# ETA_DT, ETA_DESKTOP (1/0), ETA_VERSION_LATEST, ETA_INSTALLED and ETA_CONF. SPDX-License-Identifier: MIT
 set -u
 
 REPO=etaaudio/ETA
@@ -24,6 +24,7 @@ URL="https://raw.githubusercontent.com/$REPO/main/packaging/get-eta.sh"
 PROC=${ETA_PROCFS:-/proc}
 DT=${ETA_DT:-/proc/device-tree}
 OS_RELEASE=${ETA_OS_RELEASE:-/etc/os-release}
+CONF=${ETA_CONF:-/etc/eta-rx.conf}
 FAKE=0
 [ -n "${ETA_PROCFS:-}${ETA_UNAME_S:-}" ] && FAKE=1
 ROLE="" VERSION="" YES=0 DRY=0 PINNED=0
@@ -205,6 +206,7 @@ else
            else KIND=tarball; fi ;;
     esac
     [ "$ID" = gentoo ] && KIND=tarball   # the ebuild compiles; the tarball doesn't have to
+    [ "$KIND:$ROLE" != tarball:sender ] || [ -d /run/systemd/system ] || stop "ETA's Linux sender needs systemd, which this system doesn't run. It can be a receiver (--receiver)."
 fi
 
 fetch() {   # fetch <url> <file>
@@ -264,13 +266,15 @@ if [ -n "$HAVE" ] && [ "$HAVE" != unknown ]; then
 fi
 
 BEFORE=0
-[ "$FAKE" = 0 ] && [ -e /etc/eta-rx.conf ] && BEFORE=1
+[ -e "$CONF" ] && BEFORE=1
+# The packages write the receiver's config on a sender too: it doesn't say that the receiver is on.
+receiver_on() { ! command -v systemctl >/dev/null 2>&1 || systemctl is-enabled --quiet eta-rx 2>/dev/null; }
 if [ "$DRY" = 1 ]; then
     echo
     say "plan: download $BASE/$ASSET"
     case $PLATFORM:$ROLE in
         mac:*) say "plan: install it with installer(8) (Core Audio restarts if the ETA driver changed), then: eta status" ;;
-        *:receiver) say "plan: install it, then: eta-setup receiver$( [ "$BEFORE" = 1 ] && echo " (config kept: check only)")" ;;
+        *:receiver) say "plan: install it, then: eta-setup receiver$( [ "$BEFORE" = 1 ] && { receiver_on && echo " (config kept: check only)" || echo " (config kept)"; })" ;;
         *:sender) say "plan: install it, then: eta-setup sender" ;;
     esac
     exit 0
@@ -337,6 +341,9 @@ ARGS=""
 if [ "$ROLE" = sender ]; then
     # shellcheck disable=SC2086
     eta-setup sender $ARGS < "$IN"
+elif [ "$BEFORE" = 1 ] && ! receiver_on; then
+    # shellcheck disable=SC2086
+    eta-setup receiver $ARGS < "$IN"   # keeps the config, unless told otherwise, and turns the receiver on
 elif [ "$BEFORE" = 1 ]; then
     say "kept /etc/eta-rx.conf and the pairing from before. To redo the port and DAC: sudo eta-setup --reconfigure"
     echo

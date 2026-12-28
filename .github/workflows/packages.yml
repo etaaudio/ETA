@@ -51,6 +51,10 @@ jobs:
           sleep 2
           systemctl is-active eta-rx
           sudo eta-rx --status | head -c 300; echo
+          # on a sender, an update leaves the receiver off
+          sudo systemctl disable --now eta-rx; sudo systemctl enable eta-send
+          sudo sh /tmp/eta-receiver-*/install.sh
+          if systemctl is-enabled eta-rx; then exit 1; fi
           sudo sh /tmp/eta-receiver-*/install.sh --remove
       - uses: actions/upload-artifact@v4
         with:
