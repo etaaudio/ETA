@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs tests side by side, and fails unless each one of them said how it ended: one that nobody waited for is no pass.
-# sh tests/together.sh 'command' 'another one'...   Without any it tests itself.
+# sh tests/together.sh 'command' 'another one'...   or -f <file with a command on each line>   Without any it tests itself.
 # SPDX-License-Identifier: MIT
 set -u
 D=$(mktemp -d) || exit 1
@@ -17,7 +17,17 @@ if [ $# = 0 ]; then
     expect 1 "FAILED (3): exit 3" true "exit 3"
     # shellcheck disable=SC2016
     expect 1 "NO RESULT: kill" 'kill -9 $PPID; sleep 1' true
+    printf 'echo "a  b" | grep -q "a  b"\n\ntrue' > "$D/list"
+    expect 0 "all 2 passed" -f "$D/list"
+    : > "$D/list"
+    expect 1 "no commands in" -f "$D/list"
     exit $fails
+fi
+
+if [ "$1" = -f ]; then
+    list=$2; set --
+    while IFS= read -r c || [ -n "$c" ]; do [ -z "$c" ] || set -- "$@" "$c"; done < "$list"
+    [ $# -gt 0 ] || { echo "no commands in $list"; exit 1; }
 fi
 
 n=0
