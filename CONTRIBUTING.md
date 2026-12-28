@@ -23,6 +23,7 @@ ETA links to its parts, so most changes belong in one of them: [eta-protocol](ht
 sh tests/run.sh                                  # unit tests (SAN=undefined on a Raspberry Pi 4)
 sh tests/ci_loopback.sh                          # Linux: bit-perfect loopback, no root needed
 sh tests/mac.sh                                  # Mac: everything, installers included
+sh tests/together.sh 'one test' 'another'        # side by side; fails unless each one says how it ended
 ```
 
 CI runs all of these on every push and pull request ([.github/workflows/ci.yml](.github/workflows/ci.yml)). Hardware-dependent changes (ALSA, BPF, real-time) should also say what you ran by hand; see [docs/TESTING.md](docs/TESTING.md).
