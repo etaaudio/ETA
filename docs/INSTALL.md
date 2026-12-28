@@ -178,7 +178,7 @@ A receiver pairs with every sender it hears, up to 8, and a sender with the firs
 
 **Several senders (a Mac and a Windows PC, say):** a receiver keeps up to 8 paired senders, and there's nothing to switch. With `pair_all = off`, pair the extra ones once from the receiver's TUI (`p`, pick the sender, Enter). Whichever sender starts playing first has the DAC until it stops; the other waits and takes over within about a second of the first one stopping. In the receiver's pairing popup, Enter on a paired sender unpairs just that one, and `u` unpairs them all.
 
-Pairing currently follows **MAC addresses**: a different Ethernet adapter, or switching between cable and Wi-Fi, means pairing again. Key-based pairing that removes this is planned.
+Pairing follows the **device ID** that each end makes once and keeps: with another Ethernet adapter, or after switching between cable and Wi-Fi, you don't pair again. Only versions so old that they send no ID are recognised by their MAC address. The ID can be copied, so it is no protection ([SECURITY.md](../SECURITY.md)); key-based pairing is planned.
 
 ## 4. Wi-Fi (experimental)
 
@@ -186,10 +186,10 @@ ETA v1 was designed for a cable (2,000 packets/s, 50 ms buffer, no retransmissio
 
 1. Mac: `eta interfaces`, then `eta interface en0` (or `i` in `eta-tui`).
 2. Receiver: set `interface = wlan0` in `/etc/eta-rx.conf`, `sudo systemctl restart eta-rx`.
-3. Re-pair both ends (section 3).
-4. On the Mac, set **System Settings → Wi-Fi → (network) Details → Private Wi-Fi address** to **Fixed**, or the Mac's Wi-Fi MAC may rotate and break pairing.
+3. The pairing stays (section 3).
+4. On the Mac, set **System Settings → Wi-Fi → (network) Details → Private Wi-Fi address** to **Fixed**, or the Mac's Wi-Fi MAC may change, which interrupts the music.
 
-Back to the cable: `eta interface auto`, `interface = eth0`, re-pair.
+Back to the cable: `eta interface auto`, `interface = eth0`.
 
 ## 5. Troubleshooting
 

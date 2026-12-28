@@ -2,17 +2,18 @@
 
 ## The current state: no authentication, no encryption
 
-ETA 0.1 (protocol version 1) has **no authentication and no encryption** (SPEC 14).
+The ETA protocol (version 1) has **no authentication and no encryption** (SPEC 14).
 
 *   Anyone who can send Ethernet frames on the same link or network can **inject audio** into a receiver, or **send control messages** (open, close, pair) to either end.
 *   Anyone on the link can **listen** to the audio.
 *   A receiver **pairs every sender that asks** by default, up to 8, and a paired sender can interrupt the music. `pair_all = off` in `/etc/eta-rx.conf` pairs only the first by itself.
-*   Pairing only filters by **MAC address**, which is trivial to copy.
-*   On the Mac, any local process can attach to `etad`'s plug-in service and read the audio the device is playing (the code-signing check on that service is not in yet). The status sockets are limited to admins (`/var/run/eta/etad.sock`) and to group `eta` (`/run/eta-rx/eta-rx.sock`).
+*   Pairing is **not authentication**. It recognises a sender by the device ID it sends, or else by its address (MAC or link-local IPv6). Anyone on the network can copy these and take over a pairing.
+*   On the Mac, `etad` gives the audio the device is playing only to root and to the user that Core Audio's plug-ins run as (`_coreaudiod`). It doesn't check the program's code signature yet, so any program running as one of these can read it.
+*   The status sockets are limited to admins on the Mac (`/var/run/eta/etad.sock`) and to group `eta` on Linux (`/run/eta-rx/eta-rx.sock`, `/run/eta-send/eta-send.sock`). An `eta-send` you start as yourself on Linux is only yours.
 
 **Use it on a direct cable between machines you own, or a network you trust.** Do not use it on shared, public or untrusted networks, including shared Wi-Fi.
 
-What is already in place: every length field is checked before reading, control messages are bounded, ERROR replies are rate-limited, the receiver drops audio from anyone but its paired sender before parsing it, `etad` drops root after opening its network devices, and the receiver runs as an unprivileged user with three capabilities.
+What is already in place: every length field is checked before reading, control messages are bounded, ERROR replies are rate-limited, the receiver drops audio from anyone but its paired sender before parsing it, `etad` drops root after opening its network devices, and the receiver runs as an unprivileged user with four capabilities (`CAP_NET_RAW`, `CAP_NET_ADMIN`, `CAP_SYS_NICE`, `CAP_IPC_LOCK`). `eta-rx` takes no updates over the network; for systems that do, update files are signed with Ed25519, and the receiver must check that before it uses anything in them (SPEC 14).
 
 ## Planned
 
