@@ -45,9 +45,10 @@ if (-not $IsWindows) {
     $zip = Join-Path $T 'zip'; New-Item -ItemType Directory (Join-Path $zip 'driver') | Out-Null
     Set-Content (Join-Path $zip 'driver/package.cer') x
     Set-Content (Join-Path $zip 'install.ps1') (Source 'packaging/windows/install.ps1')
-    # <exit code of eta-driver.exe> [<build of Windows>]: install.ps1's own (1: it stopped with an error), and whether it started eta-send again
+    # <exit code of eta-driver.exe> [<build of Windows>]: install.ps1's own (1: it stopped with an error), whether it ran eta-driver.exe, which notes it, and whether it started eta-send again
     function Install($code, $build = 22000) {
-        foreach ($p in 'eta-send.exe', 'eta-driver.exe') { Set-Content (Join-Path $zip $p) "#!/bin/sh`nexit $code"; chmod +x (Join-Path $zip $p) }
+        Remove-Item "$T/ran" -ErrorAction SilentlyContinue
+        foreach ($p in 'eta-send.exe', 'eta-driver.exe') { Set-Content (Join-Path $zip $p) "#!/bin/sh`necho $p >> '$T/ran'`nexit $code"; chmod +x (Join-Path $zip $p) }
         foreach ($f in 'Write-Host', 'Get-Process', 'Stop-Process', 'Wait-Process', 'Start-Sleep', 'Stop-ScheduledTask', 'Get-ScheduledTask', 'Unregister-ScheduledTask', 'Get-PnpDevice', 'pnputil', 'Get-ItemProperty', 'Set-ItemProperty',
             'Import-Certificate', 'New-ScheduledTaskAction', 'New-ScheduledTaskTrigger', 'New-ScheduledTaskPrincipal', 'New-ScheduledTaskSettingsSet', 'Register-ScheduledTask') { Set-Item "function:$f" { } }
         function bcdedit { 'testsigning             Yes' }
@@ -58,12 +59,12 @@ if (-not $IsWindows) {
         $did = [Collections.Generic.List[string]]::new(); $global:LASTEXITCODE = 0
         $env:ProgramFiles, $env:ProgramData = $T, $T
         try { & (Join-Path $zip 'install.ps1') | Out-Null; $end = $LASTEXITCODE } catch { $end = 1; $script:why = "$_" }
-        "$end, eta-send $(if ($did) { 'started' } else { 'stopped' })"
+        "$end, driver $(if ((Get-Content "$T/ran" -ErrorAction SilentlyContinue) -contains 'eta-driver.exe') { 'tried' } else { 'left out' }), eta-send $(if ($did) { 'started' } else { 'stopped' })"
     }
-    foreach ($c in @(0, '0, eta-send started'), @(3, '3, eta-send started'), @(1, '1, eta-send started')) {
+    foreach ($c in @(0, '0, driver tried, eta-send started'), @(3, '3, driver tried, eta-send started'), @(1, '1, driver tried, eta-send started')) {
         $got = Install $c[0]; Check "install.ps1, eta-driver.exe ends with $($c[0]): $($c[1])" ($got -eq $c[1]) $got, $why
     }
-    $got = Install 1 19045; Check 'install.ps1, Windows 10: leaves the driver out' ($got -eq '0, eta-send started') $got, $why
+    $got = Install 1 19045; Check 'install.ps1, Windows 10: leaves the driver out' ($got -eq '0, driver left out, eta-send started') $got, $why
     Check 'install.ps1 says that it was the driver' ($why -match 'Speakers \(ETA\) could not be installed') $why
 }
 
@@ -71,17 +72,20 @@ $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
 if ($IsWindows -and (Test-Path $iscc) -and -not (Test-Path "$env:ProgramFiles\ETA")) {
     $zip = Join-Path $T 'payload'; New-Item -ItemType Directory $zip | Out-Null
     Copy-Item (Join-Path $root 'LICENSE') $zip
+    # It notes the code it ends with: one that never ran, or got no code (78), would pass for one that ends with 0.
     # 77: it got the module paths of PowerShell 7, which runs this, and Windows PowerShell can't load what is there
-    Set-Content (Join-Path $zip 'install.ps1') 'param($Interface) if ($env:PSModulePath -match "\\PowerShell\\7\\") { exit 77 }; exit [int]$env:ETA_TEST_CODE'
+    Set-Content (Join-Path $zip 'install.ps1') 'param($Interface) if ($env:PSModulePath -match "\\PowerShell\\7\\") { exit 77 }; if (-not $env:ETA_TEST_CODE) { exit 78 }; Add-Content $env:ETA_TEST_RAN $env:ETA_TEST_CODE; exit [int]$env:ETA_TEST_CODE'
+    $env:ETA_TEST_RAN = Join-Path $T 'ran'
     & $iscc /Q "/DPayload=$zip" "/O$T" /Fsetup (Join-Path $root 'packaging\windows\eta-setup.iss')
     if ($LASTEXITCODE) { throw 'ISCC failed' }
     foreach ($c in @(0, 0), @(1, 101), @(2, 102), @(3, 0)) {
-        $env:ETA_TEST_CODE = $c[0]
+        $env:ETA_TEST_CODE = $c[0]; Remove-Item $env:ETA_TEST_RAN -ErrorAction SilentlyContinue
         $p = Start-Process (Join-Path $T 'setup.exe') '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
-        Check "the setup, install.ps1 ends with $($c[0]): $($c[1])" ($p.ExitCode -eq $c[1]) $p.ExitCode
+        $ran = @(Get-Content $env:ETA_TEST_RAN -ErrorAction SilentlyContinue) -join ', '
+        Check "the setup, install.ps1 ends with $($c[0]): $($c[1])" ($p.ExitCode -eq $c[1] -and $ran -eq "$($c[0])") "the setup ended with $($p.ExitCode), install.ps1 $(if ($ran) { "with $ran" } else { 'never ran, or without its code' })"
         Check '  and it makes no folder of ETA itself' (-not (Test-Path "$env:ProgramFiles\ETA")) (Get-ChildItem "$env:ProgramFiles\ETA" -ErrorAction SilentlyContinue)
     }
     Start-Process "$env:ProgramData\ETA Setup\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
-}
+} elseif ($IsWindows -and $env:GITHUB_ACTIONS) { Check 'the real setup was tested' $false 'Inno Setup is missing, or ETA is still installed from the test before' }
 Remove-Item -Recurse -Force $T
 if ($fails) { Write-Output "windows_setup_test: $fails failed"; exit 1 }
