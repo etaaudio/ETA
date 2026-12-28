@@ -8,8 +8,8 @@ $T = Join-Path ([IO.Path]::GetTempPath()) "eta-test-$PID"
 New-Item -ItemType Directory $T | Out-Null
 $fails = 0
 function Check($what, $ok, $got) { if ($ok) { Write-Output "ok: $what" } else { Write-Output "FAIL: $what"; $got | ForEach-Object { Write-Output "    $_" }; $script:fails++ } }
-# <script>: its text without the check for an administrator
-function Source($file) { (Get-Content -Raw (Join-Path $root $file)) -replace '\(\[Security\.Principal\.WindowsPrincipal\][\s\S]*?::Administrator\)', '$true' }
+# <script>: its text without the check for an administrator, and with $build for this Windows' own
+function Source($file) { (Get-Content -Raw (Join-Path $root $file)) -replace '\(\[Security\.Principal\.WindowsPrincipal\][\s\S]*?::Administrator\)', '$true' -replace '\[Environment\]::OSVersion\.Version\.Build', '$build' }
 
 $getEta = [scriptblock]::Create((Source 'packaging/get-eta.ps1'))
 # <exit code of the setup> [<programs that run>]: what get-eta.ps1 says
@@ -45,8 +45,8 @@ if (-not $IsWindows) {
     $zip = Join-Path $T 'zip'; New-Item -ItemType Directory (Join-Path $zip 'driver') | Out-Null
     Set-Content (Join-Path $zip 'driver/package.cer') x
     Set-Content (Join-Path $zip 'install.ps1') (Source 'packaging/windows/install.ps1')
-    # <exit code of eta-driver.exe>: install.ps1's own (1: it stopped with an error), and whether it started eta-send again
-    function Install($code) {
+    # <exit code of eta-driver.exe> [<build of Windows>]: install.ps1's own (1: it stopped with an error), and whether it started eta-send again
+    function Install($code, $build = 22000) {
         foreach ($p in 'eta-send.exe', 'eta-driver.exe') { Set-Content (Join-Path $zip $p) "#!/bin/sh`nexit $code"; chmod +x (Join-Path $zip $p) }
         foreach ($f in 'Write-Host', 'Get-Process', 'Stop-Process', 'Wait-Process', 'Start-Sleep', 'Stop-ScheduledTask', 'Get-ScheduledTask', 'Unregister-ScheduledTask', 'Get-PnpDevice', 'pnputil', 'Get-ItemProperty', 'Set-ItemProperty',
             'Import-Certificate', 'New-ScheduledTaskAction', 'New-ScheduledTaskTrigger', 'New-ScheduledTaskPrincipal', 'New-ScheduledTaskSettingsSet', 'Register-ScheduledTask') { Set-Item "function:$f" { } }
@@ -63,6 +63,7 @@ if (-not $IsWindows) {
     foreach ($c in @(0, '0, eta-send started'), @(3, '3, eta-send started'), @(1, '1, eta-send started')) {
         $got = Install $c[0]; Check "install.ps1, eta-driver.exe ends with $($c[0]): $($c[1])" ($got -eq $c[1]) $got, $why
     }
+    $got = Install 1 19045; Check 'install.ps1, Windows 10: leaves the driver out' ($got -eq '0, eta-send started') $got, $why
     Check 'install.ps1 says that it was the driver' ($why -match 'Speakers \(ETA\) could not be installed') $why
 }
 

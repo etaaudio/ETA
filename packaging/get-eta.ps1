@@ -3,7 +3,7 @@
 # Downloads the latest release's ETA-<version>-windows-setup.exe, checks its SHA-256 against the
 # release's SHA256SUMS and runs it.
 # Running it again updates ETA and keeps its settings.
-# $env:ETA_DRIVER = '1' first takes the setup with the Speakers (ETA) driver, for testers: it needs Windows' test mode.
+# $env:ETA_DRIVER = '1' first takes the setup with the Speakers (ETA) driver, for testers: it needs Windows 11 in test mode.
 # A PC that has that driver gets it anyway.
 # $env:ETA_VERSION = '0.3.4' first picks a version. Run through iex, so it returns, never exits.
 & {

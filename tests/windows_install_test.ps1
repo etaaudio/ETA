@@ -85,9 +85,8 @@ try {
     Expect 'with the driver, test signing off: all but the driver' (Run $testerSetup) 0 "uninstaller, files, $whole" $tester
     if ($signing) {
         bcdedit /set testsigning on | Out-Null
-        # The driver is for Windows builds from 22000 on (its .inf). On an older one Windows refuses it: the rest is installed, and the exit code says that something isn't
         if ($build -ge 22000) { Expect 'with the driver' (Run $testerSetup) 0 "uninstaller, files, $whole, certificate, device, driver" $tester }
-        else { Expect 'with the driver, which Windows refuses: all but the driver' (Run $testerSetup) 101 "uninstaller, files, $whole, certificate(, device without a driver)?(, driver)?" $tester }
+        else { Expect 'with the driver, on a Windows before 11: all but the driver' (Run $testerSetup) 0 "uninstaller, files, $whole" $tester }
     }
     Expect 'removed, with the driver and its certificate' (Run $uninstall) 0 '' $tester
     if ((Test-Signing) -ne $signing) { Write-Host 'FAIL: removing it changed test signing'; $fails++ }

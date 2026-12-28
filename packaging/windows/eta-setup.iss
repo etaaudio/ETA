@@ -3,7 +3,7 @@
 ; driver and never asks for Windows' test mode; with /DDriver, <name>-tester-driver.exe, it has Speakers (ETA).
 ; It runs the zip's own install.ps1 and, to remove, uninstall.ps1: one way to install ETA, not two.
 ; It doesn't ask for a network: eta-send uses Windows' own, or another one where the receiver answers. The one with the driver first checks
-; test signing (the driver is test-signed until it is attestation-signed: without it, install.ps1 leaves Speakers (ETA) out).
+; for Windows 11 and test signing (the driver is test-signed until it is attestation-signed: without them, install.ps1 leaves Speakers (ETA) out).
 ; Unattended:  ETA-<v>-windows-setup.exe /VERYSILENT /IFACE="Ethernet 2"   (/IFACE: always this adapter)
 ; Exit codes: 0 installed; 101 install.ps1 stopped before the end; 102 nothing was changed, as eta-tui is open;
 ; Inno Setup's own (1 to 8; 2 and 5: cancelled). get-eta.ps1 puts them into words.
@@ -79,11 +79,16 @@ begin
 end;
 
 #ifdef Driver
-{ Without test signing: ETA Direct (ASIO) only. A silent install goes ahead. }
+{ Before Windows 11, or without test signing: ETA Direct (ASIO) only. A silent install goes ahead. }
 function InitializeSetup(): Boolean;
 begin
-  Result := TestSigningOn() or
-    (SuppressibleMsgBox('Windows is not in test-signing mode, so ETA installs without its Windows driver: choose ETA Direct as the ASIO output ' +
+  if (GetWindowsVersion and $FFFF) < 22000 then   { the build that the driver's .inf asks for }
+    Result := SuppressibleMsgBox('Speakers (ETA), the beta driver in this installer, needs Windows 11, and this Windows is older. ETA installs without it: ' +
+           'choose ETA Direct as the ASIO output in a DAW or player, or play files in ETA Player.' + #13#10#13#10 +
+           'Install ETA now?', mbConfirmation, MB_OKCANCEL, IDOK) = IDOK
+  else
+    Result := TestSigningOn() or
+      (SuppressibleMsgBox('Windows is not in test-signing mode, so ETA installs without its Windows driver: choose ETA Direct as the ASIO output ' +
            'in a DAW or player, or play files in ETA Player. Speakers (ETA), for the rest of Windows, needs that driver, which is beta and test-signed.' + #13#10#13#10 +
            'To add Speakers (ETA) later: make a restore point, turn Secure Boot off in your PC''s firmware settings, ' +
            'run  bcdedit /set testsigning on  in an administrator Command Prompt, restart, and run this installer again.' + #13#10#13#10 +
@@ -91,7 +96,7 @@ begin
 end;
 #endif
 
-{ install.ps1 from the extracted zip: copies to C:\Program Files\ETA, adds ETA Direct and (if it is in here, and test signing is on) Speakers (ETA), starts eta-send at logon. }
+{ install.ps1 from the extracted zip: copies to C:\Program Files\ETA, adds ETA Direct and (if it is in here, on Windows 11 with test signing on) Speakers (ETA), starts eta-send at logon. }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code: Integer;

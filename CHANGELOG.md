@@ -17,6 +17,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **A Windows setup that didn't finish says so**, on its last page and in `get-eta.ps1`, which no longer calls ETA installed. Unattended, it returns 101, or 102 while eta-tui is open.
 - **Ctrl-C in `eta-play`** (Mac) stops it also without `etad`, where it went on with the next file.
 - **`get-eta.ps1` says at once that ETA is installed.** With ETA Player opened from the setup's last page, it waited until that was closed.
+- **The driver for Speakers (ETA) needs Windows 11** (beta): it never installed on Windows 10. There, the installer for testers now says so before it starts, and installs the rest of ETA.
 - **If only the driver for Speakers (ETA) can't be installed** (beta, Windows), the rest of ETA is, and the sender starts again.
 
 ## [2.3.0] - 2026-12-28
