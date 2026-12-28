@@ -189,7 +189,7 @@ ETA v1 was designed for a cable (2,000 packets/s, 50 ms buffer, no retransmissio
 3. The pairing stays (section 3).
 4. On the Mac, set **System Settings → Wi-Fi → (network) Details → Private Wi-Fi address** to **Fixed**, or the Mac's Wi-Fi MAC may change, which interrupts the music.
 
-Back to the cable: `eta interface auto`, `interface = eth0`, re-pair.
+Back to the cable: `eta interface auto`, `interface = eth0`.
 
 ## 5. Troubleshooting
 
