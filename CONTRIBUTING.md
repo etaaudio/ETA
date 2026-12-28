@@ -24,6 +24,7 @@ sh tests/run.sh                                  # unit tests (SAN=undefined on 
 sh tests/ci_loopback.sh                          # Linux: bit-perfect loopback, no root needed
 sh tests/mac.sh                                  # Mac: everything, installers included
 sh tests/together.sh 'one test' 'another'        # side by side; fails unless each one says how it ended
+sh tests/together.sh -c . 'one' 'another'        # each in a copy of its own, which it makes, checks and removes
 powershell -ExecutionPolicy Bypass -File tests\wsl.ps1 <distribution> <list>   # the same in a Linux on a Windows PC, a command on each line of the list
 ```
 
