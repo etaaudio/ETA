@@ -18,6 +18,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **Ctrl-C in `eta-play`** (Mac) stops it also without `etad`, where it went on with the next file.
 - **`get-eta.ps1` says at once that ETA is installed.** With ETA Player opened from the setup's last page, it waited until that was closed.
 - **The driver for Speakers (ETA) needs Windows 11** (beta): it never installed on Windows 10. There, the installer for testers now says so before it starts, and installs the rest of ETA.
+- **`uninstall.ps1` says when Speakers (ETA) isn't gone yet** (beta, Windows): only after a restart, or still installed, and how to remove it.
 - **If only the driver for Speakers (ETA) can't be installed** (beta, Windows), the rest of ETA is, and the sender starts again.
 
 ## [2.3.0] - 2026-12-28
