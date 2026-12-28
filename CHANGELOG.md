@@ -15,6 +15,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **Updating a Linux sender** with `apt` or `pacman` restarts it, so the new version sends right away.
 - **Removing ETA from a Linux sender** stops the sender as well, and `apt purge` removes its settings too.
 - **A Windows setup that didn't finish says so**, on its last page and in `get-eta.ps1`, which no longer calls ETA installed. Unattended, it returns 101, or 102 while eta-tui is open.
+- **Ctrl-C in `eta-play`** (Mac) stops it also without `etad`, where it went on with the next file.
 - **If only the driver for Speakers (ETA) can't be installed** (beta, Windows), the rest of ETA is, and the sender starts again.
 
 ## [2.3.0] - 2026-12-28

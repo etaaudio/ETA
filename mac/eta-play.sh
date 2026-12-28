@@ -15,7 +15,6 @@ tmp=$(mktemp -d)
 if command -v eta >/dev/null 2>&1 && eta status >/dev/null 2>&1; then
     mode=etad   # a second sender on the same Mac would confuse the receiver: use the daemon
     trap 'eta play --stop >/dev/null 2>&1; rm -rf "$tmp"' EXIT
-    trap 'exit 130' INT TERM
 else
     mode=send
     send="$here/../eta-sender/linux/eta-send/eta-send-mac"
@@ -25,8 +24,9 @@ else
     sudo -v || exit 1   # ask for the password once, up front...
     ( while sleep 60; do sudo -n true 2>/dev/null || exit; done ) &   # ...and keep it fresh through long playlists
     keep=$!
-    trap 'kill $keep 2>/dev/null; rm -rf "$tmp"' EXIT INT TERM
+    trap 'kill $keep 2>/dev/null; rm -rf "$tmp"' EXIT
 fi
+trap 'exit 130' INT TERM
 
 play() {
     f=$1
