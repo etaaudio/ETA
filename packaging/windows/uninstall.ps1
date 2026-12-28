@@ -19,6 +19,7 @@ Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 
 
 Write-Host 'removing Speakers (ETA) and its driver package'
 & (Join-Path $dest 'eta-driver.exe') remove
+$driver = $LASTEXITCODE   # said at the end; pnputil, below, sets it anew
 # Driver store entries whose original name is ours
 $cur = $null
 foreach ($line in (pnputil /enum-drivers)) {
@@ -45,7 +46,9 @@ Set-Location $env:TEMP
 Remove-Item -Recurse -Force $dest
 Remove-Item -Force (Join-Path $env:LOCALAPPDATA 'ETA\eta-send.sock'), (Join-Path $env:LOCALAPPDATA 'ETA\direct.ring'), (Join-Path $env:LOCALAPPDATA 'ETA\playlist.txt') -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force (Join-Path $env:LOCALAPPDATA 'ETA\decoded') -ErrorAction SilentlyContinue
-Write-Host 'ETA removed.'
+if ($driver -eq 3) { Write-Host 'ETA removed. Restart Windows to finish: Speakers (ETA) is gone after the restart.' }
+elseif ($driver) { Write-Host "ETA removed, but Speakers (ETA) is still installed (eta-driver.exe ended with $driver). To remove it: Device Manager > Sound, video and game controllers > ETA." }
+else { Write-Host 'ETA removed.' }
 if ($added -and (bcdedit /enum '{current}') -match 'testsigning\s+Yes') {
     Write-Host 'Test signing is still on, which lets any test-signed driver load. Unless another driver needs it:'
     Write-Host '  bcdedit /set testsigning off   then restart, and turn Secure Boot back on in your firmware settings.'

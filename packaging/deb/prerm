@@ -2,5 +2,6 @@
 set -e
 if [ "$1" = remove ]; then
     systemctl disable --now eta-rx 2>/dev/null || true
+    systemctl disable --now eta-send 2>/dev/null || true
     systemctl disable eta-firstboot 2>/dev/null || true   # enabled only in the ETA image
 fi

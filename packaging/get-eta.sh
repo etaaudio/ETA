@@ -16,7 +16,7 @@
 #                                         --yes         ask nothing, take the suggestions
 #                                         --dry-run     say what it would do, change nothing
 # Tests fake the machine with ETA_UNAME_S, ETA_UNAME_M, ETA_DPKG_ARCH, ETA_OS_RELEASE, ETA_PROCFS,
-# ETA_DT, ETA_DESKTOP (1/0), ETA_VERSION_LATEST and ETA_INSTALLED. SPDX-License-Identifier: MIT
+# ETA_DT, ETA_DESKTOP (1/0), ETA_VERSION_LATEST, ETA_INSTALLED and ETA_CONF. SPDX-License-Identifier: MIT
 set -u
 
 REPO=etaaudio/ETA
@@ -24,6 +24,7 @@ URL="https://raw.githubusercontent.com/$REPO/main/packaging/get-eta.sh"
 PROC=${ETA_PROCFS:-/proc}
 DT=${ETA_DT:-/proc/device-tree}
 OS_RELEASE=${ETA_OS_RELEASE:-/etc/os-release}
+CONF=${ETA_CONF:-/etc/eta-rx.conf}
 FAKE=0
 [ -n "${ETA_PROCFS:-}${ETA_UNAME_S:-}" ] && FAKE=1
 ROLE="" VERSION="" YES=0 DRY=0 PINNED=0
@@ -48,8 +49,8 @@ why()  { echo "        - $*"; }
 stop() { echo; echo "get-eta: $*" >&2; exit 1; }
 
 # Questions come from the terminal: piped from curl, stdin is this script.
-TTY=""
-if [ "$YES" = 0 ] && [ "$FAKE" = 0 ] && { : < /dev/tty; } 2>/dev/null; then TTY=/dev/tty; fi
+TTY=""   # in ( ), as where there is none, sh would end here without a word
+if [ "$YES" = 0 ] && [ "$FAKE" = 0 ] && ( : < /dev/tty ) 2>/dev/null; then TTY=/dev/tty; fi
 ask() {   # ask <question> <default>: REPLY
     REPLY=$2
     [ -n "$TTY" ] || return 0
@@ -205,6 +206,7 @@ else
            else KIND=tarball; fi ;;
     esac
     [ "$ID" = gentoo ] && KIND=tarball   # the ebuild compiles; the tarball doesn't have to
+    [ "$KIND:$ROLE" != tarball:sender ] || [ -d /run/systemd/system ] || stop "ETA's Linux sender needs systemd, which this system doesn't run. It can be a receiver (--receiver)."
 fi
 
 fetch() {   # fetch <url> <file>
@@ -243,7 +245,7 @@ installed_version() {
         pkg) pkgutil --pkg-info com.etaaudio.pkg 2>/dev/null | sed -n 's/^version: //p' ;;
         deb) dpkg-query -W -f '${Version}' eta-receiver 2>/dev/null ;;
         arch) pacman -Q eta-receiver 2>/dev/null | awk '{ sub(/-[0-9]+$/, "", $2); print $2 }' ;;
-        tarball) [ -x /usr/bin/eta-rx ] && echo unknown ;;
+        tarball) cat /usr/share/eta/VERSION 2>/dev/null || { [ -x /usr/bin/eta-rx ] && echo unknown; } ;;   # unknown: up to 2.3.0
     esac
 }
 older() {   # older <a> <b>: true when version a is lower than b
@@ -264,13 +266,15 @@ if [ -n "$HAVE" ] && [ "$HAVE" != unknown ]; then
 fi
 
 BEFORE=0
-[ "$FAKE" = 0 ] && [ -e /etc/eta-rx.conf ] && BEFORE=1
+[ -e "$CONF" ] && BEFORE=1
+# The packages write the receiver's config on a sender too: it doesn't say that the receiver is on.
+receiver_on() { ! command -v systemctl >/dev/null 2>&1 || systemctl is-enabled --quiet eta-rx 2>/dev/null; }
 if [ "$DRY" = 1 ]; then
     echo
     say "plan: download $BASE/$ASSET"
     case $PLATFORM:$ROLE in
         mac:*) say "plan: install it with installer(8) (Core Audio restarts if the ETA driver changed), then: eta status" ;;
-        *:receiver) say "plan: install it, then: eta-setup receiver$( [ "$BEFORE" = 1 ] && echo " (config kept: check only)")" ;;
+        *:receiver) say "plan: install it, then: eta-setup receiver$( [ "$BEFORE" = 1 ] && { receiver_on && echo " (config kept: check only)" || echo " (config kept)"; })" ;;
         *:sender) say "plan: install it, then: eta-setup sender" ;;
     esac
     exit 0
@@ -284,14 +288,12 @@ fetch "$BASE/$ASSET" "$TMP/$ASSET" || stop "download failed: $BASE/$ASSET
   (does release v$VERSION have a package for this machine? https://github.com/$REPO/releases)"
 SHA="sha256sum"
 command -v sha256sum >/dev/null 2>&1 || SHA="shasum -a 256"
-if fetch "$BASE/SHA256SUMS" "$TMP/SHA256SUMS" 2>/dev/null && grep -q " \*\{0,1\}$ASSET\$" "$TMP/SHA256SUMS"; then
-    want=$(grep " \*\{0,1\}$ASSET\$" "$TMP/SHA256SUMS" | cut -d' ' -f1)
-    have=$($SHA "$TMP/$ASSET" | cut -d' ' -f1)
-    [ "$want" = "$have" ] || stop "the download's SHA-256 doesn't match the release's SHA256SUMS: not installing it."
-    ok "SHA-256 matches the release's SHA256SUMS"
-else
-    say "note  release v$VERSION has no SHA256SUMS entry for it; installing over HTTPS without one"
-fi
+fetch "$BASE/SHA256SUMS" "$TMP/SHA256SUMS" || stop "couldn't get the SHA256SUMS of release v$VERSION, so the download can't be checked. Nothing was installed."
+want=$(grep " \*\{0,1\}$ASSET\$" "$TMP/SHA256SUMS" | cut -d' ' -f1)
+[ -n "$want" ] || stop "the SHA256SUMS of release v$VERSION has no line for $ASSET, so it can't be checked. Nothing was installed."
+have=$($SHA "$TMP/$ASSET" | cut -d' ' -f1)
+[ "$want" = "$have" ] || stop "the download's SHA-256 doesn't match the release's SHA256SUMS: not installing it."
+ok "SHA-256 matches the release's SHA256SUMS"
 
 # ---------------------------------------------------------------- install and set up
 
@@ -337,6 +339,9 @@ ARGS=""
 if [ "$ROLE" = sender ]; then
     # shellcheck disable=SC2086
     eta-setup sender $ARGS < "$IN"
+elif [ "$BEFORE" = 1 ] && ! receiver_on; then
+    # shellcheck disable=SC2086
+    eta-setup receiver $ARGS < "$IN"   # keeps the config, unless told otherwise, and turns the receiver on
 elif [ "$BEFORE" = 1 ]; then
     say "kept /etc/eta-rx.conf and the pairing from before. To redo the port and DAC: sudo eta-setup --reconfigure"
     echo

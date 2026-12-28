@@ -106,7 +106,7 @@ eta-rx --status
 
 **Busy mode** (the low-jitter target) additionally needs a `PREEMPT_RT` kernel and `isolcpus=<n> nohz_full=<n> rcu_nocbs=<n>` on the kernel command line; `setup-receiver.sh` prints the exact line and file. This mode is not yet tested.
 
-**After swapping DACs**, restart the receiver (`sudo systemctl restart eta-rx`); the Mac then renames its device and updates the formats by itself.
+**After swapping DACs**, the Mac renames its device and updates the formats by itself. Only if `alsa_device` names a card (not its place, as `hw:0`), change it first and restart the receiver (`sudo systemctl restart eta-rx`).
 
 ## 2. Sender (Mac, Apple Silicon; Intel in beta)
 
@@ -206,9 +206,9 @@ Start with **`eta-setup check`** on the receiver (and on a Linux sender): it lis
 
 Common cases:
 
-*   **"paired with another sender"**: the receiver is paired with a different MAC (another adapter, Wi-Fi). Re-pair (section 3).
+*   **"the receiver doesn't know this PC"** or, on the Mac, **"does not know this Mac yet"**: it was unpaired there, or it is paired with another computer or network adapter. Pair it from the receiver (section 3).
 *   **No "ETA" device**: it appears only once `etad` has heard the receiver at least once; check `eta status`.
 *   **Receiver shows no DAC**: it retries every second; check `alsa_device` and that nothing else holds the DAC.
 *   **No `/run/eta-rx/eta-rx.sock`**: the receiver isn't running (the file exists only while it runs). `eta-setup check` shows its last messages.
 *   **The DAC shows as the HAT's name** (`snd_rpi_hifiberry_digi`): normal for S/PDIF outputs; set `dac_label` (or `sudo eta-setup --reconfigure`).
-*   **Device name is an old DAC**: restart the receiver after swapping DACs.
+*   **Device name is an old DAC**: `alsa_device` still names it. Change it and restart the receiver.

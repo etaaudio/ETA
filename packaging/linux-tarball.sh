@@ -14,6 +14,6 @@ trap 'rm -rf "$stage"' EXIT
 make -C linux >/dev/null
 make -C linux install DESTDIR="$stage/$name/root" >/dev/null   # DESTDIR: no systemctl calls
 cp packaging/install-receiver.sh "$stage/$name/install.sh"
-cp LICENSE docs/INSTALL.md "$stage/$name/"
+cp LICENSE docs/INSTALL.md VERSION "$stage/$name/"
 tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
 echo "$out/$name.tar.gz"
