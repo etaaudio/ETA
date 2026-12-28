@@ -26,7 +26,8 @@ function Run($file, $options) {
 # What of ETA is on this PC. The files are 'files' if they are all those of <the zip's folder>, else 'other files'
 function There($zip) {
     if (Test-Path "$env:ProgramData\ETA Setup\unins000.exe") { 'uninstaller' }
-    if (Test-Path $dest) {
+    if ((Test-Path $dest) -and -not (Test-Path "$dest\*")) { 'empty folder' }
+    elseif (Test-Path $dest) {
         $other = Get-ChildItem $zip -Recurse -File | Where-Object { $f = Join-Path $dest $_.FullName.Substring($zip.Length); -not (Test-Path $f) -or (Get-FileHash $f).Hash -ne (Get-FileHash $_).Hash }
         if ($other) { 'other files' } else { 'files' }
     }
@@ -64,7 +65,7 @@ Write-Host "Windows build $build, test signing $(if ($signing) { 'on' } else { '
 
 try {
     Expect 'before: nothing of ETA' 0 0 ''
-    Expect 'install.ps1 stops: no such network adapter' (Run $setup '/IFACE="No such adapter"') 101 'uninstaller'
+    Expect 'install.ps1 stops: no such network adapter' (Run $setup '/IFACE="No such adapter"') 101 'uninstaller, empty folder'   # the setup itself makes that folder
     Expect 'installed' (Run $setup) 0 "uninstaller, files, $whole"
 
     # A file that differs, as after an update to come, and the sender's process show whether anything was touched
