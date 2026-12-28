@@ -9,9 +9,11 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 **Crossfeed and dither for receivers**
 
 - **Crossfeed for headphones** works on a receiver too, not only on your computer's own outputs: Light, Medium, Strong, Mono or your own settings. DSD that is sent as DSD plays without it.
-- **DSD your DAC can't play is converted to PCM** instead of skipped, and ETA Player says so. If you hear only faint noise, your DAC doesn't know DoP: choose PCM under DSD.
+- **DSD your DAC can't play is converted to PCM** instead of skipped, and ETA Player says so.
+- **DSD on Automatic never goes as DoP.** No DAC says whether it knows DoP, and one that doesn't plays only faint noise. If yours does, choose DoP under DSD.
+- **Album Queue:** a long DSD song that doesn't fit in your computer's free memory, such as a whole side of a record, loads while it plays. On by default; you can turn it off.
 - **Dither** is a setting of its own: Automatic, On or Off. Automatic dithers only what ETA itself changes; music that is sent bit-perfectly stays as it is.
-- **On the command line of the Mac:** `eta crossfeed`, `eta dither` and `eta dsd pcm`.
+- **On the command line of the Mac:** `eta crossfeed`, `eta dither`, `eta album-queue` and `eta dsd pcm`.
 
 **ETA Player for Mac and Windows**
 
@@ -26,6 +28,8 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 - **Radio.** Double-click Playlist to open it. Search stations by name, keep the ones you like with the star, and see the song that's playing. It plays on a receiver or on the Mac's own outputs: MP3, AAC and FLAC over secure connections. The search uses [Radio Browser](https://www.radio-browser.info), which gets the words you type and which station you play.
 - **Album Art (beta) knows albums without tags:** it suggests an artist and title from the names of the files and the folder, and lists the album's songs.
+- **DSD songs play on every output of the Mac,** such as its own speakers: they are converted to PCM. For a DAC that knows DoP, choose DoP under Play To.
+- **DSD and Dither** are in plain view for a receiver.
 - **Play Mode** is a glass lens that slides over Quick, Everyday and Smooth.
 - **Menus in the album's color**, like the player at the bottom.
 
@@ -38,6 +42,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 **Fixed**
 
 - **ETA on the Mac** could stop when it met a receiver that can't store songs after one that can.
+- **A quick double or triple click in ETA Player for Mac** no longer plays another song of the album, and Stop works at once while a large song loads.
 - **ETA Player for Mac no longer waits forever** at a song whose sample rate the DAC can't play: it skips it and says why.
 - **ETA Player for Mac:** the first click on crossfeed for the Mac's own outputs is no longer lost.
 
