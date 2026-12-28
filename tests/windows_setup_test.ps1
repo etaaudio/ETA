@@ -66,6 +66,24 @@ if (-not $IsWindows) {
     }
     $got = Install 1 19045; Check 'install.ps1, Windows 10: leaves the driver out' ($got -eq '0, driver left out, eta-send started') $got, $why
     Check 'install.ps1 says that it was the driver' ($why -match 'Speakers \(ETA\) could not be installed') $why
+
+    Set-Content "$T/uninstall.ps1" (Source 'packaging/windows/uninstall.ps1')
+    # <exit code of eta-driver.exe remove, which notes that it ran>: what uninstall.ps1 says
+    function Uninstall($code) {
+        Remove-Item -Recurse "$T/ran", "$T/ETA" -ErrorAction SilentlyContinue
+        mkdir "$T/ETA"; Set-Content "$T/ETA/eta-driver.exe" "#!/bin/sh`necho `"`$*`" >> '$T/ran'`nexit $code"; chmod +x "$T/ETA/eta-driver.exe"
+        foreach ($f in 'Get-Process', 'Stop-Process', 'Wait-Process', 'Stop-ScheduledTask', 'Unregister-ScheduledTask', 'Get-ItemProperty', 'Remove-ItemProperty') { Set-Item "function:$f" { } }
+        function Write-Host($text) { $said.Add("$text") }
+        function pnputil { 'Published Name:     oem7.inf', 'Original Name:      simpleaudiosample.inf'; $global:LASTEXITCODE = 0 }
+        $said = [Collections.Generic.List[string]]::new()
+        $env:ProgramFiles, $env:ProgramData, $env:LOCALAPPDATA, $env:TEMP = $T, $T, $T, $T
+        Push-Location; & "$T/uninstall.ps1"; Pop-Location
+        $said
+    }
+    foreach ($c in @(0, '^ETA removed\.$'), @(3, '^ETA removed\. Restart Windows'), @(1, 'Speakers \(ETA\) is still installed.*with 1')) {
+        $said = @(Uninstall $c[0]); $ran = Get-Content "$T/ran" -ErrorAction SilentlyContinue
+        Check "uninstall.ps1, eta-driver.exe ends with $($c[0]): says so" ($ran -eq 'remove' -and @($said -match $c[1]).Count -eq 1) $said, "eta-driver.exe $(if ($ran) { "was asked: $ran" } else { 'never ran' })"
+    }
 }
 
 $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'

@@ -4,7 +4,64 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-**Fixed**
+## [2.3.1] - 2026-12-28
+
+A version for testers. ETA was searched for states it could get stuck in, and what was found is fixed.
+
+**Music and receivers** (all computers)
+
+- **DACs that are slow to open** play. With one that took more than half a second, the music could stay silent for good.
+- **Another computer that takes the receiver keeps it**, also when the message about that got lost. "Another sender took over" goes away once that computer stops.
+- **A format your DAC refuses** no longer stops the music: ETA goes on in another one, or says why it can't.
+- **Lost packets when a stream starts** no longer shorten the send cycle, and an old receiver's cycle no longer stays for the others.
+- **Unpairing a receiver** stops it at once. If a receiver doesn't know your computer, ETA says so, and no longer that it's paired with another one.
+- **Network adapters:** one that is pulled out no longer shows as connected, and plugging one in or out no longer cuts off a receiver's update.
+- **Several receivers:** others can join after yours moved to another network adapter, a receiver with a very old version no longer stays silent as the second, and each one that can't join is named, once.
+- **After a change of network**, music no longer starts by itself in a room another computer used within the last minute.
+- **Songs:** a long DSD song no longer ends early because the NAS was away for a moment, and jumping to a damaged spot in a FLAC shows the right time.
+- **On a slow drive**, a newly chosen song no longer waits for the one before to load.
+- **With dither on**, sound that fits your DAC's bits is exact from the first sample.
+
+**Receiver**
+
+- **A new song in another format** can no longer crash the receiver or make noise when the end of the song before got lost.
+- **When another computer takes over with music your DAC can't play**, your music goes on, and that computer says why.
+- **A computer waiting for its turn** no longer gets the DAC between two songs of an album.
+- **A sender you unpair stays out**, also when it was the only one, until you let it in again, unpair all, or restart the receiver.
+- **A DAC you unplug** is gone from your computer within seconds, and back when you plug it in.
+- **Several DACs on one receiver:** one that was unplugged joins in again. After a refused format, all of them are free for other programs.
+- **A USB network adapter that was unplugged** comes back by itself, and no longer keeps a processor core busy.
+- **With a buffer under 10 ms**, a song after a dropout no longer misses its first moment.
+- **The first start** survives a power cut and a HAT that Linux doesn't recognise. Moving an old install finishes when you run it again.
+- **After you choose another DAC**, the next start tunes the receiver for that one.
+- **eta-tui:** quitting right after choosing a default saves both the buffer and the send cycle, "pair" takes the computer you marked, and a list another program plays no longer has eta-tui's names.
+
+**ETA Player for Mac**
+
+- **Next pressed several times** goes as many songs on, and the position no longer jumps when you drag it twice.
+- **The time shown** no longer jumps to 0:00 and back at a pause or when you skip.
+- **Radio:** Stop is at once, also while a station is still being fetched.
+- **Standby pauses the song**, and a short pause between two videos no longer restarts your DAC when another receiver has joined.
+- **A song your Mac's output can't play** is named when it is skipped.
+- **iPhone remote:** Play no longer starts an older song, and the remote comes back after a network failure.
+- **Library:** one folder without permission no longer stops tempos, keys and covers in the rest of your music. A folder you remove and add again keeps them. Quitting keeps the latest changes.
+- **Covers** no longer jump while you drag them and folders are being read.
+- **Albums on a NAS that is off** keep their colors when you choose Read Everything Again.
+
+**ETA Player for Windows**
+
+- **Tidy Up:** after you close it in the middle of a move, the library looks again once all files are back. Release Dates no longer uses an answer it threw away. You can search for covers online after using your own picture.
+- **Requests to pair** go away once you allow them, or when the other computer gives up.
+- **Songs another program starts**, such as eta-tui, show their own title and cover.
+- **Small player:** starting ETA Player again no longer opens the large window beside it.
+- **The position goes on** when a song ends while you hold its line, and the arrow keys go on from the row you clicked.
+- **The bubble on the slab and the switch for the order** no longer get stuck after Alt+Tab, and the albums you chose stay chosen while music is read.
+- **Library:** Read Everything Again reads everything. A folder you added just before closing is read at the next start. Tempos, keys and small covers come back with the drive or NAS.
+- **A full disk** isn't written to twice a second any more, and half-decoded songs no longer stay on it.
+- **Receiver panel:** no empty box when the receiver is lost, and slow lists open one menu, however often you click.
+- **`eta-send --loopback`** begins with what plays now, not with up to 5 seconds of old sound.
+
+**Installers**
 
 - **Updating a Linux sender** with the `.deb` no longer turns its receiver back on.
 - **`get-eta.sh --receiver` on a machine that was a sender** turns the receiver on, and keeps its settings.
@@ -18,6 +75,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **Ctrl-C in `eta-play`** (Mac) stops it also without `etad`, where it went on with the next file.
 - **`get-eta.ps1` says at once that ETA is installed.** With ETA Player opened from the setup's last page, it waited until that was closed.
 - **The driver for Speakers (ETA) needs Windows 11** (beta): it never installed on Windows 10. There, the installer for testers now says so before it starts, and installs the rest of ETA.
+- **`uninstall.ps1` says when Speakers (ETA) isn't gone yet** (beta, Windows): only after a restart, or still installed, and how to remove it.
 - **If only the driver for Speakers (ETA) can't be installed** (beta, Windows), the rest of ETA is, and the sender starts again.
 
 ## [2.3.0] - 2026-12-28
