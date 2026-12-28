@@ -1,5 +1,5 @@
 # Runs tests side by side in a Linux on a Windows PC (WSL), and fails unless each one of them said how it ended:
-#   powershell -ExecutionPolicy Bypass -File tests\wsl.ps1 <distribution> <file with a command on each line>   Without any it tests itself.
+#   powershell -ExecutionPolicy Bypass -File tests\wsl.ps1 <distribution> <file with a command on each line>   Without any it tests itself, on Linux.
 # The commands go there in a file: on a command line Windows takes their quotation marks away, and what is left can end well.
 # On half the processors and at low priority, as somebody may be listening to music on that PC; that is a test too.
 # SPDX-License-Identifier: MIT
@@ -22,7 +22,8 @@ function run($linux, $commands) {   # what they said, and last whether all passe
     $ok
 }
 
-if (-not $linux) {
+if (-not $linux) {   # on Linux, with a stand-in for Windows' way there
+    if (-not (Get-Command nice, taskset -ErrorAction SilentlyContinue)) { 'its own test needs Linux'; exit 1 }
     $bad = 0
     function expect($want, $says, $commands) {
         $out = @(run 'stand-in' $commands)
