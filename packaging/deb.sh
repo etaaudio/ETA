@@ -35,6 +35,6 @@ Description: ETA (aEther Transport Audio) receiver
  Plays bit-perfect stereo from an ETA sender (Mac or Windows) to a DAC,
  over Ethernet, with the DAC's own clock setting the pace.
 CTRL
-install -m 0755 packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm "$r/DEBIAN/"
+install -m 0755 packaging/deb/preinst packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm "$r/DEBIAN/"
 dpkg-deb --root-owner-group --build "$r" "$out/eta-receiver_${ver}_$arch.deb" >/dev/null
 echo "$out/eta-receiver_${ver}_$arch.deb"

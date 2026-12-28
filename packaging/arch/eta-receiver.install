@@ -14,6 +14,7 @@ post_upgrade() {
 }
 pre_remove() {
     systemctl disable --now eta-rx 2>/dev/null || true
+    systemctl disable --now eta-send 2>/dev/null || true
 }
 post_remove() {
     systemctl daemon-reload

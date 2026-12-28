@@ -4,6 +4,11 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+**Fixed**
+
+- **Updating a Linux sender** with the `.deb` no longer turns its receiver back on.
+- **Removing ETA from a Linux sender** stops the sender as well.
+
 ## [2.3.0] - 2026-12-28
 
 **Crossfeed and dither for receivers**
