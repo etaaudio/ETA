@@ -15,12 +15,19 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 **ETA Player for Mac and Windows**
 
-- **Sound Modes**, one switch for crossfeed, dither and the DSD modes together. Off, ETA changes only what your DAC can't play; what you chose is kept for the next time.
-- **Crossfeed at the top of the window**, whatever plays the music: a button on the Mac, in the ⋯ menu on Windows.
+- **Crossfeed at the top of the window**, whatever plays the music: the headphones on the Mac, in the ⋯ menu on Windows.
+- **Crossfeed, dither and the DSD mode go on and off together:** double-click the headphones on the Mac, or choose Sound Modes in the ⋯ menu on Windows. Off, ETA changes only what your DAC can't play; what you chose is kept for the next time.
 - **One looking glass** that grows into the search and shows the filter.
 - **Larger covers**, with only the album's name and artist under them. The rest is on the album's own page.
 - **MP3, AAC and others stand under their own names** in the order by format, no longer under "Other".
 - **Tempos and keys** are found with less reading from the disk.
+
+**New on the Mac**
+
+- **Radio.** Double-click Playlist to open it. Search stations by name, keep the ones you like with the star, and see the song that's playing. It plays on a receiver or on the Mac's own outputs: MP3, AAC and FLAC over secure connections. The search uses [Radio Browser](https://www.radio-browser.info), which gets the words you type and which station you play.
+- **Album Art (beta) knows albums without tags:** it suggests an artist and title from the names of the files and the folder, and lists the album's songs.
+- **Play Mode** is a glass lens that slides over Quick, Everyday and Smooth.
+- **Menus in the album's color**, like the player at the bottom.
 
 **New on Windows**
 
