@@ -1,0 +1,78 @@
+# What the Windows installers say and do when something fails:  pwsh tests/windows_setup_test.ps1
+# get-eta.ps1 with a made-up download and setup. On Linux also install.ps1 with made-up Windows commands; on Windows with
+# Inno Setup 6, and without ETA, the exit codes of the real setup around an install.ps1 that only ends with a code.
+# SPDX-License-Identifier: MIT
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$T = Join-Path ([IO.Path]::GetTempPath()) "eta-test-$PID"
+New-Item -ItemType Directory $T | Out-Null
+$fails = 0
+function Check($what, $ok, $got) { if ($ok) { Write-Output "ok: $what" } else { Write-Output "FAIL: $what"; $got | ForEach-Object { Write-Output "    $_" }; $script:fails++ } }
+# <script>: its text without the check for an administrator
+function Source($file) { (Get-Content -Raw (Join-Path $root $file)) -replace '\(\[Security\.Principal\.WindowsPrincipal\][\s\S]*?::Administrator\)', '$true' }
+
+$getEta = [scriptblock]::Create((Source 'packaging/get-eta.ps1'))
+# <exit code of the setup> [<programs that run>]: what get-eta.ps1 says
+function Get-Eta($code, $running = @()) {
+    function Write-Host($text) { $said.Add("$text") }
+    function Get-Process($name) { $name | Where-Object { $_ -in $running } }
+    function Get-ItemProperty { }
+    function Invoke-RestMethod { @{ tag_name = 'v9.9.9' } }
+    function Invoke-WebRequest($uri, $OutFile) { if ($OutFile) { Set-Content $OutFile x } else { @{ Content = "$('0' * 64)  ETA-9.9.9-windows-setup.exe" } } }
+    function Get-FileHash { @{ Hash = '0' * 64 } }
+    function Start-Process { @{ ExitCode = $code } }
+    $said = [Collections.Generic.List[string]]::new()
+    $was = $env:TEMP, $env:PROCESSOR_ARCHITECTURE, $env:ETA_VERSION, $env:ETA_DRIVER
+    $env:TEMP, $env:PROCESSOR_ARCHITECTURE, $env:ETA_VERSION, $env:ETA_DRIVER = $T, 'AMD64', $null, $null
+    try { & $getEta } finally { $env:TEMP, $env:PROCESSOR_ARCHITECTURE, $env:ETA_VERSION, $env:ETA_DRIVER = $was }
+    $said
+}
+foreach ($c in @(0, 'ETA is installed\.'), @(101, 'stopped before the end'), @(102, 'eta-tui.* is open'), @(2, 'cancelled'), @(5, 'cancelled'), @(1, 'code 1\.')) {
+    $said = @(Get-Eta $c[0])
+    Check "get-eta.ps1, setup ends with $($c[0])" ($said[-1] -match $c[1] -and ($c[0] -eq 0 -or -not ($said -match 'is installed'))) $said
+}
+$said = @(Get-Eta 0 'eta-tui')
+Check 'get-eta.ps1 with eta-tui open: says so and downloads nothing' ($said.Count -eq 1 -and $said[0] -match 'eta-tui.* is open') $said
+
+if (-not $IsWindows) {
+    $zip = Join-Path $T 'zip'; New-Item -ItemType Directory (Join-Path $zip 'driver') | Out-Null
+    Set-Content (Join-Path $zip 'driver/package.cer') x
+    Set-Content (Join-Path $zip 'install.ps1') (Source 'packaging/windows/install.ps1')
+    # <exit code of eta-driver.exe>: install.ps1's own (1: it stopped with an error), and whether it started eta-send again
+    function Install($code) {
+        foreach ($p in 'eta-send.exe', 'eta-driver.exe') { Set-Content (Join-Path $zip $p) "#!/bin/sh`nexit $code"; chmod +x (Join-Path $zip $p) }
+        foreach ($f in 'Write-Host', 'Get-Process', 'Stop-Process', 'Wait-Process', 'Start-Sleep', 'Stop-ScheduledTask', 'Get-ScheduledTask', 'Unregister-ScheduledTask', 'Get-PnpDevice', 'pnputil', 'Get-ItemProperty', 'Set-ItemProperty',
+            'Import-Certificate', 'New-ScheduledTaskAction', 'New-ScheduledTaskTrigger', 'New-ScheduledTaskPrincipal', 'New-ScheduledTaskSettingsSet', 'Register-ScheduledTask') { Set-Item "function:$f" { } }
+        function bcdedit { 'testsigning             Yes' }
+        function New-Item { if ($args -contains 'Directory') { mkdir -p $args[-1] } }
+        function New-Object { $o = [pscustomobject]@{ Thumbprint = 'x'; TargetPath = ''; WorkingDirectory = ''; Description = '' }
+            $o | Add-Member ScriptMethod CreateShortcut { $this }; $o | Add-Member ScriptMethod Save { }; $o }
+        function Start-ScheduledTask { $did.Add('started') }
+        $did = [Collections.Generic.List[string]]::new(); $global:LASTEXITCODE = 0
+        $env:ProgramFiles, $env:ProgramData = $T, $T
+        try { & (Join-Path $zip 'install.ps1') | Out-Null; $end = $LASTEXITCODE } catch { $end = 1; $script:why = "$_" }
+        "$end, eta-send $(if ($did) { 'started' } else { 'stopped' })"
+    }
+    foreach ($c in @(0, '0, eta-send started'), @(3, '3, eta-send started'), @(1, '1, eta-send started')) {
+        $got = Install $c[0]; Check "install.ps1, eta-driver.exe ends with $($c[0]): $($c[1])" ($got -eq $c[1]) $got, $why
+    }
+    Check 'install.ps1 says that it was the driver' ($why -match 'Speakers \(ETA\) could not be installed') $why
+}
+
+$iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+if ($IsWindows -and (Test-Path $iscc) -and -not (Test-Path "$env:ProgramFiles\ETA")) {
+    $zip = Join-Path $T 'payload'; New-Item -ItemType Directory $zip | Out-Null
+    Copy-Item (Join-Path $root 'LICENSE') $zip
+    # 77: it got the module paths of PowerShell 7, which runs this, and Windows PowerShell can't load what is there
+    Set-Content (Join-Path $zip 'install.ps1') 'param($Interface) if ($env:PSModulePath -match "\\PowerShell\\7\\") { exit 77 }; exit [int]$env:ETA_TEST_CODE'
+    & $iscc /Q "/DPayload=$zip" "/O$T" /Fsetup (Join-Path $root 'packaging\windows\eta-setup.iss')
+    if ($LASTEXITCODE) { throw 'ISCC failed' }
+    foreach ($c in @(0, 0), @(1, 101), @(2, 102), @(3, 0)) {
+        $env:ETA_TEST_CODE = $c[0]
+        $p = Start-Process (Join-Path $T 'setup.exe') '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
+        Check "the setup, install.ps1 ends with $($c[0]): $($c[1])" ($p.ExitCode -eq $c[1]) $p.ExitCode
+    }
+    Start-Process "$env:ProgramData\ETA Setup\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+}
+Remove-Item -Recurse -Force $T
+if ($fails) { Write-Output "windows_setup_test: $fails failed"; exit 1 }

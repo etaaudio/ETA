@@ -4,7 +4,7 @@ name: Windows installer
 # on pull requests that touch Windows code or its packaging, and by hand.
 on:
   pull_request:
-    paths: ['windows/**', 'packaging/windows*', 'packaging/windows/**', 'eta-sender', 'eta-receiver', 'eta-player', '.github/workflows/windows-setup.yml']
+    paths: ['windows/**', 'packaging/windows*', 'packaging/windows/**', 'packaging/get-eta.ps1', 'tests/windows_*', 'eta-sender', 'eta-receiver', 'eta-player', '.github/workflows/windows-setup.yml']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -48,6 +48,15 @@ jobs:
           META: ${{ inputs.tidy-up && 'dist-meta/windows' || '' }}
       - name: What the installer holds
         run: ls -la dist dist/eta-windows-*/ dist/eta-windows-*-tester-driver/driver
+      - name: Install, update and remove ETA for real with both installers
+        timeout-minutes: 20
+        shell: pwsh
+        run: tests/windows_install_test.ps1
+      - name: What the installer says and returns when something fails
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        shell: pwsh
+        run: tests/windows_setup_test.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
