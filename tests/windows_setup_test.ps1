@@ -20,13 +20,20 @@ function Get-Eta($code, $running = @()) {
     function Invoke-RestMethod { @{ tag_name = 'v9.9.9' } }
     function Invoke-WebRequest($uri, $OutFile) { if ($OutFile) { Set-Content $OutFile x } else { @{ Content = "$('0' * 64)  ETA-9.9.9-windows-setup.exe" } } }
     function Get-FileHash { @{ Hash = '0' * 64 } }
-    function Start-Process { @{ ExitCode = $code } }
+    # the setup, and what it opens and leaves running (ETA Player, from its last page): a program that ends after 8 seconds
+    function Start-Process($file, [switch]$Wait, [switch]$PassThru) {
+        $run = if ($IsWindows) { 'cmd.exe', "/c start `"`" /b ping -n 9 127.0.0.1 >nul & exit $code" } else { 'sh', "-c `"sleep 8 & exit $code`"" }
+        Microsoft.PowerShell.Management\Start-Process $run[0] $run[1] -Wait:$Wait -PassThru:$PassThru
+    }
     $said = [Collections.Generic.List[string]]::new()
     $was = $env:TEMP, $env:PROCESSOR_ARCHITECTURE, $env:ETA_VERSION, $env:ETA_DRIVER
     $env:TEMP, $env:PROCESSOR_ARCHITECTURE, $env:ETA_VERSION, $env:ETA_DRIVER = $T, 'AMD64', $null, $null
     try { & $getEta } finally { $env:TEMP, $env:PROCESSOR_ARCHITECTURE, $env:ETA_VERSION, $env:ETA_DRIVER = $was }
     $said
 }
+$time = [Diagnostics.Stopwatch]::StartNew()
+$said = @(Get-Eta 0)
+Check 'get-eta.ps1 waits for the setup, not for the ETA Player it opened' ($time.Elapsed.TotalSeconds -lt 6) "$($time.Elapsed.TotalSeconds) s"
 foreach ($c in @(0, 'ETA is installed\.'), @(101, 'stopped before the end'), @(102, 'eta-tui.* is open'), @(2, 'cancelled'), @(5, 'cancelled'), @(1, 'code 1\.')) {
     $said = @(Get-Eta $c[0])
     Check "get-eta.ps1, setup ends with $($c[0])" ($said[-1] -match $c[1] -and ($c[0] -eq 0 -or -not ($said -match 'is installed'))) $said

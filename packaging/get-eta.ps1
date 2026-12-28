@@ -50,7 +50,9 @@
     if ($got -ne $want.ToUpper()) { Remove-Item $path; return Stop-Eta "$exe doesn't match SHA256SUMS (download damaged or changed). Nothing was installed." }
     Write-Host "SHA-256 checked. Starting the setup..." -ForegroundColor Green
 
-    $p = Start-Process $path -Wait -PassThru
+    $p = Start-Process $path -PassThru
+    $null = $p.Handle   # without it there is no ExitCode later
+    $p.WaitForExit()   # -Wait would wait for an ETA Player opened from the last page too
     switch ($p.ExitCode) {   # eta-setup.iss lists them
         0 { Write-Host 'ETA is installed. Open ETA Player from the Start menu.' -ForegroundColor Green }
         102 { Stop-Eta $tui }
