@@ -26,9 +26,10 @@ SECS=${SECS:-20}
 PPM=${PPM:-0}
 D=$(mktemp -d)
 trap 'rm -rf "$D"' EXIT
-fail=0
+fail=0 runs=0
 
 report() {   # report <binding> <format> <rate> <max_packet> <rc>
+    runs=$((runs + 1))
     printf '%-3s %-8s %6s Hz  max_packet %4s  %s\n' "$1" "$2" "$3" "$4" "$(tr '\n' ' ' < "$D/rx.out")"
     if [ "$5" -ne 0 ]; then
         fail=1
@@ -672,6 +673,7 @@ s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(("play file
 }
 
 for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group join dacs reopen idle identity rate refuse auto}; do
+    before=$runs
     case $b in
         raw) raw_pass ;;
         udp) udp_pass ;;
@@ -692,6 +694,7 @@ for b in ${BINDINGS:-raw udp multi pair move buffer set cycle player group join 
         refuse) refuse_pass ;;
         auto) auto_pass ;;
     esac
+    [ "$runs" -gt "$before" ] || { echo "$b: nothing was run"; fail=1; }
 done
 [ "$fail" -eq 0 ] && echo "all runs bit-perfect" || echo "FAILED"
 exit "$fail"
