@@ -12,7 +12,7 @@ case "$*" in
     *"workflow run"*) echo x >> "$ASKED" ;;
     "run list"*) cat "$RUNNING" ;;
     *"/pulls?"*) cat "$ASKED.pulls" 2>/dev/null || true ;;
-    *"/status "*) [ ! -e "$ASKED.new" ] || for w in $(cat "$ASKED.new"); do case "$*" in *"$w"*) sed -n "s/.*$w .*state=\([a-z]*\) .*/\1/p" "$ASKED.said" 2>/dev/null | tail -1; exit 0 ;; esac; done; echo success ;;
+    *"/status "*) [ ! -e "$ASKED.new" ] || for w in $(cat "$ASKED.new"); do case "$*" in *"$w"*) ! grep "$w" "$ASKED.said" 2>/dev/null | tail -1 | grep -q together || case "$*" in *'"together'*) exit 0 ;; esac; sed -n "s/.*$w .*state=\([a-z]*\) .*/\1/p" "$ASKED.said" 2>/dev/null | tail -1; exit 0 ;; esac; done; echo success ;;
     *"/statuses/"*) echo "$*" >> "$ASKED.said" ;;
 esac
 G
@@ -59,6 +59,12 @@ waits five five a; waits six six a; waits seven five b; check 2 "a third that co
 : > "$ASKED.pulls"; base=$(git -C "$S" rev-parse HEAD)
 waits eight eight a; waits nine tests/mac.sh "echo x >> '$d/ran'; [ ! -e eight ]"
 check 4 "broken only together: each by itself, and both pass"   # twice together, once each
+# one of those that passed together is merged without the other: nobody has tested that yet
+: > "$ASKED.pulls"; base=$(git -C "$S" rev-parse HEAD)
+waits twelve twelve a; waits thirteen thirteen a; check 1 "two more: one test"
+git -C "$S" merge -q --no-ff twelve -m "Merge twelve"; git -C "$S" rev-parse HEAD >> "$ASKED.new"; git -C "$S" rev-parse thirteen > "$ASKED.pulls"; : > "$d/ran"
+sh "$here/packaging/mac-updates.sh" eta-sender > "$d/out" 2>&1 || { cat "$d/out"; exit 1; }
+n=$(grep -c x "$d/ran" || true); [ "$n" = 1 ] || { echo "FAIL: only one of the two merged: main tested $n times, not 1"; cat "$d/out"; exit 1; }; echo "ok: only one of the two merged: main is tested"
 # a stack: the upper one builds on the lower one
 : > "$ASKED.pulls"; base=$(git -C "$S" rev-parse HEAD)
 waits ten ten a; base=$(git -C "$S" rev-parse ten); waits eleven eleven a; check 1 "a stack of two: one test"
@@ -83,3 +89,10 @@ mv "$d/away" "$HUB/eta-usb"; moves 1 "the download works again: tested once"
 git -C "$S" checkout -q -f main; echo "echo x >> '$d/ran'; git -C '$S' branch -f update-parts-mac \$(cat '$d/newer'); exit 1" > "$S/tests/mac.sh"; git -C "$S" commit -q -a -m "a test that fails"
 part sixth; offer; git -C "$S" commit-tree -p main -m "Update parts, newer" "update-parts-mac^{tree}" > "$d/newer"
 stays 2 "it failed, and a newer one came meanwhile: that one is still offered" "$(cat "$d/newer")" "$(cat "$d/update")"
+# packaging/passed.sh on a Mac, asked of a commit with this result
+mkdir -p "$d/eta/packaging"; cp "$here/packaging/passed.sh" "$d/eta/packaging/"; git clone -q "$S" "$d/eta/eta-sender"
+printf '#!/bin/sh\necho Darwin arm64\n' > "$d/bin/uname"; chmod +x "$d/bin/uname"
+passed() { printf '#!/bin/sh\necho '"'"'{"sha": "%s", "statuses": [{"context": "Mac", "state": "success", "description": "%s"}]}'"'"'\n' "$(git -C "$d/eta/eta-sender" rev-parse HEAD)" "$1" > "$d/bin/curl"; chmod +x "$d/bin/curl"
+    r=no; ALL_TESTS='' sh "$d/eta/packaging/passed.sh" eta-sender > /dev/null && r=yes; [ $r = "$2" ] || { echo "FAIL: passed.sh, $1: $r"; exit 1; }; echo "ok: passed.sh, $1: $r"; }
+passed "tests/mac.sh on our own Mac" yes
+passed "tests/mac.sh on our own Mac, together with the others that waited" no

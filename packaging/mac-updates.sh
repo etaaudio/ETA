@@ -9,9 +9,9 @@
 # It installs and releases nothing, and never runs a pull request from someone else's copy of a repository.
 # Pull requests that wait at the same time and don't conflict are tested once, merged together, and each gets the result.
 # So is a stack, pull requests that build on each other: its top holds them all. Drafts aren't part of that. When it fails, each is tested by itself; so is one that conflicts. When all are merged,
-# main holds what was tested, and isn't tested again.
+# main holds what was tested, and isn't tested again; when only some are, it is.
 # One test for each change: a commit that has a result is left alone, and so is a merge with the files of a pull request
-# that passed. A session that tests a change itself takes the same lock, and says so on GitHub once the commit is there:
+# that passed by itself. A session that tests a change itself takes the same lock, and says so on GitHub once the commit is there:
 #   lockf -k ~/Library/Caches/eta-mac-updates/lock sh tests/mac.sh
 #   gh api repos/etaaudio/<repository>/statuses/<commit> -f context=Mac -f state=success -f description="tests/mac.sh on our own Mac"
 # launchd must start it with ProcessType Interactive: it slows other jobs down, and then the timing tests fail.
@@ -29,10 +29,12 @@ mkdir -p "$WORK" || exit 1
 [ -n "${LOCKED:-}" ] || LOCKED=1 exec lockf -kt 0 "$WORK/lock" sh "$0" "$@"   # another one is running: leave
 
 mac() { gh api "repos/etaaudio/$1/commits/$2/status" -q '[.statuses[]|select(.context=="Mac")][0].state // ""'; }
+# as mac, but "" if it passed only together with others
+alone() { gh api "repos/etaaudio/$1/commits/$2/status" -q '[.statuses[]|select(.context=="Mac")][0]|select(.description // ""|contains("together")|not).state // ""'; }
 say() { gh api "repos/etaaudio/$1/statuses/$2" -f context=Mac -f state="$3" -f description="$4" --silent; }
-# <repository> <commit>: 0 if its files passed: those of several pull requests together, or, for a merge, of the one it merged
+# <repository> <commit>: 0 if its files passed: those of several pull requests together, or, for a merge, of the one it merged, by itself
 same() { grep -qx "$(git rev-parse "$2^{tree}")" "$WORK/$1.together" 2>/dev/null && return 0
-    p=$(git rev-parse -q --verify "$2^2") && git diff --quiet "$2" "$p" && [ "$(mac "$1" "$p")" = success ]; }
+    p=$(git rev-parse -q --verify "$2^2") && git diff --quiet "$2" "$p" && [ "$(alone "$1" "$p")" = success ]; }
 
 # <commit>: 0 if it changes nothing that a Mac uses: texts, and the recipes of Arch and Gentoo
 texts() { b=$(git merge-base origin/main "$1") && [ "$b" != "$(git rev-parse "$1")" ] \
