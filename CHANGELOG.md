@@ -63,6 +63,7 @@ A version for testers. ETA was searched for states it could get stuck in, and wh
 
 **Installers**
 
+- **ETA Player for Mac** no longer names the folder it was built in.
 - **Updating a Linux sender** with the `.deb` no longer turns its receiver back on.
 - **`get-eta.sh --receiver` on a machine that was a sender** turns the receiver on, and keeps its settings.
 - **The Linux tarball installs the sender too**, on systems with systemd such as Fedora. On others `get-eta.sh --sender` says at once that it can't.

@@ -11,8 +11,8 @@ sh packaging/passed.sh eta-player || sh eta-player/tests/mac.sh
 make -C linux eta-send-mac
 sh tests/run.sh
 sh tests/mac_updates_test.sh
-(cd eta-receiver/tools/eta-tui && cargo build --release --locked)
+(cd eta-receiver/tools/eta-tui && sh ../../../eta-player/tests/no-warnings.sh cargo build --release --locked)   # Rust 1.99 to 1.100.1 cannot strip on a Mac and warn: rustup update stable
 rm -rf dist
-ARCH=x86_64 sh packaging/mac-pkg.sh dist   # cross-compiled, not run
-ARCH=arm64 sh packaging/mac-pkg.sh dist   # the one build of ETA Player for this chip: the tests above make their own programs
+ARCH=x86_64 sh eta-player/tests/no-warnings.sh sh packaging/mac-pkg.sh dist   # cross-compiled, not run
+ARCH=arm64 sh eta-player/tests/no-warnings.sh sh packaging/mac-pkg.sh dist   # the one build of ETA Player for this chip: the tests above make their own programs
 sh eta-player/tests/marked_test.sh "eta-player/mac/build/arm64/ETA Player.app"   # as downloaded with a browser
