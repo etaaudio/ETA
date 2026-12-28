@@ -4,7 +4,7 @@
 # It uses the network Windows uses, or another one where the receiver answers; ETA Player's Network menu changes that.
 # -Interface "Ethernet 2": always this adapter (eta-send.exe --list-interfaces lists them).
 # Installs to C:\Program Files\ETA, adds ETA Direct (ASIO), and starts eta-send at logon.
-# Speakers (ETA) comes only with the tester-driver zip and with test signing on: its driver is test-signed until it is attestation-signed.
+# Speakers (ETA) comes only with the tester-driver zip, on Windows 11 and with test signing on: its driver is test-signed until it is attestation-signed.
 param([string]$Interface = 'auto')
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -17,8 +17,10 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 # The driver is test-signed until it is attestation- or WHQL-signed: without test signing, ETA Direct only.
 # The normal zip has no driver, and leaves one that is installed as it is.
 $tester = Test-Path (Join-Path $here 'driver\package.cer')
-$speaker = $tester -and ((bcdedit /enum '{current}') -match 'testsigning\s+Yes')
-if ($tester -and -not $speaker) {
+$win11 = [Environment]::OSVersion.Version.Build -ge 22000   # what the driver's .inf asks for; eta-setup.iss says it first
+$speaker = $tester -and $win11 -and ((bcdedit /enum '{current}') -match 'testsigning\s+Yes')
+if ($tester -and -not $win11) { Write-Host 'Speakers (ETA) needs Windows 11: installing ETA Direct (ASIO) only, without it.' }
+elseif ($tester -and -not $speaker) {
     Write-Host 'Test signing is off: installing ETA Direct (ASIO) only, without Speakers (ETA).'
     Write-Host 'For Speakers (ETA): make a restore point, turn Secure Boot off, bcdedit /set testsigning on, restart, and run this again.'
 }
@@ -88,7 +90,7 @@ Set-ItemProperty -Path 'HKLM:\SOFTWARE\ASIO\ETA Direct' -Name Description -Value
 if ($speaker) {
     & (Join-Path $dest 'eta-driver.exe') install (Join-Path $dest 'driver\SimpleAudioSample.inf')
     $code = $LASTEXITCODE
-    if ($code -and $code -ne 3) { throw 'driver install failed' }
+    $failed = $code -and $code -ne 3   # said at the end: eta-send, stopped above, plays without the driver too
     $restart = $code -eq 3 -or $old   # 3: installed, the device starts after a restart (older eta-driver.exe: 0)
 }
 
@@ -111,6 +113,7 @@ $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 if (($path -split ';') -notcontains $dest) { [Environment]::SetEnvironmentVariable('Path', "$path;$dest", 'Machine') }
 
 Write-Host ''
+if ($failed) { throw "The driver for Speakers (ETA) could not be installed (eta-driver.exe ended with $code). Everything else is installed: ETA Direct (ASIO) and ETA Player." }
 if ($speaker) { Write-Host 'Done. Choose Speakers (ETA) as the output, or ETA Direct in a DAW (ASIO driver type), and play, or play files bit-perfect in ETA Player (Start menu).' }
 else { Write-Host 'Done. Choose ETA Direct in a DAW or player (ASIO output), or play files bit-perfect in ETA Player (Start menu).' }
 Write-Host 'ETA Player also shows the receiver, lets other computers pair (Allow) and has the settings; so does the ETA tab (Win+R mmsys.cpl > Speakers (ETA) > Properties) and eta-tui.'

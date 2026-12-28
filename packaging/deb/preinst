@@ -1,0 +1,5 @@
+#!/bin/sh
+# eta-receiver: before unpacking. After a removal, dpkg gives postinst the old version, as in an update: only here are
+# the two apart. The mark is migrate.sh's, for a receiver that is to be turned on.
+set -e
+[ "$1" != install ] || [ -z "$2" ] || touch /run/eta-rx.enable

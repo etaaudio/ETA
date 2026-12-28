@@ -4,7 +4,7 @@
 # Builds the zips first (packaging/windows-zip.sh: needs MSYS2 gcc/make/rust and Visual Studio 2022
 # with the Driver Kit), then ETA-<version>-windows-setup.exe and ETA-<version>-windows-setup-tester-driver.exe with Inno Setup 6
 # (packaging/windows/eta-setup.iss). The installer runs the zip's install.ps1 and uninstall.ps1.
-# The normal one has no driver and works on any PC. The other adds Speakers (ETA), whose driver is beta and test-signed: it needs Windows' test mode.
+# The normal one has no driver and works on any PC. The other adds Speakers (ETA), whose driver is beta and test-signed: it needs Windows 11 in test mode.
 # SPDX-License-Identifier: MIT
 set -eu
 VERSION=$(cat VERSION)

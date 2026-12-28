@@ -4,6 +4,22 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+**Fixed**
+
+- **Updating a Linux sender** with the `.deb` no longer turns its receiver back on.
+- **`get-eta.sh --receiver` on a machine that was a sender** turns the receiver on, and keeps its settings.
+- **The Linux tarball installs the sender too**, on systems with systemd such as Fedora. On others `get-eta.sh --sender` says at once that it can't.
+- **`get-eta.sh` installs nothing it can't check**: without a line for the file in the release's `SHA256SUMS` it stops, as on Windows.
+- **`get-eta.sh` without a terminal**, as from `ssh` with a command, installs what it suggests. It ended without a word.
+- **`get-eta.sh` knows the version the tarball installed**, so it no longer replaces a newer one with the latest release unasked.
+- **Updating a Linux sender** with `apt` or `pacman` restarts it, so the new version sends right away.
+- **Removing ETA from a Linux sender** stops the sender as well, and `apt purge` removes its settings too.
+- **A Windows setup that didn't finish says so**, on its last page and in `get-eta.ps1`, which no longer calls ETA installed. Unattended, it returns 101, or 102 while eta-tui is open.
+- **Ctrl-C in `eta-play`** (Mac) stops it also without `etad`, where it went on with the next file.
+- **`get-eta.ps1` says at once that ETA is installed.** With ETA Player opened from the setup's last page, it waited until that was closed.
+- **The driver for Speakers (ETA) needs Windows 11** (beta): it never installed on Windows 10. There, the installer for testers now says so before it starts, and installs the rest of ETA.
+- **If only the driver for Speakers (ETA) can't be installed** (beta, Windows), the rest of ETA is, and the sender starts again.
+
 ## [2.3.0] - 2026-12-28
 
 **Crossfeed and dither for receivers**

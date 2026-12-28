@@ -17,7 +17,7 @@ get() { curl -fsS -m 15 ${GH_TOKEN:+-H "Authorization: Bearer $GH_TOKEN"} "https
 passed() { get "$1/$what?per_page=100" | python3 -c '
 import json, sys
 d, sha, name = json.load(sys.stdin), sys.argv[1], sys.argv[2]
-if "statuses" in d: ok = d["sha"] == sha and [s["state"] for s in d["statuses"] if s["context"] == name] == ["success"]
+if "statuses" in d: ok = d["sha"] == sha and [s["state"] for s in d["statuses"] if s["context"] == name and "together" not in (s["description"] or "")] == ["success"]   # together with others: not itself
 else: r = [c for c in d["check_runs"] if c["name"] == name and c["head_sha"] == sha]; ok = bool(r) and max(r, key=lambda c: c["id"])["conclusion"] == "success"
 sys.exit(not ok)' "$1" "$name" 2>/dev/null; }
 # a merge isn't tested again when it holds the files of a pull request that passed (tested.yml): then that one has the record

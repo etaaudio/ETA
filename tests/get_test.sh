@@ -24,6 +24,10 @@ run() {   # run <machine> <uname -m> <dpkg arch> <desktop 0|1> [args]: output in
     OUT=$(ETA_PROCFS=$T/$m/proc ETA_DT=$T/$m/dt ETA_OS_RELEASE=$T/$m/os ETA_UNAME_M=$cpu ETA_DPKG_ARCH=$deb \
           ETA_DESKTOP=$dsk ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run "$@" < /dev/null 2>&1)
 }
+setup() {   # setup <machine> <role>: a whole run, with stand-ins in $T/bin for what it calls; what eta-setup is asked, in $OUT
+    OUT=$(PATH="$T/bin:$PATH" ON=$T/$1/on ETA_CONF=$T/$1/eta-rx.conf ETA_PROCFS=$T/$1/proc ETA_DT=$T/$1/dt ETA_OS_RELEASE=$T/$1/os \
+          ETA_UNAME_M=x86_64 ETA_DPKG_ARCH=amd64 ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh "--$2" < /dev/null 2>&1)
+}
 expect() {
     if echo "$OUT" | grep -Eq "$2"; then echo "ok: $1"
     else echo "FAIL: $1 (wanted /$2/)"; echo "$OUT" | sed 's/^/    /'; fails=$((fails + 1)); fi
@@ -58,6 +62,36 @@ expect "Arch package" "eta-receiver-9.9.9-1-x86_64.pkg.tar.zst"
 mk gp gentoo ""
 run gp aarch64 "" 0
 expect "Gentoo: tarball" "eta-receiver-9.9.9-linux-aarch64.tar.gz"
+
+run gp aarch64 "" 0 --sender
+if [ -d /run/systemd/system ]; then expect "Gentoo with systemd as sender: tarball" "then: eta-setup sender"
+else expect "the tarball's sender without systemd: stopped, with the reason" "needs systemd"; fi
+
+mkdir "$T/bin"
+echo 'echo 0' > "$T/bin/id"
+echo 'case $* in *SHA256SUMS*) cat "$SUMS" > "$5" 2>/dev/null || exit 22 ;; *) : > "$5" ;; esac' > "$T/bin/curl"
+echo "$(sha256sum < /dev/null | cut -d' ' -f1)  eta-receiver_9.9.9_amd64.deb" > "$T/sums"; export SUMS="$T/sums"
+echo ': > "$ETA_CONF"' > "$T/bin/apt-get"   # the package writes a config, whatever the role
+echo '[ "$1" != is-enabled ] || [ -e "$ON" ]' > "$T/bin/systemctl"
+echo 'echo "eta-setup $*."' > "$T/bin/eta-setup"
+for f in "$T/bin/"*; do { echo '#!/bin/sh'; cat "$f"; } > "$T/x"; cat "$T/x" > "$f"; chmod +x "$f"; done
+SUMS=$T/none; setup desk receiver
+expect "the release's checksums can't be had: not installed" "can't be checked.*Nothing was installed"
+echo "0  another.deb" > "$T/other"; SUMS=$T/other; setup desk receiver
+expect "a file without a checksum: not installed" "can't be checked.*Nothing was installed"
+[ ! -e "$T/desk/eta-rx.conf" ] || { echo "FAIL: installed all the same"; fails=$((fails + 1)); rm "$T/desk/eta-rx.conf"; }
+SUMS=$T/sums; setup desk receiver
+expect "first install of a receiver: goes through the choices" "^eta-setup receiver --reconfigure --yes\.$"
+: > "$T/desk/on"; setup desk receiver
+expect "a receiver again: only checks" "^eta-setup check\.$"
+rm "$T/desk/on"; setup desk receiver
+expect "a sender that is to be a receiver: turned on, with the config it has" "^eta-setup receiver --yes\.$"
+setup desk sender
+expect "a sender" "^eta-setup sender --yes\.$"
+
+# this machine itself, or what its message says of it, and no terminal: as from ssh with a command, or a script
+OUT=$(ETA_VERSION_LATEST=9.9.9 setsid -w sh packaging/get-eta.sh --dry-run --receiver < /dev/null 2>&1)
+expect "without a terminal: goes on with what it suggests" "ETA 9.9.9|^get-eta: "
 
 OUT=$(ETA_INSTALLED=10.0.0 ETA_PROCFS=$T/desk/proc ETA_DT=$T/desk/dt ETA_OS_RELEASE=$T/desk/os ETA_UNAME_M=x86_64 ETA_DPKG_ARCH=amd64 ETA_DESKTOP=1 ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run 2>&1)
 expect "never downgrades without --version" "ETA 10.0.0 is installed, newer than the latest release \(9.9.9\)"

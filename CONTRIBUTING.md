@@ -4,7 +4,7 @@ Thanks for helping. Read [PROVENANCE.md](PROVENANCE.md) first: the clean-room ru
 
 ## Where a change goes
 
-ETA links to its parts, so most changes belong in one of them: [eta-protocol](https://github.com/etaaudio/eta-protocol) (the protocol, shared code), [eta-sender](https://github.com/etaaudio/eta-sender) or [eta-receiver](https://github.com/etaaudio/eta-receiver) (with `eta-tui`), [eta-player](https://github.com/etaaudio/eta-player) (ETA Player for the Mac) or [eta-library](https://github.com/etaaudio/eta-library) (its covers and search). Here: ETA Player for Windows, installers, packages and the tests that need both ends.
+ETA links to its parts, so most changes belong in one of them: [eta-protocol](https://github.com/etaaudio/eta-protocol) (the protocol, shared code), [eta-sender](https://github.com/etaaudio/eta-sender) or [eta-receiver](https://github.com/etaaudio/eta-receiver) (with `eta-tui`), [eta-player](https://github.com/etaaudio/eta-player) (ETA Player for the Mac and for Windows) or [eta-library](https://github.com/etaaudio/eta-library) (its covers and search). Here: installers, packages and the tests that need both ends.
 
 ## Build
 
@@ -38,6 +38,6 @@ CI runs all of these on every push and pull request ([.github/workflows/ci.yml](
 
 ## Pull requests
 
-*   One topic per pull request; describe what changed, why, and how you tested it.
+*   One topic per pull request; describe what changed, why, and how you tested it. A batch of fixes from one review may share a pull request: one commit per topic, each with its test, so each can be read and reverted on its own.
 *   No contributor licence agreement and no DCO sign-off. By contributing you agree your code is licensed MIT, and changes to `docs/SPEC.md` CC BY 4.0, like the rest of the project.
 *   Don't include anything you can't license that way, and don't include captures, logs or binaries from other audio-over-network products.
