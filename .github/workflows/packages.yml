@@ -51,6 +51,7 @@ jobs:
           sleep 2
           systemctl is-active eta-rx
           sudo eta-rx --status | head -c 300; echo
+          cmp VERSION /usr/share/eta/VERSION
           # on a sender, an update leaves the receiver off
           sudo systemctl disable --now eta-rx; sudo systemctl enable eta-send
           sudo sh /tmp/eta-receiver-*/install.sh

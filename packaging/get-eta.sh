@@ -245,7 +245,7 @@ installed_version() {
         pkg) pkgutil --pkg-info com.etaaudio.pkg 2>/dev/null | sed -n 's/^version: //p' ;;
         deb) dpkg-query -W -f '${Version}' eta-receiver 2>/dev/null ;;
         arch) pacman -Q eta-receiver 2>/dev/null | awk '{ sub(/-[0-9]+$/, "", $2); print $2 }' ;;
-        tarball) [ -x /usr/bin/eta-rx ] && echo unknown ;;
+        tarball) cat /usr/share/eta/VERSION 2>/dev/null || { [ -x /usr/bin/eta-rx ] && echo unknown; } ;;   # unknown: up to 2.3.0
     esac
 }
 older() {   # older <a> <b>: true when version a is lower than b
