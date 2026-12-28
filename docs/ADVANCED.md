@@ -8,7 +8,7 @@ ETA is an open protocol and a set of small programs. A **sender** (a Mac, a Linu
 
 ![The sender's view in eta-tui: a FLAC album playing bit-perfect at 16-bit/44.1 kHz, no dropouts](images/tui-sender.png)
 
-> **Status: 2.2.0.** Works end to end on the hardware in [docs/HARDWARE.md](HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](../SECURITY.md)): use it on a direct cable or a home network you trust.
+> **Status: 2.3.0.** Works end to end on the hardware in [docs/HARDWARE.md](HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](../SECURITY.md)): use it on a direct cable or a home network you trust.
 
 ## The ETA system
 
@@ -163,7 +163,7 @@ eta-tui play ~/Music/Album        # a folder (in name order), or files: FLAC, WA
 
 or press `f` in `eta-tui` to browse: `Enter` plays the folder from the file you choose, `a` plays a whole folder. The playlist shows in place of the buffer graph; `space` pauses, `<` `>` change tracks, `←` `→` seek 10 s, `x` stops. While a file plays, it is the sender's source, ahead of the ETA output device; when it stops, apps play through ETA again.
 
-ETA decodes the files itself (its own FLAC decoder, checked bit-exact against the reference `flac` in CI), with nothing extra to install. Tracks in the same format play gaplessly; DSD goes as native DSD when the DAC lists it, otherwise as DoP. On Linux the sender runs as root, so it opens each file as the user who asked for it: it plays only what you can read. ALAC isn't supported yet on Linux and Windows (it is on the Mac).
+ETA decodes the files itself (its own FLAC decoder, checked bit-exact against the reference `flac` in CI), with nothing extra to install. Tracks in the same format play gaplessly; DSD goes as native DSD when the DAC lists it, otherwise as DoP, and as PCM when the DAC takes neither. On Linux the sender runs as root, so it opens each file as the user who asked for it: it plays only what you can read. ALAC isn't supported yet on Linux and Windows (it is on the Mac).
 
 ## Settings: send cycle and buffer level
 
@@ -275,7 +275,7 @@ Keys: `b` buffer level (10–500 ms, from 1 ms in busy mode; smaller is lower la
 | **File player on Linux and Windows**: `eta-tui play`, or `f` in eta-tui; FLAC, WAV, AIFF, DSF, DFF | 🧪 **Beta**: verified bit-perfect end to end in loopback tests (FLAC, WAV, AIFF); not yet tried on real hardware |
 | **Multi-receiver**: one sender plays to up to 8 receivers in sync (`eta group`, `group` on eta-send's status socket, **Play together** in ETA Player, `g` in eta-tui) | 🧪 **Beta**: receivers held within 29.7 µs of each other in CI's simulation (100 ppm apart); not yet measured on real DACs |
 | **Real-time `busy` mode** (`PREEMPT_RT`, isolated core) | Written, not yet tested |
-| **DSD** | 🧪 **Beta**, Mac: DSF and DFF files in ETA Player and `eta play`, as native DSD or DoP (`eta dsd auto\|native\|dop`; auto picks native when the DAC lists it; on Linux and Windows `dsd <mode>` on eta-send's status socket, and **DSD** in ETA Player's settings on Mac and Windows). Use `dop` for DACs or bridges that play only DoP. Bit-perfect checks pass for native DSD64–DSD1024; tested on one DAC so far (plays as DoP). Not yet from Windows, or through the ETA output device |
+| **DSD** | 🧪 **Beta**, Mac: DSF and DFF files in ETA Player and `eta play`, as native DSD, DoP or PCM (`eta dsd auto\|native\|dop\|pcm`; auto picks native when the DAC lists it, else DoP, else PCM; on Linux and Windows `dsd <mode>` on eta-send's status socket, and **DSD** in ETA Player's settings on Mac and Windows). Use `dop` for DACs or bridges that play only DoP. Bit-perfect checks pass for native DSD64–DSD1024; tested on one DAC so far (plays as DoP). Not yet from Windows, or through the ETA output device |
 
 ## How it works
 

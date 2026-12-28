@@ -4,6 +4,36 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-28
+
+**Crossfeed and dither for receivers**
+
+- **Crossfeed for headphones** works on a receiver too, not only on your computer's own outputs: Light, Medium, Strong, Mono or your own settings. DSD that is sent as DSD plays without it.
+- **DSD your DAC can't play is converted to PCM** instead of skipped, and ETA Player says so. If you hear only faint noise, your DAC doesn't know DoP: choose PCM under DSD.
+- **Dither** is a setting of its own: Automatic, On or Off. Automatic dithers only what ETA itself changes; music that is sent bit-perfectly stays as it is.
+- **On the command line of the Mac:** `eta crossfeed`, `eta dither` and `eta dsd pcm`.
+
+**ETA Player for Mac and Windows**
+
+- **Sound Modes**, one switch for crossfeed, dither and the DSD modes together. Off, ETA changes only what your DAC can't play; what you chose is kept for the next time.
+- **Crossfeed at the top of the window**, whatever plays the music: a button on the Mac, in the ⋯ menu on Windows.
+- **One looking glass** that grows into the search and shows the filter.
+- **Larger covers**, with only the album's name and artist under them. The rest is on the album's own page.
+- **MP3, AAC and others stand under their own names** in the order by format, no longer under "Other".
+- **Tempos and keys** are found with less reading from the disk.
+
+**New on Windows**
+
+- **A Crossfeed window** with a drawing of the stage, and sliders for amount, cutoff and delay.
+- **Glass menus**, which Windows 11 blurs.
+- **Tempos and keys of up to eight songs at once**, and closing ETA Player keeps what was found.
+
+**Fixed**
+
+- **ETA on the Mac** could stop when it met a receiver that can't store songs after one that can.
+- **ETA Player for Mac no longer waits forever** at a song whose sample rate the DAC can't play: it skips it and says why.
+- **ETA Player for Mac:** the first click on crossfeed for the Mac's own outputs is no longer lost.
+
 ## [2.2.0] - 2026-12-27
 
 **ETA Player for Mac and Windows**
