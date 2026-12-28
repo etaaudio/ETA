@@ -39,6 +39,7 @@ texts() { b=$(git merge-base origin/main "$1") && [ "$b" != "$(git rev-parse "$1
     && [ -z "$(git diff --name-only "$b" "$1" -- . ':!*.md' ':!docs' ':!packaging/arch' ':!packaging/gentoo')" ]; }
 
 # <repository> <commit> [<commits to say it of, if others>]: 0 if tests/mac.sh passes, and says so on GitHub. Twice, as a busy Mac can fail a timing test.
+# 1 if it fails, 2 if it was not tested, as there was no getting its files or it is older than these tests.
 try() {
     git submodule -q deinit -f --all   # else a commit with other parts, or none, leaves them half there
     git checkout -q -f "$2" && git clean -qffdx && git submodule -q sync --recursive \
@@ -72,8 +73,9 @@ update() {   # repository: 0 when there was nothing to do or main moved, 1 when 
     # only merged since: main was tested with the very same files
     [ $new = 1 ] || ! git diff --quiet "$main" "$sha" -- VERSION || [ "$(mac "$1" "$main")" != success ] || say "$1" "$sha" success "The same files as before"
     [ "$(mac "$1" "$sha")" = success ] || try "$1" "$sha" || {
-        # on update-parts, GitHub knows it as one that failed and doesn't offer it again
-        git push -q -f origin "$sha:refs/heads/update-parts" && git push -q origin :refs/heads/update-parts-mac
+        [ $? = 1 ] || { echo "$1: the update was not tested; next time again"; return 1; }
+        # on update-parts, GitHub knows it as one that failed and doesn't offer it again. A newer one may have come to update-parts-mac meanwhile: that stays
+        git push -q -f origin "$sha:refs/heads/update-parts" && git push -q --force-with-lease="update-parts-mac:$sha" origin :refs/heads/update-parts-mac
         echo "$1: the update failed; main stays"; return 1
     }
     git push -q origin "$sha:refs/heads/main" || { echo "$1: passed, but main could not be moved"; return 1; }
