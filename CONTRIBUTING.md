@@ -24,6 +24,7 @@ sh tests/run.sh                                  # unit tests (SAN=undefined on 
 sh tests/ci_loopback.sh                          # Linux: bit-perfect loopback, no root needed
 sh tests/mac.sh                                  # Mac: everything, installers included
 sh tests/together.sh 'one test' 'another'        # side by side; fails unless each one says how it ended
+powershell -ExecutionPolicy Bypass -File tests\wsl.ps1 <distribution> <list>   # the same in a Linux on a Windows PC, a command on each line of the list
 ```
 
 CI runs all of these on every push and pull request ([.github/workflows/ci.yml](.github/workflows/ci.yml)). Hardware-dependent changes (ALSA, BPF, real-time) should also say what you ran by hand; see [docs/TESTING.md](docs/TESTING.md).
