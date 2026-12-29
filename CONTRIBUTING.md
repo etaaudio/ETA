@@ -45,3 +45,15 @@ CI runs all of these on every push and pull request ([.github/workflows/ci.yml](
 *   One topic per pull request; describe what changed, why, and how you tested it. A batch of fixes from one review may share a pull request: one commit per topic, each with its test, so each can be read and reverted on its own.
 *   No contributor licence agreement and no DCO sign-off. By contributing you agree your code is licensed MIT, and changes to `docs/SPEC.md` CC BY 4.0, like the rest of the project.
 *   Don't include anything you can't license that way, and don't include captures, logs or binaries from other audio-over-network products.
+
+## Release branches
+
+Normal work goes to `main` through pull requests, also while a release is being prepared.
+
+*   **Cut:** at freeze, `release/<major.minor>` (for example `release/2.7`) is cut from `main`.
+*   **Only fixes** go onto it, each through a pull request. New features wait on `main` for the next release.
+*   **Tag:** the version tag (`v2.7.0`, later `v2.7.1`) is cut from the release branch. `release.yml` accepts a tag whose commit is on `main` or a `release/*` branch, and refuses any other.
+*   **Protection:** `release/*` needs a pull request with the same checks as `main`. No force pushes, no deletions.
+*   **Backport:** every fix also lands on `main`. When a pull request into `release/*` merges, the backport workflow opens one with the same change into `main`, or an issue if the cherry-pick conflicts; then bring it over by hand.
+
+What the numbers mean: [docs/RELEASES.md](docs/RELEASES.md).
