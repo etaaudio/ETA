@@ -12,7 +12,7 @@ ETA, BAE Sender and the parts (eta-protocol, eta-sender, eta-receiver, eta-playe
 
 GitHub runs five Mac jobs at once for all our public projects together. A pull request that a release waits for goes first:
 
-1.  Add the label `release-blocker` to the pull request. A pull request into `release/*` needs no label.
+1.  Add the label `release-blocker` to the pull request. One into `release/*` needs no label, unless it comes from a fork.
 2.  Remove the label if the release no longer needs the pull request.
 
 *CI, Mac again* (`mac-again.yml` in eta-protocol) does the rest, in each project that calls it:
