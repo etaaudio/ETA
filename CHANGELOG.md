@@ -4,6 +4,30 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-28
+
+Faster covers, one album for all its editions, and a player that lets go of your DAC when you close it.
+
+**Library** (Mac)
+
+- **Covers load where you look.** They load from the middle out, at most two at a time, and covers that a quick swipe passes aren't read. With music on a NAS, a swipe past 200 albums reads about 20 covers instead of 400.
+- **The five covers in the middle turn sharp** when the row stands still. The others stay small and a little softer.
+- **Editions of an album are one album:** "Revolver", "Revolver [2009 Mono Remaster]" and "Revolver (Deluxe Edition)", with each edition under its own heading. So are concerts and special mixes with the same songs. Play plays one of them, a mastering by MFSL first. Your files aren't touched.
+- **A new button beside the orders** shows each edition by itself instead.
+- **A click beside the covers, or Escape, leaves the search.** The album in the middle stays there.
+
+**ETA Player** (Mac)
+
+- **Closing the window or quitting stops the music** and frees the DAC for other apps, also on a receiver. The small player and the yellow button keep playing.
+- **The last song stays on show** after Stop and after a restart, and the covers open at its album.
+- **The top bar is the same everywhere:** over the covers, an open album, the playlist and the radio. Add Music is in the More menu.
+
+**Receiver**
+
+- **For systems that ETA is part of:** a paired sender can send such a system a signed update, if the system allows it. It is off everywhere else.
+
+ETA Player for Windows is the same as in 2.5.0.
+
 ## [2.5.0] - 2026-12-28
 
 Lossy songs at four times their sample rate, a tidier library, and crossfeed with new modes.
