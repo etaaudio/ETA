@@ -22,10 +22,13 @@ jobs:
       - uses: actions/checkout@v5
         with: { repository: etaaudio/eta-player, ref: "${{ inputs.player || 'main' }}", path: player, submodules: recursive }
       - run: python3 -m pip install --break-system-packages pillow
-      # What is on a cover: Apple's recognition ends the app on this Mac, which has no real graphics chip ("Target device architecture is nil"). No picture shows it.
+      # This Mac has no real graphics chip, and Apple's code for one ends the app ("Target device architecture is nil"). So the tempo is heard on the
+      # processor, as on Macs without such a chip, and nothing asks what is on the covers. No picture shows either.
       - run: |
-          sed -i '' '/VNImageRequestHandler(cgImage: i).perform/d' player/eta-library/Library.swift
-          ! git -C player/eta-library diff --quiet   # the line is still there to leave out
+          cd player/eta-library
+          sed -i '' 's/static let chip = MTLCreateSystemDefaultDevice().*/static let chip: Spectra? = nil/' Tempo.swift
+          sed -i '' '/VNImageRequestHandler(cgImage: i).perform/d' Library.swift
+          [ "$(git diff --name-only | wc -l)" -eq 2 ]   # both lines are still there to change
       - run: make -C player/mac
       - run: tools/pictures/mac.sh player pictures
       - uses: actions/upload-artifact@v4
