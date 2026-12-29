@@ -227,8 +227,6 @@ Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands ove
 
 ### Questions about "Details for Experts" in ETA Player
 
-![The receiver panel with Details for Experts open: the bars for send and buffer, the readings and the settings](images/eta-experts.png)
-
 - **What do the three bars show?** The same stretch of time in each: the sends from the network, the receiver's memory and how full it is now, and the pieces that go to USB. The same time is lit up in the send and the USB bar, so you can compare them: two sends of 0.5 ms make one USB piece of 1 ms. "First 4 ms of 20 ms" means the bars show only the start of the buffer, because all of it would be too many pieces to see.
 - **Where do I change them?** With the details open, click the icon at the top: your Mac has the send cycle, the receiver its buffer, the DAC the USB cycle.
 - **Why is a size missing from a slider?** It doesn't fit the other two. Change one of those first.
