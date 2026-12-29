@@ -4,7 +4,7 @@
 
 <p align="center"><b><a href="https://github.com/etaaudio/ETA/releases/latest">Download ETA for Mac and Windows</a></b></p>
 
-![ETA Player on a Mac, playing Pangaea by Miles Davis to a receiver called Living Room](docs/images/eta-player.png)
+![ETA Player on a Mac, playing Red Clay Radio by Marlow Finch Trio to a receiver called Living Room](docs/images/eta-player.png)
 
 ## What you need
 
@@ -26,17 +26,13 @@ On a Mac you can also play from any app: choose **ETA** in System Settings → S
 
 ## Your albums as covers
 
-![The library in ETA Player: Miles Davis albums as a row of covers, with Pangaea in the middle](docs/images/eta-library.png)
+![The library in ETA Player: a row of album covers, with Red Clay Radio in the middle](docs/images/eta-library.png)
 
 Sort them by color, tempo, genre or format, and drag the bubble along the glass bar. With the color wheel in the search, you pick a color and see the covers that have it:
 
 ![The search in ETA Player with the color wheel: the drop is on blue, and the blue covers are listed below](docs/images/eta-search.png)
 
-The small player stays above your other windows:
-
-<p align="center"><img src="docs/images/eta-small.png" alt="The small player: the cover, the song, and the buttons" width="260"></p>
-
-The pictures show ETA Player on a Mac, with sample data.
+The pictures show ETA Player on a Mac. The music in them is made up.
 
 ## Good to know
 
