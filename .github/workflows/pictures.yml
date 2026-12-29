@@ -16,7 +16,7 @@ permissions:
 jobs:
   mac:
     name: ETA Player on a Mac
-    runs-on: macos-26
+    runs-on: macos-26-intel   # the look of macOS 26, without the wait for an arm64 Mac
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
