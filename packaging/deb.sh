@@ -4,7 +4,7 @@
 # Needs: build-essential libasound2-dev libavahi-compat-libdnssd-dev (and cargo, for eta-tui).
 set -eu
 cd "$(dirname "$0")/.."
-ver=$(cat VERSION)
+ver=$(cat VERSION)   # a beta, 2.7.0-beta.1, is 2.7.0~beta.1 to dpkg: older than 2.7.0
 arch=$(dpkg --print-architecture)
 out=$(mkdir -p "${1:-dist}" && cd "${1:-dist}" && pwd)
 stage=$(mktemp -d)
@@ -24,7 +24,7 @@ install -D -m 0644 eta-sender/linux/eta-send/50-eta.alsa.conf "$r/etc/alsa/conf.
 cp LICENSE "$r/usr/share/doc/eta-receiver/copyright"
 cat > "$r/DEBIAN/control" <<CTRL
 Package: eta-receiver
-Version: $ver
+Version: $(echo "$ver" | sed 's/-/~/')
 Architecture: $arch
 Maintainer: etaaudio
 Depends: libasound2t64 | libasound2, libavahi-compat-libdnssd1, avahi-daemon

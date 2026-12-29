@@ -43,7 +43,7 @@ jobs:
       - name: Inno Setup
         shell: pwsh
         run: if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) { choco install innosetup -y --no-progress }
-      - run: sh packaging/windows-setup.sh
+      - run: sh packaging/beta-number.sh && sh packaging/windows-setup.sh
         env:
           META: ${{ inputs.tidy-up && 'dist-meta/windows' || '' }}
       - name: What the installer holds

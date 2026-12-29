@@ -75,7 +75,7 @@ All driving goes through `.claude/skills/verify-eta/scripts/control-eta`, target
   ```
 - **Type into a text/search field:**
   ```sh
-  .claude/skills/verify-eta/scripts/control-eta type --run-id "<run_id>" --label "Songs, artists, colors…" --text "Miles"   # the search field has no label; match its placeholder
+  .claude/skills/verify-eta/scripts/control-eta type --run-id "<run_id>" --label "Songs, artists, colors…" --text "Odalys"   # the search field has no label; match its placeholder
   ```
 - **Double-click a control (needed to enter Radio view, which a double-click on `Playlist` opens):**
   ```

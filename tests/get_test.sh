@@ -97,6 +97,15 @@ OUT=$(ETA_INSTALLED=10.0.0 ETA_PROCFS=$T/desk/proc ETA_DT=$T/desk/dt ETA_OS_RELE
 expect "never downgrades without --version" "ETA 10.0.0 is installed, newer than the latest release \(9.9.9\)"
 OUT=$(ETA_INSTALLED=0.1.0 ETA_PROCFS=$T/desk/proc ETA_DT=$T/desk/dt ETA_OS_RELEASE=$T/desk/os ETA_UNAME_M=x86_64 ETA_DPKG_ARCH=amd64 ETA_DESKTOP=1 ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run 2>&1)
 expect "says it's an update" "updating ETA 0.1.0 to 9.9.9"
+# a beta, as each package writes its number (deb, Arch, Mac and tarball), is older than its release and newer than the one before
+for v in 9.9.9~beta.2 9.9.9beta.2 9.9.9-beta.2; do
+    beta() { OUT=$(ETA_INSTALLED=$v ETA_PROCFS=$T/desk/proc ETA_DT=$T/desk/dt ETA_OS_RELEASE=$T/desk/os ETA_UNAME_M=x86_64 ETA_DPKG_ARCH=amd64 ETA_DESKTOP=1 ETA_VERSION_LATEST=$1 sh packaging/get-eta.sh --dry-run 2>&1); }
+    beta 9.9.9; expect "from $v to its release" "updating ETA 9.9.9-beta.2 to 9.9.9"
+    beta 9.9.9-beta.10; expect "from $v to a later beta" "updating ETA 9.9.9-beta.2 to 9.9.9-beta.10"
+    beta 9.9.8; expect "$v stays when the latest release is older" "ETA 9.9.9-beta.2 is installed, newer than the latest release"
+done
+run al x86_64 "" 0 --version 9.9.9-beta.2
+expect "a beta's Arch package: pacman allows no - in a number" "/v9.9.9-beta.2/eta-receiver-9.9.9beta.2-1-x86_64.pkg.tar.zst"
 OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=arm64 ETA_VERSION_LATEST=9.9.9 sh packaging/get-eta.sh --dry-run 2>&1)
 expect "Mac: sender, .pkg" "ETA-9.9.9-macOS.pkg"
 OUT=$(ETA_UNAME_S=Darwin ETA_UNAME_M=arm64 sh packaging/get-eta.sh --dry-run --receiver 2>&1)
