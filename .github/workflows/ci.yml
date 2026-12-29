@@ -103,6 +103,7 @@ jobs:
       - name: Build and test everything, both packages included
         env: { GH_TOKEN: '${{ github.token }}' }   # to look up what the parts passed already
         run: |
+          sudo sysctl -w kern.timer.coalescing_enabled=0; sudo mdutil -a -i off   # macOS wakes sleeping programs up to 0.1 s late, and indexes the disk: too much for the tests that play in real time
           command -v flac >/dev/null || brew install flac
           rustup update stable --no-self-update   # Rust 1.99 to 1.100.1 cannot strip on a Mac
           rustup target add aarch64-apple-darwin
@@ -129,6 +130,7 @@ jobs:
         with: { submodules: recursive, ref: '${{ inputs.ref }}' }
       - name: tests/mac.sh
         run: |
+          sudo sysctl -w kern.timer.coalescing_enabled=0; sudo mdutil -a -i off   # macOS wakes sleeping programs up to 0.1 s late, and indexes the disk: too much for the tests that play in real time
           command -v flac >/dev/null || brew install flac
           rustup update stable --no-self-update   # Rust 1.99 to 1.100.1 cannot strip on a Mac
           rustup target add x86_64-apple-darwin
