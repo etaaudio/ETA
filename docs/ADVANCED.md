@@ -6,7 +6,7 @@
 
 ETA is an open protocol and a set of small programs. A **sender** (a Mac, a Linux box or a Windows PC) shows up as an ordinary audio output: pick **ETA** and play anything. It sends the samples unchanged on a steady cycle. A **receiver** (any Linux box with a DAC: a Raspberry Pi, a mini PC, AudioLinux or GentooPlayer) plays them and reports how far it has got, and the sender adjusts its pace so the **DAC's clock** sets the speed. Nothing is resampled, and nothing is dropped or repeated to keep up.
 
-![The sender's view in eta-tui: a FLAC album playing bit-perfect at 16-bit/44.1 kHz, no dropouts](images/tui-sender.png)
+![The sender's view in eta-tui: a FLAC album playing bit-perfect at 24-bit/96 kHz, no dropouts](images/tui-sender.png)
 
 > **Status:** works end to end on the hardware in [docs/HARDWARE.md](HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](../SECURITY.md)): use it on a direct cable or a home network you trust.
 
@@ -226,8 +226,6 @@ Smooth goes with ODE's Smooth mode, where the Pi 4's network chip then hands ove
 - **What about sound that isn't from ETA Player?** It plays as with Everyday.
 
 ### Questions about "Details for Experts" in ETA Player
-
-![The receiver panel with Details for Experts open: the bars for send and buffer, the readings and the settings](images/eta-experts.png)
 
 - **What do the three bars show?** The same stretch of time in each: the sends from the network, the receiver's memory and how full it is now, and the pieces that go to USB. The same time is lit up in the send and the USB bar, so you can compare them: two sends of 0.5 ms make one USB piece of 1 ms. "First 4 ms of 20 ms" means the bars show only the start of the buffer, because all of it would be too many pieces to see.
 - **Where do I change them?** With the details open, click the icon at the top: your Mac has the send cycle, the receiver its buffer, the DAC the USB cycle.

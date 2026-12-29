@@ -1,0 +1,29 @@
+name: Pictures
+
+# The pictures in docs/images, made anew: the real ETA Player with a made-up library (tools/pictures). By hand. They are in
+# the run's artifact: look at them, then put them in docs/images.
+on:
+  workflow_dispatch:
+    inputs:
+      player: { description: "eta-player: a branch or commit", default: main }
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: ETA Player on a Mac
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: etaaudio/eta-player, ref: "${{ inputs.player || 'main' }}", path: player, submodules: recursive }
+      - run: python3 -m pip install --break-system-packages pillow
+      - run: make -C player/mac
+      - run: tools/pictures/mac.sh player pictures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pictures, path: pictures }

@@ -5,14 +5,15 @@ here=$(cd "$(dirname "$0")/.." && pwd); d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 export HUB="$d/hub" WORK="$d/work" GIT_CONFIG_GLOBAL="$d/gitconfig" LOCKED=1 RUNNING="$d/running" ASKED="$d/asked"
 git config --global user.name t; git config --global user.email t@example.invalid
 git config --global init.defaultBranch main; git config --global protocol.file.allow always; git config --global advice.detachedHead false
-mkdir "$d/bin" "$HUB"; echo 0 > "$RUNNING"; : > "$ASKED"; : > "$ASKED.release"
+mkdir "$d/bin" "$HUB"; echo 0 > "$RUNNING"; : > "$ASKED"; : > "$ASKED.pulls"
 cat > "$d/bin/gh" <<'G'
 #!/bin/sh
 case "$*" in
+    *"-q .private") [ -e "$ASKED.public" ] && echo false || echo true ;;
     *"workflow run"*) echo x >> "$ASKED" ;;
     "run list"*) cat "$RUNNING" ;;
-    *'startswith("release/")|not'*) grep -vxf "$ASKED.release" "$ASKED.pulls" 2>/dev/null || true ;;   # those not into release/*
-    *"/pulls?"*) cat "$ASKED.pulls" 2>/dev/null || true ;;
+    *"/pulls?"*.base.ref*) while read -r h; do b=main; ! grep -qx "$h" "$ASKED.release" 2>/dev/null || b=release/2.7; echo "$h:$b"; done < "$ASKED.pulls" ;;
+    *"/pulls?"*) cat "$ASKED.pulls" ;;
     *"/status "*) [ ! -e "$ASKED.new" ] || for w in $(cat "$ASKED.new"); do case "$*" in *"$w"*) ! grep "$w" "$ASKED.said" 2>/dev/null | tail -1 | grep -q together || case "$*" in *'"together'*) exit 0 ;; esac; sed -n "s/.*$w .*state=\([a-z]*\) .*/\1/p" "$ASKED.said" 2>/dev/null | tail -1; exit 0 ;; esac; done; echo success ;;
     *"/statuses/"*) echo "$*" >> "$ASKED.said" ;;
 esac
@@ -70,9 +71,11 @@ n=$(grep -c x "$d/ran" || true); [ "$n" = 1 ] || { echo "FAIL: only one of the t
 : > "$ASKED.pulls"; base=$(git -C "$S" rev-parse HEAD)
 waits ten ten a; base=$(git -C "$S" rev-parse ten); waits eleven eleven a; check 1 "a stack of two: one test"
 git -C "$S" merge -q --no-ff eleven -m "Merge the stack"; git -C "$S" rev-parse HEAD > "$d/main"; : > "$ASKED.pulls"; check 0 "the stack merged: main isn't tested again" "$d/main"
-# one of them goes into release/*: it isn't tested as if it went into main
-base=$(git -C "$S" rev-parse HEAD); waits fourteen fourteen a; waits fifteen fifteen a; git -C "$S" rev-parse fifteen > "$ASKED.release"
-check 2 "one into main and one into release/*: each by itself"; : > "$ASKED.pulls"
+# two into main and one into release/2.7, which never goes into main as it is
+base=$(git -C "$S" rev-parse HEAD); waits fourteen fourteen a; waits fifteen fifteen a; waits sixteen sixteen a
+git -C "$S" rev-parse sixteen > "$ASKED.release"; check 2 "one of three goes into a release branch: tested by itself"
+! grep "$(git -C "$S" rev-parse sixteen).*state=success.*together" "$ASKED.said" || { echo "FAIL: the one into a release branch passed together with the others"; exit 1; }
+: > "$ASKED.pulls"
 # an update of the parts that brings files main already has, and one that brings others
 offer() { git -C "$S" checkout -q -f main; git -C "$S" checkout -q -B update-parts-mac; git -C "$S" update-index --cacheinfo "160000,$(git -C "$HUB/eta-protocol" rev-parse HEAD),eta-protocol"
     git -C "$S" commit -q -m "Update parts"; git -C "$S" rev-parse HEAD > "$d/update"; git -C "$S" checkout -q -f --detach; }
@@ -95,6 +98,10 @@ mv "$d/away" "$HUB/eta-usb"; passes 1 "the download works again: tested once"
 git -C "$S" checkout -q -f main; echo "echo x >> '$d/ran'; git -C '$S' branch -f update-parts-mac \$(cat '$d/newer'); exit 1" > "$S/tests/mac.sh"; git -C "$S" commit -q -a -m "a test that fails"
 part sixth; offer; git -C "$S" commit-tree -p main -m "Update parts, newer" "update-parts-mac^{tree}" > "$d/newer"
 stays 2 "it failed, and a newer one came meanwhile: that one is still offered" "$(cat "$d/newer")" "$(cat "$d/update")"
+# a public one: nothing is tested here, but a part that moved still starts its update
+git -C "$S" rev-parse main > "$ASKED.new"; rm -f "$ASKED.said"; : > "$d/ran"; : > "$ASKED"; : > "$ASKED.public"
+part seventh; expect 1 "public: a part moved"
+if [ -s "$d/ran" ] || [ -e "$ASKED.said" ]; then echo "FAIL: public: it was tested"; cat "$d/out"; exit 1; fi; echo "ok: public: not tested"
 # packaging/passed.sh on a Mac, asked of a commit with this result
 mkdir -p "$d/eta/packaging"; cp "$here/packaging/passed.sh" "$d/eta/packaging/"; git clone -q "$S" "$d/eta/eta-sender"
 printf '#!/bin/sh\necho Darwin arm64\n' > "$d/bin/uname"; chmod +x "$d/bin/uname"

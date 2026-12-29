@@ -5,11 +5,11 @@
 # (update-parts.yml) is tested the same way, and Update parts merges its pull request when it passed: nothing here pushes to main.
 # When a part of eta-sender, eta-player or ETA has moved, it starts that project's update-parts.yml, which by itself
 # looks once an hour. Not for the projects where an update ends in a beta.
-# GitHub's Macs only when asked (ci.yml with mac): since 22 December 2026 they hardly ever come.
+# Only private repositories are tested here. A public one's tests run on GitHub's Macs (its ci.yml): of those, only the parts are looked at.
 # It installs and releases nothing, and never runs a pull request from someone else's copy of a repository.
 # Pull requests that wait at the same time and don't conflict are tested once, merged together, and each gets the result.
 # So is a stack, pull requests that build on each other: its top holds them all. Drafts aren't part of that,
-# nor are pull requests into release/*: they don't go into main. When it fails, each is tested by itself; so is one that conflicts. When all are merged,
+# nor pull requests into release/*, as they don't go into main. When it fails, each is tested by itself; so is one that conflicts. When all are merged,
 # main holds what was tested, and isn't tested again; when only some are, it is.
 # One test for each change: a commit that has a result is left alone, and so is a merge with the files of a pull request
 # that passed by itself. A session that tests a change itself takes the same lock, and says so on GitHub once the commit is there:
@@ -107,7 +107,9 @@ ask() {   # repository: start its update-parts.yml if a part moved, once for eac
 together() {   # repository: one test for all pull requests that wait and don't conflict; the rest is left to one()
     heads='' n=0
     git checkout -q -f origin/main && git clean -qffdx || return 0
-    for sha in $(gh api "repos/etaaudio/$1/pulls?state=open&per_page=100" -q '.[]|select(.head.repo.full_name==.base.repo.full_name and (.draft|not) and (.base.ref|startswith("release/")|not))|.head.sha'); do
+    for sha in $(gh api "repos/etaaudio/$1/pulls?state=open&per_page=100" -q '.[]|select(.head.repo.full_name==.base.repo.full_name and (.draft|not))|"\(.head.sha):\(.base.ref)"'); do
+        case $sha in *:release/*) continue ;; esac
+        sha=${sha%%:*}
         [ -n "$(git branch -r --contains "$sha" 2>/dev/null)" ] || continue
         s=$(mac "$1" "$sha") && [ -z "$s" ] || continue
         if git -c user.name=mac-updates -c user.email=mac-updates@localhost merge -q --no-ff -m "Together" "$sha" > /dev/null 2>&1; then heads="$heads $sha" n=$((n + 1))
@@ -120,8 +122,10 @@ together() {   # repository: one test for all pull requests that wait and don't 
 
 one() {
     d=$WORK/$1 bad=0
+    private=$(gh api "repos/etaaudio/$1" -q .private) || return 1   # GitHub doesn't say: no tests, next time again
     [ -d "$d/.git" ] || git clone -q "$HUB/$1" "$d" || return 1
     cd "$d" && git fetch -q --no-recurse-submodules --prune origin || return 1
+    [ "$private" = true ] || { ask "$1"; return; }
     together "$1"
     # pull requests first, newest on top: they wait for this
     for sha in $(gh api "repos/etaaudio/$1/pulls?state=open&per_page=100" -q '.[]|select(.head.repo.full_name==.base.repo.full_name)|.head.sha'
