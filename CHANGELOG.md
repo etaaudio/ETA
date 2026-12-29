@@ -4,6 +4,43 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.7.0-beta.1] - 2026-12-29
+
+A test version of 2.7.0. ETA Player for Windows gets the Mac's library, and the sound modes of both are in one window, DSP.
+
+**ETA Player** (Mac and Windows)
+
+- **DSP** takes the place of the headphones in the bar. It is a sine wave: in steps while the sound modes are off, smooth and orange while they are on. A click opens one window with every effect and what it does now: Crossfeed, Dither and DSD for a receiver; Crossfeed, Dither, Volume and Sample Rate for this computer's own outputs. A double-click turns all sound modes on or off, as before. The sound and your settings stay as they are.
+- **ETA Filter** is in that window too, greyed and marked Coming soon.
+
+**ETA Player for Windows**
+
+- **One album tag is one album,** as on the Mac. Albums with the same tag and artist, or with the same songs, show once. Loose songs share one album, Singles, at the end. Your files aren't touched.
+- **Editions of an album are one album,** as on the Mac: "Ultramarine" and "Ultramarine [2009 Mono Remaster]" show once, with each edition under its own heading. A new button beside the orders shows each edition by itself instead.
+- **cover.jpg or cover.png in an album's folder** comes before the picture in the songs, if the folder holds one album. ETA Player reads those covers once more after the update.
+- **Album Art shows the album's songs,** with their lengths. Without tags, it suggests an artist and title from the names of the files and the folder.
+- **The orders are in the top bar** over an open album and the playlist too.
+- **DSD songs on this PC's own outputs** are converted to PCM, with dither. Before, they always went as DoP, and a DAC that doesn't know DoP played faint noise or nothing. If yours does, choose DoP under Play To, DSD Songs.
+- **Exiting ETA Player** stops the music on a receiver too, and frees it for others.
+
+**ETA Player** (Mac)
+
+- **It can live in the menu bar,** and does at first. A click on its icon minimizes the window or shows it again, and a right-click opens a panel with the song, Play/Pause, Stop and the next three songs. "Show in Menu Bar" in the View menu turns it off.
+- **The Small Player and the desktop widget are gone.** Windows keeps its small player.
+
+**Tidy Up Library**
+
+- **Quick Scan,** a new button under Start, is there already, but in this beta it still does the full scan.
+
+**Receiver**
+
+- **An update sent to a receiver** is given up when it stands still, and no longer after 10 minutes, so a slow network can finish it.
+
+**For testers**
+
+- **Betas have their own number,** 2.7.0-beta.1, in every file and in ETA Player. "Check for Updates…" in a beta offers the next beta and then 2.7.0. A stable ETA is never offered a beta.
+- **To install it on Linux:** `get-eta.sh --version 2.7.0-beta.1`.
+
 ## [2.6.0] - 2026-12-28
 
 Faster covers, one album for all its editions, and a player that lets go of your DAC when you close it.
@@ -12,7 +49,7 @@ Faster covers, one album for all its editions, and a player that lets go of your
 
 - **Covers load where you look.** They load from the middle out, at most two at a time, and covers that a quick swipe passes aren't read. With music on a NAS, a swipe past 200 albums reads about 20 covers instead of 400.
 - **The five covers in the middle turn sharp** when the row stands still. The others stay small and a little softer.
-- **Editions of an album are one album:** "Revolver", "Revolver [2009 Mono Remaster]" and "Revolver (Deluxe Edition)", with each edition under its own heading. So are concerts and special mixes with the same songs. Play plays one of them, a mastering by MFSL first. Your files aren't touched.
+- **Editions of an album are one album:** "Undertow", "Undertow [2009 Mono Remaster]" and "Undertow (Deluxe Edition)", with each edition under its own heading. So are concerts and special mixes with the same songs. Play plays one of them, a mastering by MFSL first. Your files aren't touched.
 - **A new button beside the orders** shows each edition by itself instead.
 - **A click beside the covers, or Escape, leaves the search.** The album in the middle stays there.
 
@@ -682,12 +719,12 @@ From this release all ETA projects share one release number. 1.1.0 is the first 
 - **Fixed:** a sender stopping while another one waited for the receiver could hang in "closing" (Linux: quit with "receiver never reported IDLE after CLOSE"), because the waiting sender took over at once. A close now ends once the receiver plays someone else's stream.
 - **Fixed:** after the receiver restarted (an update, a reboot), a sender reopened its stream without saying HELLO, so the receiver didn't relearn its name or HOST_ID, and a second sender on the same computer didn't pair by itself. Senders now say HELLO again when the receiver has restarted.
 - **macOS disk image is drag-to-Applications:** `ETA-<version>-macOS.dmg` holds ETA Player and a link to Applications on a styled window. ETA Player carries the driver, `etad` and the `eta` / `eta-tui` commands and installs them itself on first launch (one password prompt), offers **Update** when it carries newer ones (never older), and has **Uninstall ETA…** in its app menu. The `.pkg` puts ETA Player in Applications and runs the same `mac/Installer/install.sh`; so do `mac/dev_install.sh` and the release zip. The DMG needs macOS 14 (ETA Player's minimum); the `.pkg` still installs on 13.
-- **Names with accents and curly apostrophes:** status JSON kept only plain ASCII, so a sender named "BAE on Tommy’s MacBook Air" showed as "Tommy???s" in eta-tui's pairing list (every byte of the "’" became "?"). The receiver, the Linux and Windows sender and the Mac's etad now keep valid UTF-8 in names (`eta_utf8_len` in `common/eta_proto.h`) and replace only control characters and invalid bytes.
+- **Names with accents and curly apostrophes:** status JSON kept only plain ASCII, so a sender named "BAE on Alice’s MacBook Air" showed as "Alice???s" in eta-tui's pairing list (every byte of the "’" became "?"). The receiver, the Linux and Windows sender and the Mac's etad now keep valid UTF-8 in names (`eta_utf8_len` in `common/eta_proto.h`) and replace only control characters and invalid bytes.
 
 ## [0.3.3] - 2026-12-14
 
 - **Mac output's name:** the output in Sound settings and Audio MIDI Setup is now just "ETA", not "ETA: <DAC name>" (such as "ETA: Eitr 2"). The DAC and receiver show in `eta status` and eta-tui.
-- **Mac sender's name:** a receiver now lists the Mac as "ETA on <Computer Name>" (the name in System Settings > General > Sharing, such as "ETA on Tom's MacBook Air") instead of its network hostname (`Toms-Air.localdomain`). It reads better in the receiver's pairing list and tells ETA apart from another sender on the same Mac, such as eta-bae's "BAE on ...". The receiver takes the name from each HELLO, so a Mac already paired shows it at once.
+- **Mac sender's name:** a receiver now lists the Mac as "ETA on <Computer Name>" (the name in System Settings > General > Sharing, such as "ETA on Alice's MacBook Air") instead of its network hostname (`Alices-Air.localdomain`). It reads better in the receiver's pairing list and tells ETA apart from another sender on the same Mac, such as eta-bae's "BAE on ...". The receiver takes the name from each HELLO, so a Mac already paired shows it at once.
 - **Fixed (Mac):** a player asking the ETA output for 24-bit audio high-aligned in 4 bytes was given the low-aligned format, so each sample lost its top byte and played badly distorted. The plug-in now refuses that format, and big-endian or unsigned ones, so the player picks one it handles. Test: `make -C mac test-driver`.
 
 ## [0.3.2] - 2026-12-14
