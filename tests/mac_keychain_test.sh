@@ -21,7 +21,7 @@ ETA_SIGNING_P12=x ETA_SIGNING_P12_PASSWORD=x sh $s secrets
 stops "only on a GitHub-hosted runner" env RUNNER_ENVIRONMENT=self-hosted ETA_SIGNING_P12=x ETA_SIGNING_P12_PASSWORD=x sh $s make
 stops "only on a GitHub-hosted runner" env RUNNER_ENVIRONMENT=self-hosted sh $s remove
 
-[ "$(uname)" = Darwin ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "not a GitHub-hosted Mac: no keychain made"; exit 0; }
+if [ "$(uname)" != Darwin ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then echo "not a GitHub-hosted Mac: no keychain made"; exit 0; fi
 trap 'sh $s remove; rm -rf "$t"' EXIT
 /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=ETA Audio" \
     -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=codeSigning -keyout "$t/key" -out "$t/cert" 2>/dev/null
