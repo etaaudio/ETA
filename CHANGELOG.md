@@ -16,6 +16,7 @@ A test version of 2.7.0. ETA Player for Windows gets the Mac's library, and the 
 **ETA Player for Windows**
 
 - **One album tag is one album,** as on the Mac. Albums with the same tag and artist, or with the same songs, show once. Loose songs share one album, Singles, at the end. Your files aren't touched.
+- **Editions of an album are one album,** as on the Mac: "Ultramarine" and "Ultramarine [2009 Mono Remaster]" show once, with each edition under its own heading. A new button beside the orders shows each edition by itself instead.
 - **cover.jpg or cover.png in an album's folder** comes before the picture in the songs, if the folder holds one album. ETA Player reads those covers once more after the update.
 - **Album Art shows the album's songs,** with their lengths. Without tags, it suggests an artist and title from the names of the files and the folder.
 - **The orders are in the top bar** over an open album and the playlist too.
@@ -39,8 +40,6 @@ A test version of 2.7.0. ETA Player for Windows gets the Mac's library, and the 
 
 - **Betas have their own number,** 2.7.0-beta.1, in every file and in ETA Player. "Check for Updates…" in a beta offers the next beta and then 2.7.0. A stable ETA is never offered a beta.
 - **To install it on Linux:** `get-eta.sh --version 2.7.0-beta.1`.
-
-**Coming in the next beta:** editions of an album as one on Windows, with the button beside the orders.
 
 ## [2.6.0] - 2026-12-28
 
