@@ -27,7 +27,8 @@ defaults write -g AppleShowScrollBars -string WhenScrolling
 defaults write $id libraryOrder Tempo; defaults write $id showsLibrary -bool true
 defaults write $id playlist -array "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$front")"
 
-start() { "$app/Contents/MacOS/ETA Player" > "$work/app.log" 2>&1 & pid=$!; for _ in $(seq 40); do "$work/ax" windows $pid | grep -q '"id"' && break; sleep .5; done; sleep "$1"; }
+died() { echo "ETA Player ended by itself:"; cat "$work/app.log"; sleep 10; find "$HOME/Library/Logs/DiagnosticReports" -name 'ETA Player*' -exec cp {} "$out/" \;; exit 1; }
+start() { "$app/Contents/MacOS/ETA Player" > "$work/app.log" 2>&1 & pid=$!; for _ in $(seq 40); do kill -0 $pid 2>/dev/null || died; "$work/ax" windows $pid | grep -q '"id"' && break; sleep .5; done; sleep "$1"; kill -0 $pid 2>/dev/null || died; }
 failed=""
 try() { "$@" || { echo "failed: $*"; failed="$failed $1"; }; sleep 2; }   # goes on: a Mac in the cloud is slow to come, so one run tells everything
 click() { try "$work/ax" click $pid "$@"; }
