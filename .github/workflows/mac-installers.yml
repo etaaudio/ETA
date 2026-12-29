@@ -1,0 +1,98 @@
+name: Mac installers
+
+# Both Mac installers, signed with ETA's key from this repository's secrets, on GitHub's Macs: first all Mac tests on both chips, then the key.
+# On a pull request that changes the signing, and by hand, it is a dry run: signs and checks, and publishes and keeps nothing.
+# release.yml still signs on our own Mac. It calls this instead once a dry run with the real key has passed.
+on:
+  pull_request:
+    paths: ['.github/workflows/mac-installers.yml', 'packaging/mac-keychain.sh', 'packaging/mac-pkg.sh', 'tests/mac_keychain_test.sh']
+  workflow_dispatch:
+  workflow_call:
+    secrets:   # not `required`: the job below names the missing one
+      ETA_SIGNING_P12: { required: false }
+      ETA_SIGNING_P12_PASSWORD: { required: false }
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: The secrets are there
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository   # a copy's pull request gets no secrets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: sh packaging/mac-keychain.sh secrets
+        env:
+          ETA_SIGNING_P12: ${{ secrets.ETA_SIGNING_P12 }}
+          ETA_SIGNING_P12_PASSWORD: ${{ secrets.ETA_SIGNING_P12_PASSWORD }}
+
+  keychain:
+    name: Signing works, with a throwaway key
+    runs-on: macos-15-intel
+    timeout-minutes: 15   # a keychain that asks would wait for ever
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive }
+      - run: sh tests/mac_keychain_test.sh
+
+  tests:
+    name: Mac tests (${{ matrix.chip }})
+    needs: [secrets, keychain]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { chip: x86_64, runner: macos-15-intel, xcode: /Applications/Xcode_26.3.app }   # ETA Player needs the macOS 26 SDK
+          - { chip: arm64, runner: macos-26, xcode: /Applications/Xcode.app }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env: { DEVELOPER_DIR: '${{ matrix.xcode }}', ALL_TESTS: '1' }
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive }
+      - name: On a real ${{ matrix.chip }}
+        run: test "$(uname -m)" = ${{ matrix.chip }} && test "$(sysctl -in sysctl.proc_translated || true)" != 1
+      - name: tests/mac.sh, all of it
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          command -v flac >/dev/null || brew install flac
+          rustup update stable --no-self-update   # Rust 1.99 to 1.100.1 cannot strip on a Mac
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          sh tests/mac.sh
+
+  installers:
+    name: Signed installers
+    needs: tests
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive }
+      - name: Build both once without the key, so no crate's build script runs beside it (mac-pkg.sh keeps eta-tui)
+        run: |
+          rustup update stable --no-self-update
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          echo "$(dirname "$(rustup which cargo)")" >> "$GITHUB_PATH"   # rustup's cargo before Homebrew's, which can't build for the other chip
+          for a in x86_64 arm64; do ARCH=$a PATH="$(dirname "$(rustup which cargo)"):$PATH" sh packaging/mac-pkg.sh dist; done
+          rm -rf dist
+      - name: ETA's key, from the secrets
+        env:
+          ETA_SIGNING_P12: ${{ secrets.ETA_SIGNING_P12 }}
+          ETA_SIGNING_P12_PASSWORD: ${{ secrets.ETA_SIGNING_P12_PASSWORD }}
+        run: sh packaging/mac-keychain.sh make
+      - name: Both installers, signed
+        timeout-minutes: 20
+        run: |
+          for a in x86_64 arm64; do ARCH=$a sh packaging/mac-pkg.sh dist; done
+          v=$(cat VERSION)
+          sh packaging/mac-keychain.sh check "dist/ETA-$v-macOS-x86_64.pkg" x86_64
+          sh packaging/mac-keychain.sh check "dist/ETA-$v-macOS.pkg" arm64
+          shasum -a 256 dist/*.pkg
+      - name: Remove the key
+        if: always()
+        run: sh packaging/mac-keychain.sh remove
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'   # a release's tag; a dry run hands out nothing signed
+        with: { name: macos-pkg, path: 'dist/ETA-*-macOS*.pkg', if-no-files-found: error }
