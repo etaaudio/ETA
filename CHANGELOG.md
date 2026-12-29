@@ -4,6 +4,38 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-28
+
+Lossy songs at four times their sample rate, a tidier library, and crossfeed with new modes.
+
+**Music**
+
+- **MP3, AAC and WMA songs play at four times their sample rate** (44.1 becomes 176.4 kHz), through a linear-phase filter and with dither, on your computer's own outputs and on ETA receivers. If your DAC doesn't take that rate, ETA uses the highest multiple it does take. Lossless songs, DSD and radio play as before.
+- **WMA plays on the Mac:** standard WMA, versions 1 and 2, with its tags, length and covers. Copy-protected songs, WMA Pro, WMA Lossless and WMA Voice don't play there.
+
+**Library**
+
+- **One album tag is one album** (Mac): albums split over folders, or with different covers, show once. Albums with the same songs under other names show once too.
+- **Loose songs share one album, Singles,** at the end (Mac). A loose song that an album already has stands behind that album. Your files aren't moved.
+- **Two copies of a song in one folder show once:** the one with the higher bitrate. Your files aren't touched.
+- **cover.jpg or cover.png in an album's folder** comes before the picture in the songs, if the folder holds one album (Mac).
+- **Large covers are kept on the Mac,** so an open album shows at once the next time.
+- **All pictures of an album:** double-click the cover of an open album to see them as a small row of covers, from its folders and its songs (Mac).
+
+**Crossfeed**
+
+- **Its modes** are Off, Low, Medium, Strong, Custom and Resistor. Moving a slider switches to Custom. Mono is gone.
+
+**ETA Player for Windows**
+
+- **The bar, the menu and crossfeed's window** look and work as on the Mac. Click the headphones for crossfeed; double-click them to turn all sound modes on or off.
+- **Songs that showed "No format, 0 minutes"** have their format and length.
+- **A click outside the search closes it.**
+
+**To know:** a lossy song at four times its rate needs about four times the network, and a receiver holds a quarter of the minutes of it. A very loud one can clip a little.
+
+If you go back to an older ETA Player for Windows, it has to read your music folders again.
+
 ## [2.4.0] - 2026-12-28
 
 ETA was searched for states it could get stuck in, and what was found is fixed.
