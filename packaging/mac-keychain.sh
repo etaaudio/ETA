@@ -4,12 +4,12 @@
 #   sh packaging/mac-keychain.sh make                the keychain, from ETA_SIGNING_P12 (base64 of a .p12) and ETA_SIGNING_P12_PASSWORD
 #   sh packaging/mac-keychain.sh check <pkg> <arch>  the ETA Player in an installer is signed with ETA's certificate, for this chip
 #   sh packaging/mac-keychain.sh remove
-# make and remove only run on a GitHub-hosted runner: our own Mac has the real keychain in the same place.
+# make and remove only run on a GitHub-hosted runner: our own Mac may have the old certificate's keychain in the same place.
 # SPDX-License-Identifier: MIT
 set -eu
-# ETA's certificate, "ETA Audio 2026" (its SHA-1, as codesign's requirements name it), and no other: not the old one, which signs up to 2.7,
-# on our own Mac. ETA Player only takes add-ons signed with a certificate it knows (eta-player's MetaEngine.swift), and macOS keeps its
-# answers to "may read your Music folder" by it.
+# ETA's certificate, "ETA Audio 2026" (its SHA-1, as codesign's requirements name it), and no other: not the old one, which signs nothing any more.
+# ETA Player only takes add-ons signed with a certificate it knows (eta-player's MetaEngine.swift), and macOS keeps its answers to
+# "may read your Music folder" by it.
 cert=${ETA_CERT:-48a4735c8131177a6f307f8d9c975eee827bbfd6}   # ETA_CERT: tests/mac_keychain_test.sh's throwaway key
 k="$HOME/Library/Application Support/eta-signing"
 kc=$k/eta.keychain-db

@@ -3,10 +3,10 @@ name: Mac installers
 # Both Mac installers, signed with ETA's key from this repository's secrets, on GitHub's Intel Macs: first all Mac tests, then the key.
 # The Apple Silicon installer is built there too, but no test runs on Apple Silicon.
 # On a pull request that changes the signing, and by hand, it is a dry run: signs and checks, and publishes and keeps nothing.
-# release.yml still signs on our own Mac. It calls this instead once a dry run with the real key has passed.
+# release.yml calls it for a tag, and takes the installers from it.
 on:
   pull_request:
-    paths: ['.github/workflows/mac-installers.yml', 'packaging/mac-keychain.sh', 'packaging/mac-pkg.sh', 'tests/mac_keychain_test.sh']
+    paths: ['.github/workflows/mac-installers.yml', '.github/workflows/release.yml', 'packaging/mac-keychain.sh', 'packaging/mac-pkg.sh', 'tests/mac_keychain_test.sh']
   workflow_dispatch:
   workflow_call:
     secrets:   # not `required`: the job below names the missing one
@@ -46,6 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
+      - run: sh packaging/beta-number.sh
       - name: tests/mac.sh, all of it
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
@@ -64,6 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
+      - run: sh packaging/beta-number.sh   # a beta's tag gives its number
       - name: Build both once without the key, so no crate's build script runs beside it (mac-pkg.sh keeps eta-tui)
         run: |
           rustup update stable --no-self-update

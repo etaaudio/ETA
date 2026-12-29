@@ -30,7 +30,8 @@ ETA_SIGNING_P12=$(base64 -i "$t/id.p12"); export ETA_SIGNING_P12
 mine=$(/usr/bin/openssl x509 -in "$t/cert" -noout -fingerprint -sha1 | sed 's/.*=//' | tr -d :)
 stops "secret ETA_SIGNING_P12 can't be opened" env ETA_SIGNING_P12_PASSWORD=wrong sh $s make; sh $s remove
 stops "holds no key for ETA's certificate" env ETA_SIGNING_P12_PASSWORD=throwaway sh $s make; sh $s remove   # same name, another key
-ETA_CERT=$mine ETA_SIGNING_P12_PASSWORD=throwaway sh $s make
+export ETA_CERT="$mine"
+ETA_SIGNING_P12_PASSWORD=throwaway sh $s make
 cp /usr/bin/true "$t/program"
 sh eta-player/packaging/mac-sign.sh "$t/program"
 codesign --verify --strict -R="certificate leaf = H\"$mine\"" "$t/program" && echo "ok: mac-sign.sh signs with the key from the secrets"

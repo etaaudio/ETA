@@ -3,8 +3,8 @@ name: Release
 # Push a tag like v0.1.0 to build packages and attach them to a DRAFT release for review.
 # The tag's commit must be on main or on a release/* branch (release/2.7); otherwise nothing is built or drafted.
 # A tag like v0.1.0-beta.1 makes a beta: the draft is a prerelease, and its files carry that number (packaging/beta-number.sh).
-# The Mac installers are built on our own Mac (the self-hosted runner), as ETA's signing key is there, and only there. It runs no tests:
-# GitHub's Intel Mac runs all of them first, and without them there are no installers. Nothing is tested on Apple Silicon, for which it is only built.
+# The Mac installers are built and signed on GitHub's Intel Mac, with ETA's key from the secrets (mac-installers.yml). All Mac tests run there
+# first, and without them there are no installers. Nothing is tested on Apple Silicon, for which it is only built.
 on:
   push:
     tags: ['v*']
@@ -108,44 +108,14 @@ jobs:
     if: ${{ !cancelled() && needs.branch.result == 'success' && !needs.find.outputs.packages }}
     uses: ./.github/workflows/packages.yml
 
-  mac-tests:
-    name: Mac tests
-    needs: branch
-    runs-on: macos-15-intel
-    timeout-minutes: 90
-    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app, ALL_TESTS: '1' }   # as in ci.yml
-    steps:
-      - uses: actions/checkout@v5
-        with: { submodules: recursive }
-      - run: sh packaging/beta-number.sh
-      - env: { GH_TOKEN: '${{ github.token }}' }
-        run: |
-          sudo sysctl -w kern.timer.coalescing_enabled=0; sudo mdutil -a -i off   # macOS wakes sleeping programs up to 0.1 s late, and indexes the disk: too much for the tests that play in real time
-          command -v flac >/dev/null || brew install flac
-          rustup update stable --no-self-update   # Rust 1.99 to 1.100.1 cannot strip on a Mac
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          sh tests/mac.sh
-
+  # All Mac tests, then both installers, signed with ETA's key from the secrets
   macos:
     name: Mac installers (.pkg)
-    needs: [branch, mac-tests]
-    # Our own Mac (self-hosted): never a pull request from someone else's copy (a tag push isn't one; the guard is for copies of this job).
-    if: ${{ !cancelled() && needs.branch.result == 'success' && needs.mac-tests.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, macOS, ARM64, eta-mac]
-    steps:
-      - uses: actions/checkout@v5
-        with: { submodules: recursive }
-      - run: sh packaging/beta-number.sh
-      - name: Both .pkg files in dist/, signed with ETA's key
-        run: |
-          PATH="$(dirname "$(rustup which cargo)"):$PATH"   # rustup's cargo before Homebrew's, which can't build for Intel
-          for a in x86_64 arm64; do
-            rustup target add "${a/arm64/aarch64}-apple-darwin"
-            ARCH=$a nice -n 15 sh packaging/mac-pkg.sh dist
-            codesign -dvv "eta-player/mac/build/$a/ETA Player.app" 2>&1 | grep -x 'Authority=ETA Audio' || { echo "::error::$a: not signed with ETA's key"; exit 1; }
-          done
-      - uses: actions/upload-artifact@v4
-        with: { name: macos-pkg, path: 'dist/ETA-*-macOS*.pkg', if-no-files-found: error }
+    needs: branch
+    uses: ./.github/workflows/mac-installers.yml
+    secrets:
+      ETA_SIGNING_P12: ${{ secrets.ETA_SIGNING_P12 }}
+      ETA_SIGNING_P12_PASSWORD: ${{ secrets.ETA_SIGNING_P12_PASSWORD }}
 
   # Drafts the release with whatever platforms built, so one failed platform doesn't hold back
   # the others. The draft's notes name what's
@@ -185,7 +155,7 @@ jobs:
           MAC: ${{ needs.macos.result }}
         run: |
           missing=
-          [ "$MAC" = success ] || missing="$missing macOS .pkg files ($MAC; sh packaging/mac-pkg.sh dist on our own Mac, also with ARCH=x86_64);"
+          [ "$MAC" = success ] || missing="$missing macOS .pkg files ($MAC; start this run's failed jobs again);"
           [ "$LINUX" = success ] || missing="$missing receiver .deb packages ($LINUX);"
           [ "$WINDOWS" = success ] || missing="$missing Windows installers and zips ($WINDOWS);"
           [ "$PACKAGES" = success ] || missing="$missing Arch packages and Linux tarballs ($PACKAGES);"
