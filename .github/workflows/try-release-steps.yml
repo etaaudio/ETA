@@ -1,0 +1,45 @@
+name: Try release.yml's find and download steps
+# Throwaway, never for main: the same steps, taken from release.yml itself. Makes no release.
+on:
+  push:
+    branches: [claude/etaaudio-release-phase-b-el5xxd]
+permissions: { contents: read, actions: read }
+jobs:
+  try:
+    name: ${{ matrix.what }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { what: Mac from the PR's run, sha: 1160dda95fd07afdbd89b08f1bdf8e6d0970124d, files: 2 }
+          - { what: packages of v2.6.0, sha: f81cbd659e363b37cdf887a39b48e17bd58015f7, files: 5 }
+          - { what: wait for a run still going, sha: '', files: 5 }
+          - { what: give up waiting after the limit, sha: 6ad63caa8ada3b6671a3e42a86bbf070fcbcdc0d, limit: 60, files: 5 }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Take the steps from release.yml
+        run: |
+          yq '.jobs.find.steps[0].run' .github/workflows/release.yml > "$RUNNER_TEMP/find.sh"
+          yq '.jobs.release.steps[] | select(.name == "What CI built already") | .run' .github/workflows/release.yml > "$RUNNER_TEMP/download.sh"
+          yq '.jobs.release.steps[] | select(.name == "Checksums*") | .run' .github/workflows/release.yml > "$RUNNER_TEMP/sums.sh"
+          [ -z "${{ matrix.limit }}" ] || sed -i 's/ 1800 / ${{ matrix.limit }} /' "$RUNNER_TEMP/find.sh"
+          sleep 15
+      - name: gh run watch, as before (for comparison)
+        if: matrix.limit
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52526551623" -q .status
+          rc=0; timeout 30 gh run watch 52526551623 -R "$GITHUB_REPOSITORY" -i 10 </dev/null 2>&1 | tail -5 || rc=$?; echo "rc=$rc (124: was still watching)"
+      - id: find
+        env: { GH_TOKEN: '${{ github.token }}', R: 'repos/${{ github.repository }}', SHA: '${{ matrix.sha || github.sha }}' }
+        run: date; bash -e "$RUNNER_TEMP/find.sh"; date
+      - name: Download, as the release job does
+        env: { GH_TOKEN: '${{ github.token }}', MAC_RUN: '${{ steps.find.outputs.mac }}', PACKAGES_RUN: '${{ steps.find.outputs.packages }}' }
+        run: |
+          mkdir -p dist
+          bash -e "$RUNNER_TEMP/download.sh"
+          rm -f dist/*-debug-*.pkg.tar.*
+          (bash -e "$RUNNER_TEMP/sums.sh")
+          n=$(wc -l < dist/SHA256SUMS); echo "$n files"; [ "$n" = "${{ matrix.files }}" ]
