@@ -1,6 +1,6 @@
 name: CI, Mac again
 
-# A Mac job that got no machine within 10 minutes is started again, an Intel one on another image. One that waits its turn is left alone.
+# A Mac job that got no machine within 10 minutes is started again. One that waits its turn is left alone.
 on:
   workflow_run: { workflows: [CI], types: [completed] }
   schedule: [{ cron: '*/5 * * * *' }]

@@ -90,12 +90,13 @@ jobs:
         packaging/windows/* packaging/windows-*.sh packaging/get-eta.ps1
   macos:
     needs: [tested, scope]
-    # GitHub's Mac. If none comes within 10 minutes, ci-mac-again.yml asks again, for the other image.
+    # GitHub's Mac. If none comes within 10 minutes, ci-mac-again.yml asks again. Not for macos-26-intel: there the tests with AddressSanitizer
+    # end at once with "Illegal instruction" (eta-receiver's test_rx_peers, built with Xcode 26.3).
     if: ${{ !cancelled() && needs.tested.outputs.same != 'true' && needs.scope.outputs.mac != 'false' }}
     name: macOS (arm64)   # main requires this name. An Intel Mac all the same
     permissions: { contents: read, statuses: write }
     # Intel: it starts within a minute, and builds both packages. The arm64 one isn't run anywhere: the owner's decision, as GitHub is short of such Macs.
-    runs-on: ${{ contains('1 3 5 7 9 11', github.run_attempt) && 'macos-15-intel' || 'macos-26-intel' }}
+    runs-on: macos-15-intel
     timeout-minutes: 90
     env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }   # ETA Player's Liquid Glass needs the macOS 26 SDK
     steps:
