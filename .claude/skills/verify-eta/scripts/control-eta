@@ -1,0 +1,445 @@
+#!/usr/bin/env bash
+# control-eta: isolated launch, doctor, AX/GUI drive, read-only CLI drive, evidence capture, and cleanup for ETA on macOS.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+BUILD_DIR="$REPO_ROOT/eta-player/mac/build"
+SOURCE_APP="$BUILD_DIR/ETA Player.app"
+ETA_BIN="$BUILD_DIR/eta"
+AX_SRC="$SCRIPT_DIR/ax-ctl.swift"
+AX_BIN="/tmp/verify-eta-bin/ax-ctl"
+
+ensure_ax_ctl() {
+  mkdir -p "$(dirname "$AX_BIN")"
+  if [[ ! -x "$AX_BIN" || "$AX_SRC" -nt "$AX_BIN" ]]; then
+    swiftc -O "$AX_SRC" -o "$AX_BIN"
+  fi
+}
+
+default_run_id() {
+  if [[ -n "${ETA_VERIFY_RUN_ID:-}" ]]; then
+    echo "$ETA_VERIFY_RUN_ID"
+  elif [[ -f /tmp/verify-eta-current ]]; then
+    cat /tmp/verify-eta-current
+  else
+    echo "default"
+  fi
+}
+
+run_dir() {
+  echo "/tmp/verify-eta-$1"
+}
+
+check_installed_not_running() {
+  if pgrep -f "^/Applications/ETA Player\.app/Contents/MacOS/ETA Player" >/dev/null 2>&1; then
+    echo "error: /Applications/ETA Player.app is currently running. Quit it before running verification so shared Application Support data is not double-driven." >&2
+    exit 1
+  fi
+}
+
+pid_is_ours() {
+  local pid="$1" expected_exe="$2"
+  [[ -n "$pid" ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  local cmd
+  cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+  [[ "$cmd" == "$expected_exe"* ]]
+}
+
+cmd_launch() {
+  local run_id="" rebuild=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      --rebuild) rebuild=1; shift ;;
+      *) echo "unknown launch option: $1" >&2; exit 2 ;;
+    esac
+  done
+  [[ -n "$run_id" ]] || run_id="$(date +%Y%m%d-%H%M%S)-$$"
+
+  check_installed_not_running
+  ensure_ax_ctl
+
+  if [[ "$rebuild" -eq 1 || ! -d "$SOURCE_APP" || ! -x "$ETA_BIN" ]]; then
+    make -C "$REPO_ROOT/eta-player/mac"
+  fi
+
+  local rdir app_dir verify_app bundle_id exe pid
+  rdir="$(run_dir "$run_id")"
+  app_dir="$rdir/app"
+  verify_app="$app_dir/ETA Player Verify.app"
+  bundle_id="com.etaaudio.player.verify"
+
+  mkdir -p "$app_dir" "$rdir/evidence"
+  rm -rf "$verify_app"
+  cp -R "$SOURCE_APP" "$verify_app"
+
+  # Strip widget extension so LaunchServices never registers a duplicate widget over the installed app
+  rm -rf "$verify_app/Contents/PlugIns/PlayerWidget.appex"
+
+  # Isolate UserDefaults domain from the user's com.etaaudio.player preferences
+  plutil -replace CFBundleIdentifier -string "$bundle_id" "$verify_app/Contents/Info.plist"
+  plutil -replace CFBundleName -string "ETA Player Verify" "$verify_app/Contents/Info.plist"
+  defaults delete "$bundle_id" >/dev/null 2>&1 || true
+  codesign --force --sign - "$verify_app" >/dev/null 2>&1
+
+  exe="$verify_app/Contents/MacOS/ETA Player"
+  "$exe" >"$rdir/app.stdout.log" 2>"$rdir/app.stderr.log" &
+  pid=$!
+
+  echo "$pid" >"$rdir/pid"
+  echo "$bundle_id" >"$rdir/bundle_id"
+  echo "$exe" >"$rdir/exe"
+  echo "$run_id" >/tmp/verify-eta-current
+
+  # Wait up to 15s for our exact PID to present an on-screen window
+  local ready=0 win_json
+  for _ in $(seq 1 30); do
+    if ! pid_is_ours "$pid" "$exe"; then
+      echo "error: verification app exited before becoming ready. stderr:" >&2
+      cat "$rdir/app.stderr.log" >&2
+      exit 1
+    fi
+    win_json="$("$AX_BIN" windows "$pid")"
+    if [[ "$win_json" != "[]" && "$win_json" == *'"onscreen" : true'* ]]; then
+      ready=1
+      break
+    fi
+    sleep 0.5
+  done
+
+  if [[ "$ready" -ne 1 ]]; then
+    echo "error: timed out waiting for ETA Player Verify window (pid=$pid)" >&2
+    exit 1
+  fi
+
+  cat <<EOF
+RUN_ID=$run_id
+PID=$pid
+BUNDLE_ID=$bundle_id
+APP_PATH=$verify_app
+EVIDENCE_DIR=$rdir/evidence
+EOF
+}
+
+cmd_doctor() {
+  local run_id=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      *) echo "unknown doctor option: $1" >&2; exit 2 ;;
+    esac
+  done
+  [[ -n "$run_id" ]] || run_id="$(default_run_id)"
+  ensure_ax_ctl
+
+  local rdir pid exe bundle_id repo_ver app_ver win_json perms_json eta_ok
+  rdir="$(run_dir "$run_id")"
+  [[ -f "$rdir/pid" && -f "$rdir/exe" && -f "$rdir/bundle_id" ]] || {
+    echo "doctor: FAIL — no active run metadata in $rdir" >&2
+    exit 1
+  }
+  pid="$(cat "$rdir/pid")"
+  exe="$(cat "$rdir/exe")"
+  bundle_id="$(cat "$rdir/bundle_id")"
+
+  if ! pid_is_ours "$pid" "$exe"; then
+    echo "doctor: FAIL — recorded pid $pid is not running $exe" >&2
+    exit 1
+  fi
+
+  repo_ver="$(tr -d '[:space:]' < "$REPO_ROOT/VERSION")"
+  app_ver="$(plutil -extract CFBundleShortVersionString raw "$rdir/app/ETA Player Verify.app/Contents/Info.plist")"
+  if [[ "$app_ver" != "$repo_ver" ]]; then
+    echo "doctor: FAIL — app version $app_ver != repo VERSION $repo_ver" >&2
+    exit 1
+  fi
+
+  win_json="$("$AX_BIN" windows "$pid")"
+  if [[ "$win_json" == "[]" ]]; then
+    echo "doctor: FAIL — no on-screen window for pid $pid" >&2
+    exit 1
+  fi
+
+  perms_json="$("$AX_BIN" perms)"
+  eta_ok="unreachable"
+  if [[ -x "$ETA_BIN" ]]; then
+    if "$ETA_BIN" status >/tmp/verify-eta-doctor-status.json 2>/dev/null; then
+      eta_ok="$(python3 -c 'import json; d=json.load(open("/tmp/verify-eta-doctor-status.json")); print("ok=%s state=%s receiver=%s dac=%s" % (d.get("ok"), d.get("state"), d.get("receiver"), d.get("dac")))')"
+    fi
+    rm -f /tmp/verify-eta-doctor-status.json
+  fi
+
+  echo "doctor: OK"
+  echo "  run_id: $run_id"
+  echo "  pid: $pid (verified executable match)"
+  echo "  version: $app_ver (matches repo VERSION $repo_ver)"
+  echo "  bundle_id: $bundle_id (isolated UserDefaults)"
+  echo "  evidence_dir: $rdir/evidence"
+  echo "  etad: $eta_ok"
+  echo "  macos_permissions: $(echo "$perms_json" | tr -d '\n' | sed 's/  */ /g')"
+  echo "  windows: $(echo "$win_json" | tr -d '\n' | sed 's/  */ /g')"
+}
+
+resolve_pid() {
+  local run_id="$1"
+  local rdir pid exe
+  rdir="$(run_dir "$run_id")"
+  pid="$(cat "$rdir/pid")"
+  exe="$(cat "$rdir/exe")"
+  if ! pid_is_ours "$pid" "$exe"; then
+    echo "error: recorded pid $pid is not running our verification app" >&2
+    exit 1
+  fi
+  echo "$pid"
+}
+
+cmd_ax_tree() {
+  local run_id="" out=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      --out) out="$2"; shift 2 ;;
+      *) echo "unknown ax-tree option: $1" >&2; exit 2 ;;
+    esac
+  done
+  [[ -n "$run_id" ]] || run_id="$(default_run_id)"
+  ensure_ax_ctl
+  local pid
+  pid="$(resolve_pid "$run_id")"
+  local tree_out
+  tree_out="$("$AX_BIN" tree "$pid")"
+  if [[ -n "$out" ]]; then
+    mkdir -p "$(dirname "$out")"
+    printf '%s\n' "$tree_out" >"$out"
+  fi
+  printf '%s\n' "$tree_out"
+}
+
+cmd_click() {
+  local run_id="" label="" role="" index="1"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      --label) label="$2"; shift 2 ;;
+      --role) role="$2"; shift 2 ;;
+      --index) index="$2"; shift 2 ;;
+      *) echo "unknown click option: $1" >&2; exit 2 ;;
+    esac
+  done
+  [[ -n "$label" ]] || { echo "click requires --label <name>" >&2; exit 2; }
+  [[ -n "$run_id" ]] || run_id="$(default_run_id)"
+  ensure_ax_ctl
+  local pid
+  pid="$(resolve_pid "$run_id")"
+  # index: 1-based match number in tree order, for labels shared by several controls
+  "$AX_BIN" click "$pid" "$label" "$role" "$index"
+}
+
+cmd_double_click() {
+  local run_id="" label="" role=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      --label) label="$2"; shift 2 ;;
+      --role) role="$2"; shift 2 ;;
+      *) echo "unknown double-click option: $1" >&2; exit 2 ;;
+    esac
+  done
+  [[ -n "$label" ]] || { echo "double-click requires --label <name>" >&2; exit 2; }
+  [[ -n "$run_id" ]] || run_id="$(default_run_id)"
+  ensure_ax_ctl
+  local pid
+  pid="$(resolve_pid "$run_id")"
+  if [[ -n "$role" ]]; then
+    "$AX_BIN" double-click "$pid" "$label" "$role"
+  else
+    "$AX_BIN" double-click "$pid" "$label"
+  fi
+}
+
+cmd_hover() {
+  local run_id="" label="" role=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      --label) label="$2"; shift 2 ;;
+      --role) role="$2"; shift 2 ;;
+      *) echo "unknown hover option: $1" >&2; exit 2 ;;
+    esac
+  done
+  [[ -n "$run_id" ]] || run_id="$(default_run_id)"
+  ensure_ax_ctl
+  local pid
+  pid="$(resolve_pid "$run_id")"
+  "$AX_BIN" hover "$pid" "$label" "$role"
+}
+
+cmd_type() {
+  local run_id="" label="" text=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      --label) label="$2"; shift 2 ;;
+      --text) text="$2"; shift 2 ;;
+      *) echo "unknown type option: $1" >&2; exit 2 ;;
+    esac
+  done
+  [[ -n "$label" ]] || { echo "type requires --label <name> --text <value>" >&2; exit 2; }
+  [[ -n "$run_id" ]] || run_id="$(default_run_id)"
+  ensure_ax_ctl
+  local pid
+  pid="$(resolve_pid "$run_id")"
+  "$AX_BIN" set-value "$pid" "$label" "$text"
+}
+
+cmd_key() {
+  local run_id="" key="" mods=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      --key) key="$2"; shift 2 ;;
+      --cmd) mods+=("cmd"); shift ;;
+      --shift) mods+=("shift"); shift ;;
+      *) echo "unknown key option: $1" >&2; exit 2 ;;
+    esac
+  done
+  [[ -n "$key" ]] || { echo "key requires --key <name>" >&2; exit 2; }
+  [[ -n "$run_id" ]] || run_id="$(default_run_id)"
+  ensure_ax_ctl
+  local pid
+  pid="$(resolve_pid "$run_id")"
+  "$AX_BIN" key "$pid" "$key" "${mods[@]+${mods[@]}}"
+}
+
+cmd_screenshot() {
+  local run_id="" out=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      --out) out="$2"; shift 2 ;;
+      *) echo "unknown screenshot option: $1" >&2; exit 2 ;;
+    esac
+  done
+  [[ -n "$out" ]] || { echo "screenshot requires --out <path>" >&2; exit 2; }
+  [[ -n "$run_id" ]] || run_id="$(default_run_id)"
+  ensure_ax_ctl
+  local pid wid
+  pid="$(resolve_pid "$run_id")"
+  wid="$("$AX_BIN" windows "$pid" | python3 -c 'import json,sys; w=json.load(sys.stdin); print(w[0]["id"] if w else "")')"
+  [[ -n "$wid" ]] || { echo "error: no window id for pid $pid" >&2; exit 1; }
+  mkdir -p "$(dirname "$out")"
+  if ! screencapture -x -l "$wid" "$out"; then
+    echo "error: screencapture failed (Screen Recording permission may be missing in System Settings -> Privacy & Security -> Screen Recording)" >&2
+    exit 3
+  fi
+  echo "saved screenshot: $out (window=$wid pid=$pid)"
+}
+
+cmd_cli() {
+  local allow_live=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --allow-live-hardware) allow_live=1; shift ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
+  [[ $# -gt 0 ]] || { echo "usage: control-eta cli [--allow-live-hardware] -- <eta args...>" >&2; exit 2; }
+  [[ -x "$ETA_BIN" ]] || make -C "$REPO_ROOT/eta-player/mac" cli
+
+  # Read-only allowlist by default so automated verification never alters live etad settings or plays noise to a hardware DAC
+  if [[ "$allow_live" -eq 0 ]]; then
+    local sub="$1" sub2="${2:-}"
+    case "$sub" in
+      status|peers|interfaces) ;;
+      group)
+        if [[ $# -gt 1 ]]; then
+          echo "refused: 'eta group' with arguments mutates live receiver grouping. Pass --allow-live-hardware only with explicit user approval." >&2
+          exit 4
+        fi
+        ;;
+      rx)
+        if [[ ("$sub2" == "output" || "$sub2" == "usb") && $# -eq 2 ]]; then
+          :
+        else
+          echo "refused: 'eta $*' may mutate live receiver hardware. Pass --allow-live-hardware only with explicit user approval." >&2
+          exit 4
+        fi
+        ;;
+      *)
+        echo "refused: 'eta $*' is not a read-only command (could affect live etad or DAC). Pass --allow-live-hardware only with explicit user approval." >&2
+        exit 4
+        ;;
+    esac
+  fi
+
+  "$ETA_BIN" "$@"
+}
+
+cmd_cleanup() {
+  local run_id=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      *) echo "unknown cleanup option: $1" >&2; exit 2 ;;
+    esac
+  done
+  [[ -n "$run_id" ]] || run_id="$(default_run_id)"
+
+  local rdir pid exe bundle_id
+  rdir="$(run_dir "$run_id")"
+  if [[ -f "$rdir/pid" && -f "$rdir/exe" ]]; then
+    pid="$(cat "$rdir/pid")"
+    exe="$(cat "$rdir/exe")"
+    if pid_is_ours "$pid" "$exe"; then
+      kill -TERM "$pid" 2>/dev/null || true
+      for _ in $(seq 1 20); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.25
+      done
+      if pid_is_ours "$pid" "$exe"; then
+        kill -KILL "$pid" 2>/dev/null || true
+      fi
+      echo "stopped verification pid $pid"
+    fi
+  fi
+
+  if [[ -f "$rdir/bundle_id" ]]; then
+    bundle_id="$(cat "$rdir/bundle_id")"
+    defaults delete "$bundle_id" >/dev/null 2>&1 || true
+    if [[ "$bundle_id" == com.etaaudio.player.verify* ]]; then
+      rm -f "$HOME/Library/Preferences/$bundle_id.plist"
+    fi
+    echo "deleted isolated defaults domain $bundle_id"
+  fi
+
+  # Remove only scratch app & runtime metadata; NEVER remove $rdir/evidence
+  rm -rf "$rdir/app" "$rdir/pid" "$rdir/exe" "$rdir/bundle_id" "$rdir/app.stdout.log" "$rdir/app.stderr.log"
+  if [[ -f /tmp/verify-eta-current && "$(cat /tmp/verify-eta-current)" == "$run_id" ]]; then
+    rm -f /tmp/verify-eta-current
+  fi
+  echo "cleanup complete (evidence preserved at $rdir/evidence)"
+}
+
+[[ $# -ge 1 ]] || {
+  echo "usage: control-eta <launch|doctor|ax-tree|click|double-click|hover|type|key|screenshot|cli|cleanup> [options]" >&2
+  exit 2
+}
+
+sub="$1"; shift
+case "$sub" in
+  launch) cmd_launch "$@" ;;
+  doctor) cmd_doctor "$@" ;;
+  ax-tree) cmd_ax_tree "$@" ;;
+  click) cmd_click "$@" ;;
+  double-click) cmd_double_click "$@" ;;
+  hover) cmd_hover "$@" ;;
+  type) cmd_type "$@" ;;
+  key) cmd_key "$@" ;;
+  screenshot) cmd_screenshot "$@" ;;
+  cli) cmd_cli "$@" ;;
+  cleanup) cmd_cleanup "$@" ;;
+  *) echo "unknown subcommand: $sub" >&2; exit 2 ;;
+esac
