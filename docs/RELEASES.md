@@ -6,5 +6,5 @@ ETA, BAE Sender and the parts (eta-protocol, eta-sender, eta-receiver, eta-playe
 *   **One yes** from the owner covers the whole set. Each project is still released only when its own tests pass; until then its last release stays the latest.
 *   **A fix in one project** raises only that project's last digit (1.2.1). The others stay where they are.
 *   **Betas** are called after the release they lead to: `1.2.0-beta.1`. They come by themselves and need no yes.
-*   **A beta of ETA** is a tag, `v1.2.0-beta.1`, on a commit whose `VERSION` is already `1.2.0`. `release.yml` drafts it as a prerelease, and its files carry the beta's number (`packaging/beta-number.sh`). The owner publishes it. Only someone who has a beta is offered the next one.
+*   **A beta of ETA** is a tag, `v1.2.0-beta.1`, on a commit whose `VERSION` is already `1.2.0`. `release.yml` drafts it as a prerelease, and its files carry the beta's number (`packaging/beta-number.sh`). The draft's text is its part of CHANGELOG.md and commands that install this very beta (`packaging/release-notes.sh`). The owner publishes it. Only someone who has a beta is offered the next one.
 *   The parts' commits in ETA's release are tagged with the number, without downloads.
