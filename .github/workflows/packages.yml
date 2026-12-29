@@ -26,6 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
+      - run: sh packaging/beta-number.sh
       - run: sh packaging/source-tarball.sh dist
       - uses: actions/upload-artifact@v4
         with:
@@ -44,6 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
+      - run: sh packaging/beta-number.sh
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo build --release --locked
         working-directory: eta-receiver/tools/eta-tui
@@ -89,11 +91,12 @@ jobs:
         with: { name: source, path: source }
       - name: makepkg from this commit (with the release's source file)
         run: |
-          ver=$(cat VERSION)
+          sh packaging/beta-number.sh
+          ver=$(cat VERSION) pkgver=$(tr -d - < VERSION)   # a beta: 2.7.0beta.1, as pacman allows no -, and older than 2.7.0
           useradd -m builder
           mkdir /build && cp packaging/arch/PKGBUILD packaging/arch/eta-receiver.install /build/
-          cp "source/ETA-$ver-source.tar.gz" "/build/eta-receiver-$ver.tar.gz"
-          sed -i -e "s/^pkgver=.*/pkgver=$ver/" -e "s/^sha256sums=.*/sha256sums=('SKIP')/" /build/PKGBUILD   # this commit, not the release tarball
+          cp "source/ETA-$ver-source.tar.gz" "/build/eta-receiver-$pkgver.tar.gz"
+          sed -i -e "s/^pkgver=.*/pkgver=$pkgver/" -e "s/cd \"ETA-\$pkgver\"/cd \"ETA-$ver\"/" -e "s/^sha256sums=.*/sha256sums=('SKIP')/" /build/PKGBUILD   # this commit, not the release tarball
           chown -R builder /build
           su builder -c 'cd /build && makepkg -f --noconfirm'
           pacman -Qlp /build/*.pkg.tar.*
@@ -109,6 +112,7 @@ jobs:
   gentoo:
     name: Gentoo ebuild (amd64, OpenRC)
     needs: source
+    if: github.ref_type != 'tag' || !contains(github.ref_name, '-')   # a beta has no ebuild; main's run tested the release's
     runs-on: ubuntu-latest
     container: gentoo/stage3:latest
     steps:
