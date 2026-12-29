@@ -78,6 +78,8 @@ jobs:
             echo "::group::Part $i of 3: $t"; cat "$RUNNER_TEMP/loopback$i.log"; echo "::endgroup::"
           done
           exit $rc
+      - uses: Swatinem/rust-cache@v2   # eta-tui's crates: about 20 s a job. Not in release.yml: what we ship builds from nothing
+        with: { workspaces: eta-receiver/tools/eta-tui }
       - name: Build eta-tui
         run: cargo build --release --locked
         working-directory: eta-receiver/tools/eta-tui
