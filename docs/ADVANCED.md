@@ -6,7 +6,7 @@
 
 ETA is an open protocol and a set of small programs. A **sender** (a Mac, a Linux box or a Windows PC) shows up as an ordinary audio output: pick **ETA** and play anything. It sends the samples unchanged on a steady cycle. A **receiver** (any Linux box with a DAC: a Raspberry Pi, a mini PC, AudioLinux or GentooPlayer) plays them and reports how far it has got, and the sender adjusts its pace so the **DAC's clock** sets the speed. Nothing is resampled, and nothing is dropped or repeated to keep up.
 
-![The sender's view in eta-tui: a FLAC album playing bit-perfect at 16-bit/44.1 kHz, no dropouts](images/tui-sender.png)
+![The sender's view in eta-tui: a FLAC album playing bit-perfect at 24-bit/96 kHz, no dropouts](images/tui-sender.png)
 
 > **Status:** works end to end on the hardware in [docs/HARDWARE.md](HARDWARE.md). There is **no authentication or encryption yet** ([SECURITY.md](../SECURITY.md)): use it on a direct cable or a home network you trust.
 
