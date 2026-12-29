@@ -6,7 +6,8 @@ set -euo pipefail
 [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "only on a Mac of GitHub's: it replaces the library of this account" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd) player=$(cd "$1" && pwd) out=$2 work=$(mktemp -d) id=com.etaaudio.player
 mkdir -p "$out"; out=$(cd "$out" && pwd)
-trap 'jobs -p | xargs kill 2>/dev/null || true' EXIT
+why() { cp "$work/app.log" "$out/" 2>/dev/null || true; sleep 15; find "$HOME/Library/Logs/DiagnosticReports" -name 'ETA Player*' -exec cp {} "$out/" \; ; }   # its last words, and the report macOS takes a moment to write
+trap 'ended=$?; [ $ended = 0 ] || why; jobs -p | xargs kill 2>/dev/null || true; exit $ended' EXIT
 
 swiftc -O "$here/../../.claude/skills/verify-eta/scripts/ax-ctl.swift" -o "$work/ax"
 swiftc -O "$here/hand.swift" -o "$work/hand"
@@ -27,8 +28,8 @@ defaults write -g AppleShowScrollBars -string WhenScrolling
 defaults write $id libraryOrder Tempo; defaults write $id showsLibrary -bool true
 defaults write $id playlist -array "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$front")"
 
-died() { echo "ETA Player ended by itself:"; cat "$work/app.log"; sleep 10; find "$HOME/Library/Logs/DiagnosticReports" -name 'ETA Player*' -exec cp {} "$out/" \;; exit 1; }
-start() { "$app/Contents/MacOS/ETA Player" > "$work/app.log" 2>&1 & pid=$!; for _ in $(seq 40); do kill -0 $pid 2>/dev/null || died; "$work/ax" windows $pid | grep -q '"id"' && break; sleep .5; done; sleep "$1"; kill -0 $pid 2>/dev/null || died; }
+alive() { kill -0 $pid 2>/dev/null || { echo "ETA Player ended by itself"; exit 1; }; }
+start() { "$app/Contents/MacOS/ETA Player" > "$work/app.log" 2>&1 & pid=$!; for _ in $(seq 40); do alive; "$work/ax" windows $pid | grep -q '"id"' && break; sleep .5; done; sleep "$1"; alive; }
 failed=""
 try() { "$@" || { echo "failed: $*"; failed="$failed $1"; }; sleep 2; }   # goes on: a Mac in the cloud is slow to come, so one run tells everything
 click() { try "$work/ax" click $pid "$@"; }
@@ -36,7 +37,7 @@ tree() { "$work/ax" tree $pid > "$out/tree-$1.txt" || true; }
 shot() { tree "$1"; "$work/hand" $pid front; sleep 1; screencapture -x -o -l "$("$work/ax" windows $pid | python3 -c 'import json, sys; print(max(json.load(sys.stdin), key=lambda w: w.get("width", 0))["id"])')" "$out/$1.png"; echo "$1 $(sips -g pixelWidth -g pixelHeight "$out/$1.png" | awk '/pixel/ {print $2}' | xargs)"; }
 
 start 1   # it looks through the folder 15 s after the start
-for _ in $(seq 60); do sleep 2; [ "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(len(d["lookID"]) if d.get("whole") else 0)' "$index/library.json" 2>/dev/null)" = 20 ] && break; done
+for _ in $(seq 60); do sleep 2; alive; [ "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(len(d["lookID"]) if d.get("whole") else 0)' "$index/library.json" 2>/dev/null)" = 20 ] && break; done
 screencapture -x "$out/screen.png"
 osascript -e 'tell application "System Events" to set visible of (every process whose name is not "ETA Player") to false' || true
 kill -TERM $pid; wait $pid 2>/dev/null || true
