@@ -16,15 +16,17 @@ permissions:
 jobs:
   mac:
     name: ETA Player on a Mac
-    runs-on: macos-26-intel   # the look of macOS 26, without the wait for an arm64 Mac
+    runs-on: macos-15-intel
     timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app
     steps:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
         with: { repository: etaaudio/eta-player, ref: "${{ inputs.player || 'main' }}", path: player, submodules: recursive }
       - uses: actions/checkout@v5
         with: { repository: etaaudio/eta-receiver, ref: main, path: receiver }
-      - run: brew install ffmpeg && python3 -m pip install --break-system-packages pillow
+      - run: python3 -m pip install --break-system-packages pillow
       - run: make -C player/mac && cargo build --release --locked --manifest-path receiver/tools/eta-tui/Cargo.toml
       - run: tools/pictures/mac.sh player receiver pictures
       - uses: actions/upload-artifact@v4

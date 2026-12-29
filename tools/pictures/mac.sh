@@ -16,7 +16,7 @@ clang -fobjc-arc -fmodules -Wno-objc-property-no-attribute -undefined dynamic_lo
 front=$(python3 "$here/library.py" "$work/Music")
 song="01 North Window.flac"
 sudo mkdir -p /var/run/eta; sudo chown "$(id -u)" /var/run/eta
-python3 "$here/etad.py" /var/run/eta/etad.sock "$song" "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$front/$song")" &
+python3 "$here/etad.py" /var/run/eta/etad.sock "$song" 399 &
 
 app="$work/ETA Player.app"; cp -R "$player/mac/build/ETA Player.app" "$app"; rm -rf "$app/Contents/Resources/Install"   # without its parts it doesn't ask to install them
 codesign --force --sign - "$app"

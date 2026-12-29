@@ -2,9 +2,9 @@
 """The made-up music library in ETA's pictures: library.py <folder>
 
 Nothing in it is real: the artists, the albums and the songs are invented, the covers are drawn here, and the songs are silence.
-Needs Pillow and ffmpeg. SPDX-License-Identifier: MIT
+Needs Pillow. SPDX-License-Identifier: MIT
 """
-import math, os, random, subprocess, sys
+import math, os, random, struct, sys
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -151,15 +151,36 @@ def cover(a, i):
     return im.resize((S // 2, S // 2), Image.LANCZOS)
 
 
+def crc(data, poly, bits):
+    c, top, mask = 0, 1 << (bits - 1), (1 << bits) - 1
+    for b in data:
+        c ^= b << (bits - 8)
+        for _ in range(8): c = (c << 1 ^ poly if c & top else c << 1) & mask
+    return c.to_bytes(bits // 8, "big")
+
+
+def silence(path, rate, bits, seconds, tags):
+    """A FLAC file of two silent channels: each frame says "all the same, 0", so that hours of it are written in a moment."""
+    size, frames = 65535, max(1, rate * seconds // 65535)
+    info = struct.pack(">HH", size, size) + bytes(6) + (rate << 44 | 1 << 41 | (bits - 1) << 36 | size * frames).to_bytes(8, "big") + bytes(16)
+    said = [f"{k}={v}".encode() for k, v in tags.items()]
+    notes = struct.pack("<I", 3) + b"ETA" + struct.pack("<I", len(said)) + b"".join(struct.pack("<I", len(x)) + x for x in said)
+    with open(path, "wb") as f:
+        f.write(b"fLaC" + b"\0" + len(info).to_bytes(3, "big") + info + b"\x84" + len(notes).to_bytes(3, "big") + notes)
+        for n in range(frames):
+            head = b"\xff\xf8\x70\x10" + chr(n).encode() + struct.pack(">H", size - 1)   # n as FLAC numbers its frames: like UTF-8
+            frame = head + crc(head, 0x07, 8) + (b"\0" + bytes(bits // 8)) * 2
+            f.write(frame + crc(frame, 0x8005, 16))
+
+
 def album(i, a, to):
     """One folder: the cover, and silent songs with tags."""
     title, artist, year, genre, bpm, rate, bits = a[:7]
     r, folder = random.Random(title), os.path.join(to, artist, title)
     os.makedirs(folder); cover(a, i).save(os.path.join(folder, "cover.jpg"), quality=92)
     for n, song in enumerate(FRONT if i == 0 else r.sample(SONGS, 7), 1):
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"anullsrc=r={rate}:cl=stereo", "-t", str(r.randrange(165, 420)), "-sample_fmt", "s16" if bits == 16 else "s32"]
-                       + [x for k, v in dict(title=song, artist=artist, album=title, date=year, genre=genre, track=n, BPM=bpm + r.choice((0, 0, 0, 1, -1))).items() for x in ("-metadata", f"{k}={v}")]
-                       + [os.path.join(folder, f"{n:02} {song}.flac")], check=True)
+        silence(os.path.join(folder, f"{n:02} {song}.flac"), rate, bits, r.randrange(165, 420),
+                dict(TITLE=song, ARTIST=artist, ALBUM=title, DATE=year, GENRE=genre, TRACKNUMBER=n, BPM=bpm + r.choice((0, 0, 0, 1, -1))))
 
 
 if __name__ == "__main__":
