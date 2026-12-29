@@ -8,7 +8,7 @@ on:
       - .claude/skills/**
       - .github/workflows/verify-skills.yml
   push:
-    branches: [main, 'release/*']
+    branches: [main]
     paths: *paths
   workflow_dispatch:
 

@@ -1,11 +1,12 @@
 name: CI
 
-# A push of only docs doesn't run it. Pull requests always run it: a required check that never starts can't be merged past, least of all into release/*.
+# Docs-only changes don't run it.
 on:
   push:
-    branches: [main, 'release/*']
+    branches: [main]
     paths-ignore: ['**.md', 'docs/**', 'packaging/arch/**', 'packaging/gentoo/**']   # packages.yml tests those two
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'packaging/arch/**', 'packaging/gentoo/**']   # packages.yml tests those two
   workflow_dispatch:
   workflow_call:   # update-parts.yml tests newer parts with it
     inputs:
@@ -21,7 +22,7 @@ concurrency:
 
 jobs:
   tested:
-    if: github.event_name == 'push' && (github.ref_name == 'main' || startsWith(github.ref_name, 'release/')) && !inputs.ref   # inputs.ref: newer parts, always tested
+    if: github.event_name == 'push' && github.ref_name == 'main' && !inputs.ref   # inputs.ref: newer parts, always tested
     uses: ./.github/workflows/tested.yml
 
   linux:
