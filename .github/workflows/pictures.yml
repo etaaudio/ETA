@@ -1,6 +1,6 @@
 name: Pictures
 
-# The pictures in docs/images, made anew: the real ETA Player and eta-tui with a made-up library (tools/pictures). By hand, and when the tool changes. They are in
+# The pictures in docs/images, made anew: the real ETA Player with a made-up library (tools/pictures). By hand, and when the tool changes. They are in
 # the run's artifact: look at them, then put them in docs/images.
 on:
   workflow_dispatch:
@@ -24,11 +24,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
         with: { repository: etaaudio/eta-player, ref: "${{ inputs.player || 'main' }}", path: player, submodules: recursive }
-      - uses: actions/checkout@v5
-        with: { repository: etaaudio/eta-receiver, ref: main, path: receiver }
       - run: python3 -m pip install --break-system-packages pillow
-      - run: make -C player/mac && cargo build --release --locked --manifest-path receiver/tools/eta-tui/Cargo.toml
-      - run: tools/pictures/mac.sh player receiver pictures
+      - run: make -C player/mac
+      - run: tools/pictures/mac.sh player pictures
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: pictures, path: pictures }

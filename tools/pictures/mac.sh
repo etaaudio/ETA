@@ -1,10 +1,10 @@
 #!/bin/bash
-# The pictures of ETA Player for the README: mac.sh <eta-player, built> <eta-receiver, with eta-tui built> <folder for the pictures>
+# The pictures of ETA Player for the README: mac.sh <eta-player, built> <folder for the pictures>
 # The real app, with the made-up library of library.py and the pretend etad of etad.py. Nothing plays. It writes into this account's settings
 # and library, so it only runs on a Mac of GitHub's: .github/workflows/pictures.yml. SPDX-License-Identifier: MIT
 set -euo pipefail
 [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "only on a Mac of GitHub's: it replaces the library of this account" >&2; exit 1; }
-here=$(cd "$(dirname "$0")" && pwd) player=$(cd "$1" && pwd) tui=$(cd "$2/tools/eta-tui" && pwd) out=$3 work=$(mktemp -d) id=com.etaaudio.player
+here=$(cd "$(dirname "$0")" && pwd) player=$(cd "$1" && pwd) out=$2 work=$(mktemp -d) id=com.etaaudio.player
 mkdir -p "$out"; out=$(cd "$out" && pwd)
 trap 'jobs -p | xargs kill 2>/dev/null || true' EXIT
 
@@ -52,8 +52,4 @@ try "$work/hand" $pid receiver
 shot eta-player
 click "Details for Experts"
 shot eta-experts
-
-python3 "$tui/mock_status.py" --role sender "$work/etad.sock" & sleep 1
-"$tui/target/release/eta-tui" --socket "$work/etad.sock" --once --wait 32 --svg "$out/tui-sender.svg"
-"$tui/target/release/eta-tui" --socket "$work/etad.sock" --once-picker --wait 18 --svg "$out/tui-picker.svg"
 [ -z "$failed" ]
