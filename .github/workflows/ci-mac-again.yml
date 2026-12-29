@@ -1,8 +1,8 @@
 name: CI, Mac again
 
-# GitHub had no Mac for the job macOS within 15 minutes: it is started again.
+# GitHub had no Mac for a job within 15 minutes: it is started again.
 on:
-  workflow_run: { workflows: [CI], types: [completed] }
+  workflow_run: { workflows: [CI, 'CI, Apple Silicon'], types: [completed] }
 
 permissions: {}
 

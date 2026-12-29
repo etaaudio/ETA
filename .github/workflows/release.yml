@@ -2,7 +2,8 @@ name: Release
 
 # Push a tag like v0.1.0 to build packages and attach them to a DRAFT release for review.
 # The tag's commit must be on main or on a release/* branch (release/2.7); otherwise nothing is built or drafted.
-# The Mac installers are built on our own Mac (the self-hosted runner), as ETA's signing key is there, and only there. It runs no tests.
+# The Mac installers are built on our own Mac (the self-hosted runner), as ETA's signing key is there, and only there. It runs no tests:
+# GitHub's Macs run all of them first, on Apple Silicon and on Intel, and without both there are no installers.
 on:
   push:
     tags: ['v*']
@@ -33,15 +34,13 @@ jobs:
           echo "::error::$GITHUB_REF_NAME ($SHA) is not on main or any release/* branch, so nothing is built or drafted. Tag a commit that is."
           exit 1
 
-  # CI did some of this already: the Mac tests (ci.yml; its installers, kept 14 days, are the sign) and the Arch packages and tarballs
-  # (packages.yml on main). Those aren't tested or built again; whatever isn't found is done below. The Mac installers are always built below: CI's lack ETA's signature.
+  # CI built the Arch packages and tarballs already (packages.yml on main). If they aren't found, they are built below.
   find:
     name: Done in CI already?
     needs: branch
     runs-on: ubuntu-latest
     permissions: { contents: read, actions: read }
     outputs:
-      mac: ${{ steps.find.outputs.mac }}
       packages: ${{ steps.find.outputs.packages }}
     steps:
       - id: find
@@ -50,17 +49,13 @@ jobs:
           R: repos/${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
-          # A merged pull request whose files are exactly the tag's (as tested.yml checks): main's CI skipped the Mac, the PR's run has the .pkg.
-          # Only the Mac's: the source tarball takes the commit's own date, so the packages come from this very commit.
-          p=$(gh api "$R/commits/$SHA" -q '.parents[1].sha // ""')
-          [ -n "$p" ] && [ "$(gh api "$R/commits/$SHA" -q .commit.tree.sha)" = "$(gh api "$R/commits/$p" -q .commit.tree.sha)" ] || p=
           runs() {   # this repository's own runs (not someone else's copy) of workflow $1 for commits $2
             for s in $2; do
               gh api "$R/actions/runs?head_sha=$s&per_page=100" -q "[.workflow_runs[]|select(.path == \".github/workflows/$1\" and .head_repository.full_name == \"$GITHUB_REPOSITORY\")]|sort_by(-.id)|.[]|\"\(.id) \(.status) \(.conclusion)\""
             done
           }
-          # newest passed run that still has artifact $3. One still going (a merge's packages, a Mac build) is waited for: building it again here takes as long.
-          # But only for this job's first 30 minutes: a Mac that doesn't come must not hold back the rest of the release
+          # newest passed run that still has artifact $3. One still going (a merge's packages) is waited for: building it again here takes as long.
+          # But only for this job's first 30 minutes
           look() {
             runs "$1" "$2" | while read -r id status conclusion; do
               while [ "$status" != completed ] && [ $SECONDS -lt 1800 ]; do
@@ -70,9 +65,9 @@ jobs:
             done
             true   # none found
           }
-          mac=$(look ci.yml "$SHA $p" macos-pkg); packages=$(look packages.yml "$SHA" source)
-          echo "Mac tests: ${mac:-not found, run here}. Arch packages and tarballs: ${packages:-not found, built here}."
-          { echo "mac=$mac"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
+          packages=$(look packages.yml "$SHA" source)
+          echo "Arch packages and tarballs: ${packages:-not found, built here}."
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
 
   linux:
     name: Receiver .deb (${{ matrix.arch }})
@@ -111,25 +106,31 @@ jobs:
     uses: ./.github/workflows/packages.yml
 
   mac-tests:
-    name: Mac tests
-    needs: [branch, find]
-    if: ${{ !cancelled() && needs.branch.result == 'success' && !needs.find.outputs.mac }}
-    runs-on: macos-26
+    name: Mac tests (${{ matrix.chip }})
+    needs: branch
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { chip: Intel, runner: macos-15-intel, xcode: /Applications/Xcode_26.3.app }   # as in ci.yml
+          - { chip: Apple Silicon, runner: macos-26, xcode: /Applications/Xcode.app }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    env: { DEVELOPER_DIR: '${{ matrix.xcode }}', ALL_TESTS: '1' }
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
       - env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           command -v flac >/dev/null || brew install flac
-          rustup target add x86_64-apple-darwin
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
           sh tests/mac.sh
 
   macos:
     name: Mac installers (.pkg)
     needs: [branch, mac-tests]
     # Our own Mac (self-hosted): never a pull request from someone else's copy (a tag push isn't one; the guard is for copies of this job).
-    if: ${{ !cancelled() && needs.branch.result == 'success' && (needs.mac-tests.result == 'success' || needs.mac-tests.result == 'skipped') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.branch.result == 'success' && needs.mac-tests.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, macOS, ARM64, eta-mac]
     steps:
       - uses: actions/checkout@v5

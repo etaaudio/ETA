@@ -91,10 +91,13 @@ jobs:
     needs: [tested, scope]
     # GitHub's Mac. If none comes within 15 minutes, ci-mac-again.yml asks again.
     if: ${{ !cancelled() && needs.tested.outputs.same != 'true' && needs.scope.outputs.mac != 'false' }}
-    name: macOS (arm64)   # the Intel package is built here (cross-compiled), not run
+    name: macOS (arm64)   # main requires this name. The arm64 package is built here (cross-compiled), not run; ci-apple-silicon.yml runs the tests there
     permissions: { contents: read, statuses: write }
-    runs-on: macos-26   # ETA Player's Liquid Glass needs the macOS 26 SDK
+    # Intel: it starts within a minute. GitHub is short of arm64 Macs, and a job that waits for one takes up one of the
+    # organization's 5 Mac jobs, so it holds up the others too.
+    runs-on: macos-15-intel
     timeout-minutes: 90
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }   # ETA Player's Liquid Glass needs the macOS 26 SDK
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive, ref: '${{ inputs.ref }}' }
@@ -102,7 +105,7 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }   # to look up what the parts passed already
         run: |
           command -v flac >/dev/null || brew install flac
-          rustup target list --installed | grep -x x86_64-apple-darwin >/dev/null || rustup target add x86_64-apple-darwin
+          rustup target add aarch64-apple-darwin
           sh tests/mac.sh
       - uses: actions/upload-artifact@v4   # to try them; not for a release, as they lack ETA's signature. release.yml sees by them that the Mac tests passed
         with: { name: macos-pkg, path: 'dist/ETA-*-macOS*.pkg', if-no-files-found: error, retention-days: 14 }
