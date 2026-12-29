@@ -103,8 +103,11 @@ jobs:
         with: { name: macos-pkg, path: 'dist/ETA-*-macOS*.pkg', if-no-files-found: error, retention-days: 14 }
       - name: Record it on the commit
         if: success() || failure()
-        env: { GH_TOKEN: '${{ github.token }}', STATE: "${{ job.status == 'success' && 'success' || 'failure' }}" }
-        run: gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on our own Mac (CI)" --silent
+        env:   # a pull request's own commit (HEAD is GitHub's merge of it), as packaging/mac-updates.sh looks there
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: gh api "repos/$GITHUB_REPOSITORY/statuses/${SHA:-$(git rev-parse HEAD)}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on our own Mac (CI)" --silent
 
   windows:
     needs: tested
