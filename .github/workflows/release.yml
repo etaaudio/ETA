@@ -1,8 +1,7 @@
 name: Release
 
 # Push a tag like v0.1.0 to build packages and attach them to a DRAFT release for review.
-# The Mac installers are built on our own Mac, as GitHub's Macs hardly ever come: there, sh tests/mac.sh on the tag's
-# commit makes both .pkg files in dist/. Attach them, then: sh packaging/release-sums.sh <tag>.
+# The Mac installers are built on our own Mac (the self-hosted runner), as GitHub's Macs hardly ever come.
 on:
   push:
     tags: ['v*']
@@ -43,26 +42,43 @@ jobs:
     name: Arch packages and tarballs
     uses: ./.github/workflows/packages.yml
 
+  macos:
+    name: Mac installers (.pkg)
+    # Our own Mac (self-hosted): never a pull request from someone else's copy (a tag push isn't one; the guard is for copies of this job).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, ARM64, eta-mac]
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive }
+      - name: sh tests/mac.sh, which makes both .pkg files in dist/ (one Mac test at a time, with packaging/mac-updates.sh's lock)
+        run: |
+          command -v flac >/dev/null || brew install flac
+          rustup target list --installed | grep -x x86_64-apple-darwin >/dev/null || rustup target add x86_64-apple-darwin
+          mkdir -p "$HOME/Library/Caches/eta-mac-updates"
+          lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" nice -n 15 sh tests/mac.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: macos-pkg, path: 'dist/ETA-*-macOS*.pkg', if-no-files-found: error }
+
   # Drafts the release with whatever platforms built, so one failed platform doesn't hold back
   # the others. The draft's notes name what's
   # missing; build it later, attach it, then: sh packaging/release-sums.sh <tag>. A job still queued
   # keeps this waiting: cancel it (gh run cancel, or in the Actions tab) to release without it.
   release:
     name: Draft release
-    needs: [linux, windows, packages]
-    if: ${{ always() && (needs.linux.result == 'success' || needs.windows.result == 'success' || needs.packages.result == 'success') }}
+    needs: [linux, windows, packages, macos]
+    if: ${{ always() && (needs.linux.result == 'success' || needs.windows.result == 'success' || needs.packages.result == 'success' || needs.macos.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4   # every job's files, macos-pkg included
         with:
           path: dist
           merge-multiple: true
       - run: rm -f dist/*-debug-*.pkg.tar.*   # makepkg's debug symbols: not for users
-      - name: Checksums (get-eta.sh checks downloads against them; packaging/release-sums.sh redoes them after files are added)
+      - name: Checksums of every file, the Mac's too (get-eta.sh checks downloads against them; packaging/release-sums.sh only if files are added by hand)
         run: cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
       - name: Create a draft release with the packages
         env:
@@ -70,12 +86,14 @@ jobs:
           LINUX: ${{ needs.linux.result }}
           WINDOWS: ${{ needs.windows.result }}
           PACKAGES: ${{ needs.packages.result }}
+          MAC: ${{ needs.macos.result }}
         run: |
-          missing=" macOS .pkg files (sh tests/mac.sh on our own Mac);"
+          missing=
+          [ "$MAC" = success ] || missing="$missing macOS .pkg files ($MAC; sh tests/mac.sh on our own Mac);"
           [ "$LINUX" = success ] || missing="$missing receiver .deb packages ($LINUX);"
           [ "$WINDOWS" = success ] || missing="$missing Windows installers and zips ($WINDOWS);"
           [ "$PACKAGES" = success ] || missing="$missing Arch packages and Linux tarballs ($PACKAGES);"
-          missing="MISSING, build and attach before publishing, then sh packaging/release-sums.sh $GITHUB_REF_NAME:$missing   "
+          [ -z "$missing" ] || missing="MISSING, build and attach before publishing, then sh packaging/release-sums.sh $GITHUB_REF_NAME:$missing   "
           # A tag that isn't in main is for testers, who download from the draft: leave it one. Should it be published by mistake,
           # as a pre-release it still never becomes the latest one, which everyone else is offered.
           case $(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_REF_NAME" -q .status) in
