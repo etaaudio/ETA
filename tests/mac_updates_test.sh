@@ -12,7 +12,7 @@ case "$*" in
     *"-q .private") [ -e "$ASKED.public" ] && echo false || echo true ;;
     *"workflow run"*) echo x >> "$ASKED" ;;
     "run list"*) cat "$RUNNING" ;;
-    *"/pulls?"*.base.ref*) while read -r h; do b=main; ! grep -qx "$h" "$ASKED.release" 2>/dev/null || b=release/2.7; echo "$h:$b"; done < "$ASKED.pulls" ;;
+    *"/pulls?"*.base.ref*) while read -r h; do b=main; ! grep -qx "$h" "$ASKED.release" 2>/dev/null || b=release/2.8; echo "$h:$b"; done < "$ASKED.pulls" ;;
     *"/pulls?"*) cat "$ASKED.pulls" ;;
     *"/status "*) [ ! -e "$ASKED.new" ] || for w in $(cat "$ASKED.new"); do case "$*" in *"$w"*) ! grep "$w" "$ASKED.said" 2>/dev/null | tail -1 | grep -q together || case "$*" in *'"together'*) exit 0 ;; esac; sed -n "s/.*$w .*state=\([a-z]*\) .*/\1/p" "$ASKED.said" 2>/dev/null | tail -1; exit 0 ;; esac; done; echo success ;;
     *"/statuses/"*) echo "$*" >> "$ASKED.said" ;;
@@ -71,7 +71,7 @@ n=$(grep -c x "$d/ran" || true); [ "$n" = 1 ] || { echo "FAIL: only one of the t
 : > "$ASKED.pulls"; base=$(git -C "$S" rev-parse HEAD)
 waits ten ten a; base=$(git -C "$S" rev-parse ten); waits eleven eleven a; check 1 "a stack of two: one test"
 git -C "$S" merge -q --no-ff eleven -m "Merge the stack"; git -C "$S" rev-parse HEAD > "$d/main"; : > "$ASKED.pulls"; check 0 "the stack merged: main isn't tested again" "$d/main"
-# two into main and one into release/2.7, which never goes into main as it is
+# two into main and one into release/2.8, which never goes into main as it is
 base=$(git -C "$S" rev-parse HEAD); waits fourteen fourteen a; waits fifteen fifteen a; waits sixteen sixteen a
 git -C "$S" rev-parse sixteen > "$ASKED.release"; check 2 "one of three goes into a release branch: tested by itself"
 ! grep "$(git -C "$S" rev-parse sixteen).*state=success.*together" "$ASKED.said" || { echo "FAIL: the one into a release branch passed together with the others"; exit 1; }
