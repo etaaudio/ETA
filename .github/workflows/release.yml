@@ -3,7 +3,8 @@ name: Release
 # Push a tag like v0.1.0 to build packages and attach them to a DRAFT release for review.
 # The tag's commit must be on main or on a release/* branch (release/2.7); otherwise nothing is built or drafted.
 # A tag like v0.1.0-beta.1 makes a beta: the draft is a prerelease, and its files carry that number (packaging/beta-number.sh).
-# The Mac installers are built on our own Mac (the self-hosted runner), as GitHub's Macs hardly ever come.
+# The Mac installers are built on our own Mac (the self-hosted runner), as ETA's signing key is there, and only there. It runs no tests:
+# GitHub's Intel Mac runs all of them first, and without them there are no installers. Nothing is tested on Apple Silicon, for which it is only built.
 on:
   push:
     tags: ['v*']
@@ -34,15 +35,13 @@ jobs:
           echo "::error::$GITHUB_REF_NAME ($SHA) is not on main or any release/* branch, so nothing is built or drafted. Tag a commit that is."
           exit 1
 
-  # CI built most of this already: the Mac installers (ci.yml, kept 14 days) and the Arch packages and tarballs (packages.yml on main).
-  # Take those instead of building them again; whatever isn't found is built below, as before.
+  # CI built the Arch packages and tarballs already (packages.yml on main). If they aren't found, they are built below.
   find:
-    name: Built in CI already?
+    name: Done in CI already?
     needs: branch
     runs-on: ubuntu-latest
     permissions: { contents: read, actions: read }
     outputs:
-      mac: ${{ steps.find.outputs.mac }}
       packages: ${{ steps.find.outputs.packages }}
     steps:
       - id: find
@@ -52,17 +51,13 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           case $GITHUB_REF_NAME in *-*) echo "A beta: all of it is built here, with the beta's number."; exit 0 ;; esac
-          # A merged pull request whose files are exactly the tag's (as tested.yml checks): main's CI skipped the Mac, the PR's run has the .pkg.
-          # Only the Mac's: the source tarball takes the commit's own date, so the packages come from this very commit.
-          p=$(gh api "$R/commits/$SHA" -q '.parents[1].sha // ""')
-          [ -n "$p" ] && [ "$(gh api "$R/commits/$SHA" -q .commit.tree.sha)" = "$(gh api "$R/commits/$p" -q .commit.tree.sha)" ] || p=
           runs() {   # this repository's own runs (not someone else's copy) of workflow $1 for commits $2
             for s in $2; do
               gh api "$R/actions/runs?head_sha=$s&per_page=100" -q "[.workflow_runs[]|select(.path == \".github/workflows/$1\" and .head_repository.full_name == \"$GITHUB_REPOSITORY\")]|sort_by(-.id)|.[]|\"\(.id) \(.status) \(.conclusion)\""
             done
           }
-          # newest passed run that still has artifact $3. One still going (a merge's packages, a Mac build) is waited for: building it again here takes as long.
-          # But only for this job's first 30 minutes: a machine of ours that's off must not hold back the rest of the release
+          # newest passed run that still has artifact $3. One still going (a merge's packages) is waited for: building it again here takes as long.
+          # But only for this job's first 30 minutes
           look() {
             runs "$1" "$2" | while read -r id status conclusion; do
               while [ "$status" != completed ] && [ $SECONDS -lt 1800 ]; do
@@ -72,9 +67,9 @@ jobs:
             done
             true   # none found
           }
-          mac=$(look ci.yml "$SHA $p" macos-pkg); packages=$(look packages.yml "$SHA" source)
-          echo "Mac installers: ${mac:-not found, built here}. Arch packages and tarballs: ${packages:-not found, built here}."
-          { echo "mac=$mac"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
+          packages=$(look packages.yml "$SHA" source)
+          echo "Arch packages and tarballs: ${packages:-not found, built here}."
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
 
   linux:
     name: Receiver .deb (${{ matrix.arch }})
@@ -113,22 +108,42 @@ jobs:
     if: ${{ !cancelled() && needs.branch.result == 'success' && !needs.find.outputs.packages }}
     uses: ./.github/workflows/packages.yml
 
+  mac-tests:
+    name: Mac tests
+    needs: branch
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app, ALL_TESTS: '1' }   # as in ci.yml
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive }
+      - run: sh packaging/beta-number.sh
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          sudo sysctl -w kern.timer.coalescing_enabled=0; sudo mdutil -a -i off   # macOS wakes sleeping programs up to 0.1 s late, and indexes the disk: too much for the tests that play in real time
+          command -v flac >/dev/null || brew install flac
+          rustup update stable --no-self-update   # Rust 1.99 to 1.100.1 cannot strip on a Mac
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          sh tests/mac.sh
+
   macos:
     name: Mac installers (.pkg)
-    needs: [branch, find]
+    needs: [branch, mac-tests]
     # Our own Mac (self-hosted): never a pull request from someone else's copy (a tag push isn't one; the guard is for copies of this job).
-    if: ${{ !cancelled() && needs.branch.result == 'success' && !needs.find.outputs.mac && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.branch.result == 'success' && needs.mac-tests.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, macOS, ARM64, eta-mac]
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
       - run: sh packaging/beta-number.sh
-      - name: sh tests/mac.sh, which makes both .pkg files in dist/ (one Mac test at a time, with packaging/mac-updates.sh's lock)
+      - name: Both .pkg files in dist/, signed with ETA's key
         run: |
-          command -v flac >/dev/null || brew install flac
-          rustup target list --installed | grep -x x86_64-apple-darwin >/dev/null || rustup target add x86_64-apple-darwin
-          mkdir -p "$HOME/Library/Caches/eta-mac-updates"
-          lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" nice -n 15 sh tests/mac.sh
+          PATH="$(dirname "$(rustup which cargo)"):$PATH"   # rustup's cargo before Homebrew's, which can't build for Intel
+          for a in x86_64 arm64; do
+            rustup target add "${a/arm64/aarch64}-apple-darwin"
+            ARCH=$a nice -n 15 sh packaging/mac-pkg.sh dist
+            codesign -dvv "eta-player/mac/build/$a/ETA Player.app" 2>&1 | grep -x 'Authority=ETA Audio' || { echo "::error::$a: not signed with ETA's key"; exit 1; }
+          done
       - uses: actions/upload-artifact@v4
         with: { name: macos-pkg, path: 'dist/ETA-*-macOS*.pkg', if-no-files-found: error }
 
@@ -139,7 +154,7 @@ jobs:
   release:
     name: Draft release
     needs: [branch, find, linux, windows, packages, macos]
-    if: ${{ always() && needs.branch.result == 'success' && (needs.linux.result == 'success' || needs.windows.result == 'success' || needs.packages.result == 'success' || needs.macos.result == 'success' || needs.find.outputs.mac || needs.find.outputs.packages) }}
+    if: ${{ always() && needs.branch.result == 'success' && (needs.linux.result == 'success' || needs.windows.result == 'success' || needs.packages.result == 'success' || needs.macos.result == 'success' || needs.find.outputs.packages) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -154,10 +169,8 @@ jobs:
       - name: What CI built already
         env:
           GH_TOKEN: ${{ github.token }}
-          MAC_RUN: ${{ needs.find.outputs.mac }}
           PACKAGES_RUN: ${{ needs.find.outputs.packages }}
         run: |
-          [ -z "$MAC_RUN" ] || gh run download "$MAC_RUN" -n macos-pkg -D dist
           [ -z "$PACKAGES_RUN" ] || for a in source tarball-x86_64 tarball-aarch64 arch-x86_64 arch-aarch64; do gh run download "$PACKAGES_RUN" -n "$a" -D dist; done
           ls -l dist
       - run: rm -f dist/*-debug-*.pkg.tar.*   # makepkg's debug symbols: not for users
@@ -169,10 +182,10 @@ jobs:
           LINUX: ${{ needs.linux.result }}
           WINDOWS: ${{ needs.windows.result }}
           PACKAGES: ${{ needs.find.outputs.packages && 'success' || needs.packages.result }}   # built in CI, or here
-          MAC: ${{ needs.find.outputs.mac && 'success' || needs.macos.result }}
+          MAC: ${{ needs.macos.result }}
         run: |
           missing=
-          [ "$MAC" = success ] || missing="$missing macOS .pkg files ($MAC; sh tests/mac.sh on our own Mac);"
+          [ "$MAC" = success ] || missing="$missing macOS .pkg files ($MAC; sh packaging/mac-pkg.sh dist on our own Mac, also with ARCH=x86_64);"
           [ "$LINUX" = success ] || missing="$missing receiver .deb packages ($LINUX);"
           [ "$WINDOWS" = success ] || missing="$missing Windows installers and zips ($WINDOWS);"
           [ "$PACKAGES" = success ] || missing="$missing Arch packages and Linux tarballs ($PACKAGES);"
