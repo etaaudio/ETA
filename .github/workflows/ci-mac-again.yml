@@ -1,0 +1,14 @@
+name: CI, Mac again
+
+# A Mac job that got no machine within 10 minutes is started again. One that waits its turn is left alone.
+on:
+  workflow_run: { workflows: [CI], types: [completed] }
+  schedule: [{ cron: '*/5 * * * *' }]
+
+permissions: {}
+
+jobs:
+  again:
+    if: github.event_name == 'schedule' || github.event.workflow_run.conclusion == 'failure'
+    permissions: { actions: write, contents: read, pull-requests: write }
+    uses: etaaudio/eta-protocol/.github/workflows/mac-again.yml@6e7d8d8dd23cd499dea41ae8fe89b2657f9fe3fb
