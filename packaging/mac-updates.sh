@@ -2,7 +2,7 @@
 # Runs the Mac tests of ETA's projects on our own Mac, before GitHub's:  sh packaging/mac-updates.sh [repository...]
 # For main and every open pull request of our own whose newest commit has no Mac test yet: tests/mac.sh, and its result
 # on GitHub as the status "Mac" of that commit. An update of the parts that waits on the branch update-parts-mac
-# (update-parts.yml) is tested the same way, and main moves to it when it passed.
+# (update-parts.yml) is tested the same way, and its pull request is merged once it passed.
 # When a part of eta-sender, eta-player or ETA has moved, it starts that project's update-parts.yml, which by itself
 # looks once an hour. Not for the projects where an update ends in a beta.
 # GitHub's Macs only when asked (ci.yml with mac): since 22 December 2026 they hardly ever come.
@@ -80,9 +80,8 @@ update() {   # repository: 0 when there was nothing to do or main moved, 1 when 
         git push -q -f origin "$sha:refs/heads/update-parts" && git push -q --force-with-lease="update-parts-mac:$sha" origin :refs/heads/update-parts-mac
         echo "$1: the update failed; main stays"; return 1
     }
-    git push -q origin "$sha:refs/heads/main" || { echo "$1: passed, but main could not be moved"; return 1; }
-    git push -q origin :refs/heads/update-parts-mac
-    echo "$1: main is now $(git rev-parse --short "$sha")"
+    # main takes changes by pull request. Update parts merges its own pull request once this status is success.
+    echo "$1: the Mac tests passed; Update parts merges the pull request"
 }
 
 ask() {   # repository: start its update-parts.yml if a part moved, once for each state of main and the parts
