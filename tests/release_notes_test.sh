@@ -24,7 +24,7 @@ ok "a stable release's installs the latest" "$(linux "$T/stable")" v1.9.0/eta-re
 if command -v pwsh > /dev/null; then
     windows() {   # <notes>: the version get-eta.ps1 would be given
         c=$(grep -o "\(\$env:ETA_VERSION = '[^']*'; \)\{0,1\}irm [^\`]*" "$1" | head -n 1)
-        pwsh -NoProfile -Command "Remove-Item Alias:irm; function irm { 'Write-Output \"\$env:ETA_VERSION.\"' }; $c"
+        pwsh -NoProfile -Command "Remove-Item -Force Alias:irm; function irm { 'Write-Output \"\$env:ETA_VERSION.\"' }; $c"
     }
     ok "a beta's Windows command installs the beta" "$(windows "$T/beta")" 2.0.0-beta.3.
     ok "a stable release's installs the latest" "$(windows "$T/stable")" .
@@ -34,5 +34,5 @@ v=$(sed -n 's/^## \[\([0-9][^]]*-[^]]*\)\].*/\1/p' CHANGELOG.md | head -n 1)
 sh packaging/release-notes.sh "$v" > "$T/real"
 ok "a beta's text begins with its part of the changelog" "$(head -n 1 "$T/real")" "$(awk -v h="## [$v]" 'f && NF { print; exit } index($0, h) == 1 { f = 1 }' CHANGELOG.md)"
 ok "and has no other version's" "$(grep -c '^## \[' "$T/real" || true)" 0
-ok "what is missing comes first" "$(sh packaging/release-notes.sh 2.0.0-beta.3 " Mac;" | head -n 1)" "MISSING, build and attach before publishing, then sh packaging/release-sums.sh v2.0.0-beta.3: Mac;"
+ok "what is missing comes first" "$(sh packaging/release-notes.sh 2.0.0-beta.3 " Mac;" | sed -n 1p)" "MISSING, build and attach before publishing, then sh packaging/release-sums.sh v2.0.0-beta.3: Mac;"
 [ "$fails" = 0 ] || { echo "release_notes_test: $fails failed"; exit 1; }
