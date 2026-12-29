@@ -1,0 +1,34 @@
+name: Pictures
+
+on:
+  push:
+    branches: [claude/eta-copyright-scrub-ey7xus]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: What this Mac can do
+        run: |
+          sw_vers; xcodebuild -version; which ffmpeg python3; python3 -c 'import PIL; print(PIL.__version__)' || true
+          mkdir -p out
+          swiftc -O .claude/skills/verify-eta/scripts/ax-ctl.swift -o out/ax && out/ax perms
+          cat > modes.swift <<'S'
+          import CoreGraphics
+          import Foundation
+          let d = CGMainDisplayID()
+          let o = [kCGDisplayShowDuplicateLowResolutionModes as String: true] as CFDictionary
+          for m in (CGDisplayCopyAllDisplayModes(d, o) as? [CGDisplayMode]) ?? [] { print(m.width, m.height, m.pixelWidth, m.pixelHeight) }
+          print("now", CGDisplayBounds(d), CGDisplayCopyDisplayMode(d)?.pixelWidth ?? 0)
+          print("virtual", NSClassFromString("CGVirtualDisplay") as Any)
+          S
+          swiftc modes.swift -o out/modes && out/modes
+          screencapture -x out/screen.png && sips -g pixelWidth -g pixelHeight out/screen.png
+      - uses: actions/upload-artifact@v4
+        with: { name: probe, path: out/screen.png }
