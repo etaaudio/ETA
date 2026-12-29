@@ -209,15 +209,17 @@ jobs:
         run: make -C windows
       - name: Smoke test
         run: eta-sender/windows/eta-send.exe --list-interfaces
+      - id: report-sha   # a pull request's own commit, not GitHub's merge of it, as the Mac job records it
+        if: success() || failure()
+        uses: etaaudio/eta-protocol/.github/actions/report-sha@PIN
       - name: Record it on the commit
         if: success() || failure()
         shell: powershell
-        env:   # a pull request's own commit (HEAD is GitHub's merge of it), as the Mac job records it
+        env:
           GH_TOKEN: ${{ github.token }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
-          SHA: ${{ github.event.pull_request.head.sha }}
+          SHA: ${{ steps.report-sha.outputs.sha }}
         run: |
-          if (-not $env:SHA) { $env:SHA = (git rev-parse HEAD).Trim() }
           gh api "repos/$env:GITHUB_REPOSITORY/statuses/$env:SHA" -f context="Windows PC" -f state="$env:STATE" -f description="Windows build and tests on our own PC (CI)" --silent
       - name: Release the PC lock
         if: always()
