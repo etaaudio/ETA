@@ -1,13 +1,14 @@
 name: CI, Mac again
 
-# GitHub had no Mac for a job within 15 minutes: it is started again.
+# GitHub gave up on a Mac job that got no machine within 15 minutes: it is started again, an Intel one on another image.
+# Not on a schedule: that would also restart an arm64 job that waits its turn, which would lose its place.
 on:
-  workflow_run: { workflows: [CI, 'CI, Apple Silicon'], types: [completed] }
+  workflow_run: { workflows: [CI], types: [completed] }
 
 permissions: {}
 
 jobs:
   again:
     if: github.event.workflow_run.conclusion == 'failure'
-    permissions: { actions: write, contents: read }
-    uses: etaaudio/eta-protocol/.github/workflows/mac-again.yml@6af5d07d4902d2643125672e3f54f03e1a465f10
+    permissions: { actions: write, contents: read, pull-requests: write }
+    uses: etaaudio/eta-protocol/.github/workflows/mac-again.yml@6fdc4ab3161a7bb0052effe31c7b622aceda0b59

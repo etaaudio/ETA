@@ -81,7 +81,7 @@ jobs:
         working-directory: eta-receiver/tools/eta-tui
 
   scope:
-    uses: etaaudio/eta-protocol/.github/workflows/mac-scope.yml@6af5d07d4902d2643125672e3f54f03e1a465f10
+    uses: etaaudio/eta-protocol/.github/workflows/mac-scope.yml@6fdc4ab3161a7bb0052effe31c7b622aceda0b59
     with:
       ignore: >-
         *.md docs/* .claude/* .github/workflows/[!c]* windows/* tests/*.ps1 tests/wine.sh tests/deb_test.sh
@@ -89,13 +89,11 @@ jobs:
         packaging/windows/* packaging/windows-*.sh packaging/get-eta.ps1
   macos:
     needs: [tested, scope]
-    # GitHub's Mac. If none comes within 15 minutes, ci-mac-again.yml asks again.
+    # GitHub's Mac. If none comes within 15 minutes, ci-mac-again.yml asks again, for the other image.
     if: ${{ !cancelled() && needs.tested.outputs.same != 'true' && needs.scope.outputs.mac != 'false' }}
-    name: macOS (arm64)   # main requires this name. The arm64 package is built here (cross-compiled), not run; ci-apple-silicon.yml runs the tests there
-    permissions: { contents: read, statuses: write }
-    # Intel: it starts within a minute. GitHub is short of arm64 Macs, and a job that waits for one takes up one of the
-    # organization's 5 Mac jobs, so it holds up the others too.
-    runs-on: macos-15-intel
+    name: macOS (x86_64)
+    # Intel: it starts within a minute, and builds both packages. The arm64 one can't run here: macos-arm64 runs the tests there.
+    runs-on: ${{ contains('1 3 5 7 9 11', github.run_attempt) && 'macos-15-intel' || 'macos-26-intel' }}
     timeout-minutes: 90
     env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }   # ETA Player's Liquid Glass needs the macOS 26 SDK
     steps:
@@ -105,10 +103,35 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }   # to look up what the parts passed already
         run: |
           command -v flac >/dev/null || brew install flac
+          rustup update stable --no-self-update   # Rust 1.99 to 1.100.1 cannot strip on a Mac
           rustup target add aarch64-apple-darwin
           sh tests/mac.sh
       - uses: actions/upload-artifact@v4   # to try them; not for a release, as they lack ETA's signature. release.yml sees by them that the Mac tests passed
         with: { name: macos-pkg, path: 'dist/ETA-*-macOS*.pkg', if-no-files-found: error, retention-days: 14 }
+
+  macos-arm64:
+    needs: [tested, scope, macos]
+    # Without a pass on Intel it fails, on Linux: a skipped job would count as passed, and a Mac's time would be wasted.
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' && needs.scope.outputs.mac != 'false' }}
+    name: macOS (arm64)   # main requires this name
+    permissions: { contents: read, statuses: write }
+    runs-on: ${{ needs.macos.result == 'success' && 'macos-26' || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    # One at a time, in turn: GitHub is short of arm64 Macs, and a job that waits for one takes up one of the organization's 5 Mac jobs.
+    concurrency: { group: "${{ needs.macos.result == 'success' && 'apple-silicon' || github.run_id }}", queue: max }
+    env: { ALL_TESTS: '1' }   # what the parts passed may have been on an Intel Mac
+    steps:
+      - if: needs.macos.result != 'success'
+        run: echo "::error::the job on the Intel Mac did not pass"; exit 1
+      - uses: actions/checkout@v5
+        if: success() || failure()   # report-sha looks at it
+        with: { submodules: recursive, ref: '${{ inputs.ref }}' }
+      - name: tests/mac.sh
+        run: |
+          command -v flac >/dev/null || brew install flac
+          rustup update stable --no-self-update   # Rust 1.99 to 1.100.1 cannot strip on a Mac
+          rustup target add x86_64-apple-darwin
+          sh tests/mac.sh
       - id: report-sha   # a pull request's own commit, not GitHub's merge of it: packaging/mac-updates.sh looks there
         if: success() || failure()
         uses: etaaudio/eta-protocol/.github/actions/report-sha@841d5eb60d0fc4cb78f3d627754d752510b7bdb1
@@ -119,7 +142,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
         run: |
-          id=$(gh api "repos/$GITHUB_REPOSITORY/statuses/${{ steps.report-sha.outputs.sha }}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on GitHub's Mac (CI)" -q .id)
+          id=$(gh api "repos/$GITHUB_REPOSITORY/statuses/${{ steps.report-sha.outputs.sha }}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on GitHub's Macs, Intel and Apple Silicon (CI)" -q .id)
           echo "id=$id" >> "$GITHUB_OUTPUT"
       - name: The Mac status is on the pull request's own commit
         if: steps.record.outputs.id && github.event_name == 'pull_request' && (success() || failure())
