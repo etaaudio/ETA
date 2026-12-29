@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   hygiene:
-    uses: etaaudio/eta-protocol/.github/workflows/hygiene-check.yml@46561ab1a0257f41d22fa8458eb4bda9adbba51c
+    uses: etaaudio/eta-protocol/.github/workflows/hygiene-check.yml@841d5eb60d0fc4cb78f3d627754d752510b7bdb1
     with:
       check_version: true
       check_changelog: true
