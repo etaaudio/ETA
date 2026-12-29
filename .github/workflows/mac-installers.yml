@@ -67,7 +67,7 @@ jobs:
         run: |
           rustup update stable --no-self-update
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          echo "$(dirname "$(rustup which cargo)")" >> "$GITHUB_PATH"   # rustup's cargo before Homebrew's, which can't build for the other chip
+          dirname "$(rustup which cargo)" >> "$GITHUB_PATH"   # rustup's cargo before Homebrew's, which can't build for the other chip
           for a in x86_64 arm64; do ARCH=$a PATH="$(dirname "$(rustup which cargo)"):$PATH" sh packaging/mac-pkg.sh dist; done
           rm -rf dist
       - name: ETA's key, from the secrets
