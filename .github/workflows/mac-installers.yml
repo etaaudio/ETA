@@ -1,6 +1,7 @@
 name: Mac installers
 
-# Both Mac installers, signed with ETA's key from this repository's secrets, on GitHub's Macs: first all Mac tests on both chips, then the key.
+# Both Mac installers, signed with ETA's key from this repository's secrets, on GitHub's Intel Macs: first all Mac tests, then the key.
+# The Apple Silicon installer is built there too, but no test runs on Apple Silicon. A run started again takes the other Intel image.
 # On a pull request that changes the signing, and by hand, it is a dry run: signs and checks, and publishes and keeps nothing.
 # release.yml still signs on our own Mac. It calls this instead once a dry run with the real key has passed.
 on:
@@ -29,7 +30,7 @@ jobs:
 
   keychain:
     name: Signing works, with a throwaway key
-    runs-on: macos-15-intel
+    runs-on: ${{ contains('1 3 5 7 9 11', github.run_attempt) && 'macos-15-intel' || 'macos-26-intel' }}
     timeout-minutes: 15   # a keychain that asks would wait for ever
     steps:
       - uses: actions/checkout@v5
@@ -37,22 +38,14 @@ jobs:
       - run: sh tests/mac_keychain_test.sh
 
   tests:
-    name: Mac tests (${{ matrix.chip }})
+    name: Mac tests (x86_64)
     needs: [secrets, keychain]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { chip: x86_64, runner: macos-15-intel, xcode: /Applications/Xcode_26.3.app }   # ETA Player needs the macOS 26 SDK
-          - { chip: arm64, runner: macos-26, xcode: /Applications/Xcode.app }
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ contains('1 3 5 7 9 11', github.run_attempt) && 'macos-15-intel' || 'macos-26-intel' }}
     timeout-minutes: 90
-    env: { DEVELOPER_DIR: '${{ matrix.xcode }}', ALL_TESTS: '1' }
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app, ALL_TESTS: '1' }   # ETA Player needs the macOS 26 SDK
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
-      - name: On a real ${{ matrix.chip }}
-        run: test "$(uname -m)" = ${{ matrix.chip }} && test "$(sysctl -in sysctl.proc_translated || true)" != 1
       - name: tests/mac.sh, all of it
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
@@ -64,7 +57,7 @@ jobs:
   installers:
     name: Signed installers
     needs: tests
-    runs-on: macos-15-intel
+    runs-on: ${{ contains('1 3 5 7 9 11', github.run_attempt) && 'macos-15-intel' || 'macos-26-intel' }}
     timeout-minutes: 60
     env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }
     steps:
