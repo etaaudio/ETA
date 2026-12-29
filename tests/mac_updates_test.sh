@@ -9,6 +9,7 @@ mkdir "$d/bin" "$HUB"; echo 0 > "$RUNNING"; : > "$ASKED"; : > "$ASKED.release"
 cat > "$d/bin/gh" <<'G'
 #!/bin/sh
 case "$*" in
+    *"-q .private") [ -e "$ASKED.public" ] && echo false || echo true ;;
     *"workflow run"*) echo x >> "$ASKED" ;;
     "run list"*) cat "$RUNNING" ;;
     *'startswith("release/")|not'*) grep -vxf "$ASKED.release" "$ASKED.pulls" 2>/dev/null || true ;;   # those not into release/*
@@ -93,6 +94,10 @@ mv "$d/away" "$HUB/eta-usb"; moves 1 "the download works again: tested once"
 git -C "$S" checkout -q -f main; echo "echo x >> '$d/ran'; git -C '$S' branch -f update-parts-mac \$(cat '$d/newer'); exit 1" > "$S/tests/mac.sh"; git -C "$S" commit -q -a -m "a test that fails"
 part sixth; offer; git -C "$S" commit-tree -p main -m "Update parts, newer" "update-parts-mac^{tree}" > "$d/newer"
 stays 2 "it failed, and a newer one came meanwhile: that one is still offered" "$(cat "$d/newer")" "$(cat "$d/update")"
+# a public one: nothing is tested here, but a part that moved still starts its update
+git -C "$S" rev-parse main > "$ASKED.new"; rm -f "$ASKED.said"; : > "$d/ran"; : > "$ASKED"; : > "$ASKED.public"
+part seventh; expect 1 "public: a part moved"
+[ ! -s "$d/ran" ] && [ ! -e "$ASKED.said" ] || { echo "FAIL: public: it was tested"; cat "$d/out"; exit 1; }; echo "ok: public: not tested"
 # packaging/passed.sh on a Mac, asked of a commit with this result
 mkdir -p "$d/eta/packaging"; cp "$here/packaging/passed.sh" "$d/eta/packaging/"; git clone -q "$S" "$d/eta/eta-sender"
 printf '#!/bin/sh\necho Darwin arm64\n' > "$d/bin/uname"; chmod +x "$d/bin/uname"

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Everything ETA's Mac check does except installing: GitHub does that afterwards, on a machine of its own.
-# Also run on the owner's Mac by packaging/mac-updates.sh. Needs flac and Rust's x86_64-apple-darwin target.
+# Needs flac and Rust's x86_64-apple-darwin target.
 set -eux
 cd "$(dirname "$0")/.."
 # rustup's cargo before Homebrew's, which can't build for Intel

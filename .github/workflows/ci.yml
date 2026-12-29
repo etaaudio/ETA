@@ -14,10 +14,10 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same branch cancels the older run: Mac runners are scarce.
+# A newer push to a pull request cancels its older run. Each commit of main and release/* keeps its own: a merge must not cancel the one before.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   tested:
@@ -80,40 +80,46 @@ jobs:
         run: cargo build --release --locked
         working-directory: eta-receiver/tools/eta-tui
 
+  scope:
+    uses: etaaudio/eta-protocol/.github/workflows/mac-scope.yml@6af5d07d4902d2643125672e3f54f03e1a465f10
+    with:
+      ignore: >-
+        *.md docs/* .claude/* .github/workflows/[!c]* windows/* tests/*.ps1 tests/wine.sh tests/deb_test.sh
+        packaging/arch/* packaging/gentoo/* packaging/deb/* packaging/deb.sh packaging/linux-tarball.sh
+        packaging/windows/* packaging/windows-*.sh packaging/get-eta.ps1
   macos:
-    needs: tested
-    # Our own Mac (self-hosted): never a pull request from someone else's copy, whose code would run on it.
-    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: [tested, scope]
+    # GitHub's Mac. If none comes within 15 minutes, ci-mac-again.yml asks again.
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' && needs.scope.outputs.mac != 'false' }}
     name: macOS (arm64)   # the Intel package is built here (cross-compiled), not run
     permissions: { contents: read, statuses: write }
-    runs-on: [self-hosted, macOS, ARM64, eta-mac]
+    runs-on: macos-26   # ETA Player's Liquid Glass needs the macOS 26 SDK
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive, ref: '${{ inputs.ref }}' }
-      # One Mac test at a time on this Mac, with packaging/mac-updates.sh's lock: a busy Mac fails the timing tests.
-      # No install test here: it needs sudo, and this is the owner's own Mac.
       - name: Build and test everything, both packages included
+        env: { GH_TOKEN: '${{ github.token }}' }   # to look up what the parts passed already
         run: |
           command -v flac >/dev/null || brew install flac
           rustup target list --installed | grep -x x86_64-apple-darwin >/dev/null || rustup target add x86_64-apple-darwin
-          mkdir -p "$HOME/Library/Caches/eta-mac-updates"
-          lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" nice -n 15 sh tests/mac.sh
-      - uses: actions/upload-artifact@v4   # release.yml can take these instead of building them again
+          sh tests/mac.sh
+      - uses: actions/upload-artifact@v4   # to try them; not for a release, as they lack ETA's signature. release.yml sees by them that the Mac tests passed
         with: { name: macos-pkg, path: 'dist/ETA-*-macOS*.pkg', if-no-files-found: error, retention-days: 14 }
       - id: report-sha   # a pull request's own commit, not GitHub's merge of it: packaging/mac-updates.sh looks there
         if: success() || failure()
         uses: etaaudio/eta-protocol/.github/actions/report-sha@841d5eb60d0fc4cb78f3d627754d752510b7bdb1
       - name: Record it on the commit
         id: record
-        if: success() || failure()
+        if: (success() || failure()) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)   # a copy's pull request may not write here
         env:
           GH_TOKEN: ${{ github.token }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
         run: |
-          id=$(gh api "repos/$GITHUB_REPOSITORY/statuses/${{ steps.report-sha.outputs.sha }}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on our own Mac (CI)" -q .id)
+          id=$(gh api "repos/$GITHUB_REPOSITORY/statuses/${{ steps.report-sha.outputs.sha }}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on GitHub's Mac (CI)" -q .id)
           echo "id=$id" >> "$GITHUB_OUTPUT"
       - name: The Mac status is on the pull request's own commit
-        if: github.event_name == 'pull_request' && (success() || failure())
+        if: steps.record.outputs.id && github.event_name == 'pull_request' && (success() || failure())
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
