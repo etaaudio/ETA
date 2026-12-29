@@ -7,9 +7,10 @@
 # make and remove only run on a GitHub-hosted runner: our own Mac has the real keychain in the same place.
 # SPDX-License-Identifier: MIT
 set -eu
-# ETA's certificate (its SHA-1, as codesign's requirements name it). Not another one, even with the same name: ETA Player only takes
-# add-ons signed with it (eta-player's MetaEngine.swift), and macOS keeps its answers to "may read your Music folder" by it.
-cert=${ETA_CERT:-2aad830c710154a9e1be31294442915d6d60380d}   # ETA_CERT: tests/mac_keychain_test.sh's throwaway key
+# ETA's certificate, "ETA Audio 2026" (its SHA-1, as codesign's requirements name it), and no other: not the old one, which signs up to 2.7,
+# on our own Mac. ETA Player only takes add-ons signed with a certificate it knows (eta-player's MetaEngine.swift), and macOS keeps its
+# answers to "may read your Music folder" by it.
+cert=${ETA_CERT:-48a4735c8131177a6f307f8d9c975eee827bbfd6}   # ETA_CERT: tests/mac_keychain_test.sh's throwaway key
 k="$HOME/Library/Application Support/eta-signing"
 kc=$k/eta.keychain-db
 fail() { echo "::error::$*" >&2; exit 1; }
@@ -39,7 +40,7 @@ make)
     search=$(security list-keychains -d user | xargs)   # codesign finds an identity only in a keychain on this list
     # shellcheck disable=SC2086
     security list-keychains -d user -s "$kc" $search
-    security find-identity -p codesigning "$kc" | grep -i "$cert \"ETA Audio\"" >/dev/null ||
+    security find-identity -p codesigning "$kc" | grep -i "$cert \"ETA Audio" >/dev/null ||
         fail "secret ETA_SIGNING_P12 holds no key for ETA's certificate ($cert)"
     echo "ETA's key is ready." ;;
 check)
@@ -47,6 +48,8 @@ check)
     pkgutil --expand-full "$2" "$tmp/pkg"
     app=$(find "$tmp/pkg" -name 'ETA Player.app' -prune)
     [ -d "$app" ] || fail "$2: no ETA Player in it"
+    # A release signed with a certificate that its own player doesn't know would refuse ETA's next add-ons
+    grep -q "^ *\"$cert\"," eta-player/mac/App/MetaEngine.swift || fail "ETA Player doesn't know the certificate $cert: MetaEngine.swift"
     codesign --verify --strict -R="certificate leaf = H\"$cert\"" "$app" || fail "$2: not signed with ETA's key"
     [ "$(lipo -archs "$app/Contents/MacOS/ETA Player")" = "$3" ] || fail "$2: not for $3"
     echo "ok: $(basename "$2") is signed with ETA's key, for $3" ;;
