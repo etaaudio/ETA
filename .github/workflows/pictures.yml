@@ -1,14 +1,11 @@
 name: Pictures
 
-# The pictures in docs/images, made anew: the real ETA Player with a made-up library (tools/pictures). By hand, and when the tool changes. They are in
+# The pictures in docs/images, made anew: the real ETA Player with a made-up library (tools/pictures). By hand. They are in
 # the run's artifact: look at them, then put them in docs/images.
 on:
   workflow_dispatch:
     inputs:
       player: { description: "eta-player: a branch or commit", default: main }
-  push:
-    branches: [claude/eta-copyright-scrub-ey7xus]
-    paths: [tools/pictures/**, .github/workflows/pictures.yml]
 
 permissions:
   contents: read
