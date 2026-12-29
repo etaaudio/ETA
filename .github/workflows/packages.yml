@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   workflow_call:   # release.yml attaches the Arch packages and tarballs it builds
   push:
-    branches: [main, 'release/*']
+    branches: [main]
     paths: ['packaging/**', 'linux/**', 'eta-receiver', '.github/workflows/packages.yml']
 
 permissions:
