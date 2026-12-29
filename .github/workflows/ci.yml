@@ -93,7 +93,7 @@ jobs:
     # GitHub's Mac. If none comes within 10 minutes, ci-mac-again.yml asks again. Not for macos-26-intel: there the tests with AddressSanitizer
     # end at once with "Illegal instruction" (eta-receiver's test_rx_peers, built with Xcode 26.3).
     if: ${{ !cancelled() && needs.tested.outputs.same != 'true' && needs.scope.outputs.mac != 'false' }}
-    name: macOS (arm64)   # main requires this name. An Intel Mac all the same
+    name: macOS (x86_64)
     permissions: { contents: read, statuses: write }
     # Intel: it starts within a minute, and builds both packages. The arm64 one isn't run anywhere: the owner's decision, as GitHub is short of such Macs.
     runs-on: macos-15-intel
