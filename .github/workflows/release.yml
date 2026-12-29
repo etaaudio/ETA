@@ -10,6 +10,43 @@ permissions:
   contents: read
 
 jobs:
+  # CI built most of this already: the Mac installers (ci.yml, kept 14 days) and the Arch packages and tarballs (packages.yml on main).
+  # Take those instead of building them again; whatever isn't found is built below, as before.
+  find:
+    name: Built in CI already?
+    runs-on: ubuntu-latest
+    permissions: { contents: read, actions: read }
+    outputs:
+      mac: ${{ steps.find.outputs.mac }}
+      packages: ${{ steps.find.outputs.packages }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R: repos/${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          # A merged pull request whose files are exactly the tag's (as tested.yml checks): main's CI skipped the Mac, the PR's run has the .pkg.
+          # Only the Mac's: the source tarball takes the commit's own date, so the packages come from this very commit.
+          p=$(gh api "$R/commits/$SHA" -q '.parents[1].sha // ""')
+          [ -n "$p" ] && [ "$(gh api "$R/commits/$SHA" -q .commit.tree.sha)" = "$(gh api "$R/commits/$p" -q .commit.tree.sha)" ] || p=
+          runs() {   # this repository's own runs (not someone else's copy) of workflow $1 for commits $2
+            for s in $2; do
+              gh api "$R/actions/runs?head_sha=$s&per_page=100" -q "[.workflow_runs[]|select(.path == \".github/workflows/$1\" and .head_repository.full_name == \"$GITHUB_REPOSITORY\")]|sort_by(-.id)|.[]|\"\(.id) \(.status) \(.conclusion)\""
+            done
+          }
+          # newest passed run that still has artifact $3. One still going (a merge's packages, a Mac build) is waited for: building it again here takes as long
+          look() {
+            runs "$1" "$2" | while read -r id status conclusion; do
+              [ "$status" = completed ] || { gh run watch "$id" -R "$GITHUB_REPOSITORY" -i 30 >/dev/null </dev/null || true; conclusion=$(gh api "$R/actions/runs/$id" -q .conclusion); }
+              [ "$conclusion" = success ] && [ "$(gh api "$R/actions/runs/$id/artifacts?per_page=100" -q "any(.artifacts[]; .name == \"$3\" and (.expired|not))")" = true ] && { echo "$id"; break; }
+            done
+            true   # none found
+          }
+          mac=$(look ci.yml "$SHA $p" macos-pkg); packages=$(look packages.yml "$SHA" source)
+          echo "Mac installers: ${mac:-not found, built here}. Arch packages and tarballs: ${packages:-not found, built here}."
+          { echo "mac=$mac"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
+
   linux:
     name: Receiver .deb (${{ matrix.arch }})
     strategy:
@@ -40,12 +77,15 @@ jobs:
   # Arch packages (AudioLinux, Arch) and tarballs (Gentoo, other Linux): get-eta.sh downloads them
   packages:
     name: Arch packages and tarballs
+    needs: find
+    if: ${{ !cancelled() && !needs.find.outputs.packages }}
     uses: ./.github/workflows/packages.yml
 
   macos:
     name: Mac installers (.pkg)
+    needs: find
     # Our own Mac (self-hosted): never a pull request from someone else's copy (a tag push isn't one; the guard is for copies of this job).
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: ${{ !cancelled() && !needs.find.outputs.mac && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, macOS, ARM64, eta-mac]
     steps:
       - uses: actions/checkout@v5
@@ -65,11 +105,12 @@ jobs:
   # keeps this waiting: cancel it (gh run cancel, or in the Actions tab) to release without it.
   release:
     name: Draft release
-    needs: [linux, windows, packages, macos]
-    if: ${{ always() && (needs.linux.result == 'success' || needs.windows.result == 'success' || needs.packages.result == 'success' || needs.macos.result == 'success') }}
+    needs: [find, linux, windows, packages, macos]
+    if: ${{ always() && (needs.linux.result == 'success' || needs.windows.result == 'success' || needs.packages.result == 'success' || needs.macos.result == 'success' || needs.find.outputs.mac || needs.find.outputs.packages) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read   # CI's artifacts
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
@@ -77,6 +118,15 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: What CI built already
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAC_RUN: ${{ needs.find.outputs.mac }}
+          PACKAGES_RUN: ${{ needs.find.outputs.packages }}
+        run: |
+          [ -z "$MAC_RUN" ] || gh run download "$MAC_RUN" -n macos-pkg -D dist
+          [ -z "$PACKAGES_RUN" ] || for a in source tarball-x86_64 tarball-aarch64 arch-x86_64 arch-aarch64; do gh run download "$PACKAGES_RUN" -n "$a" -D dist; done
+          ls -l dist
       - run: rm -f dist/*-debug-*.pkg.tar.*   # makepkg's debug symbols: not for users
       - name: Checksums of every file, the Mac's too (get-eta.sh checks downloads against them; packaging/release-sums.sh only if files are added by hand)
         run: cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
@@ -85,8 +135,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LINUX: ${{ needs.linux.result }}
           WINDOWS: ${{ needs.windows.result }}
-          PACKAGES: ${{ needs.packages.result }}
-          MAC: ${{ needs.macos.result }}
+          PACKAGES: ${{ needs.find.outputs.packages && 'success' || needs.packages.result }}   # built in CI, or here
+          MAC: ${{ needs.find.outputs.mac && 'success' || needs.macos.result }}
         run: |
           missing=
           [ "$MAC" = success ] || missing="$missing macOS .pkg files ($MAC; sh tests/mac.sh on our own Mac);"
