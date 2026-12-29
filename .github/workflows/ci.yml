@@ -103,7 +103,7 @@ jobs:
         with: { name: macos-pkg, path: 'dist/ETA-*-macOS*.pkg', if-no-files-found: error, retention-days: 14 }
       - id: report-sha   # a pull request's own commit, not GitHub's merge of it: packaging/mac-updates.sh looks there
         if: success() || failure()
-        uses: etaaudio/eta-protocol/.github/actions/report-sha@PIN
+        uses: etaaudio/eta-protocol/.github/actions/report-sha@841d5eb60d0fc4cb78f3d627754d752510b7bdb1
       - name: Record it on the commit
         id: record
         if: success() || failure()
@@ -211,7 +211,7 @@ jobs:
         run: eta-sender/windows/eta-send.exe --list-interfaces
       - id: report-sha   # a pull request's own commit, not GitHub's merge of it, as the Mac job records it
         if: success() || failure()
-        uses: etaaudio/eta-protocol/.github/actions/report-sha@PIN
+        uses: etaaudio/eta-protocol/.github/actions/report-sha@841d5eb60d0fc4cb78f3d627754d752510b7bdb1
       - name: Record it on the commit
         if: success() || failure()
         shell: powershell
