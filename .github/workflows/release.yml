@@ -35,10 +35,13 @@ jobs:
               gh api "$R/actions/runs?head_sha=$s&per_page=100" -q "[.workflow_runs[]|select(.path == \".github/workflows/$1\" and .head_repository.full_name == \"$GITHUB_REPOSITORY\")]|sort_by(-.id)|.[]|\"\(.id) \(.status) \(.conclusion)\""
             done
           }
-          # newest passed run that still has artifact $3. One still going (a merge's packages, a Mac build) is waited for: building it again here takes as long
+          # newest passed run that still has artifact $3. One still going (a merge's packages, a Mac build) is waited for: building it again here takes as long.
+          # But only for this job's first 30 minutes: a machine of ours that's off must not hold back the rest of the release
           look() {
             runs "$1" "$2" | while read -r id status conclusion; do
-              [ "$status" = completed ] || { gh run watch "$id" -R "$GITHUB_REPOSITORY" -i 30 >/dev/null </dev/null || true; conclusion=$(gh api "$R/actions/runs/$id" -q .conclusion); }
+              while [ "$status" != completed ] && [ $SECONDS -lt 1800 ]; do
+                sleep 20; read -r status conclusion < <(gh api "$R/actions/runs/$id" -q '"\(.status) \(.conclusion)"') || true
+              done
               [ "$conclusion" = success ] && [ "$(gh api "$R/actions/runs/$id/artifacts?per_page=100" -q "any(.artifacts[]; .name == \"$3\" and (.expired|not))")" = true ] && { echo "$id"; break; }
             done
             true   # none found
