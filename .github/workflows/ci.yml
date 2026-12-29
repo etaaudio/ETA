@@ -82,7 +82,7 @@ jobs:
         working-directory: eta-receiver/tools/eta-tui
 
   scope:
-    uses: etaaudio/eta-protocol/.github/workflows/mac-scope.yml@6fdc4ab3161a7bb0052effe31c7b622aceda0b59
+    uses: etaaudio/eta-protocol/.github/workflows/mac-scope.yml@6e7d8d8dd23cd499dea41ae8fe89b2657f9fe3fb
     with:
       ignore: >-
         *.md docs/* .claude/* .github/workflows/[!c]* windows/* tests/*.ps1 tests/wine.sh tests/deb_test.sh
@@ -90,7 +90,7 @@ jobs:
         packaging/windows/* packaging/windows-*.sh packaging/get-eta.ps1
   macos:
     needs: [tested, scope]
-    # GitHub's Mac. If none comes within 15 minutes, ci-mac-again.yml asks again, for the other image.
+    # GitHub's Mac. If none comes within 10 minutes, ci-mac-again.yml asks again, for the other image.
     if: ${{ !cancelled() && needs.tested.outputs.same != 'true' && needs.scope.outputs.mac != 'false' }}
     name: macOS (x86_64)
     # Intel: it starts within a minute, and builds both packages. The arm64 one can't run here: macos-arm64 runs the tests there.
