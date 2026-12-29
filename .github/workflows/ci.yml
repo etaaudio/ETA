@@ -101,13 +101,27 @@ jobs:
           lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" nice -n 15 sh tests/mac.sh
       - uses: actions/upload-artifact@v4   # release.yml can take these instead of building them again
         with: { name: macos-pkg, path: 'dist/ETA-*-macOS*.pkg', if-no-files-found: error, retention-days: 14 }
-      - name: Record it on the commit
+      - id: report-sha   # a pull request's own commit, not GitHub's merge of it: packaging/mac-updates.sh looks there
         if: success() || failure()
-        env:   # a pull request's own commit (HEAD is GitHub's merge of it), as packaging/mac-updates.sh looks there
+        uses: etaaudio/eta-protocol/.github/actions/report-sha@PIN
+      - name: Record it on the commit
+        id: record
+        if: success() || failure()
+        env:
           GH_TOKEN: ${{ github.token }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
-          SHA: ${{ github.event.pull_request.head.sha }}
-        run: gh api "repos/$GITHUB_REPOSITORY/statuses/${SHA:-$(git rev-parse HEAD)}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on our own Mac (CI)" --silent
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/statuses/${{ steps.report-sha.outputs.sha }}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on our own Mac (CI)" -q .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: The Mac status is on the pull request's own commit
+        if: github.event_name == 'pull_request' && (success() || failure())
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ID: ${{ steps.record.outputs.id }}
+        run: |
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses" --paginate -q ".[] | select(.context == \"Mac\") | .id")
+          grep -qx "${ID:-none}" <<< "$ids" || { echo "::error::the Mac status this run posted (id ${ID:-none}) is not on the pull request's commit $HEAD_SHA"; exit 1; }
 
   windows:
     needs: tested
