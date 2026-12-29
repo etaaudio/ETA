@@ -28,7 +28,7 @@ On a Mac you can also play from any app: choose **ETA** in System Settings → S
 
 ![The library in ETA Player: Miles Davis albums as a row of covers, with Pangaea in the middle](docs/images/eta-library.png)
 
-Sort them by color, tempo, genre or format, and drag the bubble along the glass bar. With the color wheel in the search, new in 2.0.6, you pick a color and see the covers that have it:
+Sort them by color, tempo, genre or format, and drag the bubble along the glass bar. With the color wheel in the search, you pick a color and see the covers that have it:
 
 ![The search in ETA Player with the color wheel: the drop is on blue, and the blue covers are listed below](docs/images/eta-search.png)
 
