@@ -97,7 +97,7 @@ stays 2 "it failed, and a newer one came meanwhile: that one is still offered" "
 # a public one: nothing is tested here, but a part that moved still starts its update
 git -C "$S" rev-parse main > "$ASKED.new"; rm -f "$ASKED.said"; : > "$d/ran"; : > "$ASKED"; : > "$ASKED.public"
 part seventh; expect 1 "public: a part moved"
-[ ! -s "$d/ran" ] && [ ! -e "$ASKED.said" ] || { echo "FAIL: public: it was tested"; cat "$d/out"; exit 1; }; echo "ok: public: not tested"
+if [ -s "$d/ran" ] || [ -e "$ASKED.said" ]; then echo "FAIL: public: it was tested"; cat "$d/out"; exit 1; fi; echo "ok: public: not tested"
 # packaging/passed.sh on a Mac, asked of a commit with this result
 mkdir -p "$d/eta/packaging"; cp "$here/packaging/passed.sh" "$d/eta/packaging/"; git clone -q "$S" "$d/eta/eta-sender"
 printf '#!/bin/sh\necho Darwin arm64\n' > "$d/bin/uname"; chmod +x "$d/bin/uname"
