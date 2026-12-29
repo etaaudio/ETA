@@ -15,7 +15,7 @@ SAYS = {
         "device_format": "S16", "wire_format": "S16_LE", "rate": 44100, "io_running": True, "playing": True, "bit_perfect": True, "cycle_us": 500, "cycle_setting_us": 500,
         "buffer_ms": 20, "buffer_min_ms": 10, "level_ms": 20.0, "ppm": 4.2, "gaps": 0, "late_cycles": 0, "underruns": 0, "dropped": 0, "ahead": False, "dither": "auto", "crossfeed": "off", "album_queue": True, "auto_switch": True, "rx_outputs": [DAC],
         "rx": {"state": 2, "output_running": True, "gaps": 0, "late": 0, "underruns": 0, "output_delay": 882},
-        "player": {"state": "playing", "track": song, "index": 1, "count": 8, "format": "S16", "rate": 44100, "position_s": 72.0, "duration_s": seconds, "bit_perfect": True},
+        "player": {"state": "playing", "track": song, "index": 1, "count": 8, "format": "16-bit", "rate": 44100, "position_s": 72.0, "duration_s": seconds, "bit_perfect": True},
     },
     "peers": {"ok": True, "paired": ROOM, "seen": [dict(ROOM, status="paired", detail="USB DAC", last_seen_s=0.1)], "group": [{"id": ROOM["id"], "name": ROOM["name"]}]},
     "interfaces": {"ok": True, "mode": "auto", "interfaces": [{"name": "en7", "kind": "ethernet", "label": "Ethernet", "mtu": 1500, "link": True, "selected": True}, {"name": "en0", "kind": "wifi", "label": "Wi-Fi", "mtu": 1500, "link": True, "selected": False}]},

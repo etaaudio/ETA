@@ -58,7 +58,8 @@ def draw(kind, c, seed):
         def split(x, y, w, h, n):
             if n == 0 or min(w, h) < 170:
                 d.rectangle((x + 9, y + 9, x + w - 9, y + h - 9), fill=r.choice(c[:4]), outline=c[4], width=9)
-                if r.random() < .7: d.pieslice((x + 9, y + 9, x + 189, y + 189), 0, 90, outline=c[4], width=7)
+                q = min(w, h) * .45
+                if r.random() < .7: d.pieslice((x + 9 - q, y + 9 - q, x + 9 + q, y + 9 + q), 0, 90, outline=c[4], width=7)
             elif w > h: k = int(w * r.uniform(.35, .65)); split(x, y, k, h, n - 1); split(x + k, y, w - k, h, n - 1)
             else: k = int(h * r.uniform(.35, .65)); split(x, y, w, k, n - 1); split(x, y + k, w, h - k, n - 1)
         split(70, 70, S - 140, S - 140, 4)
