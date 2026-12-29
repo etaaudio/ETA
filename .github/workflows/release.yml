@@ -3,7 +3,7 @@ name: Release
 # Push a tag like v0.1.0 to build packages and attach them to a DRAFT release for review.
 # The tag's commit must be on main or on a release/* branch (release/2.7); otherwise nothing is built or drafted.
 # The Mac installers are built on our own Mac (the self-hosted runner), as ETA's signing key is there, and only there. It runs no tests:
-# GitHub's Macs run all of them first, on Apple Silicon and on Intel, and without both there are no installers.
+# GitHub's Intel Mac runs all of them first, and without them there are no installers. Nothing is tested on Apple Silicon, for which it is only built.
 on:
   push:
     tags: ['v*']
@@ -106,17 +106,11 @@ jobs:
     uses: ./.github/workflows/packages.yml
 
   mac-tests:
-    name: Mac tests (${{ matrix.chip }})
+    name: Mac tests
     needs: branch
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { chip: Intel, runner: macos-15-intel, xcode: /Applications/Xcode_26.3.app }   # as in ci.yml
-          - { chip: Apple Silicon, runner: macos-26, xcode: /Applications/Xcode.app }
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     timeout-minutes: 90
-    env: { DEVELOPER_DIR: '${{ matrix.xcode }}', ALL_TESTS: '1' }
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app, ALL_TESTS: '1' }   # as in ci.yml
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }

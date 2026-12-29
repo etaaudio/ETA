@@ -94,7 +94,7 @@ jobs:
     if: ${{ !cancelled() && needs.tested.outputs.same != 'true' && needs.scope.outputs.mac != 'false' }}
     name: macOS (arm64)   # main requires this name. An Intel Mac all the same
     permissions: { contents: read, statuses: write }
-    # Intel: it starts within a minute, and builds both packages. The arm64 one can't run here: ci-apple-silicon.yml tests it when a Mac is free, and release.yml always.
+    # Intel: it starts within a minute, and builds both packages. The arm64 one isn't run anywhere: the owner's decision, as GitHub is short of such Macs.
     runs-on: ${{ contains('1 3 5 7 9 11', github.run_attempt) && 'macos-15-intel' || 'macos-26-intel' }}
     timeout-minutes: 90
     env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }   # ETA Player's Liquid Glass needs the macOS 26 SDK
