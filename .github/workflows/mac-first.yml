@@ -1,0 +1,27 @@
+name: Mac first
+
+# Who gets the next Mac: first a release (title "ETA 2.7.0…" or "2.7.0…", label 2.7 or release-blocker), then what makes CI faster
+# (title "ci: …" or label ci-speed), then the others: packaging/mac-first.sh. In another project, a workflow of its own:
+#   on: { workflow_run: { workflows: [CI], types: [requested] } }
+#   jobs: { first: { permissions: { actions: write, contents: read, pull-requests: read }, uses: etaaudio/ETA/.github/workflows/mac-first.yml@main } }
+on:
+  workflow_run: { workflows: [CI], types: [requested] }
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  first:
+    name: Who gets the next Mac?
+    if: github.event.workflow_run.event == 'pull_request'
+    permissions: { actions: write, contents: read, pull-requests: read }
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5   # main's own copy, never the pull request's
+        with: { repository: etaaudio/ETA, ref: main, sparse-checkout: packaging }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          R: repos/${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: sh packaging/mac-first.sh
