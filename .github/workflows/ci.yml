@@ -95,15 +95,22 @@ jobs:
     name: macOS (x86_64)
     permissions: { contents: read, statuses: write }
     # Intel: it starts within a minute, and builds both packages. The arm64 one isn't run anywhere: the owner's decision, as GitHub is short of such Macs.
-    runs-on: macos-15-intel
+    # Pull request 285 alone runs on our own Mac (self-hosted, Apple Silicon): the owner's decision. All others, copies' too, stay on GitHub's.
+    runs-on: ${{ github.event.pull_request.number == 285 && fromJSON('["self-hosted","macOS","ARM64","eta-mac"]') || 'macos-15-intel' }}
     timeout-minutes: 90
-    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }   # ETA Player's Liquid Glass needs the macOS 26 SDK
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive, ref: '${{ inputs.ref }}' }
       - name: Build and test everything, both packages included
         env: { GH_TOKEN: '${{ github.token }}' }   # to look up what the parts passed already
         run: |
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then   # our own Mac: change no settings, and one Mac test at a time (packaging/mac-updates.sh's lock)
+            command -v flac >/dev/null || brew install flac
+            rustup target add x86_64-apple-darwin aarch64-apple-darwin
+            mkdir -p "$HOME/Library/Caches/eta-mac-updates"
+            exec lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" nice -n 15 sh tests/mac.sh
+          fi
+          export DEVELOPER_DIR=/Applications/Xcode_26.3.app   # ETA Player's Liquid Glass needs the macOS 26 SDK
           sudo sysctl -w kern.timer.coalescing_enabled=0; sudo mdutil -a -i off   # macOS wakes sleeping programs up to 0.1 s late, and indexes the disk: too much for the tests that play in real time
           command -v flac >/dev/null || brew install flac
           rustup update stable --no-self-update   # Rust 1.99 to 1.100.1 cannot strip on a Mac
@@ -121,7 +128,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
         run: |
-          id=$(gh api "repos/$GITHUB_REPOSITORY/statuses/${{ steps.report-sha.outputs.sha }}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on GitHub's Mac (CI)" -q .id)
+          id=$(gh api "repos/$GITHUB_REPOSITORY/statuses/${{ steps.report-sha.outputs.sha }}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on ${{ runner.environment == 'self-hosted' && 'our own' || 'GitHub''s' }} Mac (CI)" -q .id)
           echo "id=$id" >> "$GITHUB_OUTPUT"
       - name: The Mac status is on the pull request's own commit
         if: steps.record.outputs.id && github.event_name == 'pull_request' && (success() || failure())
