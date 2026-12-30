@@ -31,9 +31,10 @@ A test version of 2.8.0, and what is new since 2.6.0. There is no 2.7. The last 
 **ETA Player** (Mac)
 
 - **It can live in the menu bar,** and does at first. A click on its icon minimizes the window or shows it again, and a right-click opens a panel with the song, Play/Pause, Stop and the next three songs. "Show in Menu Bar" in the View menu turns it off.
-- **A listening log** keeps which songs you played, when and for how long. It is on at first, stays on this Mac, and gives the menu bar panel its numbers: how often you played this song, and how long you listened today. More has Listening Log, with Pause and Clear….
-- **The Small Player and the desktop widget are gone.** Windows keeps its small player.
-- **The installers and the app are signed with a new certificate.** macOS asks once more whether ETA Player may read your music folder: choose Allow. Add-ons signed with the old certificate work until the end of March 2027.
+- **A listening log** keeps which songs you played, when and for how long. It is on at first, stays on this Mac, and gives the menu bar panel its numbers: how often you played this song, and how long you listened today. A song counts after 30 seconds, or after half of a shorter one; radio and Apple's Music app aren't recorded. More has Listening Log, with Pause and Clear….
+- **The iPhone remote shows more:** the last song also after Stop or a restart of ETA Player, that a song is loading or its disk isn't connected, and why a song didn't play.
+- **The Small Player and the desktop widget are gone.** A click on the cover in the bar does nothing now. Windows keeps its small player.
+- **ETA Player is signed with a new certificate.** macOS asks once more whether ETA Player may read your music folder: choose Allow. Add-ons signed with the old certificate work until the end of March 2027.
 
 **Tidy Up Library**
 
@@ -42,6 +43,7 @@ A test version of 2.8.0, and what is new since 2.6.0. There is no 2.7. The last 
 **Receiver**
 
 - **Switch to ODE:** if ODE is on the card of your βETA OS receiver, the receiver's panel has a button that starts it. It asks first, as the music stops and the Pi restarts. ODE then starts every time; you go back on ODE's page, under System → βETA OS. Without a βETA OS that knows the switch, there is no button.
+- **ODE beside βETA OS:** if you give ETA Player an update file that brings ODE, it asks "Install ODE beside βETA OS, and switch to it?" first. ODE goes into the empty space on the same card, which needs about 1 GB, and βETA OS stays. If ODE doesn't come up, switch the Pi off and on, and βETA OS is back.
 - **An update sent to a receiver** is given up when it stands still, and no longer after 10 minutes, so a slow network can finish it.
 
 **For testers**
