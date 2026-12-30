@@ -4,6 +4,15 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+**Add-ons**
+
+- **ETA's add-ons come with the installers:** the ETA Filter and the suggestions for Mix, on Mac and Windows, so that Mix picks songs that go together from the start. You don't download anything or open Terminal. An update of ETA replaces them, and leaves your own Add-ons folder alone. If you installed one yourself, the newer of the two runs; if yours doesn't say its version, ETA's runs. The search for covers and dates on the internet stays an add-on that you install yourself.
+- **The ETA Filter is off until you switch it on** in the DSP window, for each output of this computer, so the update changes no sound. Before, with the add-on installed by hand, MP3, AAC and WMA songs had it by themselves while Dither is Automatic; if you want it, switch it on once. With it, the music is a little quieter and has a little more sub-bass.
+
+**Receivers**
+
+- **The lag in the status** is never a made-up number any more. If it is too large to report, beyond 2.1 seconds, it shows that limit.
+
 ## [2.8.0] - 2026-12-30
 
 **Mix plays music from your library by mood, the last song goes on where it was, and one window has every sound effect**
