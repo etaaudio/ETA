@@ -3,11 +3,10 @@ on: { push: { branches: [claude/probe-windows-setup] } }
 permissions: { contents: read }
 jobs:
   probe:
+    strategy: { fail-fast: false, matrix: { part: [task, rdp] } }
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
-      - uses: msys2/setup-msys2@v2
-        with: { msystem: UCRT64, install: mingw-w64-ucrt-x86_64-freerdp }
       - shell: powershell
-        run: ./probe.ps1
+        run: $global:ErrorActionPreference = 'Continue'; ./${{ matrix.part }}.ps1; exit 0
