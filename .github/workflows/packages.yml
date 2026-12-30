@@ -92,7 +92,7 @@ jobs:
       - name: makepkg from this commit (with the release's source file)
         run: |
           sh packaging/beta-number.sh
-          ver=$(cat VERSION) pkgver=$(tr -d - < VERSION)   # a beta: 2.7.0beta.1, as pacman allows no -, and older than 2.7.0
+          ver=$(cat VERSION) pkgver=$(tr -d - < VERSION)   # a beta: 2.8.0beta.1, as pacman allows no -, and older than 2.8.0
           useradd -m builder
           mkdir /build && cp packaging/arch/PKGBUILD packaging/arch/eta-receiver.install /build/
           cp "source/ETA-$ver-source.tar.gz" "/build/eta-receiver-$pkgver.tar.gz"

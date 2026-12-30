@@ -251,7 +251,7 @@ installed_version() {
 older() {   # older <a> <b>: true when version a is lower than b
     [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sed 's/-/~/' | sort -V | head -n 1)" = "$(echo "$1" | sed 's/-/~/')" ]   # ~: a beta before its release
 }
-HAVE=$(installed_version | sed 's/[-~]\{0,1\}beta/-beta/')   # a beta: 2.7.0~beta.1 in a .deb, 2.7.0beta.1 on Arch
+HAVE=$(installed_version | sed 's/[-~]\{0,1\}beta/-beta/')   # a beta: 2.8.0~beta.1 in a .deb, 2.8.0beta.1 on Arch
 if [ -n "$HAVE" ] && [ "$HAVE" != unknown ]; then
     if [ "$HAVE" = "$VERSION" ]; then ok "ETA $HAVE is installed already: installing it again"
     elif older "$VERSION" "$HAVE"; then

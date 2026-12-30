@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag like v0.1.0 to build packages and attach them to a DRAFT release for review.
-# The tag's commit must be on main or on a release/* branch (release/2.7); otherwise nothing is built or drafted.
+# The tag's commit must be on main or on a release/* branch (release/2.8); otherwise nothing is built or drafted.
 # A tag like v0.1.0-beta.1 makes a beta: the draft is a prerelease, and its files carry that number (packaging/beta-number.sh).
 # The Mac installers are built and signed on GitHub's Intel Mac, with ETA's key from the secrets (mac-installers.yml). All Mac tests run there
 # first, and without them there are no installers. Nothing is tested on Apple Silicon, for which it is only built.

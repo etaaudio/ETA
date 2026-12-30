@@ -4,14 +4,19 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-## [2.7.0-beta.1] - 2026-12-29
+## [2.8.0-beta.1] - 2026-12-29
 
-A test version of 2.7.0. ETA Player for Windows gets the Mac's library, and the sound modes of both are in one window, DSP.
+A test version of 2.8.0, and what is new since 2.6.0. There is no 2.7. The last song goes on where it was, Album Art helps you pick covers, and ETA Player for Windows gets the Mac's library.
 
 **ETA Player** (Mac and Windows)
 
+- **The last song goes on where it was,** also after Stop, after you close and open ETA Player, and on another output. If you choose the song that is playing, it plays on; Previous starts it again. Any other song starts at its beginning.
 - **DSP** takes the place of the headphones in the bar. It is a sine wave: in steps while the sound modes are off, smooth and orange while they are on. A click opens one window with every effect and what it does now: Crossfeed, Dither and DSD for a receiver; Crossfeed, Dither, Volume and Sample Rate for this computer's own outputs. A double-click turns all sound modes on or off, as before. The sound and your settings stay as they are.
-- **ETA Filter** is in that window too, greyed and marked Coming soon.
+- **ETA Filter,** a little more sub-bass, is a beta add-on signed by ETA, with its own switch in that window. It is for this computer's own outputs, not for receivers yet. With the add-on, MP3, AAC and WMA songs have it by themselves while Dither is Automatic; lossless songs have it only if you switch it on. You install it by hand from [eta-addons](https://github.com/etaaudio/eta-addons): its files go in `~/Library/Application Support/ETA/Add-ons/eta-filter` on a Mac and `%LOCALAPPDATA%\ETA\Add-ons\eta-filter` on Windows. Without it, the row stays greyed.
+- **MP3, AAC and WMA songs** on this computer's own outputs always get dither while Dither is Automatic, also at full volume. Lossless songs stay as they are.
+- **Album Art shows which albums have pictures to choose from.** An album without a cover shows its likeliest picture, faded, and how many there are. Pick Covers opens those albums one after another. The search starts with a cleaned artist and title, and the album's folder is shown as it is on the disk.
+- **The icons of Play Mode** are sharp, also those that aren't chosen.
+- **"Check for Updates…" passes over a version that isn't published yet.** Before, a test version could offer one without an installer.
 
 **ETA Player for Windows**
 
@@ -26,7 +31,9 @@ A test version of 2.7.0. ETA Player for Windows gets the Mac's library, and the 
 **ETA Player** (Mac)
 
 - **It can live in the menu bar,** and does at first. A click on its icon minimizes the window or shows it again, and a right-click opens a panel with the song, Play/Pause, Stop and the next three songs. "Show in Menu Bar" in the View menu turns it off.
+- **A listening log** keeps which songs you played, when and for how long. It is on at first, stays on this Mac, and gives the menu bar panel its numbers: how often you played this song, and how long you listened today. More has Listening Log, with Pause and Clear….
 - **The Small Player and the desktop widget are gone.** Windows keeps its small player.
+- **The installers and the app are signed with a new certificate.** macOS asks once more whether ETA Player may read your music folder. Add-ons you have keep working.
 
 **Tidy Up Library**
 
@@ -34,12 +41,13 @@ A test version of 2.7.0. ETA Player for Windows gets the Mac's library, and the 
 
 **Receiver**
 
+- **Switch to ODE:** if ODE is on the card of your βETA OS receiver, the receiver's panel has a button that starts it. It asks first, as the music stops and the Pi restarts. ODE then starts every time; you go back on ODE's page, under System → βETA OS. Without a βETA OS that knows the switch, there is no button.
 - **An update sent to a receiver** is given up when it stands still, and no longer after 10 minutes, so a slow network can finish it.
 
 **For testers**
 
-- **Betas have their own number,** 2.7.0-beta.1, in every file and in ETA Player. "Check for Updates…" in a beta offers the next beta and then 2.7.0. A stable ETA is never offered a beta.
-- **To install it on Linux:** `get-eta.sh --version 2.7.0-beta.1`.
+- **Betas have their own number,** 2.8.0-beta.1, in every file and in ETA Player. "Check for Updates…" in a beta offers the next beta and then 2.8.0. A stable ETA is never offered a beta.
+- **To install it on Linux:** `get-eta.sh --version 2.8.0-beta.1`.
 
 ## [2.6.0] - 2026-12-28
 
