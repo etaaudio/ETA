@@ -3,7 +3,7 @@ on: { push: { branches: [claude/probe-windows-setup] } }
 permissions: { contents: read }
 jobs:
   probe:
-    strategy: { fail-fast: false, matrix: { part: [task] } }
+    strategy: { fail-fast: false, matrix: { part: [hide, again] } }
     runs-on: windows-2022
     timeout-minutes: 8
     steps:
