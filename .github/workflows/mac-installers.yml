@@ -33,7 +33,7 @@ jobs:
   keychain:
     name: Signing works, with a throwaway key
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ github.head_ref == 'claude/eta-signing-github-actions-hrsyyy' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
+    runs-on: ${{ github.event.pull_request.number == 280 && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
     timeout-minutes: 15   # a keychain that asks would wait for ever
     steps:
       - uses: actions/checkout@v5
@@ -43,7 +43,7 @@ jobs:
   tests:
     name: Mac tests
     needs: [secrets, keychain]
-    runs-on: ${{ github.head_ref == 'claude/eta-signing-github-actions-hrsyyy' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
+    runs-on: ${{ github.event.pull_request.number == 280 && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
     timeout-minutes: 150   # on our own Mac with the wait for another test
     env: { ALL_TESTS: '1' }
     steps:
@@ -71,7 +71,7 @@ jobs:
   installers:
     name: Signed installers
     needs: tests
-    runs-on: ${{ github.head_ref == 'claude/eta-signing-github-actions-hrsyyy' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
+    runs-on: ${{ github.event.pull_request.number == 280 && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5

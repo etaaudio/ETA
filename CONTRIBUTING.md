@@ -50,10 +50,10 @@ CI runs all of these on every push and pull request ([.github/workflows/ci.yml](
 
 Normal work goes to `main` through pull requests, also while a release is being prepared.
 
-*   **Cut:** at freeze, `release/<major.minor>` (for example `release/2.7`) is cut from `main`.
+*   **Cut:** at freeze, `release/<major.minor>` (for example `release/2.8`) is cut from `main`.
 *   **Only fixes** go onto it, each through a pull request. New features wait on `main` for the next release.
-*   **Tag:** the version tag (`v2.7.0`, later `v2.7.1`) is cut from the release branch. `release.yml` accepts a tag whose commit is on `main` or a `release/*` branch, and refuses any other.
-*   **Protection:** `release/*` needs a pull request with the same checks as `main`. No force pushes, no deletions.
+*   **Tag:** the version tag (`v2.8.0`, later `v2.8.1`) is cut from the release branch. `release.yml` accepts a tag whose commit is on `main` or a `release/*` branch, and refuses any other.
+*   **Protection:** `release/*` needs a pull request, and has to require the same checks as `main`. No force pushes, no deletions. The two lists are separate settings on GitHub: whoever renames or removes a job in `ci.yml` has both changed, as a check that no longer exists keeps every pull request from merging.
 *   **Backport:** every fix also lands on `main`. When a pull request into `release/*` merges, the backport workflow opens one with the same change into `main`, or an issue if the cherry-pick conflicts; then bring it over by hand.
 
 What the numbers mean: [docs/RELEASES.md](docs/RELEASES.md).
