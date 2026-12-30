@@ -4,6 +4,43 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.8.0-beta.2] - 2026-12-30
+
+The second test version of 2.8.0. On the Mac, Mix takes the playlist's place, and music stops or starts by itself in fewer cases.
+
+**ETA Player** (Mac)
+
+- **Mix takes the place of the playlist.** ETA picks songs from your library by the mood you choose: Calm, Balanced, Energetic or Shuffle library. A click plays a song, and the list goes on from there. Nobody edits the list, and your old playlist isn't shown any more.
+- **Mix picks songs that go together with a suggestions add-on.** Without it, your library is shuffled, and Mix says so. The add-on doesn't come with this version.
+- **The rings** are in Mix and in the top bar, beside DSP. A double-click on the rings in Mix makes a new list.
+- **Your own numbers,** from the last 30 days: days in a row, songs, time, how many of Mix's picks you heard to the end, genres and top artists. They come from the listening log and stay on this Mac.
+- **A song you drop on the window plays right away,** then Mix goes on. A folder joins the library.
+- **A double-click on the cover in the play bar** leads to the album, Mix or the station that plays.
+- **A music folder no longer comes back or goes away by itself** if you close and open the window while a large library is being read.
+- **The listening log counts a song once** that goes on where it was.
+
+**ETA Player** (Mac and Windows)
+
+- **Off in DSP turns every effect off,** the ETA Filter and dither too, and the icon says so. It stays off for that output after a restart, and On brings your choices back.
+- **Pause works while a song loads.**
+- **Album Art's search keeps the words of a title,** and takes no year for an artist.
+
+**ETA Player for Windows**
+
+- **It warns before full volume** if Convert When Needed goes off while nothing plays. Before, the next song could start at full volume.
+- **A loose song that an album already has** shows that album as playing.
+
+**Radio** (Mac)
+
+- **A station that drops out is asked again,** also if its server answers "not found" for a while.
+
+**Receivers and groups**
+
+- **A group plays on** when its first receiver goes away.
+- **A computer on a cable and Wi-Fi at once** no longer interrupts its own music, and a spare network adapter that fails doesn't stop it.
+- **A receiver with a slow DAC** no longer starts over and over in a group.
+- **An update that hangs on a receiver** ends after 15 minutes, and music plays again.
+
 **Windows installer**
 
 - **ETA works for the person who installs it,** also from a standard account where you type an administrator's name and password. Before, the administrator got the sender, and ETA Player always said "ETA isn't running". Run the new setup from your own account to repair that.
