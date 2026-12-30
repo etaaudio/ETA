@@ -1,0 +1,193 @@
+/// The choice of the wire's format, and samples into it. The receiver never converts: the sender turns what it has into a
+/// format the DAC listed in CAPS. Whole numbers keep their value, with zero bits behind it when the DAC takes more.
+namespace eta.format
+
+/// What the sound is before it goes out: stereo, interleaved, little-endian.
+@derive(Copy, Eq, Show)
+pub enum Phys {
+    S16
+    S24Packed
+    /// 24 bits in 4 bytes. The top byte isn't looked at.
+    S24
+    S32
+    /// Mixed sound: not bit-perfect.
+    F32
+    /// Native DSD: 32 bits a channel, the oldest on top, stored big-endian.
+    Dsd32
+}
+
+/// The wire format with the same bytes.
+pub fn Phys.wire(p: Phys) -> Option<eta.proto.Format> {
+    match p { .S16 => .Some(.S16), .S24Packed => .Some(.S24Packed), .S24 => .Some(.S24), .S32 => .Some(.S32), .Dsd32 => .Some(.DsdBe), .F32 => .None }
+}
+
+pub fn Phys.frame_bytes(p: Phys) -> u64 { if p.wire() is .Some(f) { f.frame_bytes() } else { 8 } }
+
+/// A format the DAC takes at a rate, from CAPS.
+@derive(Copy, Eq, Show)
+pub struct Cap {
+    pub format: eta.proto.Format
+    pub rate: u32
+}
+
+/// How good `w` is for this sound, 0 the best; `.None`: it would lose bits. Float goes to the DAC's widest, and DSD is the same bits in
+/// either byte order.
+pub fn Phys.rank(p: Phys, w: eta.proto.Format) -> Option<u64> {
+    let r: u64 = match (p, w) {
+        (.S16, .S16) | (.S24Packed, .S32) | (.S24, .S32) | (.S32, .S32) | (.F32, .S32) | (.Dsd32, .DsdBe) => 0
+        (.S16, .S32) | (.S24Packed, .S24Packed) | (.S24, .S24Packed) | (.F32, .S24Packed) | (.Dsd32, .DsdLe) => 1
+        (.S16, .S24Packed) | (.S24Packed, .S24) | (.S24, .S24) | (.F32, .S24) => 2
+        (.F32, .S16) => 3
+        _ => { return .None }
+    }
+    .Some(r)
+}
+
+/// The best format for `p` that the DAC lists at `rate`.
+pub fn choose(p: Phys, rate: u32, caps: [Cap]) -> Option<eta.proto.Format> {
+    let best: Option<eta.proto.Format> = .None
+    let least = std.u64.MAX
+    for c in caps {
+        if c.rate == rate && p.rank(c.format) is .Some(r) && r < least {
+            best = .Some(c.format)
+            least = r
+        }
+    }
+    best
+}
+
+/// Sample `i` of `b`, left-justified: its bits on top of 32, zeros below.
+pub fn take(f: eta.proto.Format, b: [u8], i: u64) -> u32 {
+    match f {
+        .S16 => std.bytes.load_u16_le(b, 2 * i).to_u32() << 16
+        .S24Packed => std.bytes.load_u24_le(b, 3 * i) << 8
+        .S24 => std.bytes.load_u32_le(b, 4 * i) << 8
+        .S32 | .DsdLe => std.bytes.load_u32_le(b, 4 * i)
+        .DsdBe => std.bytes.load_u32_le(b, 4 * i).swap_bytes()
+    }
+}
+
+/// The other way: the bits that `f` holds.
+pub fn put(f: eta.proto.Format, mut b: [u8], i: u64, l: u32) {
+    match f {
+        .S16 => std.bytes.store_u16_le_slice(mut b, 2 * i, (l >> 16).to_u16())
+        .S24Packed => {
+            std.bytes.store_u16_le_slice(mut b, 3 * i, (l >> 8).to_u16())
+            b[3 * i + 2] = (l >> 24).to_u8()
+        }
+        .S24 => std.bytes.store_u32_le_slice(mut b, 4 * i, (l.to_i32() >> 8).to_u32())
+        .S32 | .DsdLe => std.bytes.store_u32_le_slice(mut b, 4 * i, l)
+        .DsdBe => std.bytes.store_u32_le_slice(mut b, 4 * i, l.swap_bytes())
+    }
+}
+
+pub fn take_f32(b: [u8], i: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(b, 4 * i)) }
+
+/// Rounded to 24 bits, clipped at full scale; NaN is 0. No dither.
+priv fn to_s24(x: f32) -> i32 {
+    let v = x * 8388608.0
+    if v >= 8388607.0 { return 8388607 }
+    if v <= -8388608.0 { return -8388608 }
+    (v + (if v >= 0.0 { 0.5 } else { -0.5 })).to_i32()
+}
+
+/// `frames` stereo frames. `Bad.Format` for a pair that would lose bits.
+pub fn convert(p: Phys, w: eta.proto.Format, src: [u8], mut out: [u8], frames: u64) fails { eta.proto.Bad } {
+    if p.rank(w).is_none() { fail .Format }
+    let .Some(from) = p.wire() else {
+        for i in 0..frames * 2 { put(w, mut out, i, to_s24(take_f32(src, i)).to_u32() << 8) }
+        return
+    }
+    // not S24: its top byte can be anything
+    if from == w && w != .S24 {
+        let n = frames * w.frame_bytes()
+        let _ = std.slice.copy_bytes(mut out[..n], src[..n])
+        return
+    }
+    for i in 0..frames * 2 { put(w, mut out, i, take(from, src, i)) }
+}
+
+/// Dither goes on for this many frames after the last sample that needed it, so silence is silent.
+pub const DITHER_REST: u32 = 1000
+
+/// All zero to begin with.
+@derive(Copy, Eq, Show)
+pub struct Dither {
+    priv dice: u64
+    pub left: u32
+}
+
+pub fn Dither.new() -> Dither { Dither { dice: 0, left: 0 } }
+
+priv fn dice(mut s: u64) -> f64 {
+    if s == 0 { s = 0x9E3779B97F4A7C15 }
+    s ^= s << 13
+    s ^= s >> 7
+    s ^= s << 17
+    (s >> 32).to_f64() / 4294967296.0
+}
+
+/// Two dice, so that what rounding does is noise that doesn't follow the music. In steps of the depth the sound gets.
+pub fn Dither.noise(mut d: Dither) -> f64 {
+    let a = dice(mut d.dice)
+    a - dice(mut d.dice)
+}
+
+/// `v`, in steps of the depth it gets, as a whole number from -top to top - 1.
+pub fn round(v: f64, top: f64) -> i32 { (std.f64.clamp(v, -top, top - 1.0) + 0.5).floor().to_i32() }
+
+/// How many steps full scale is in the wire's format, and how far left a sample goes from there.
+pub fn steps(w: eta.proto.Format) -> (f64, u32) { if w == .S16 { (32768.0, 16) } else { (8388608.0, 8) } }
+
+/// [[convert]] for float, with dither. Sound that fits the wire's bits as it is stays exact, DoP too: dither starts at the first
+/// sample that doesn't, and ends DITHER_REST frames after the last.
+pub fn convert_dithered(mut d: Dither, p: Phys, w: eta.proto.Format, src: [u8], mut out: [u8], frames: u64) fails { eta.proto.Bad } {
+    if p != .F32 || p.rank(w).is_none() { return convert(p, w, src, mut out, frames)? }
+    let (top, shift) = steps(w)
+    for i in 0..frames {
+        let v: [f64; 2] = [0.0; 2]
+        let whole = true
+        for c in 0u64..2 {
+            let f = take_f32(src, 2 * i + c).to_f64() * top
+            v[c] = if f.is_nan() { 0.0 } else { std.f64.clamp(f, -top, top - 1.0) }
+            whole = whole && v[c] == v[c].floor()
+        }
+        if !whole { d.left = DITHER_REST } else if d.left > 0 { d.left -= 1 }
+        // its bits are DSD
+        let mark = v[0].to_i32() >> 16 & 0xFF
+        let dop = whole && shift == 8 && mark == v[1].to_i32() >> 16 & 0xFF && (mark == 0x05 || mark == 0xFA)
+        for c in 0u64..2 {
+            let n = if d.left > 0 && !dop { d.noise() } else { 0.0 }
+            put(w, mut out, 2 * i + c, round(v[c] + n, top).to_u32() << shift)
+        }
+    }
+}
+
+/// How DSD goes to a DAC. Auto is only ever asked for.
+@derive(Copy, Eq, Show)
+pub enum Dsd { Auto, Native, Dop, Pcm }
+
+@derive(Copy, Eq, Show)
+pub struct DsdWay {
+    pub way: Dsd
+    pub phys: Phys
+    pub rate: u32
+}
+
+/// DSD at this word rate (its rate / 32) to a DAC with these caps: as asked if it takes that, else as PCM. Auto: as it is, else PCM;
+/// never DoP, as no DAC says whether it knows it. `.None`: the DAC takes none of them.
+pub fn dsd_way(asked: Dsd, word_rate: u32, caps: [Cap]) -> Option<DsdWay> {
+    let native: Option<DsdWay> = if choose(.Dsd32, word_rate, caps).is_some() { .Some(.{ way: .Native, phys: .Dsd32, rate: word_rate }) } else { .None }
+    if native.is_some() && asked is .Auto | .Native { return native }
+    if asked == .Dop && choose(.S24Packed, word_rate * 2, caps).is_some() { return .Some(.{ way: .Dop, phys: .S24Packed, rate: word_rate * 2 }) }
+    let base = if word_rate % 48000 != 0 { 44100u32 } else { 48000 }
+    if word_rate >= 2 * base && word_rate % (2 * base) == 0 {
+        for phys in [Phys.S24Packed, .S16] {
+            for rate in [2 * base, base] {
+                if choose(phys, rate, caps).is_some() { return .Some(.{ way: .Pcm, phys, rate }) }
+            }
+        }
+    }
+    // a DAC with nothing else
+    native
+}

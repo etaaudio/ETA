@@ -1,0 +1,51 @@
+/// What one thread writes and another reads without a lock, with both at full speed.
+namespace eta.threads
+
+priv fn publish_all(a: eta.timeline.Anchor, n: u64) {
+    for i in 1..=n { a.publish(.{ sample: i, host: i * 3, ppb: i.to_i64() * 7 }) }
+}
+
+/// How many marks it saw; it stops at the last one.
+priv fn read_all(a: eta.timeline.Anchor, n: u64) -> u64 {
+    let last: u64 = 0
+    let seen: u64 = 0
+    while last < n {
+        let m = a.read()
+        // host 0: nothing yet, or it kept changing
+        if m.host == 0 { continue }
+        assert m.host == m.sample * 3 && m.ppb == m.sample.to_i64() * 7 && m.sample >= last
+        if m.sample > last { seen += 1 }
+        last = m.sample
+    }
+    seen
+}
+
+priv fn add_all(h: eta.histo.Histo, n: u64) { for i in 0..n { h.add((i % 9000).to_u32()) } }
+
+priv fn snapshot_all(h: eta.histo.Histo, n: u64) -> u64 {
+    let seen: u64 = 0
+    loop {
+        let s = h.snapshot()
+        let sum: u64 = 0
+        for c in s.count { sum += c.to_u64() }
+        assert sum == s.n && s.n >= seen
+        seen = s.n
+        if s.n == n { return n }
+    }
+}
+
+test "an anchor is never half of one and half of the next" {
+    provide { std.tasks.PoolTasks } {
+        let a = eta.timeline.Anchor.new()
+        let (_, seen) = all { publish_all(a, 3_000_000), read_all(a, 3_000_000) }
+        assert seen > 0
+    }
+}
+
+test "a histogram's snapshot is whole" {
+    provide { std.tasks.PoolTasks } {
+        let h = eta.histo.Histo.new()
+        let (_, n) = all { add_all(h, 2_000_000), snapshot_all(h, 2_000_000) }
+        assert n == 2_000_000
+    }
+}

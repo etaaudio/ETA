@@ -1,0 +1,61 @@
+/// The two loops against a simulated DAC: they must find its clock and stay there.
+namespace eta.loops
+
+/// Ten minutes of STATUS every 100 ms from a DAC that is `ppm` off, at this buffer level. Gives the last minute's worst error in ms.
+priv fn run(ppm: f64, level_us: u32) -> f64 {
+    let rate = 48000.0f64
+    let c = eta.clock.Clock.new(48000, 0, 0.0)
+    c.set_target_us(level_us)
+    let sent = level_us.to_f64() * rate / 1e6
+    let played = 0.0
+    let worst = 0.0
+    for i in 1u64..=6000 {
+        let ppb = c.on_status(sent.to_u64(), played.to_u64(), true, i * 100_000_000)
+        assert ppb.abs() <= eta.tuning.PPB_CAP
+        sent += rate * 0.1 * (1.0 + ppb.to_f64() * 1e-9)
+        played += rate * 0.1 * (1.0 + ppm * 1e-6)
+        if i > 5400 { worst = std.f64.max(worst, (c.level_ms() - c.target_ms).abs()) }
+    }
+    worst
+}
+
+test "the clock finds a DAC's rate, at the usual level and at a small one" {
+    for ppm in [-150.0f64, -20.0, 0.0, 30.0, 150.0] {
+        assert run(ppm, 50_000) < 0.1
+        assert run(ppm, 1_500) < 0.1
+    }
+}
+
+test "without STATUS the clock holds its rate and says so; an underrun makes it wait" {
+    let c = eta.clock.Clock.new(48000, 12_345, 0.0)
+    assert c.on_status(2400, 0, false, 1_000_000_000) == 12_345
+    assert c.tick(1_000_000_000 + eta.tuning.STATUS_TIMEOUT_NS) == 12_345 && !c.frozen
+    assert c.tick(1_000_000_001 + eta.tuning.STATUS_TIMEOUT_NS) == 12_345 && c.frozen
+    c.underrun()
+    assert c.paused && c.level_ms() == 0.0
+}
+
+test "a follower that starts 40 frames late catches up a frame at a time, then only follows the drift" {
+    let s = eta.sync.Lag.new(48000)
+    let target: i32 = 10_000_000
+    let played = -(480.0 + 40.0)
+    let late: u64 = 0
+    for i in 1u64..=120_000 {
+        let pos = i * 24
+        // 20 ppm slow
+        played += 24.0f64 * (1.0 - 20e-6)
+        s.sample(pos, played, i * 500_000)
+        match s.slip(target, 0) {
+            .Drop => { played += 1.0 }
+            .Repeat => { played -= 1.0 }
+            .Keep => {}
+            .Realign => { assert false }
+        }
+        // the last half
+        if i > 60_000 { late = std.num.max(late, (s.ns(0) - target).unsigned_abs().to_u64()) }
+    }
+    // a frame is 20.8 us
+    assert late < 21_000
+    // 40 at first, and 20 ppm of 60 s at 48 kHz is 58
+    assert s.slips > 90 && s.slips < 105
+}

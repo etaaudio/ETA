@@ -1,0 +1,6 @@
+/// ETA 2.B: ETA written in Blood. A fork of 2.8.1, whose C and docs/SPEC.md are the spec.
+namespace eta
+
+pub const NAME: str = "2.B"
+/// The version it behaves like, and says it is on the wire.
+pub const BASE: str = "2.8.1"

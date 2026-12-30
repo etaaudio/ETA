@@ -1,0 +1,13 @@
+Package {
+    name: "oracle"
+    caps: []
+    deps: [Dep { name: "eta" }]
+    ffi: Ffi {
+        symbols: ["eta_*", "c_*"]
+        common: Link {
+            c_sources: ["c/eta_proto.c", "c/eta_timeline.c", "c/eta_sync.c", "c/eta_clock.c", "c/eta_format.c", "c/eta_testsignal.c", "c/eta_histo.c", "c/eta_conf.c", "c/eta_update.c", "c/monocypher.c", "c/monocypher-ed25519.c", "c/sha-256.c", "shim.c"]
+            include_dirs: ["c"]
+            c_flags: ["-std=gnu11", "-O2", "-ffp-contract=off"]
+        }
+    }
+}

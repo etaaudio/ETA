@@ -1,0 +1,222 @@
+/// Songs sent ahead [SPEC 10.4, revision 1.19]. The receiver's side: which places have arrived and which are missing. The sender's: what to
+/// send next. Packets come almost in order, so it is a short list of holes, not a mark for each frame. No clocks, no I/O; it allocates only
+/// when it is made.
+namespace eta.ahead
+
+/// Missing ranges in one NACK.
+pub const NACK_MAX: u64 = 100
+/// Holes a receiver keeps.
+pub const HOLES: u64 = 1024
+/// Of a hole in MISSING: where it begins (u64) and its frames (u32).
+const ENTRY: u64 = 12
+/// Those that fit in one TLV.
+const ENTRIES: u64 = 21
+const MS: u64 = 1_000_000
+
+/// Frames from..to.
+@derive(Copy, Eq, Show)
+pub struct Range {
+    pub from: u64
+    pub to: u64
+}
+
+pub struct Ahead {
+    /// The next frame to play.
+    pub base: u64
+    /// Just past the newest that arrived.
+    pub hi: u64
+    /// The holes between them, by place, never touching each other.
+    pub holes: Vec<Range>
+    /// How many there may be.
+    priv room: u64
+}
+
+/// Nothing has arrived.
+pub fn Ahead.new(room: u64) -> Ahead { Ahead { base: 0, hi: 0, holes: Vec.with_capacity(room), room } }
+
+pub fn Ahead.reset(mut a: Ahead) {
+    a.base = 0
+    a.hi = 0
+    a.holes.clear()
+}
+
+/// Everything before this has arrived.
+pub fn Ahead.arrived_to(a: Ahead) -> u64 { if a.holes.is_empty() { a.hi } else { a.holes[0].from } }
+
+/// What to do with frames that arrived. Full: the list is; drop them, they are asked for again.
+@derive(Copy, Eq, Show)
+pub enum Got { Store, Nothing, Full }
+
+/// Takes holes i..k out.
+priv fn cut(mut h: Vec<Range>, i: u64, k: u64) {
+    if k == i { return }
+    for j in k..h.len() { h[i + j - k] = h[j] }
+    h.truncate(h.len() - (k - i))
+}
+
+pub fn Ahead.add(mut a: Ahead, first: u64, to: u64) -> Got {
+    let from = std.num.max(first, a.base)
+    if from >= to { return .Nothing }
+    if from > a.hi {
+        if a.holes.len() == a.room { return .Full }
+        a.holes.push(.{ from: a.hi, to: from })
+        a.hi = to
+        return .Store
+    }
+    let fresh = to > a.hi
+    let i: u64 = 0
+    while i < a.holes.len() && a.holes[i].to <= from { i += 1 }
+    if i < a.holes.len() && a.holes[i].from < from && a.holes[i].to > to {
+        // in the middle of one: two are left
+        if a.holes.len() == a.room { return .Full }
+        let rest = Range { from: to, to: a.holes[i].to }
+        a.holes[i].to = from
+        a.holes.push(rest)
+        let j = a.holes.len() - 1
+        while j > i + 1 {
+            a.holes[j] = a.holes[j - 1]
+            j -= 1
+        }
+        a.holes[j] = rest
+        return .Store
+    }
+    if i < a.holes.len() && a.holes[i].from < from {
+        a.holes[i].to = from
+        i += 1
+        fresh = true
+    }
+    let k = i
+    while k < a.holes.len() && a.holes[k].to <= to { k += 1 }
+    if k > i {
+        cut(mut a.holes, i, k)
+        fresh = true
+    }
+    if i < a.holes.len() && a.holes[i].from < to {
+        a.holes[i].from = to
+        fresh = true
+    }
+    a.hi = std.num.max(a.hi, to)
+    if fresh { .Store } else { .Nothing }
+}
+
+/// Played, or given up, up to here.
+pub fn Ahead.pass(mut a: Ahead, to: u64) {
+    if to <= a.base { return }
+    a.base = to
+    a.hi = std.num.max(a.hi, to)
+    let k: u64 = 0
+    while k < a.holes.len() && a.holes[k].to <= to { k += 1 }
+    cut(mut a.holes, 0, k)
+    if !a.holes.is_empty() && a.holes[0].from < to { a.holes[0].from = to }
+}
+
+/// Adds the first holes to a NACK. A sender reads them with [[eta.proto.join]].
+pub fn Ahead.nack(a: Ahead, mut b: [u8]) fails { eta.proto.Bad } {
+    let v: [u8; 252] = [0; 252]
+    let most = std.num.min(a.holes.len(), NACK_MAX)
+    let i: u64 = 0
+    while i < most {
+        let n = std.num.min(most - i, ENTRIES)
+        for k in 0..n {
+            let h = a.holes[i + k]
+            std.bytes.store_u32_le_slice(mut v, ENTRY * k, h.from.to_u32())
+            std.bytes.store_u32_le_slice(mut v, ENTRY * k + 4, (h.from >> 32).to_u32())
+            std.bytes.store_u32_le_slice(mut v, ENTRY * k + 8, std.num.min(h.to - h.from, std.u32.MAX.to_u64()).to_u32())
+        }
+        eta.proto.add(mut b, eta.tag.MISSING, v[..ENTRY * n])?
+        i += n
+    }
+}
+
+/// The sender's side. Times are ns.
+pub struct Sender {
+    /// What the last STATUS said.
+    pub played: u64
+    pub arrived: u64
+    /// The next new frame.
+    pub next: u64
+    /// Just past the last there is so far.
+    pub end: u64
+    /// Frames: how far past `played` it may send.
+    pub grant: u64
+    /// And past `arrived`: what it keeps for sending again.
+    pub window: u64
+    /// The last STATUS.
+    priv heard: u64
+    /// `arrived` last moved.
+    priv moved: u64
+    /// The last NACK.
+    priv listed: u64
+    /// Something from a list was last sent again.
+    priv resent: u64
+    /// The list, and where it is in it.
+    priv miss: Vec<Range>
+    priv i: u64
+}
+
+pub fn Sender.new(grant: u64, window: u64, now: u64) -> Sender {
+    Sender { played: 0, arrived: 0, next: 0, end: 0, grant, window, heard: now, moved: now, listed: 0, resent: 0, miss: Vec.with_capacity(NACK_MAX), i: 0 }
+}
+
+pub fn Sender.status(mut t: Sender, played: u64, arrived: u64, now: u64) {
+    t.heard = now
+    t.played = std.num.max(t.played, played)
+    // never more than was sent, whatever it says
+    let to = std.num.min(arrived, t.next)
+    if to > t.arrived {
+        t.arrived = to
+        t.moved = now
+    }
+}
+
+/// `v`: a NACK's joined MISSING entries.
+pub fn Sender.nack(mut t: Sender, v: [u8], now: u64) {
+    t.listed = now
+    // those may still be on their way
+    if t.i < t.miss.len() || now.wrapping_sub(t.resent) < 200 * MS { return }
+    t.i = 0
+    t.miss.clear()
+    for k in 0..v.len() / ENTRY {
+        if t.miss.len() == NACK_MAX { return }
+        let first = std.bytes.load_u64_le(v, ENTRY * k)
+        let from = std.num.max(first, t.arrived)
+        let to = std.num.min(first.wrapping_add(std.bytes.load_u32_le(v, ENTRY * k + 8).to_u64()), t.next)
+        if from < to { t.miss.push(.{ from, to }) }
+    }
+}
+
+/// Frames to send: `frames` from `pos` on.
+@derive(Copy, Eq, Show)
+pub struct Send {
+    pub pos: u64
+    pub frames: u32
+}
+
+/// What to send now, `most` frames of it at the most.
+pub fn Sender.take(mut t: Sender, most: u32, now: u64) -> Option<Send> {
+    if now.wrapping_sub(t.heard) > 300 * MS { return .None }
+    while t.i < t.miss.len() {
+        let from = std.num.max(t.miss[t.i].from, t.arrived)
+        let to = t.miss[t.i].to
+        if from < to {
+            let frames = std.num.min(to - from, most.to_u64())
+            t.miss[t.i].from = from + frames
+            t.resent = now
+            return .Some(.{ pos: from, frames: frames.to_u32() })
+        }
+        t.i += 1
+    }
+    let to = std.num.min(std.num.min(t.played.wrapping_add(t.grant), t.arrived.wrapping_add(t.window)), t.end)
+    if t.arrived == t.next {
+        t.moved = now
+    } else if now.wrapping_sub(t.moved) > 300 * MS && now.wrapping_sub(t.listed) > 300 * MS {
+        // the last ones got lost: no hole shows that
+        t.next = t.arrived
+        t.moved = now
+    }
+    if t.next >= to { return .None }
+    let pos = t.next
+    let frames = std.num.min(to - pos, most.to_u64())
+    t.next += frames
+    .Some(.{ pos, frames: frames.to_u32() })
+}

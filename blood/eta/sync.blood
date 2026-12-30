@@ -1,0 +1,106 @@
+/// Group sync, the receiver's side [SPEC 10.3, revision 1.9].
+/// Lag: how long after a frame arrives the DAC plays it. Every member of a group sees the same frames arrive, so members with
+/// the same lag play each frame together. No clocks, no I/O, real-time safe.
+namespace eta.sync
+
+/// The lag filter's time constant.
+pub const TAU_NS: u64 = 500_000_000
+/// Frames: slip beyond this.
+pub const DEADBAND: f64 = 0.75
+/// Further off than this (a stream's start, an underrun): start the output again, aligned.
+pub const REALIGN_NS: f64 = 2_000_000.0
+
+@derive(Copy)
+pub struct Lag {
+    pub rate: u32
+    /// Frames, without the DAC's own latency.
+    pub lag: f64
+    /// How it changes, frames per ns: the DAC against what arrives.
+    pub drift: f64
+    pub last_ns: u64
+    pub first_ns: u64
+    /// Samples since it began; 0: none yet.
+    pub n: u32
+    pub slips: u32
+    /// Frames of a slip: 1, or 2 for DoP, so that its markers keep taking turns.
+    pub step: u32
+    /// 0: TAU_NS. Longer for noisy samples (two USB DACs' timestamps).
+    pub tau_ns: u64
+    /// The deadband is at least this long, so noise at high rates can't make it hunt. 0: DEADBAND alone.
+    pub band_ns: u32
+}
+
+/// What a follower does this cycle. Drop and Repeat mean `step` frames.
+@derive(Copy, Eq, Show)
+pub enum Slip { Keep, Drop, Repeat, Realign }
+
+pub fn Lag.new(rate: u32) -> Lag { Lag { rate, lag: 0.0, drift: 0.0, last_ns: 0, first_ns: 0, n: 0, slips: 0, step: 1, tau_ns: 0, band_ns: 0 } }
+
+/// At each packet that starts a cycle. `arrived`: its first position. `played`: the DAC's position when it arrived, with its
+/// fraction (what was handed over less the delay, moved to that moment at the nominal rate).
+///
+/// An alpha-beta filter: it follows the drift too, so a follower some ppm off isn't left drift x tau behind, as an average would be.
+pub fn Lag.sample(mut s: Lag, arrived: u64, played: f64, now_ns: u64) {
+    let lag = arrived.to_f64() - played
+    if s.n == 0 {
+        s.lag = lag
+        s.drift = 0.0
+        s.n = 1
+        s.first_ns = now_ns
+        s.last_ns = now_ns
+        return
+    }
+    let dt = now_ns.wrapping_sub(s.last_ns).to_f64()
+    if dt <= 0.0 { dt = 1.0 }
+    let a = dt / (if s.tau_ns != 0 { s.tau_ns } else { TAU_NS }).to_f64()
+    if a > 1.0 { a = 1.0 }
+    // critically damped
+    let b = a * a / (2.0 - a)
+    // A long tau_ns begins as a least-squares line through every sample so far, so it has the drift within a second or two and doesn't
+    // first fall drift x tau_ns behind. Once those gains are below tau_ns's, it goes on as above.
+    if s.n < std.u32.MAX { s.n += 1 }
+    let n = s.n.to_f64()
+    if s.tau_ns != 0 && 2.0 * (2.0 * n - 1.0) / (n * (n + 1.0)) > a {
+        a = 2.0 * (2.0 * n - 1.0) / (n * (n + 1.0))
+        b = 6.0 / (n * (n + 1.0))
+    }
+    s.lag += s.drift * dt
+    let e = lag - s.lag
+    s.lag += a * e
+    s.drift += b * e / dt
+    s.last_ns = now_ns
+}
+
+/// For STATUS's SYNC_LAG, with this DAC's own latency. Beyond +-2.1 s (an output that hangs): the nearest that fits.
+pub fn Lag.ns(s: Lag, dac_latency_ns: i32) -> i32 { (s.lag * 1e9 / s.rate.to_f64() + dac_latency_ns.to_f64()).to_i32() }
+
+/// What to do now to hold `target_ns`, the leader's lag. Nothing until there is TAU_NS of samples. A slip moves the estimate with it,
+/// so one error is corrected once.
+pub fn Lag.slip(mut s: Lag, target_ns: i32, dac_latency_ns: i32) -> Slip {
+    if s.n == 0 || s.last_ns.wrapping_sub(s.first_ns) < TAU_NS { return .Keep }
+    let rate = s.rate.to_f64()
+    // above 0: we play late
+    let err = s.lag - (target_ns.to_f64() - dac_latency_ns.to_f64()) * rate / 1e9
+    if (err * 1e9 / rate).abs() > REALIGN_NS {
+        s.n = 0
+        return .Realign
+    }
+    let step = std.num.max(s.step, 1).to_f64()
+    let band = std.f64.max(step - 1.0 + DEADBAND, s.band_ns.to_f64() * 1e-9 * rate)
+    if err > band {
+        s.lag -= step
+        s.slips = s.slips.wrapping_add(1)
+        return .Drop
+    }
+    if err < -band {
+        s.lag += step
+        s.slips = s.slips.wrapping_add(1)
+        return .Repeat
+    }
+    .Keep
+}
+
+/// How many frames must be ahead (in the ring and at the DAC) for a follower to start on target.
+pub fn start_frames(rate: u32, target_ns: i32, dac_latency_ns: i32) -> i64 {
+    ((target_ns.to_f64() - dac_latency_ns.to_f64()) * rate.to_f64() / 1e9 + 0.5).to_i64()
+}
