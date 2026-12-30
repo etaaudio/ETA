@@ -53,7 +53,7 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: sh packaging/passed.sh eta-sender/eta-protocol || sh eta-sender/eta-protocol/tests/decode_test.sh
       - name: eta-setup, get-eta.sh, the .deb's scripts and eta-play (fake machines)
-        run: sudo apt-get install -y shellcheck xvfb && shellcheck -s sh eta-receiver/linux/eta-setup eta-receiver/linux/eta-tune eta-receiver/tests/tune_test.sh packaging/check-parts.sh packaging/mac-pkg.sh packaging/source-tarball.sh packaging/get-eta.sh packaging/release-sums.sh packaging/passed.sh packaging/beta-number.sh packaging/mac-updates.sh packaging/install-receiver.sh packaging/deb/* mac/eta-play.sh tests/deb_test.sh tests/eta_play_test.sh tests/mac_updates_test.sh tests/together.sh tests/wine.sh && sh tests/together.sh && sudo sh tests/wine.sh && sh eta-receiver/tests/setup_test.sh && sh eta-receiver/tests/tune_test.sh && sh tests/get_test.sh && sh tests/deb_test.sh && sh tests/eta_play_test.sh
+        run: sudo apt-get install -y shellcheck xvfb && shellcheck -s sh eta-receiver/linux/eta-setup eta-receiver/linux/eta-tune eta-receiver/tests/tune_test.sh packaging/check-parts.sh packaging/mac-pkg.sh packaging/source-tarball.sh packaging/get-eta.sh packaging/release-sums.sh packaging/release-notes.sh packaging/passed.sh packaging/beta-number.sh packaging/mac-updates.sh packaging/install-receiver.sh packaging/deb/* mac/eta-play.sh tests/deb_test.sh tests/eta_play_test.sh tests/beta_number_test.sh tests/mac_updates_test.sh tests/release_notes_test.sh tests/together.sh tests/wine.sh && sh tests/together.sh && sudo sh tests/wine.sh && sh eta-receiver/tests/setup_test.sh && sh eta-receiver/tests/tune_test.sh && sh tests/get_test.sh && sh tests/release_notes_test.sh && sh tests/beta_number_test.sh && sh tests/deb_test.sh && sh tests/eta_play_test.sh
       - name: Windows installers (made-up Windows commands)
         if: matrix.arch == 'x86_64'   # not every arm64 runner has PowerShell
         run: pwsh tests/windows_setup_test.ps1 && pwsh tests/wsl.ps1
@@ -95,15 +95,23 @@ jobs:
     name: macOS (x86_64)
     permissions: { contents: read, statuses: write }
     # Intel: it starts within a minute, and builds both packages. The arm64 one isn't run anywhere: the owner's decision, as GitHub is short of such Macs.
-    runs-on: macos-15-intel
+    # Pull request 280 alone runs on our own Mac (self-hosted, Apple Silicon): the owner's decision. All others, copies' too, stay on GitHub's.
+    runs-on: ${{ github.event.pull_request.number == 280 && fromJSON('["self-hosted","macOS","ARM64","eta-mac"]') || 'macos-15-intel' }}
     timeout-minutes: 90
-    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }   # ETA Player's Liquid Glass needs the macOS 26 SDK
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive, ref: '${{ inputs.ref }}' }
       - name: Build and test everything, both packages included
         env: { GH_TOKEN: '${{ github.token }}' }   # to look up what the parts passed already
         run: |
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then   # our own Mac: change no settings, and one Mac test at a time (packaging/mac-updates.sh's lock)
+            command -v flac >/dev/null || brew install flac
+            rustup target add x86_64-apple-darwin aarch64-apple-darwin
+            git submodule foreach --quiet --recursive 'git clean -qffdx'   # checkout leaves what an earlier run built in the parts
+            mkdir -p "$HOME/Library/Caches/eta-mac-updates"
+            exec lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" nice -n 15 sh tests/mac.sh
+          fi
+          export DEVELOPER_DIR=/Applications/Xcode_26.3.app   # ETA Player's Liquid Glass needs the macOS 26 SDK
           sudo sysctl -w kern.timer.coalescing_enabled=0; sudo mdutil -a -i off   # macOS wakes sleeping programs up to 0.1 s late, and indexes the disk: too much for the tests that play in real time
           command -v flac >/dev/null || brew install flac
           rustup update stable --no-self-update   # Rust 1.99 to 1.100.1 cannot strip on a Mac
@@ -121,7 +129,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
         run: |
-          id=$(gh api "repos/$GITHUB_REPOSITORY/statuses/${{ steps.report-sha.outputs.sha }}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on GitHub's Mac (CI)" -q .id)
+          id=$(gh api "repos/$GITHUB_REPOSITORY/statuses/${{ steps.report-sha.outputs.sha }}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on ${{ runner.environment == 'self-hosted' && 'our own' || 'GitHub''s' }} Mac (CI)" -q .id)
           echo "id=$id" >> "$GITHUB_OUTPUT"
       - name: The Mac status is on the pull request's own commit
         if: steps.record.outputs.id && github.event_name == 'pull_request' && (success() || failure())

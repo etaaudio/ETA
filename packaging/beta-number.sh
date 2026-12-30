@@ -1,6 +1,6 @@
 #!/bin/sh
-# A beta's tag, v2.7.0-beta.1, gives its number to everything built from it:  sh packaging/beta-number.sh   (in CI, before building)
-# VERSION in git stays the number of the release it leads to. "Check for Updates…" compares the numbers: a beta called 2.7.0 would never be offered 2.7.0.
+# A beta's tag, v2.8.0-beta.1, gives its number to everything built from it:  sh packaging/beta-number.sh   (in CI, before building)
+# VERSION in git stays the number of the release it leads to. "Check for Updates…" compares the numbers: a beta called 2.8.0 would never be offered 2.8.0.
 # SPDX-License-Identifier: MIT
 set -eu
 cd "$(dirname "$0")/.."

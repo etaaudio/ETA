@@ -207,6 +207,7 @@ Start with **`eta-setup check`** on the receiver (and on a Linux sender): it lis
 Common cases:
 
 *   **"the receiver doesn't know this PC"** or, on the Mac, **"does not know this Mac yet"**: it was unpaired there, or it is paired with another computer or network adapter. Pair it from the receiver (section 3).
+*   **macOS asks again whether ETA Player may read your music folder** (Mac): this happens once, with the first version signed with ETA's new certificate (2.8). macOS keeps its answer by the certificate. Choose **Allow**. If you chose Don't Allow: System Settings → Privacy & Security → Files and Folders → ETA Player.
 *   **No "ETA" device**: it appears only once `etad` has heard the receiver at least once; check `eta status`.
 *   **Receiver shows no DAC**: it retries every second; check `alsa_device` and that nothing else holds the DAC.
 *   **No `/run/eta-rx/eta-rx.sock`**: the receiver isn't running (the file exists only while it runs). `eta-setup check` shows its last messages.
