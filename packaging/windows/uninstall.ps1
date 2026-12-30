@@ -43,7 +43,7 @@ Write-Host 'removing the folder from PATH and deleting it'
 $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 [Environment]::SetEnvironmentVariable('Path', (($path -split ';') | Where-Object { $_ -and $_ -ne $dest }) -join ';', 'Machine')
 Set-Location $env:TEMP
-Remove-Item -Recurse -Force $dest
+Remove-Item -Recurse -Force $dest, "$dest.update.*"   # the second: an update that didn't end
 Remove-Item -Force (Join-Path $env:LOCALAPPDATA 'ETA\eta-send.sock'), (Join-Path $env:LOCALAPPDATA 'ETA\direct.ring'), (Join-Path $env:LOCALAPPDATA 'ETA\playlist.txt') -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force (Join-Path $env:LOCALAPPDATA 'ETA\decoded') -ErrorAction SilentlyContinue
 if ($driver -eq 3) { Write-Host 'ETA removed. Restart Windows to finish: Speakers (ETA) is gone after the restart.' }
