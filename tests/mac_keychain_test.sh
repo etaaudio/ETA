@@ -1,6 +1,6 @@
 #!/bin/sh
 # packaging/mac-keychain.sh: a missing or wrong secret stops it and is named, and with a throwaway key eta-player's mac-sign.sh signs with that.
-# The Mac half makes a keychain, so it only runs on a GitHub-hosted Mac (as bae-core's tests/sign_test.sh).
+# The Mac half makes a keychain in a folder of its own, so it only runs in CI. The list of keychains that are searched is the same afterwards.
 # SPDX-License-Identifier: MIT
 set -eu
 cd "$(dirname "$0")/.."
@@ -13,15 +13,18 @@ stops() {   # <what it must say> <command...>
     echo "ok: $want"
 }
 s=packaging/mac-keychain.sh
-unset ETA_SIGNING_P12 ETA_SIGNING_P12_PASSWORD ETA_CERT
+unset ETA_SIGNING_P12 ETA_SIGNING_P12_PASSWORD ETA_CERT ETA_SIGNING
 stops "secret ETA_SIGNING_P12 missing" sh $s secrets
 stops "secret ETA_SIGNING_P12_PASSWORD missing" sh $s secrets
 stops "secret ETA_SIGNING_P12_PASSWORD missing" env ETA_SIGNING_P12=x sh $s secrets
 ETA_SIGNING_P12=x ETA_SIGNING_P12_PASSWORD=x sh $s secrets
 stops "only on a GitHub-hosted runner" env RUNNER_ENVIRONMENT=self-hosted ETA_SIGNING_P12=x ETA_SIGNING_P12_PASSWORD=x sh $s make
 stops "only on a GitHub-hosted runner" env RUNNER_ENVIRONMENT=self-hosted sh $s remove
+stops "only on a GitHub-hosted runner" env RUNNER_ENVIRONMENT=self-hosted RUNNER_TEMP="$t" ETA_SIGNING="$HOME/x" sh $s remove
 
-if [ "$(uname)" != Darwin ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then echo "not a GitHub-hosted Mac: no keychain made"; exit 0; fi
+if [ "$(uname)" != Darwin ] || [ -z "${RUNNER_TEMP:-}" ]; then echo "not a Mac in CI: no keychain made"; exit 0; fi
+export ETA_SIGNING="$RUNNER_TEMP/eta-signing-test"
+security list-keychains -d user > "$t/searched"
 trap 'sh $s remove; rm -rf "$t"' EXIT
 /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=ETA Audio" \
     -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=codeSigning -keyout "$t/key" -out "$t/cert" 2>/dev/null
@@ -36,8 +39,8 @@ cp /usr/bin/true "$t/program"
 sh eta-player/packaging/mac-sign.sh "$t/program"
 codesign --verify --strict -R="certificate leaf = H\"$mine\"" "$t/program" && echo "ok: mac-sign.sh signs with the key from the secrets"
 sh $s remove
-[ ! -e "$HOME/Library/Application Support/eta-signing" ] || { echo "FAIL: the key is still there"; exit 1; }
-if security list-keychains -d user | grep -q eta.keychain; then echo "FAIL: still on the search list"; exit 1; fi
+[ ! -e "$ETA_SIGNING" ] || { echo "FAIL: the key is still there"; exit 1; }
+security list-keychains -d user | cmp - "$t/searched" || { echo "FAIL: the search list isn't what it was"; exit 1; }
 sh eta-player/packaging/mac-sign.sh "$t/program"
 if codesign --verify -R="certificate leaf = H\"$mine\"" "$t/program" 2>/dev/null; then echo "FAIL: signed without the key"; exit 1; fi
 echo "ok: removed"

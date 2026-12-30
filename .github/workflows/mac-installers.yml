@@ -1,7 +1,8 @@
 name: Mac installers
 
-# Both Mac installers, signed with ETA's key from this repository's secrets, on GitHub's Intel Macs: first all Mac tests, then the key.
-# The Apple Silicon installer is built there too, but no test runs on Apple Silicon.
+# Both Mac installers, signed with ETA's key from this repository's secrets, on our own Mac: first all Mac tests, then the key.
+# Our own by the owner's decision of 29 December 2026: GitHub's are scarce. The key is in a keychain of the job's own, which goes when the job ends;
+# the Mac's other keychains are neither opened nor changed. Never for a pull request from someone else's copy: its code would run there.
 # On a pull request that changes the signing, and by hand, it is a dry run: signs and checks, and publishes and keeps nothing.
 # release.yml calls it for a tag, and takes the installers from it.
 on:
@@ -30,7 +31,8 @@ jobs:
 
   keychain:
     name: Signing works, with a throwaway key
-    runs-on: macos-15-intel
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, ARM64, eta-mac]
     timeout-minutes: 15   # a keychain that asks would wait for ever
     steps:
       - uses: actions/checkout@v5
@@ -38,37 +40,38 @@ jobs:
       - run: sh tests/mac_keychain_test.sh
 
   tests:
-    name: Mac tests (x86_64)
+    name: Mac tests
     needs: [secrets, keychain]
-    runs-on: macos-15-intel
-    timeout-minutes: 90
-    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app, ALL_TESTS: '1' }   # ETA Player needs the macOS 26 SDK
+    runs-on: [self-hosted, macOS, ARM64, eta-mac]
+    timeout-minutes: 150   # with the wait for another repository's Mac test
+    env: { ALL_TESTS: '1' }
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
       - run: sh packaging/beta-number.sh
       - name: tests/mac.sh, all of it
         env: { GH_TOKEN: '${{ github.token }}' }
-        run: |
-          sudo sysctl -w kern.timer.coalescing_enabled=0; sudo mdutil -a -i off   # as in ci.yml: for the tests that play in real time
-          command -v flac >/dev/null || brew install flac
-          rustup update stable --no-self-update   # Rust 1.99 to 1.100.1 cannot strip on a Mac
+        run: |   # as in ci.yml
+          PATH=$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin
+          command -v flac >/dev/null || { echo "::error::no flac on this Mac: brew install flac"; exit 1; }
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          sh tests/mac.sh
+          git submodule foreach --quiet --recursive 'git clean -qffdx'
+          mkdir -p "$HOME/Library/Caches/eta-mac-updates"
+          lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" nice -n 15 sh tests/mac.sh
 
   installers:
     name: Signed installers
     needs: tests
-    runs-on: macos-15-intel
+    runs-on: [self-hosted, macOS, ARM64, eta-mac]
     timeout-minutes: 60
-    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
       - run: sh packaging/beta-number.sh   # a beta's tag gives its number
       - name: Build both once without the key, so no crate's build script runs beside it (mac-pkg.sh keeps eta-tui)
         run: |
-          rustup update stable --no-self-update
+          PATH=$PATH:$HOME/.cargo/bin
+          git submodule foreach --quiet --recursive 'git clean -qffdx'   # nothing that an earlier run built gets into an installer
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           dirname "$(rustup which cargo)" >> "$GITHUB_PATH"   # rustup's cargo before Homebrew's, which can't build for the other chip
           for a in x86_64 arm64; do ARCH=$a PATH="$(dirname "$(rustup which cargo)"):$PATH" sh packaging/mac-pkg.sh dist; done
@@ -77,7 +80,9 @@ jobs:
         env:
           ETA_SIGNING_P12: ${{ secrets.ETA_SIGNING_P12 }}
           ETA_SIGNING_P12_PASSWORD: ${{ secrets.ETA_SIGNING_P12_PASSWORD }}
-        run: sh packaging/mac-keychain.sh make
+        run: |
+          export ETA_SIGNING="$RUNNER_TEMP/eta-signing"; echo "ETA_SIGNING=$ETA_SIGNING" >> "$GITHUB_ENV"   # eta-player's mac-sign.sh looks there
+          sh packaging/mac-keychain.sh make
       - name: Both installers, signed
         timeout-minutes: 20
         run: |
@@ -88,7 +93,7 @@ jobs:
           shasum -a 256 dist/*.pkg
       - name: Remove the key
         if: always()
-        run: sh packaging/mac-keychain.sh remove
+        run: ETA_SIGNING="$RUNNER_TEMP/eta-signing" sh packaging/mac-keychain.sh remove
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'   # a release's tag; a dry run hands out nothing signed
         with: { name: macos-pkg, path: 'dist/ETA-*-macOS*.pkg', if-no-files-found: error }

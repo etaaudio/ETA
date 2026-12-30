@@ -1,20 +1,24 @@
 #!/bin/sh
-# ETA's signing key on GitHub's Macs, from this repository's secrets, where eta-player's packaging/mac-sign.sh looks for it.
+# ETA's signing key on a Mac, for one job, from this repository's secrets, where eta-player's packaging/mac-sign.sh looks for it.
 #   sh packaging/mac-keychain.sh secrets             names every secret that is missing; any computer
 #   sh packaging/mac-keychain.sh make                the keychain, from ETA_SIGNING_P12 (base64 of a .p12) and ETA_SIGNING_P12_PASSWORD
 #   sh packaging/mac-keychain.sh check <pkg> <arch>  the ETA Player in an installer is signed with ETA's certificate, for this chip
 #   sh packaging/mac-keychain.sh remove
-# make and remove only run on a GitHub-hosted runner: our own Mac may have the old certificate's keychain in the same place.
+# make and remove run on a GitHub-hosted Mac, which is thrown away, or with ETA_SIGNING, a folder in the job's own (RUNNER_TEMP). Our own Mac stays: its
+# other keychains are neither opened nor changed, and the list of those that are searched keeps every one of them.
 # SPDX-License-Identifier: MIT
 set -eu
 # ETA's certificate, "ETA Audio 2026" (its SHA-1, as codesign's requirements name it), and no other: not the old one, which signs nothing any more.
 # ETA Player only takes add-ons signed with a certificate it knows (eta-player's MetaEngine.swift), and macOS keeps its answers to
 # "may read your Music folder" by it.
 cert=${ETA_CERT:-48a4735c8131177a6f307f8d9c975eee827bbfd6}   # ETA_CERT: tests/mac_keychain_test.sh's throwaway key
-k="$HOME/Library/Application Support/eta-signing"
+k=${ETA_SIGNING:-"$HOME/Library/Application Support/eta-signing"}
 kc=$k/eta.keychain-db
 fail() { echo "::error::$*" >&2; exit 1; }
-hosted() { [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || fail "mac-keychain.sh $1: only on a GitHub-hosted runner"; }
+ours() {   # the folder is this job's alone
+    [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || return 0
+    case $k in "${RUNNER_TEMP:-/no job}"/?*) ;; *) fail "mac-keychain.sh $1: only on a GitHub-hosted runner, or with ETA_SIGNING in RUNNER_TEMP" ;; esac
+}
 secrets() {
     missing=0
     [ -n "${ETA_SIGNING_P12:-}" ] || { echo "::error::secret ETA_SIGNING_P12 missing" >&2; missing=1; }
@@ -25,7 +29,7 @@ secrets() {
 case ${1:-} in
 secrets) secrets ;;
 make)
-    hosted make; secrets
+    ours make; secrets
     [ ! -e "$k" ] || fail "$k is there already"
     umask 077
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -37,9 +41,11 @@ make)
     security import "$tmp/id.p12" -k "$kc" -f pkcs12 -P "$ETA_SIGNING_P12_PASSWORD" -T /usr/bin/codesign >/dev/null ||
         fail "secret ETA_SIGNING_P12 can't be opened: not a .p12, or ETA_SIGNING_P12_PASSWORD isn't its password"
     security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$kc" >/dev/null   # else codesign waits for a click
-    search=$(security list-keychains -d user | xargs)   # codesign finds an identity only in a keychain on this list
-    # shellcheck disable=SC2086
-    security list-keychains -d user -s "$kc" $search
+    # codesign finds an identity only in a keychain on this list. Last, so that the Mac's own come first for everybody else
+    security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//' > "$tmp/searched"   # one a line: a path may have spaces
+    set --
+    while IFS= read -r one; do [ -z "$one" ] || set -- "$@" "$one"; done < "$tmp/searched"
+    security list-keychains -d user -s "$@" "$kc"
     security find-identity -p codesigning "$kc" | grep -i "$cert \"ETA Audio" >/dev/null ||
         fail "secret ETA_SIGNING_P12 holds no key for ETA's certificate ($cert)"
     echo "ETA's key is ready." ;;
@@ -54,7 +60,7 @@ check)
     [ "$(lipo -archs "$app/Contents/MacOS/ETA Player")" = "$3" ] || fail "$2: not for $3"
     echo "ok: $(basename "$2") is signed with ETA's key, for $3" ;;
 remove)
-    hosted remove
+    ours remove
     [ ! -e "$kc" ] || security delete-keychain "$kc"   # off the search list too
     rm -rf "$k" ;;
 *) fail "see the top of packaging/mac-keychain.sh" ;;
