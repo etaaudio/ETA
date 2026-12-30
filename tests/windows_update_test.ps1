@@ -25,7 +25,7 @@ Remove-Item "$T\b\LICENSE"
 # <folder>: each file in it with its contents' hash
 function Files($dir) { Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName.Substring($dir.Length)) $((Get-FileHash $_.FullName).Hash)" } | Sort-Object }
 function Task { Get-ScheduledTask -TaskName 'ETA sender' -ErrorAction SilentlyContinue }
-function Leftovers { Get-ChildItem $env:ProgramFiles -Filter 'ETA.*' | ForEach-Object FullName; Get-ChildItem $dest -Filter '*.old' -ErrorAction SilentlyContinue | ForEach-Object FullName }
+function Leftovers { Get-ChildItem $env:ProgramFiles | Where-Object Name -Like 'ETA.*' | ForEach-Object FullName; Get-ChildItem $dest -Filter '*.old' -ErrorAction SilentlyContinue | ForEach-Object FullName }
 # Whose eta-send runs, once it does so for 3 seconds: one that ends at once doesn't count
 function Sender {
     for ($i = 0; $i -lt 15; $i++) {
@@ -149,8 +149,11 @@ if ($Part -eq 'accounts') {
     }
     # <program> <options>: anna starts it, with the name and password of boss. Its exit code
     function As-Anna-With-Boss($file, $options) {
-        Set-Content "$T\boss.ps1" "`$p = Start-Process '$file' '$options' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; Set-Content $T\out.txt `$p.ExitCode"
-        As-Anna "Start-Process powershell '-NoProfile -ExecutionPolicy Bypass -File $T\boss.ps1' -WorkingDirectory C:\ -Wait -Credential (New-Object PSCredential boss, (ConvertTo-SecureString '$password' -AsPlainText -Force))"
+        Set-Content "$T\boss.ps1" "`$p = Start-Process '$file' '$options' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; Set-Content $T\code.tmp `$p.ExitCode; Rename-Item $T\code.tmp code.txt"
+        Remove-Item "$T\code.txt" -ErrorAction SilentlyContinue
+        $said = As-Anna "Start-Process powershell '-NoProfile -ExecutionPolicy Bypass -File $T\boss.ps1' -WorkingDirectory C:\ -Credential (New-Object PSCredential boss, (ConvertTo-SecureString '$password' -AsPlainText -Force))"
+        for ($i = 0; -not (Test-Path "$T\code.txt") -and $i -lt 120; $i++) { Start-Sleep 1 }   # she can't wait for a program of another account
+        if (Test-Path "$T\code.txt") { (Get-Content "$T\code.txt").Trim() } else { "none after 2 minutes $said" }
     }
     # What anna's ETA Player gets from the sender, and the console windows she sees
     Set-Content "$T\ask.ps1" @'
@@ -185,7 +188,7 @@ try { $s.Connect((New-Object Un "$env:LOCALAPPDATA\ETA\eta-send.sock")); $s.Rece
     $p = Start-Process $setup $silent -Wait -PassThru
     Check-Owner 'another administrator updates, in their own account' $p.ExitCode anna
     Check-Owner 'the same with install.ps1, which says so' (Install "$T\a") anna 4
-    $code = Install "$T\a" -TakeOver
+    $code = Install "$T\a" '-TakeOver'
     Check-Owner 'and with -TakeOver' $code $env:USERNAME
     $code = As-Anna-With-Boss $setup $silent
     Check-Owner 'anna updates: it stays with the account that has it' $code $env:USERNAME
