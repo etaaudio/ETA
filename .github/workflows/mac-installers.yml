@@ -8,12 +8,17 @@ name: Mac installers
 # release.yml calls it for a tag, and takes the installers from it.
 on:
   pull_request:
-    paths: ['.github/workflows/mac-installers.yml', '.github/workflows/release.yml', 'packaging/mac-keychain.sh', 'packaging/mac-pkg.sh', 'packaging/mac-signed.sh', 'packaging/addons.*', 'tests/mac_keychain_test.sh']
+    paths: ['.github/workflows/mac-installers.yml', '.github/workflows/release.yml', 'packaging/mac-keychain.sh', 'packaging/mac-pkg.sh', 'packaging/mac-signed.sh', 'packaging/addons.*', 'packaging/mac-tidy.sh', 'packaging/tidy-check.sh', 'tests/mac_keychain_test.sh']
   workflow_dispatch:
   workflow_call:
+    inputs:
+      tidy-up:   # release.yml: with the engine of Tidy Up. Pull requests build without it, as they can't read its key
+        type: boolean
+        default: false
     secrets:   # not `required`: the job below names the missing one
       ETA_SIGNING_P12: { required: false }
       ETA_SIGNING_P12_PASSWORD: { required: false }
+      ETA_META_BUILDS_KEY: { required: false }
 
 permissions:
   contents: read
@@ -74,11 +79,23 @@ jobs:
   installers:
     name: Signed installers
     needs: tests
+    environment: ${{ inputs.tidy-up && 'release' || '' }}   # holds the key below, for release tags only
     runs-on: ${{ github.event.pull_request.number == 280 && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
+      # Finished and private, as for Windows (windows-setup.yml). The key can read this one repository and nothing else.
+      - name: The engine of Tidy Up
+        if: ${{ inputs.tidy-up }}
+        uses: actions/checkout@v5
+        with:
+          repository: etaaudio/eta-meta-builds
+          ssh-key: ${{ secrets.ETA_META_BUILDS_KEY }}
+          persist-credentials: false
+          path: dist-tidy
+      - if: ${{ inputs.tidy-up }}
+        run: echo "TIDY=$PWD/dist-tidy/mac" >> "$GITHUB_ENV"
       - run: sh packaging/beta-number.sh   # a beta's tag gives its number
       - name: Build both once without the key, so no crate's build script runs beside it (mac-pkg.sh keeps eta-tui)
         run: |

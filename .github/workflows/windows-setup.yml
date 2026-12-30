@@ -4,7 +4,7 @@ name: Windows installer
 # on pull requests that touch Windows code or its packaging, and by hand.
 on:
   pull_request:
-    paths: ['windows/**', 'packaging/windows*', 'packaging/windows/**', 'packaging/addons.*', 'packaging/licenses/**', 'packaging/get-eta.ps1', 'tests/windows_*', 'eta-sender', 'eta-receiver', 'eta-player', '.github/workflows/windows-setup.yml']
+    paths: ['windows/**', 'packaging/windows*', 'packaging/windows/**', 'packaging/addons.*', 'packaging/licenses/**', 'packaging/tidy-check.sh', 'packaging/get-eta.ps1', 'tests/windows_*', 'eta-sender', 'eta-receiver', 'eta-player', '.github/workflows/windows-setup.yml']
   workflow_dispatch:
   workflow_call:
     inputs:

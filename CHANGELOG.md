@@ -9,6 +9,11 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 - **ETA's add-ons come with the installers:** the ETA Filter and the suggestions for Mix, on Mac and Windows, so that Mix picks songs that go together from the start. You don't download anything or open Terminal. An update of ETA replaces them, and leaves your own Add-ons folder alone. If you installed one yourself, the newer of the two runs; if yours doesn't say its version, ETA's runs. The search for covers and dates on the internet stays an add-on that you install yourself.
 - **The ETA Filter is off until you switch it on** in the DSP window, for each output of this computer, so the update changes no sound. Before, with the add-on installed by hand, MP3, AAC and WMA songs had it by themselves while Dither is Automatic; if you want it, switch it on once. With it, the music is a little quieter and has a little more sub-bass.
 
+**Tidy Up Library**
+
+- **It comes with the Mac's installers,** and Album Art with it. Before, both were only in the menu if you had installed their engine yourself. The one with the search on the internet, if you have it, stays the one that is used.
+- **Quick Scan is quick,** on Mac and Windows: it compares only the start and the end of songs. Before, it did the full scan. What it finds is probably the same, so nothing is ticked beforehand.
+
 **Mix on Windows**
 
 - **Mix takes the place of the playlist,** as on the Mac. ETA picks songs from your library by the mood you choose: Calm, Balanced, Energetic or Shuffle library. A click plays a song, and the list goes on from there. Nobody edits the list. Your old playlist isn't shown any more, but it isn't deleted.
