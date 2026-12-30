@@ -24,7 +24,8 @@ test "a device's id is made once and kept" {
             assert id != [0u8; 16] && device_id("$dir/device_id")? == id
             // cut short: made again
             save("$dir/device_id", id[..7])?
-            assert device_id("$dir/device_id")? != id
+            let again = device_id("$dir/device_id")?
+            assert again[7..] != id[7..] && again[7..].any({ c => c != 0 }) && load("$dir/device_id")? == again.to_vec()
         }?
     }
 }

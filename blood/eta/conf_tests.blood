@@ -28,5 +28,12 @@ test "a value too long is a fault, not cut short; a long line doesn't eat the ne
     let longer = "y".repeat(1000)
     assert read("# $longer\nname = after\n", mut keys) == [.{ line: 1, fault: .Long }]
     assert keys[1].value == "after"
+    // the longest that counts
+    for (spaces, name) in [(502u64, "edge"), (503, "after")] {
+        keys[1].value = "after"
+        let line = "name=".concat(" ".repeat(spaces)).concat("edg")
+        let _ = read("$line\n", mut keys)
+        assert line.len() == spaces + 8 && keys[1].value == (if name == "edge" { "edg" } else { name })
+    }
     assert read(b"name = \xff\n", mut keys) == [.{ line: 1, fault: .NotText }] && keys[1].value == "after"
 }
