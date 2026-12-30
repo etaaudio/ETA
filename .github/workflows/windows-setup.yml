@@ -63,3 +63,19 @@ jobs:
           path: |
             dist/*.exe
             dist/*.zip
+
+  # Pull requests only: a release has the same files, and shouldn't wait for a Remote Desktop session.
+  update:
+    name: Windows update (${{ matrix.part }})
+    needs: setup
+    if: ${{ !inputs.tidy-up }}
+    strategy: { fail-fast: false, matrix: { part: [accounts, files, stops 0 3, stops 1 3, stops 2 3] } }
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { name: windows-x64, path: dist }
+      - name: Whose sender it is, a file in use, and install.ps1 killed at each line
+        shell: powershell
+        run: ./tests/windows_update_test.ps1 ${{ matrix.part }}
