@@ -55,6 +55,9 @@ goes get "a newer version, and an add-on less"; [ "$(cat "$T/out/sound/version")
 new; tr '\n' '\r' < "$T/table" | sed "s/$(printf '\r')/$(printf '\r')\\
 /g" > "$T/crlf"; mv "$T/crlf" "$T/table"; goes get "a table with Windows' line ends"
 new; goes get "Windows' add-ons" windows; [ "$(cd "$T/out" && echo * sound/lib.*)" = "licenses sound sound/lib.dll" ] || fail "not Windows' own"
+release us picks 0.3.0 picks.exe; line picks 0.3.0 windows picks.exe - >> "$T/table"; goes get "a program for Windows, in another version than the Mac's" windows
+[ "$(cat "$T/out/picks/version") $(cd "$T/out/picks" && echo picks*)" = "0.3.0 picks.exe" ] || fail "not Windows' own version"
+goes get "and the Mac keeps its own"; [ "$(cat "$T/out/picks/version")" = 0.2.0 ] || fail "the Mac's version changed"
 
 new; rm "$T/releases/picks-v0.2.0/picks"; stops get "couldn't get picks" "a file that the release doesn't have"
 [ ! -e "$T/out" ] || fail "a part of them is there"

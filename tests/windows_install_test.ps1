@@ -68,6 +68,10 @@ try {
     Expect 'install.ps1 stops: no such network adapter' (Run $setup '/IFACE="No such adapter"') 101 'uninstaller'   # and no folder of ETA
     Expect 'installed' (Run $setup) 0 "uninstaller, files, $whole"
 
+    $suggest = "$dest\Add-ons\eta-suggest"   # what picks the songs of Mix: it starts, and is the version that it should be
+    $says = & "$suggest\eta-suggest.exe" version | Out-String
+    if ($says -notlike "*`"$((Get-Content "$suggest\version").Trim())`"*") { Write-Host "FAIL: the suggestions add-on doesn't start, or is another version: $says"; $fails++ }
+
     # A file that differs, as after an update to come, and the sender's process show whether anything was touched
     Add-Content "$dest\LICENSE" 'another version'
     $tui = Start-Process "$dest\eta-tui.exe" -WindowStyle Hidden -PassThru

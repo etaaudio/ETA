@@ -69,7 +69,7 @@ right() {   # right <folder>: it holds what the table says, and nothing else. Sa
             tr -d '\r' < "$d/SHA256SUMS" | grep -qxF "$(sum < "$d/$f")  $f" || { echo "$name $version: $f isn't the one that ETA signed"; return 1; }
         done
         [ "$(tr -d '\r\n' < "$d/version")" = "$version" ] || { echo "$name $version: it says it is $(cat "$d/version")"; return 1; }
-        case $file in *.dll) ;; *)
+        case $file in *.dll|*.exe) ;; *)
             case $file in *.dylib) ;; *) [ -x "$d/$file" ] || { echo "$name $version: $file can't be started"; return 1; } ;; esac
             if [ -z "${ADDONS_SIGNER:-}" ] && command -v codesign >/dev/null; then
                 codesign --verify --strict --all-architectures -R="certificate leaf = H\"$cert\"" "$d/$file" || { echo "$name $version: $file has no signature of ETA's in it"; return 1; }

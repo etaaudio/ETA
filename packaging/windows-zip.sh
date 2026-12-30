@@ -34,12 +34,13 @@ cat >> "$OUT/LICENSE" <<'X'
 
 ----------------------------------------------------------------------------
 
-The ETA Filter (Add-ons\eta-filter) has a license of its own too. It is free to
-use, but not open source:
+ETA's add-ons have licenses of their own too: the ETA Filter (Add-ons\eta-filter)
+and the suggestions for Mix (Add-ons\eta-suggest). They are free to use, but not
+open source:
 
 X
-cat packaging/licenses/LICENSE-eta-filter.txt >> "$OUT/LICENSE"
-printf '\nThe licenses of the add-ons and the parts in them are in the folder "Add-ons\\licenses".\n' >> "$OUT/LICENSE"
+for l in eta-filter eta-suggest; do cat "packaging/licenses/LICENSE-$l.txt"; echo; done >> "$OUT/LICENSE"
+printf 'The licenses of the add-ons and the parts in them are in the folder "Add-ons\\licenses".\n' >> "$OUT/LICENSE"
 cp -r "$OUT" "$TESTER"
 mkdir "$TESTER/driver"
 cp $TX/driver/x64/Release/package/* $TX/driver/x64/Release/package.cer $TX/driver/LICENSE-MS-PL "$TESTER/driver/"
