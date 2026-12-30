@@ -2,7 +2,7 @@ name: Update parts
 
 # Takes newer versions of the repositories this one links to, tests them, and moves main only when every test passes.
 # A project that keeps main for stable releases names its working branch in the repository variable UPDATE_BRANCH.
-# The same file in every ETA project (eta-protocol > eta-sender, eta-receiver > ETA, BAE Sender, ODE, Lyte OS); the
+# The same file in every ETA project (eta-protocol > eta-sender, eta-receiver > ETA, ODE, Lyte OS); the
 # steps are eta-protocol's parts-look.yml and parts-land.yml. It needs from the project: ci.yml with `workflow_call`
 # and its `ref` input. If there is a beta.yml, it is started after an update with `run`, this run's number.
 # A part wakes this as soon as its main moves (eta-protocol's parts-wake.yml); the hourly look stays for when it can't.
