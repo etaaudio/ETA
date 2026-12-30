@@ -26,6 +26,7 @@ if [ "$(uname)" != Darwin ] || [ -z "${RUNNER_TEMP:-}" ]; then echo "not a Mac i
 export ETA_SIGNING="$RUNNER_TEMP/eta-signing-test"
 security list-keychains -d user > "$t/searched"
 trap 'sh $s remove; rm -rf "$t"' EXIT
+trap 'exit 1' HUP INT TERM
 /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=ETA Audio" \
     -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=codeSigning -keyout "$t/key" -out "$t/cert" 2>/dev/null
 /usr/bin/openssl pkcs12 -export -inkey "$t/key" -in "$t/cert" -passout pass:throwaway -out "$t/id.p12"

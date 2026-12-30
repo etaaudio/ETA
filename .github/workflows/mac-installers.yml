@@ -1,8 +1,9 @@
 name: Mac installers
 
-# Both Mac installers, signed with ETA's key from this repository's secrets, on our own Mac: first all Mac tests, then the key.
-# Our own by the owner's decision of 29 December 2026: GitHub's are scarce. The key is in a keychain of the job's own, which goes when the job ends;
-# the Mac's other keychains are neither opened nor changed. Never for a pull request from someone else's copy: its code would run there.
+# Both Mac installers, signed with ETA's key from this repository's secrets, on GitHub's Intel Macs: first all Mac tests, then the key.
+# The Apple Silicon installer is built there too. The key is in a keychain in the job's own folder, which goes when the job ends.
+# Pull request #280 alone runs on our own Mac, by the owner's decision of 29 December 2026: this repository is public. That Mac's other
+# keychains are neither opened nor changed.
 # On a pull request that changes the signing, and by hand, it is a dry run: signs and checks, and publishes and keeps nothing.
 # release.yml calls it for a tag, and takes the installers from it.
 on:
@@ -32,7 +33,7 @@ jobs:
   keychain:
     name: Signing works, with a throwaway key
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, macOS, ARM64, eta-mac]
+    runs-on: ${{ github.head_ref == 'claude/eta-signing-github-actions-hrsyyy' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
     timeout-minutes: 15   # a keychain that asks would wait for ever
     steps:
       - uses: actions/checkout@v5
@@ -42,8 +43,8 @@ jobs:
   tests:
     name: Mac tests
     needs: [secrets, keychain]
-    runs-on: [self-hosted, macOS, ARM64, eta-mac]
-    timeout-minutes: 150   # with the wait for another repository's Mac test
+    runs-on: ${{ github.head_ref == 'claude/eta-signing-github-actions-hrsyyy' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
+    timeout-minutes: 150   # on our own Mac with the wait for another test
     env: { ALL_TESTS: '1' }
     steps:
       - uses: actions/checkout@v5
@@ -52,6 +53,14 @@ jobs:
       - name: tests/mac.sh, all of it
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |   # as in ci.yml
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+              sudo sysctl -w kern.timer.coalescing_enabled=0; sudo mdutil -a -i off
+              command -v flac >/dev/null || brew install flac
+              rustup update stable --no-self-update
+              rustup target add aarch64-apple-darwin x86_64-apple-darwin
+              export DEVELOPER_DIR=/Applications/Xcode_26.3.app
+              exec sh tests/mac.sh
+          fi
           PATH=$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin
           command -v flac >/dev/null || { echo "::error::no flac on this Mac: brew install flac"; exit 1; }
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -62,7 +71,7 @@ jobs:
   installers:
     name: Signed installers
     needs: tests
-    runs-on: [self-hosted, macOS, ARM64, eta-mac]
+    runs-on: ${{ github.head_ref == 'claude/eta-signing-github-actions-hrsyyy' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -71,6 +80,11 @@ jobs:
       - name: Build both once without the key, so no crate's build script runs beside it (mac-pkg.sh keeps eta-tui)
         run: |
           PATH=$PATH:$HOME/.cargo/bin
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+              rustup update stable --no-self-update   # Rust 1.99 to 1.100.1 cannot strip on a Mac
+              export DEVELOPER_DIR=/Applications/Xcode_26.3.app   # ETA Player needs the macOS 26 SDK
+              echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
           git submodule foreach --quiet --recursive 'git clean -qffdx'   # nothing that an earlier run built gets into an installer
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           dirname "$(rustup which cargo)" >> "$GITHUB_PATH"   # rustup's cargo before Homebrew's, which can't build for the other chip
