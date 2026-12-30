@@ -51,7 +51,8 @@ $ownerSid = if ($owner) { Sid $owner }
 $stays = $ownerSid -and $ownerSid -notin (Sid $user), (Sid $me) -and -not $TakeOver
 
 # An update makes a folder of its own beside $dest: new\ is the whole copy, old\ gets what it takes the place of, and swap.txt, with the names
-# of the files, is there only while they change places. So one that finds swap.txt puts the old files back first; without it a folder is only left over.
+# of the files, is there only while they change places. So one that finds swap.txt first ends that swap, or takes it back if a file is held;
+# without swap.txt a folder is only left over.
 $work = "$dest.update.$([guid]::NewGuid().ToString('N'))"
 function Move-File($from, $to) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
@@ -60,6 +61,14 @@ function Move-File($from, $to) {
         catch { if ($i -eq 10) { throw "$from can't be moved, another program has it open: $_" } }
         Start-Sleep 1   # a virus scanner lets go of it
     }
+}
+function Swap-Files($folder) {   # goes on from wherever it was
+    foreach ($f in Get-Content "$folder\swap.txt") {
+        if (-not (Test-Path "$folder\new\$f")) { continue }
+        if (Test-Path "$dest\$f") { Move-File "$dest\$f" "$folder\old\$f" }
+        Move-File "$folder\new\$f" "$dest\$f"
+    }
+    Remove-Item "$folder\swap.txt"   # from here on the new version is the one
 }
 function Undo-Swap($folder) {
     foreach ($f in Get-Content "$folder\swap.txt") {
@@ -81,17 +90,15 @@ Get-Process eta-send -ErrorAction SilentlyContinue | Stop-Process -Force
 Get-Process eta-player -ErrorAction SilentlyContinue | Stop-Process -Force   # it keeps its playlist on disk
 Get-Process eta-meta -ErrorAction SilentlyContinue | Wait-Process -Timeout 60 -ErrorAction SilentlyContinue   # Tidy Up's engine: it ends by itself then, but may still be moving a file
 Start-Sleep 1
-foreach ($unfinished in Get-Item "$dest.update.*\swap.txt") { Undo-Swap $unfinished.DirectoryName }
+foreach ($unfinished in Get-Item "$dest.update.*\swap.txt") {
+    try { Swap-Files $unfinished.DirectoryName } catch { Undo-Swap $unfinished.DirectoryName }
+}
 $files = Get-ChildItem "$work\new" -Recurse -File | ForEach-Object { $_.FullName.Substring("$work\new\".Length) }
 $list = [IO.StreamWriter](Join-Path $work 'files.txt')
 foreach ($f in $files) { $list.WriteLine($f) }
 $list.Flush(); $list.BaseStream.Flush($true); $list.Close()   # on the disk before the first file moves, for a power cut
 Rename-Item "$work\files.txt" swap.txt
-foreach ($f in $files) {
-    if (Test-Path "$dest\$f") { Move-File "$dest\$f" "$work\old\$f" }
-    Move-File "$work\new\$f" "$dest\$f"
-}
-Remove-Item "$work\swap.txt"   # from here on the new version is the one
+Swap-Files $work
 
 Write-Host "3/5 adding ETA Direct$(if ($speaker) { ' and Speakers (ETA)' })"
 # A pre-rename WaveField build uses the same driver: its device would keep ETA's from starting (code 10).

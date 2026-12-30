@@ -94,26 +94,31 @@ if ($Part -eq 'stops') {
     $lines = @($all | ForEach-Object { $_.Extent.StartLineNumber } | Where-Object { $_ -ge $first -or $functions -contains $_ } | Sort-Object -Unique)
     # the first time it gets there, and in the middle of what it repeats
     $stops = @(foreach ($l in $lines) { , @($l, 1); , @($l, 4) })
-    # Undo-Swap runs only after one that was killed during the swap
+    # Undo-Swap runs only if a file is held
     $undo = $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Undo-Swap' }, $true) | ForEach-Object { $_.Extent.StartLineNumber..$_.Extent.EndLineNumber }
-    $swap = (Select-String -SimpleMatch 'Move-File "$work\new\$f" "$dest\$f"' "$T\a\install.ps1").LineNumber
     $versions = "$T\a", "$T\b"
     $code = Install $versions[0]; Check-Whole "installed ($code)" $versions[0]
     $killed = 0
     for ($i = $From; $i -lt $stops.Count; $i += $Of) {
         $line, $time = $stops[$i]
         $before = Files $dest
-        if ($undo -contains $line) { $code = Install $versions[1] '' $swap 4; Check "killed at line $swap, time 4, and then in the undo" ($code -eq 99) $said }
+        $held = if ($undo -contains $line) { [IO.File]::Open("$dest\eta-tui.exe", 'Open', 'Read', 'Read') }
         $code = Install $versions[1] '' $line $time
+        if ($held) {
+            $held.Close()
+            if ($time -eq 1) { Check "eta-tui.exe is held, killed at line $line, in the undo" ($code -eq 99) $code, $said }
+            if ($code -ne 99) { continue }   # it doesn't get there so often, and changed nothing
+        }
         if ($code -ne 99) { $versions = $versions[1], $versions[0]; continue }   # it doesn't get there (so often), and updated
         $killed++
         $changed = "$(Files $dest)" -ne "$before"
-        if ($changed -and (Test-Path "$dest\eta-tui.exe")) {   # the next one can't finish either: then the old version, not half of each
-            $held = [IO.File]::Open("$dest\eta-tui.exe", 'Open', 'Read', 'Read')
+        $name = ('direct-check.exe', 'eta-tui.exe')[$i % 2]   # the first and one of the last to change places
+        if ($changed -and (Test-Path "$dest\$name")) {   # the next one can't finish either: then one of the two versions, not half of each
+            $held = [IO.File]::Open("$dest\$name", 'Open', 'Read', 'Read')
             $code = Install $versions[1]
             $held.Close()
             $now = Files $dest
-            Check "killed at line $line, time ${time}, and then a file is held: one version, whole ($code)" ($code -eq 1 -and ("$now" -eq "$before" -or -not (Files $versions[1] | Where-Object { $now -notcontains $_ }))) (Compare-Object $before $now | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" })
+            Check "killed at line $line, time ${time}, and then $name is held: one version, whole ($code)" ($code -eq 1 -and ("$now" -eq "$before" -or -not (Files $versions[1] | Where-Object { $now -notcontains $_ }))) (Compare-Object $before $now | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" })
         }
         $code = Install $versions[1]
         Check-Whole "killed at line $line, time ${time}: the next one ends right ($code)" $versions[1]
