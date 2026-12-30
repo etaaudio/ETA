@@ -81,6 +81,26 @@ The second test version of 2.8.0. ETA's add-ons come with it. On the Mac, Mix ta
 - **ETA's add-ons come with the installers:** the ETA Filter and the suggestions for Mix, on Mac and Windows, so that Mix picks songs that go together from the start. You don't download anything or open Terminal. An update of ETA replaces them, and leaves your own Add-ons folder alone. If you installed one yourself, the newer of the two runs; if yours doesn't say its version, ETA's runs. The search for covers and dates on the internet stays an add-on that you install yourself.
 - **The ETA Filter is off until you switch it on** in the DSP window, for each output of this computer, so the update changes no sound. Before, with the add-on installed by hand, MP3, AAC and WMA songs had it by themselves while Dither is Automatic; if you want it, switch it on once. With it, the music is a little quieter and has a little more sub-bass.
 
+**Mix on Windows**
+
+- **Mix takes the place of the playlist,** as on the Mac. ETA picks songs from your library by the mood you choose: Calm, Balanced, Energetic or Shuffle library. A click plays a song, and the list goes on from there. Nobody edits the list. Your old playlist isn't shown any more, but it isn't deleted.
+- **The rings** are in Mix and in the top bar. A double-click on the rings in Mix makes a new list.
+- **An album you choose plays whole and in order,** and so does what you choose in the search. Then Mix goes on. Between two of Mix's songs there is a short gap.
+- **A song you drop on the window plays right away.** A folder joins the library.
+- **Your own numbers,** from the last 30 days: days in a row, songs, time, how many of Mix's picks you heard to the end, genres and top artists.
+- **A listening log** keeps which songs you played, when and for how long. It is on at first and stays on this PC. More has Listening Log, with Pause and Clear….
+- **A double-click on the cover in the play bar** leads to the album or Mix. One click still opens the small player, a moment later than before.
+
+**ETA Player for Windows**
+
+- **An icon in the notification area,** as the Mac has one in the menu bar. A click minimizes the window or shows it again, and a right-click shows the song, Play/Pause, Stop and what comes next. "Show in Notification Area" under More turns it off.
+- **It opens with the covers,** with the album of the last song in the middle. A double-click on a cover plays the album.
+- **All pictures of an album:** double-click the cover of an open album to go through scans of the booklet and the pictures inside its songs.
+- **Large covers are sharp at once.** ETA Player keeps the 1000 you saw last on this PC, about 150 MB, also for when your NAS is off.
+- **A library on a NAS is read faster,** and one file that hangs no longer holds up the others.
+- **Tidy Up Library finds covers that are only inside the songs,** and saves the ones you leave ticked beside them. The songs stay as they are.
+- **With the add-on for searches on the internet,** which you install yourself: To Be Sorted in Tidy Up Library, and a search icon on each album in Album Art.
+
 **Receivers**
 
 - **The lag in the status** is never a made-up number any more. If it is too large to report, beyond 2.1 seconds, it shows that limit.
