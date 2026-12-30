@@ -4,7 +4,7 @@
 # Needs: build-essential libasound2-dev libavahi-compat-libdnssd-dev (and cargo, for eta-tui).
 set -eu
 cd "$(dirname "$0")/.."
-ver=$(cat VERSION)   # a beta, 2.7.0-beta.1, is 2.7.0~beta.1 to dpkg: older than 2.7.0
+ver=$(cat VERSION)   # a beta, 2.8.0-beta.1, is 2.8.0~beta.1 to dpkg: older than 2.8.0
 arch=$(dpkg --print-architecture)
 out=$(mkdir -p "${1:-dist}" && cd "${1:-dist}" && pwd)
 stage=$(mktemp -d)
