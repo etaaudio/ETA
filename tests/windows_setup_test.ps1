@@ -8,8 +8,8 @@ $T = Join-Path ([IO.Path]::GetTempPath()) "eta-test-$PID"
 New-Item -ItemType Directory $T | Out-Null
 $fails = 0
 function Check($what, $ok, $got) { if ($ok) { Write-Output "ok: $what" } else { Write-Output "FAIL: $what"; $got | ForEach-Object { Write-Output "    $_" }; $script:fails++ } }
-# <script>: its text without the check for an administrator, and with $build for this Windows' own
-function Source($file) { (Get-Content -Raw (Join-Path $root $file)) -replace '\(\[Security\.Principal\.WindowsPrincipal\][\s\S]*?::Administrator\)', '$true' -replace '\[Environment\]::OSVersion\.Version\.Build', '$build' }
+# <script>: its text without the check for an administrator, with $build for this Windows' own, and run by anna
+function Source($file) { (Get-Content -Raw (Join-Path $root $file)) -replace '\(\[Security\.Principal\.WindowsPrincipal\][\s\S]*?::Administrator\)', '$true' -replace '\[Environment\]::OSVersion\.Version\.Build', '$build' -replace '\[Security\.Principal\.WindowsIdentity\]::GetCurrent\(\)\.Name', "'PC\anna'" }
 
 $getEta = [scriptblock]::Create((Source 'packaging/get-eta.ps1'))
 # <exit code of the setup> [<programs that run>]: what get-eta.ps1 says
@@ -45,14 +45,15 @@ if (-not $IsWindows) {
     $zip = Join-Path $T 'zip'; New-Item -ItemType Directory (Join-Path $zip 'driver') | Out-Null
     Set-Content (Join-Path $zip 'driver/package.cer') x
     Set-Content (Join-Path $zip 'install.ps1') (Source 'packaging/windows/install.ps1')
+    Add-Type 'namespace Eta { public class Session { public static bool WTSQuerySessionInformationW(System.IntPtr a, int b, int c, ref System.IntPtr d, ref int e) { return false; } } }'
     # <exit code of eta-driver.exe> [<build of Windows>]: install.ps1's own (1: it stopped with an error), whether it ran eta-driver.exe, which notes it, and whether it started eta-send again
     function Install($code, $build = 22000) {
         Remove-Item "$T/ran" -ErrorAction SilentlyContinue
         foreach ($p in 'eta-send.exe', 'eta-driver.exe') { Set-Content (Join-Path $zip $p) "#!/bin/sh`necho $p >> '$T/ran'`nexit $code"; chmod +x (Join-Path $zip $p) }
-        foreach ($f in 'Write-Host', 'Get-Process', 'Stop-Process', 'Wait-Process', 'Start-Sleep', 'Stop-ScheduledTask', 'Get-ScheduledTask', 'Unregister-ScheduledTask', 'Get-PnpDevice', 'pnputil', 'Get-ItemProperty', 'Set-ItemProperty',
+        foreach ($f in 'Add-Type', 'Write-Host', 'Get-Process', 'Stop-Process', 'Wait-Process', 'Start-Sleep', 'Stop-ScheduledTask', 'Get-ScheduledTask', 'Unregister-ScheduledTask', 'Get-PnpDevice', 'pnputil', 'Get-ItemProperty', 'Set-ItemProperty',
             'Import-Certificate', 'New-ScheduledTaskAction', 'New-ScheduledTaskTrigger', 'New-ScheduledTaskPrincipal', 'New-ScheduledTaskSettingsSet', 'Register-ScheduledTask') { Set-Item "function:$f" { } }
         function bcdedit { 'testsigning             Yes' }
-        function New-Item { if ($args -contains 'Directory') { mkdir -p $args[-1] } }
+        function New-Item { if ($args -contains 'Directory') { mkdir -p $args[-1].Replace('\', '/') } }
         function New-Object { $o = [pscustomobject]@{ Thumbprint = 'x'; TargetPath = ''; WorkingDirectory = ''; Description = '' }
             $o | Add-Member ScriptMethod CreateShortcut { $this }; $o | Add-Member ScriptMethod Save { }; $o }
         function Start-ScheduledTask { $did.Add('started') }
