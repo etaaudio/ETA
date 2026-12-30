@@ -8,7 +8,7 @@ name: Mac installers
 # release.yml calls it for a tag, and takes the installers from it.
 on:
   pull_request:
-    paths: ['.github/workflows/mac-installers.yml', '.github/workflows/release.yml', 'packaging/mac-keychain.sh', 'packaging/mac-pkg.sh', 'tests/mac_keychain_test.sh']
+    paths: ['.github/workflows/mac-installers.yml', '.github/workflows/release.yml', 'packaging/mac-keychain.sh', 'packaging/mac-pkg.sh', 'packaging/mac-signed.sh', 'tests/mac_keychain_test.sh']
   workflow_dispatch:
   workflow_call:
     secrets:   # not `required`: the job below names the missing one
@@ -34,11 +34,14 @@ jobs:
     name: Signing works, with a throwaway key
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ github.event.pull_request.number == 280 && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
-    timeout-minutes: 15   # a keychain that asks would wait for ever
+    timeout-minutes: 90   # a keychain that asks would wait for ever; on our own Mac with the wait for another test
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
-      - run: sh tests/mac_keychain_test.sh
+      - run: |
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then exec sh tests/mac_keychain_test.sh; fi
+          mkdir -p "$HOME/Library/Caches/eta-mac-updates"   # other tests change the list of searched keychains, too
+          exec lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" sh tests/mac_keychain_test.sh
 
   tests:
     name: Mac tests
@@ -72,7 +75,7 @@ jobs:
     name: Signed installers
     needs: tests
     runs-on: ${{ github.event.pull_request.number == 280 && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
@@ -90,22 +93,16 @@ jobs:
           dirname "$(rustup which cargo)" >> "$GITHUB_PATH"   # rustup's cargo before Homebrew's, which can't build for the other chip
           for a in x86_64 arm64; do ARCH=$a PATH="$(dirname "$(rustup which cargo)"):$PATH" sh packaging/mac-pkg.sh dist; done
           rm -rf dist
-      - name: ETA's key, from the secrets
+      - name: Both installers, signed with ETA's key from the secrets
         env:
           ETA_SIGNING_P12: ${{ secrets.ETA_SIGNING_P12 }}
           ETA_SIGNING_P12_PASSWORD: ${{ secrets.ETA_SIGNING_P12_PASSWORD }}
         run: |
-          export ETA_SIGNING="$RUNNER_TEMP/eta-signing"; echo "ETA_SIGNING=$ETA_SIGNING" >> "$GITHUB_ENV"   # eta-player's mac-sign.sh looks there
-          sh packaging/mac-keychain.sh make
-      - name: Both installers, signed
-        timeout-minutes: 20
-        run: |
-          for a in x86_64 arm64; do ARCH=$a sh packaging/mac-pkg.sh dist; done
-          v=$(cat VERSION)
-          sh packaging/mac-keychain.sh check "dist/ETA-$v-macOS-x86_64.pkg" x86_64
-          sh packaging/mac-keychain.sh check "dist/ETA-$v-macOS.pkg" arm64
-          shasum -a 256 dist/*.pkg
-      - name: Remove the key
+          export ETA_SIGNING="$RUNNER_TEMP/eta-signing"   # eta-player's mac-sign.sh looks there
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then exec sh packaging/mac-signed.sh; fi
+          mkdir -p "$HOME/Library/Caches/eta-mac-updates"
+          exec lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" sh packaging/mac-signed.sh
+      - name: Remove the key, if the step before was killed
         if: always()
         run: ETA_SIGNING="$RUNNER_TEMP/eta-signing" sh packaging/mac-keychain.sh remove
       - uses: actions/upload-artifact@v4
