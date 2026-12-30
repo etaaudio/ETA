@@ -1,4 +1,0 @@
-The add-ons in this folder are ETA's own programs, in the form in which ETA
-released them. Their source code isn't public, and the MIT License of ETA and
-ETA Player doesn't cover them. Parts of other projects that are in them keep
-their own licenses, which are the other files beside this one.

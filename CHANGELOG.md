@@ -8,6 +8,7 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 - **ETA's add-ons come with the installers:** the ETA Filter on Mac and Windows, and the suggestions for Mix on the Mac. You don't download anything or open Terminal. An update of ETA replaces them, and leaves your own Add-ons folder alone. If you installed one yourself, the newer of the two runs; if yours doesn't say its version, ETA's runs. The search for covers and dates on the internet stays an add-on that you install yourself.
 - **MP3, AAC and WMA songs on this computer's own outputs now have the ETA Filter by themselves** while Dither is Automatic: a little more sub-bass, and the whole song 4.6 dB quieter, so that nothing clips. Lossless songs stay as they are. The ETA Filter switch in the DSP window turns it off.
+
 ## [2.8.0-beta.2] - 2026-12-30
 
 The second test version of 2.8.0. On the Mac, Mix takes the playlist's place, and music stops or starts by itself in fewer cases. What is new since 2.6.0 is in the notes of [2.8.0-beta.1](https://github.com/etaaudio/ETA/releases/tag/v2.8.0-beta.1).

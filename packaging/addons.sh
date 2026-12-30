@@ -77,9 +77,9 @@ right() {   # right <folder>: it holds what the table says, and nothing else. Sa
         esac
         for l in $licenses; do
             [ "$l" != - ] || continue
-            [ -s "$1/licenses/$l.txt" ] || { echo "$name $version: no licenses/$l.txt"; return 1; }
-            [ "$(sum < "$here/licenses/$l.txt")" = "$(sum < "$1/licenses/$l.txt")" ] || { echo "$name $version: licenses/$l.txt was changed"; return 1; }
-            echo "./licenses/$l.txt" >> "$tmp/want"
+            [ -s "$1/licenses/LICENSE-$l.txt" ] || { echo "$name $version: no licenses/LICENSE-$l.txt"; return 1; }
+            [ "$(sum < "$here/licenses/LICENSE-$l.txt")" = "$(sum < "$1/licenses/LICENSE-$l.txt")" ] || { echo "$name $version: licenses/LICENSE-$l.txt was changed"; return 1; }
+            echo "./licenses/LICENSE-$l.txt" >> "$tmp/want"
         done
     done < "$tmp/table"
     (cd "$1" && find . -type f) | sort > "$tmp/is"
@@ -99,7 +99,7 @@ get)
         case $file in *.dll|*.dylib) ;; *) chmod 755 "$out.new/$name/$file" ;; esac
         for l in $licenses; do
             [ "$l" != - ] || continue
-            mkdir -p "$out.new/licenses"; cp "$here/licenses/$l.txt" "$out.new/licenses/" || stop "$name $version: no packaging/licenses/$l.txt"
+            mkdir -p "$out.new/licenses"; cp "$here/licenses/LICENSE-$l.txt" "$out.new/licenses/" || stop "$name $version: no packaging/licenses/LICENSE-$l.txt"
         done
     done < "$tmp/table"
     why=$(right "$out.new") || stop "$why"

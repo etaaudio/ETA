@@ -39,7 +39,7 @@ new() {   # two add-ons, one of them for both systems
 }
 
 new; goes get "all of a system's add-ons"
-[ "$(cd "$T/out" && find . -type f | sort | xargs)" = "./licenses/MinGW-w64-runtime.txt ./picks/SHA256SUMS ./picks/SHA256SUMS.sig ./picks/picks ./picks/version ./sound/SHA256SUMS ./sound/SHA256SUMS.sig ./sound/lib.dylib ./sound/version" ] || fail "other files than those"
+[ "$(cd "$T/out" && find . -type f | sort | xargs)" = "./licenses/LICENSE-MinGW-w64-runtime.txt ./picks/SHA256SUMS ./picks/SHA256SUMS.sig ./picks/picks ./picks/version ./sound/SHA256SUMS ./sound/SHA256SUMS.sig ./sound/lib.dylib ./sound/version" ] || fail "other files than those"
 [ -x "$T/out/picks/picks" ] || fail "the program can't be started"
 all > "$T/first"; goes check "and they are right"
 mv "$T/releases" "$T/away"; goes get "once more: nothing is downloaded"; mv "$T/away" "$T/releases"
@@ -66,12 +66,12 @@ new; echo "0  x" >> "$T/releases/picks-v0.2.0/SHA256SUMS"; stops get "isn't sign
 new; : > "$T/t"; head -c 60 "$T/releases/picks-v0.2.0/SHA256SUMS.sig" > "$T/t"; mv "$T/t" "$T/releases/picks-v0.2.0/SHA256SUMS.sig"; stops get "isn't signed by ETA" "half a signature"
 new; echo "picks 0.2.0 other" > "$T/releases/picks-v0.2.0/picks"; sed "s/^picks .*/$(line picks 0.2.0 mac picks -)/" "$T/table" > "$T/t"; mv "$T/t" "$T/table"; stops get "isn't the one that ETA signed" "in the table, but not signed"
 new; echo 0.3.0 > "$T/releases/picks-v0.2.0/version"; sign us "$T/releases/picks-v0.2.0"; stops get "it says it is 0.3.0" "another version than the table says"
-new; sed 's/MinGW-w64-runtime/No-such/' "$T/table" > "$T/t"; mv "$T/t" "$T/table"; stops get "no packaging/licenses/No-such.txt" "a license text that isn't there"
+new; sed 's/MinGW-w64-runtime/No-such/' "$T/table" > "$T/t"; mv "$T/t" "$T/table"; stops get "no packaging/licenses/LICENSE-No-such.txt" "a license text that isn't there"
 new; echo "picks 0.2.0 mac picks" >> "$T/table"; stops get "not whole" "a line without its hash"
 new; goes get "all of them, before a wrong one"; all > "$T/first"; release them sound 1.0.0 lib.dylib; line sound 1.0.0 mac lib.dylib - > "$T/table"; stops get "isn't signed by ETA" "a wrong newer one"
 all | cmp -s - "$T/first" || fail "the ones from before are gone"
 : > "$T/table"; stops get "none for mac" "an empty table"
 
 awk '!/^#/ && NF && (NF < 6 || $3 !~ /^(mac|windows)$/ || length($5) != 64) { print; bad = 1 } END { exit bad }' packaging/addons.txt > "$T/said" || fail "packaging/addons.txt"
-awk '!/^#/ { for (i = 6; i <= NF; i++) if ($i != "-") print $i }' packaging/addons.txt | while read -r l; do [ -s "packaging/licenses/$l.txt" ] || fail "no packaging/licenses/$l.txt"; done
+awk '!/^#/ { for (i = 6; i <= NF; i++) if ($i != "-") print $i }' packaging/addons.txt | while read -r l; do [ -s "packaging/licenses/LICENSE-$l.txt" ] || fail "no packaging/licenses/LICENSE-$l.txt"; done
 echo "ok: packaging/addons.txt is whole"

@@ -1,4 +1,4 @@
 # The receiver in the pictures (tools/pictures): a made-up address, from the range that no device is given
 ^tools/pictures/etad\.py:[0-9]+:02:00:00:00:00:3f$
 # An author named in a license text, which has to stay as it is
-^packaging/licenses/MinGW-w64-runtime\.txt:[0-9]+:Todd\.Miller@courtesan\.com$
+^packaging/licenses/LICENSE-MinGW-w64-runtime\.txt:[0-9]+:Todd\.Miller@courtesan\.com$
