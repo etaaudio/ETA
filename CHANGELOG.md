@@ -33,7 +33,7 @@ A test version of 2.8.0, and what is new since 2.6.0. There is no 2.7. The last 
 - **It can live in the menu bar,** and does at first. A click on its icon minimizes the window or shows it again, and a right-click opens a panel with the song, Play/Pause, Stop and the next three songs. "Show in Menu Bar" in the View menu turns it off.
 - **A listening log** keeps which songs you played, when and for how long. It is on at first, stays on this Mac, and gives the menu bar panel its numbers: how often you played this song, and how long you listened today. More has Listening Log, with Pause and Clear….
 - **The Small Player and the desktop widget are gone.** Windows keeps its small player.
-- **The installers and the app are signed with a new certificate.** macOS asks once more whether ETA Player may read your music folder. Add-ons you have keep working.
+- **The installers and the app are signed with a new certificate.** macOS asks once more whether ETA Player may read your music folder: choose Allow. Add-ons signed with the old certificate work until the end of March 2027.
 
 **Tidy Up Library**
 
