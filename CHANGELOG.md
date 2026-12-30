@@ -4,6 +4,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [2.8.0-beta.2] - 2026-12-30
+
+The second test version of 2.8.0. ETA's add-ons come with it. On the Mac, Mix takes the playlist's place, and music stops or starts by itself in fewer cases. What is new since 2.6.0 is in the notes of [2.8.0-beta.1](https://github.com/etaaudio/ETA/releases/tag/v2.8.0-beta.1).
+
 **Add-ons**
 
 - **ETA's add-ons come with the installers:** the ETA Filter and the suggestions for Mix, on Mac and Windows, so that Mix picks songs that go together from the start. You don't download anything or open Terminal. An update of ETA replaces them, and leaves your own Add-ons folder alone. If you installed one yourself, the newer of the two runs; if yours doesn't say its version, ETA's runs. The search for covers and dates on the internet stays an add-on that you install yourself.
@@ -81,20 +85,11 @@ What is new since 2.6.0. There is no 2.7. It is the same program as 2.8.0-beta.2
 
 - **"Check for Updates…" in a beta** offers the next beta and then the release. A stable ETA is never offered a beta. To install one on Linux: `get-eta.sh --version 2.8.0-beta.2`.
 
-## [2.8.0-beta.2] - 2026-12-30
-
-The second test version of 2.8.0. On the Mac, Mix takes the playlist's place, and music stops or starts by itself in fewer cases. What is new since 2.6.0 is in the notes of [2.8.0-beta.1](https://github.com/etaaudio/ETA/releases/tag/v2.8.0-beta.1).
-
 **ETA Player** (Mac)
 
 - **Mix takes the place of the playlist.** ETA picks songs from your library by the mood you choose: Calm, Balanced, Energetic or Shuffle library. A click plays a song, and the list goes on from there. Nobody edits the list. Your old playlist isn't shown any more, but it isn't deleted: 2.8.0-beta.1 still shows it. Windows keeps its playlist.
 - **An album you choose plays whole and in order,** and so does what you choose in the search or on the iPhone. Then Mix goes on.
-- **Mix picks songs that go together with a suggestions add-on.** Without it, your library is shuffled, and Mix says so. The add-on doesn't come with this version. To install it, paste this into Terminal:
-
-  ```sh
-  d="$HOME/Library/Application Support/ETA/Add-ons"; mkdir -p "$d" && curl -fL -o "$d/eta-suggest" https://github.com/etaaudio/eta-addons/releases/download/eta-suggest-v0.1.0/eta-suggest && chmod +x "$d/eta-suggest"
-  ```
-
+- **Mix picks songs that go together** with ETA's suggestions add-on, which comes with this version.
 - **Between two of Mix's songs there is a short gap.** The songs of an album still follow each other without one.
 - **Internet radio** is behind a double-click on Mix.
 - **The rings** are in Mix and in the top bar, beside DSP. A double-click on the rings in Mix makes a new list.
