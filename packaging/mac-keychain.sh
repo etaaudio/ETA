@@ -59,6 +59,9 @@ check)
     codesign --verify --strict -R="certificate leaf = H\"$cert\"" "$app" || fail "$2: not signed with ETA's key"
     [ "$(lipo -archs "$app/Contents/MacOS/ETA Player")" = "$3" ] || fail "$2: not for $3"
     sh packaging/addons.sh check mac "$app/Contents/Resources/Add-ons" || fail "$2: not with ETA's add-ons, each as it was signed"
+    if [ -n "${TIDY:-}" ]; then   # a release without it says nothing by itself
+        codesign --verify --strict -R="certificate leaf = H\"$cert\"" "$app/Contents/MacOS/eta-meta" && sh packaging/tidy-check.sh "$app/Contents/MacOS/eta-meta" || fail "$2: without a working Tidy Up"
+    fi
     echo "ok: $(basename "$2") is signed with ETA's key, for $3" ;;
 remove)
     ours remove

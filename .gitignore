@@ -19,3 +19,4 @@
 /docs/designs/wavefield_transport_design.rev2.md
 dist/
 /build/
+/dist-tidy/

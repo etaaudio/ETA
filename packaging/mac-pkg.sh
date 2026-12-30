@@ -3,6 +3,7 @@
 # For this Mac's chip; ARCH=x86_64 (Intel) or ARCH=arm64 for the other, with -x86_64 in the name for Intel.
 # eta-player makes it (its packaging/macos-pkg.sh). From here come ETA's version, which "Check for Updates…" compares, eta-tui, and
 # ETA's add-ons (packaging/addons.txt).
+# TIDY=<folder with the finished engine of Tidy Up and its licenses>: with Tidy Up, as in releases (packaging/mac-tidy.sh). Without it, it isn't in the menu.
 set -eu
 cd "$(dirname "$0")/.."
 sh packaging/check-parts.sh
@@ -17,7 +18,9 @@ TUI=$PWD/eta-receiver/tools/eta-tui/target/$rt/release/eta-tui
 VERSION=$(cat VERSION) TUIMAN=$PWD/eta-receiver/man/eta-tui.1
 BUNDLED=$PWD/build/addons-mac
 sh packaging/addons.sh get mac "$BUNDLED" >&2
-export ARCH TUI TUIMAN VERSION BUNDLED
+META=; [ -z "${TIDY:-}" ] || META=$(sh packaging/mac-tidy.sh "$TIDY")
+export ARCH TUI TUIMAN VERSION BUNDLED META
 sh eta-player/packaging/macos-pkg.sh "$out"
 # In the app after it was signed, each as it was: an eta-player that doesn't know BUNDLED would leave them out, and say nothing
 sh packaging/addons.sh check mac "eta-player/mac/build/$ARCH/ETA Player.app/Contents/Resources/Add-ons" >&2
+[ -z "$META" ] || [ -x "eta-player/mac/build/$ARCH/ETA Player.app/Contents/MacOS/eta-meta" ] || { echo "Tidy Up isn't in the app" >&2; exit 1; }

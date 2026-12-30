@@ -113,9 +113,8 @@ jobs:
     name: Mac installers (.pkg)
     needs: branch
     uses: ./.github/workflows/mac-installers.yml
-    secrets:
-      ETA_SIGNING_P12: ${{ secrets.ETA_SIGNING_P12 }}
-      ETA_SIGNING_P12_PASSWORD: ${{ secrets.ETA_SIGNING_P12_PASSWORD }}
+    with: { tidy-up: true }
+    secrets: inherit   # the key for Tidy Up is in the environment `release`, which only inherited secrets reach
 
   # Drafts the release with whatever platforms built, so one failed platform doesn't hold back
   # the others. The draft's notes name what's

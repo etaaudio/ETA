@@ -15,7 +15,7 @@ for f in ETA-Meta ETA-Meta-from-player-MIT winpthreads MinGW-w64-runtime GCC-COP
     [ -s "$FROM/licenses/$f.txt" ] || stop "licenses/$f.txt is missing"
 done
 chmod +x "$FROM/eta-meta.exe"
-[ "$(printf 'quit\n' | "$FROM/eta-meta.exe" player | head -n 1 | tr -d '\r')" = "$(printf 'eta-meta\t1')" ] || stop "it doesn't start, or is from another version"
+sh "$(dirname "$0")/tidy-check.sh" "$FROM/eta-meta.exe"
 mkdir -p "$OUT/licenses"
 cp "$FROM/eta-meta.exe" "$OUT/"
 cp "$FROM"/licenses/*.txt "$OUT/licenses/"
