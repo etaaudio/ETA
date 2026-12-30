@@ -94,12 +94,16 @@ if ($Part -eq 'stops') {
     $lines = @($all | ForEach-Object { $_.Extent.StartLineNumber } | Where-Object { $_ -ge $first -or $functions -contains $_ } | Sort-Object -Unique)
     # the first time it gets there, and in the middle of what it repeats
     $stops = @(foreach ($l in $lines) { , @($l, 1); , @($l, 4) })
+    # Undo-Swap runs only after one that was killed during the swap
+    $undo = $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Undo-Swap' }, $true) | ForEach-Object { $_.Extent.StartLineNumber..$_.Extent.EndLineNumber }
+    $swap = (Select-String -SimpleMatch 'Move-File "$work\new\$f" "$dest\$f"' "$T\a\install.ps1").LineNumber
     $versions = "$T\a", "$T\b"
     $code = Install $versions[0]; Check-Whole "installed ($code)" $versions[0]
     $killed = 0
     for ($i = $From; $i -lt $stops.Count; $i += $Of) {
         $line, $time = $stops[$i]
         $before = Files $dest
+        if ($undo -contains $line) { $code = Install $versions[1] '' $swap 4; Check "killed at line $swap, time 4, and then in the undo" ($code -eq 99) $said }
         $code = Install $versions[1] '' $line $time
         if ($code -ne 99) { $versions = $versions[1], $versions[0]; continue }   # it doesn't get there (so often), and updated
         $killed++
