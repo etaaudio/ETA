@@ -4,6 +4,12 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+**Windows installer**
+
+- **ETA works for the person who installs it,** also from a standard account where you type an administrator's name and password. Before, the administrator got the sender, and ETA Player always said "ETA isn't running". Run the new setup from your own account to repair that.
+- **One account on a PC has the sender,** and an update leaves it there. If you run the setup from another account, it asks whether to move it to yours.
+- **An update that can't replace a file changes nothing.** If another program holds one of ETA's files, the version from before stays, whole, and plays on. An update that was cut off is put right by the next one.
+
 ## [2.8.0-beta.1] - 2026-12-29
 
 A test version of 2.8.0, and what is new since 2.6.0. There is no 2.7. The last song goes on where it was, Album Art helps you pick covers, and ETA Player for Windows gets the Mac's library.

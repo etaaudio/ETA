@@ -97,6 +97,12 @@ end;
 #endif
 
 { install.ps1 from the extracted zip: copies to C:\Program Files\ETA, adds ETA Direct and (if it is in here, on Windows 11 with test signing on) Speakers (ETA), starts eta-send at logon. }
+function Install(Iface, Options: String): Integer;
+begin
+  if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\eta\install.ps1') +
+              '" -Interface "' + Iface + '"' + Options, '', SW_HIDE, ewWaitUntilTerminated, Result) then Result := 1;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code: Integer;
@@ -106,8 +112,12 @@ begin
   Iface := ExpandConstant('{param:IFACE|auto}');
   WizardForm.StatusLabel.Caption := 'Adding ETA''s audio devices and starting eta-send...';
   SetEnvironmentVariable('PSModulePath', 0);
-  if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\eta\install.ps1') +
-              '" -Interface "' + Iface + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then Code := 1;
+  Code := Install(Iface, '');
+  if (Code = 4) or (Code = 7) then begin   { installed; + 4: the sender stays with another account. A silent install leaves it there }
+    if SuppressibleMsgBox('ETA is installed, but another account on this PC has its sender, and ETA Player works in that account only.' + #13#10#13#10 +
+           'Move it to your account? ETA Player then stops working in the other one.', mbConfirmation, MB_YESNO, IDNO) = IDYES then Code := Install(Iface, ' -TakeOver')
+    else Code := Code - 4;
+  end;
   if Code = 2 then begin
     Failed := 102;
     SuppressibleMsgBox('ETA was not updated: eta-tui, its status screen in a terminal window, is open.' + #13#10 +
