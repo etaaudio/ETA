@@ -110,6 +110,17 @@ test "the test signal survives a wider format, and one wrong bit is found" {
     assert c.bad == 1 && m.index == 7 + 1100 - 1024 && m.channel == 1
 }
 
+test "the test signal is found after 16 whole frames in a row, not 15" {
+    let t = eta.testsignal.Signal { seed: 42, start: 7, bits: 16 }
+    let b = Vec.filled(33 * 4, 0u8)
+    t.fill(.S16, 0, 33, mut b)?
+    // frame 16 has the same word as frame 0, which arrived
+    for i in [8u64, 16] { b[4 * i + 1] = 0xFF }
+    let s = eta.testsignal.Sync.new()
+    assert s.feed(.S16, b, 32).is_none()
+    assert s.feed(.S16, b[32 * 4..], 1) is .Some(f) && f.at == 1024 - 32
+}
+
 test "songs sent ahead get through a network that loses, swaps and doubles" {
     let r = std.rand.seeded(1)
     let a = eta.ahead.Ahead.new(12)
