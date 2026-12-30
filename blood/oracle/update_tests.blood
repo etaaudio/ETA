@@ -1,0 +1,118 @@
+/// As oracle_tests.blood: settings, versions and signed updates.
+namespace oracle.update
+
+extern service U {
+    fn conf(text: [u8], mut out: [u8]) -> i32 = "c_conf"
+    fn version(a: [u8], b: [u8]) -> i32 = "c_version"
+    fn system(v: [u8]) -> i32 = "c_system"
+    fn update(b: [u8], keys: [u8], mut u: [u8]) -> i32 = "c_update"
+    fn check(key: [u8], message: [u8], sig: [u8]) -> i32 = "c_ed25519"
+    fn sign(seed: [u8], message: [u8], mut key: [u8], mut sig: [u8]) -> () = "c_ed25519_sign"
+}
+
+priv fn some_bytes(mut r: std.rand.Rng, n: u64) -> Vec<u8> { [r.next().to_u8() for _ in 0u64..n] }
+
+/// Text made of these pieces, `n` at the most.
+priv fn pieces(mut r: std.rand.Rng, from: [str], n: u64) -> str {
+    let s = ""
+    for _ in 0u64..r.below(n + 1) { s.push(from[r.below(from.len())]) }
+    s
+}
+
+test "settings files" {
+    let r = std.rand.seeded(21)
+    let words = ["a", "b", "c", "name", "=", "=", " = ", "\n", "\n", "\n", " ", "\t", "\r\n", "#", "x", "eth0", "é", "0123456789012345678901234567890123456789"]
+    provide { U } {
+        for _ in 0u64..20_000 {
+            let text = pieces(mut r, words, 60)
+            let keys = [eta.conf.Key { name: "a", value: "one" }, .{ name: "b", value: "" }, .{ name: "c", value: "three" }, .{ name: "name", value: "box" }]
+            let notes = eta.conf.read(text, mut keys)
+            let out = Vec.filled(512, 0u8)
+            // -EINVAL
+            assert U.conf(text, mut out) == (if notes.any({ n => n.fault == .ValueLong }) { -22 } else { 0 })
+            for i in 0u64..4 {
+                let v = out[128 * i..128 * (i + 1)]
+                assert v[..std.bytes.find_byte(v, 0, 128, 0)].eq(keys[i].value)
+            }
+        }
+    }
+}
+
+test "versions, and systems as CAPS says them" {
+    let r = std.rand.seeded(22)
+    let words = ["0", "1", "2", "9", "10", "01", "123456789", ".", ".", ".", "-", "beta", "rc", "a", "z", "B", " ", "beta-os", "x-", "abcdefghijklmnop"]
+    let right: u64 = 0
+    let some = ["1.2.0", "1.2.0-beta.1", "1.10.0"]
+    provide { U } {
+        for _ in 0u64..300_000 {
+            let a = if r.below(4) == 0 { pieces(mut r, words, 8) } else { "${r.below(3)}.${r.below(12)}.${r.below(3)}${["", "-beta.", "-rc.", "-b."][r.below(4)]}${if r.below(9) == 0 { "" } else { "${r.below(12)}" }}" }
+            let b = some[r.below(3)].clone()
+            let mine = match (eta.update.Version.parse(a), eta.update.Version.parse(b)) {
+                (.Some(x), .Some(y)) => match x.order(y) { .Less => -1, .Equal => 0, .Greater => 1 }
+                _ => 2
+            }
+            assert U.version("$a\0", "$b\0") == mine
+            if mine != 2 { right += 1 }
+            let v = if r.below(2) == 0 { "beta-os $a" } else { pieces(mut r, words, 8) }
+            assert (U.system(v) == 0) == eta.update.System.parse(v).is_some()
+        }
+    }
+    assert right > 50_000
+}
+
+test "signatures: Blood's and Monocypher's are the same, and each takes and refuses what the other does" {
+    let r = std.rand.seeded(23)
+    provide { U } {
+        for _ in 0u64..1_500 {
+            let seed: [u8; 32] = [0; 32]
+            let _ = std.slice.copy_bytes(mut seed, some_bytes(mut r, 32))
+            let m = some_bytes(mut r, r.below(200))
+            let key: [u8; 32] = [0; 32]
+            let sig: [u8; 64] = [0; 64]
+            U.sign(seed, m, mut key, mut sig)
+            assert key == std.crypto.ed25519_public(seed) && sig == std.crypto.ed25519_sign_bytes(seed, m)
+            assert U.check(key, m, sig) == 0 && std.crypto.ed25519_verify_bytes(key, m, sig) == .Valid
+            match r.below(3) {
+                0 => { sig[r.below(64)] ^= 1u8 << r.below(8).to_u8() }
+                1 => { key[r.below(32)] ^= 1u8 << r.below(8).to_u8() }
+                _ => { m.push(0) }
+            }
+            assert U.check(key, m, sig) != 0 && std.crypto.ed25519_verify_bytes(key, m, sig) == .Invalid
+        }
+    }
+}
+
+test "update headers: right ones, and right ones with something changed" {
+    let r = std.rand.seeded(24)
+    let seen: [u64; 4] = [0; 4]
+    provide { U } {
+        for _ in 0u64..4_000 {
+            let seed: [u8; 32] = [r.below(3).to_u8() + 1; 32]
+            let u = eta.update.Update { system: ["beta-os", "a", "abcdefghijklmno"][r.below(3)].clone(), board: "pi4", version: "1.${r.below(20)}.0-beta.${r.below(20)}", length: r.next().to_u32() | 1, sha256: std.crypto.sha256(some_bytes(mut r, 8)), key_id: [0; 8] }
+            let _ = std.slice.copy_bytes(mut u.key_id, std.crypto.ed25519_public(seed)[..8])
+            let b = u.write()?
+            let signed_first = r.below(2) == 0
+            if !signed_first && r.below(2) == 0 { b[r.below(116)] = [0u8, 'a', '-', 'Z', 255][r.below(5)] }
+            let sig = std.crypto.ed25519_sign_bytes(seed, b[..116])
+            let _ = std.slice.copy_bytes(mut b[116..], sig)
+            if signed_first && r.below(2) == 0 { b[r.below(180)] ^= 1u8 << r.below(8).to_u8() }
+            let keys = [std.crypto.ed25519_public([1; 32]), [0; 32], std.crypto.ed25519_public([2; 32])]
+            let flat: Vec<u8> = []
+            for k in keys { flat.append_cloned(k.to_vec()) }
+            let n = if r.below(20) == 0 { r.below(180) } else { 180 }
+            let out: [u8; 180] = [0; 180]
+            let rc = U.update(b[..n], flat, mut out)
+            match try eta.update.Update.verify(b[..n], keys) {
+                .Ok(x) => {
+                    seen[0] += 1
+                    assert rc == 0 && x.write()? == out
+                }
+                .Err(e) => {
+                    assert rc == -e.code().to_i32()
+                    seen[e.code()] += 1
+                }
+            }
+        }
+    }
+    assert seen[0] > 500 && seen[1] > 100 && seen[2] > 500 && seen[3] > 100
+}

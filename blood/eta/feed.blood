@@ -1,0 +1,187 @@
+/// Crossfeed for headphones, BAE's: some of each side reaches the other ear, later and without its highs, as from loudspeakers.
+/// And everything a sender does to the sound on its way to the wire's format: crossfeed, and dither.
+namespace eta.feed
+
+/// How far below the direct sound (dB), where its highs end (Hz) and how late it is (us). 0 Hz: neither, as a resistor between the two
+/// sides does it. Both parts together are never louder than the song.
+@derive(Copy, Eq, Show)
+pub struct Feed {
+    pub db: f64
+    pub hz: f64
+    pub us: f64
+}
+
+/// "off" is `Ok(.None)`; else its db, hz and us.
+pub fn parse(s: str) -> Option<Feed> fails { std.Malformed } {
+    if s == "off" { return .None }
+    let w = s.split_whitespace()
+    if w.len() < 3 { fail std.Malformed { at: s.len() } }
+    let f = Feed { db: std.num.parse_f64(w[0])?, hz: std.num.parse_f64(w[1])?, us: std.num.parse_f64(w[2])? }
+    let ok = f.db >= 0.0 && f.db <= 200.0 && f.hz >= 0.0 && f.hz <= 20000.0 && f.us >= 0.0 && f.us <= 700.0
+    if !ok { fail std.Malformed { at: 0 } }
+    .Some(f)
+}
+
+/// Frames of delay it can hold: 700 us at 768 kHz, and more.
+const RING: u64 = 1024
+
+pub struct Cross {
+    /// `.None`: off; it fades out first.
+    pub feed: Option<Feed>
+    /// What it was set to, or is.
+    priv last: Feed
+    /// 0 to 1: how much of it is heard.
+    priv fade: f64
+    /// Direct, across, the low-pass, the delay in frames. They glide.
+    priv way: [f64; 4]
+    priv low: [f64; 2]
+    priv ring: [[f64; 1024]; 2]
+    priv place: u64
+}
+
+pub fn Cross.new() -> Cross {
+    Cross { feed: .None, last: Feed { db: 0.0, hz: 0.0, us: 0.0 }, fade: 0.0, way: [0.0; 4], low: [0.0; 2], ring: [[0.0; 1024]; 2], place: 0 }
+}
+
+/// Where the four numbers are heading.
+priv fn ways(f: Feed, rate: u32) -> [f64; 4] {
+    let much = std.f64.pow(10.0, -f.db / 20.0)
+    let low = if f.hz > 0.0 { std.f64.exp(-2.0 * std.f64.PI * f.hz / rate.to_f64()) } else { 0.0 }
+    let late = if f.hz > 0.0 { std.f64.min(f.us * 1e-6 * rate.to_f64(), 1022.0) } else { 0.0 }
+    [1.0 / (1.0 + much), much / (1.0 + much), low, late]
+}
+
+priv fn empty(mut c: Cross, to: [f64; 4]) {
+    c.way = to
+    c.low = [0.0; 2]
+    c.ring = [[0.0; 1024]; 2]
+}
+
+/// One frame, while it is on or fades out.
+priv fn frame(mut c: Cross, rate: u32, to: [f64; 4], mut s: [f64; 2]) {
+    // 5 ms, and 20 ms to fade in or out
+    let glide = 200.0 / rate.to_f64()
+    let step = 50.0 / rate.to_f64()
+    if c.fade == 0.0 { empty(mut c, to) }
+    if c.feed.is_some() {
+        c.fade = std.f64.min(c.fade + step, 1.0)
+        for k in 0u64..4 { c.way[k] += (to[k] - c.way[k]) * glide }
+    } else {
+        c.fade = std.f64.max(c.fade - step, 0.0)
+    }
+    c.place = (c.place + 1) % RING
+    for e in 0u64..2 {
+        c.low[e] = (1.0 - c.way[2]) * s[e] + c.way[2] * c.low[e]
+        // so that silence is silence again
+        if c.low[e].abs() < 1e-15 { c.low[e] = 0.0 }
+        c.ring[e][c.place] = c.low[e]
+    }
+    let at = (c.place + RING).to_f64() - c.way[3]
+    let i = at.to_u64()
+    let part = at - at.floor()
+    let other: [f64; 2] = [0.0; 2]
+    for e in 0u64..2 {
+        other[e] = c.ring[e][i % RING] * (1.0 - part) + (if part > 0.0 { c.ring[e][(i + 1) % RING] * part } else { 0.0 })
+    }
+    let l = c.way[0] * s[0] + c.way[1] * other[1]
+    let r = c.way[0] * s[1] + c.way[1] * other[0]
+    s[0] += c.fade * (l - s[0])
+    s[1] += c.fade * (r - s[1])
+}
+
+/// Auto: what crossfeed makes gets dither. On: float sound too.
+@derive(Copy, Eq, Show)
+pub enum DitherMode { Auto, On, Off }
+
+/// What a sender does to a stream. New: nothing, the sound goes out as [[eta.format.convert]] makes it.
+pub struct Shape {
+    pub cross: Cross
+    pub dither: DitherMode
+    priv d: eta.format.Dither
+    /// 0: no stream yet.
+    priv rate: u32
+    /// Frames of silence in a row.
+    priv still: u32
+    /// DoP: the last frame's marker, 0 for none, and how many took turns.
+    priv mark: u8
+    priv run: u32
+}
+
+pub fn Shape.new() -> Shape {
+    Shape { cross: Cross.new(), dither: .Auto, d: eta.format.Dither.new(), rate: 0, still: 0, mark: 0, run: 0 }
+}
+
+/// A stream begins, with crossfeed as it is set.
+pub fn Shape.begin(mut s: Shape, rate: u32) {
+    s.rate = rate
+    s.mark = 0
+    s.run = 0
+    s.still = 0
+    s.d.left = 0
+    s.cross.fade = 0.0
+    if s.cross.feed is .Some(f) {
+        empty(mut s.cross, ways(f, rate))
+        s.cross.fade = 1.0
+    }
+}
+
+/// The DoP marker of a frame of 24-bit sound, or 0.
+priv fn marker(v: [f64; 2]) -> u8 {
+    let l = (v[0] * 128.0).floor().to_i32().to_u8()
+    let r = (v[1] * 128.0).floor().to_i32().to_u8()
+    if l == r && (l == 0x05 || l == 0xFA) { l } else { 0 }
+}
+
+/// Frame `i`, from -1 to 1.
+priv fn take(p: eta.format.Phys, b: [u8], i: u64) -> [f64; 2] {
+    let v: [f64; 2] = [0.0; 2]
+    for e in 0u64..2 {
+        v[e] = if p.wire() is .Some(f) {
+            eta.format.take(f, b, 2 * i + e).to_i32().to_f64() / 2147483648.0
+        } else {
+            let x = eta.format.take_f32(b, 2 * i + e).to_f64()
+            if x.is_nan() { 0.0 } else { std.f64.clamp(x, -1.0, 1.0) }
+        }
+    }
+    v
+}
+
+/// As [[eta.format.convert]], with what is set. DSD and DoP pass as they are.
+pub fn Shape.run(mut s: Shape, p: eta.format.Phys, w: eta.proto.Format, rate: u32, src: [u8], mut out: [u8], frames: u64) fails { eta.proto.Bad } {
+    if s.rate != rate { s.begin(rate) }
+    if s.cross.feed is .Some(f) { s.cross.last = f }
+    let to = ways(s.cross.last, rate)
+    let (top, shift) = eta.format.steps(w)
+    if p.rank(w).is_none() { fail .Format }
+    let i: u64 = 0
+    while i < frames {
+        if p == .Dsd32 || (s.cross.feed.is_none() && s.cross.fade == 0.0) {
+            // nothing to do, or it has faded out
+            let from = src[i * p.frame_bytes()..]
+            let n = frames - i
+            let at = i * w.frame_bytes()
+            if s.dither == .On { eta.format.convert_dithered(mut s.d, p, w, from, mut out[at..], n)? } else { eta.format.convert(p, w, from, mut out[at..], n)? }
+            return
+        }
+        let v = take(p, src, i)
+        let m = if p == .S16 { 0 } else { marker(v) }
+        s.run = if m == 0 { 0 } else if m == ~s.mark { std.num.min(s.run + 1, 1000) } else { 1 }
+        s.mark = m
+        // music has two such frames now and then, not eight
+        let run = s.run
+        let k = i + 1
+        while m != 0 && run < 8 && k < frames && marker(take(p, src, k)) == ~m {
+            m = ~m
+            run += 1
+            k += 1
+        }
+        let dop = run >= 8
+        if dop { s.cross.fade = 0.0 } else { frame(mut s.cross, rate, to, mut v) }
+        s.still = if v[0] == 0.0 && v[1] == 0.0 { std.num.min(s.still + 1, 1 << 30) } else { 0 }
+        for e in 0u64..2 {
+            let noise = if !dop && s.dither != .Off && s.still < eta.format.DITHER_REST { s.d.noise() } else { 0.0 }
+            eta.format.put(w, mut out, 2 * i + e, eta.format.round(v[e] * top + noise, top).to_u32() << shift)
+        }
+        i += 1
+    }
+}

@@ -1,0 +1,313 @@
+/// The wire format against docs/SPEC.md, Appendix A, and the rules around it.
+namespace eta.proto
+
+const SND: u16 = 0x3A1F
+const RCV: u16 = 0xC407
+const GEN: u16 = 0x51E2
+
+priv fn hex(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s.replace(" ", "").replace("\n", ""))? }
+
+/// `b` begins with the spec's packet, and that passes the check a receiver makes.
+priv fn assert_spec(b: [u8], n: u64, want: str) fails { std.Malformed, Bad } {
+    let w = hex(want)?
+    assert std.enc.hex_str(b[..n]) == std.enc.hex_str(w)
+    let audio = w[3] == eta.msg.AUDIO
+    assert check(w, if audio { 0 } else { 8 })? == if audio { AUDIO_HEADER } else { w.len() }
+}
+
+priv fn sum4(a: u16, b: u16, c: u16, d: u16) -> [u8; 8] {
+    let t: [u8; 8] = [0; 8]
+    std.bytes.store_u16_le_slice(mut t, 0, a)
+    std.bytes.store_u16_le_slice(mut t, 2, b)
+    std.bytes.store_u16_le_slice(mut t, 4, c)
+    std.bytes.store_u16_le_slice(mut t, 6, d)
+    t
+}
+
+/// What refused it, if anything.
+priv fn why(b: [u8], frame_bytes: u64) -> Option<Bad> { (try check(b, frame_bytes)).err() }
+
+test "A.1 HELLO" {
+    let b = Vec.filled(2048, 0u8)
+    begin(mut b, eta.msg.HELLO, SND)?
+    add(mut b, eta.tag.VERSIONS, b"\x01")?
+    add(mut b, eta.tag.NAME, "Studio Mac")?
+    assert_spec(b, packet_len(b), "57 46 01 10 1f 3a 0f 00 01 01 01 02 0a 53 74 75 64 69 6f 20 4d 61 63")?
+}
+
+test "A.2 CAPS" {
+    let b = Vec.filled(2048, 0u8)
+    begin(mut b, eta.msg.CAPS, RCV)?
+    add(mut b, eta.tag.VERSIONS, b"\x01")?
+    add(mut b, eta.tag.NAME, "eta-rx")?
+    add(mut b, eta.tag.DAC_NAME, "USB DAC")?
+    let formats = std.bytes.Bytes.new()
+    for (f, r) in [(Format.S32, 44100u32), (.S32, 48000), (.S32, 96000), (.S32, 192000), (.DsdBe, 352800)] {
+        formats.push_byte(f.code())
+        formats.push_u32_le(r)
+    }
+    add(mut b, eta.tag.FORMATS, formats)?
+    add_u16(mut b, eta.tag.MAX_PACKET, 8960)?
+    add_u8(mut b, eta.tag.STATE, eta.state.IDLE)?
+    assert_spec(b, packet_len(b), """
+        57 46 01 11 07 c4 36 00 01 01 01 02 06 65 74 61 2d 72 78 03 07 55 53 42 20 44 41 43 04 19 04 44
+        ac 00 00 04 80 bb 00 00 04 00 77 01 00 04 00 ee 02 00 10 20 62 05 00 05 02 00 23 06 01 01
+        """)?
+}
+
+test "A.3 PROBE and A.4 PROBE_OK" {
+    let b = Vec.filled(2048, 0xFFu8)
+    begin(mut b, eta.msg.PROBE, SND)?
+    add_u16(mut b, eta.tag.PROBE_SIZE, 64)?
+    let left = 64 - packet_len(b) - 2
+    add_zeros(mut b, eta.tag.PAD, left)?
+    assert_spec(b, packet_len(b), """
+        57 46 01 15 1f 3a 38 00 17 02 40 00 18 32
+        00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+        00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+        """)?
+    begin(mut b, eta.msg.PROBE_OK, RCV)?
+    add_u16(mut b, eta.tag.PROBE_SIZE, 64)?
+    assert_spec(b, packet_len(b), "57 46 01 16 07 c4 04 00 17 02 40 00")?
+}
+
+test "A.5 OPEN, A.6 OPEN_OK and A.8 CLOSE" {
+    let b = Vec.filled(2048, 0u8)
+    begin(mut b, eta.msg.OPEN, SND)?
+    add_u16(mut b, eta.tag.GENERATION, GEN)?
+    add_u8(mut b, eta.tag.FORMAT, Format.S32.code())?
+    add_u32(mut b, eta.tag.RATE, 44100)?
+    add_u16(mut b, eta.tag.MAX_PACKET, 1500)?
+    add_u8(mut b, eta.tag.PACKETS_PER_CYCLE, 1)?
+    add_u16(mut b, eta.tag.CYCLE_US, CYCLE_US.to_u16())?
+    assert_spec(b, packet_len(b), "57 46 01 12 1f 3a 18 00 07 02 e2 51 08 01 04 09 04 44 ac 00 00 05 02 dc 05 0a 01 01 0b 02 f4 01")?
+    begin(mut b, eta.msg.OPEN_OK, RCV)?
+    add_u16(mut b, eta.tag.GENERATION, GEN)?
+    add_u32(mut b, eta.tag.ALSA_BUFFER, 1764)?
+    add_u32(mut b, eta.tag.ALSA_PERIOD, 220)?
+    assert_spec(b, packet_len(b), "57 46 01 13 07 c4 10 00 07 02 e2 51 0c 04 e4 06 00 00 0d 04 dc 00 00 00")?
+    begin(mut b, eta.msg.CLOSE, SND)?
+    add_u16(mut b, eta.tag.GENERATION, GEN)?
+    assert_spec(b, packet_len(b), "57 46 01 14 1f 3a 04 00 07 02 e2 51")?
+}
+
+const STATUS: str = "57 46 01 20 07 c4 4e 00 06 01 02 07 02 e2 51 16 01 01 10 08 a8 ba 06 00 00 00 00 00 11 04 72 03 00 00 12 04 2b 05 00 00 13 18 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 14 08 f4 01 00 02 13 02 23 02 15 08 f4 01 f7 01 fd 01 0a 02"
+
+test "A.7 STATUS, made and read" {
+    let b = Vec.filled(2048, 0u8)
+    begin(mut b, eta.msg.STATUS, RCV)?
+    add_u8(mut b, eta.tag.STATE, eta.state.STREAMING)?
+    add_u16(mut b, eta.tag.GENERATION, GEN)?
+    add_u8(mut b, eta.tag.OUTPUT_RUNNING, 1)?
+    add_u64(mut b, eta.tag.PLAYED_POS, 441000)?
+    add_u32(mut b, eta.tag.OUTPUT_DELAY, 882)?
+    add_u32(mut b, eta.tag.RING_LEVEL, 1323)?
+    add_zeros(mut b, eta.tag.COUNTERS, 24)?
+    add(mut b, eta.tag.ARRIVAL_SUMMARY, sum4(500, 512, 531, 547))?
+    add(mut b, eta.tag.WRITE_SUMMARY, sum4(500, 503, 509, 522))?
+    assert_spec(b, packet_len(b), STATUS)?
+
+    let p = hex(STATUS)?
+    let head = Control.read(p)?
+    assert head.kind == eta.msg.STATUS && head.epoch == RCV
+    let t = Tlvs.read(p)?
+    assert t.get(p, eta.tag.PLAYED_POS).load_u64_le(0) == 441000
+    assert t.get(p, eta.tag.RING_LEVEL).load_u32_le(0) == 1323
+    let at = CONTROL_HEADER
+    let seen: u64 = 0
+    while next_tlv(p, mut at)? is .Some(_) { seen += 1 }
+    assert seen == 9
+}
+
+test "A.9 ERROR" {
+    let b = Vec.filled(2048, 0u8)
+    begin(mut b, eta.msg.ERROR, RCV)?
+    add_u16(mut b, eta.tag.ERROR_CODE, eta.err.UNSUPPORTED_FORMAT)?
+    add(mut b, eta.tag.VERSIONS, b"\x01")?
+    add(mut b, eta.tag.ERROR_TEXT, "format not in CAPS")?
+    assert_spec(b, packet_len(b), "57 46 01 7f 07 c4 1b 00 20 02 02 00 01 01 01 21 12 66 6f 72 6d 61 74 20 6e 6f 74 20 69 6e 20 43 41 50 53")?
+}
+
+test "A.10 and A.11 AUDIO" {
+    let b = Vec.filled(64, 0u8)
+    Audio { generation: GEN, frames: 23, seq: 0, flags: CYCLE_START, pos: 0 }.write(mut b)
+    let at = AUDIO_HEADER
+    for s in [0i16, 0, 1000, -1000] {
+        std.bytes.store_u32_le_slice(mut b, at, s.to_u32() << 16)
+        at += 4
+    }
+    assert_spec(b, at, "57 46 01 01 e2 51 17 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 e8 03 00 00 18 fc")?
+    Audio { generation: GEN, frames: 0, seq: 1201, flags: 0, pos: 26484 }.write(mut b)
+    assert_spec(b, AUDIO_HEADER, "57 46 01 01 e2 51 00 00 b1 04 00 00 00 00 00 00 74 67 00 00 00 00 00 00")?
+}
+
+test "A.16 SYNC and A.17 SET" {
+    let b = Vec.filled(2048, 0u8)
+    begin(mut b, eta.msg.SYNC, SND)?
+    add_u16(mut b, eta.tag.GENERATION, GEN)?
+    add_u32(mut b, eta.tag.TARGET_LAG, 1500000)?
+    assert_spec(b, packet_len(b), "57 46 01 18 1f 3a 0a 00 07 02 e2 51 24 04 60 e3 16 00")?
+    begin(mut b, eta.msg.SET, SND)?
+    add(mut b, eta.tag.OUTPUT_ID, "hw:CARD=Max,DEV=0")?
+    add(mut b, eta.tag.OUTPUT_ID, "hw:CARD=E2,DEV=0")?
+    assert_spec(b, packet_len(b), """
+        57 46 01 17 1f 3a 25 00 1c 11 68 77 3a 43 41 52 44 3d 4d 61 78 2c 44 45 56 3d 30 1c 10 68 77 3a
+        43 41 52 44 3d 45 32 2c 44 45 56 3d 30
+        """)?
+}
+
+test "an audio header comes back as it was" {
+    let b = Vec.filled(AUDIO_HEADER, 0u8)
+    let h = Audio { generation: 0xFFFF, frames: 1234, seq: 0xFFFFFFFF, flags: CYCLE_START, pos: 0x0123456789ABCDEF }
+    h.write(mut b)
+    assert Audio.read(b)? == h
+}
+
+test "a long list spans repeated TLVs, and nothing is written past the buffer" {
+    let b = Vec.filled(2048, 0u8)
+    begin(mut b, eta.msg.CAPS, RCV)?
+    add_zeros(mut b, eta.tag.FORMATS, 250)?
+    add_zeros(mut b, eta.tag.FORMATS, 50)?
+    assert check(b[..packet_len(b)], 0)? == 8 + 252 + 52
+    let small = Vec.filled(12, 0u8)
+    begin(mut small, eta.msg.CLOSE, SND)?
+    add_u16(mut small, eta.tag.GENERATION, 1)?
+    assert (try add_u16(mut small, eta.tag.GENERATION, 1)).err() is .Some(Bad.Space)
+    assert packet_len(small) == 12
+    assert (try add_zeros(mut b, eta.tag.PAD, 256)).err() is .Some(Bad.Space)
+}
+
+test "Ethernet's padding, and what isn't right [2.3, 3, 4.3, 6.2]" {
+    let p = hex("57 46 01 10 1f 3a 0f 00 01 01 01 02 0a 53 74 75 64 69 6f 20 4d 61 63")?
+    assert p.len() == 23
+    p.append_cloned(Vec.filled(41, 0))
+    assert check(p[..46], 0)? == 23
+    assert why(p[..22], 0) is .Some(Bad.Short)
+    p[0] = 'X'
+    assert why(p[..46], 0) is .Some(Bad.Magic)
+    p[0] = MAGIC[0]
+    p[2] = 2
+    assert why(p[..46], 0) is .Some(Bad.Version)
+    p[2] = 1
+    for kind in [0x00u8, 0x22, 0x42] {
+        p[3] = kind
+        assert why(p[..46], 0) is .Some(Bad.Type)
+    }
+    p[3] = eta.msg.HELLO
+    assert why(p[..3], 0) is .Some(Bad.Magic)
+    // NAME claims 11 bytes; 10 are left
+    p[12] = 0x0b
+    assert why(p[..46], 0) is .Some(Bad.Tlv)
+}
+
+test "an audio packet that claims more samples than arrived" {
+    let p = Vec.filled(64, 0u8)
+    let h = Audio { generation: GEN, frames: 23, seq: 0, flags: 0, pos: 0 }
+    h.write(mut p)
+    assert why(p, 8) is .Some(Bad.Short)
+    Audio { frames: 4, ..h }.write(mut p)
+    assert check(p, 8)? == 56
+    Audio { frames: 0, ..h }.write(mut p)
+    assert check(p[..46], 8)? == 24
+    assert why(p[..23], 8) is .Some(Bad.Short)
+}
+
+test "formats: their codes, sizes and silence" {
+    for c in 0u8..=255 {
+        if Format.from_code(c) is .Some(f) { assert f.code() == c }
+    }
+    assert Format.S16.frame_bytes() == 4 && Format.S24Packed.frame_bytes() == 6
+    assert Format.S32.frame_bytes() == 8 && Format.DsdLe.frame_bytes() == 8
+    assert Format.from_code(5).is_none()
+    assert Format.DsdBe.silence() == 0x69 && Format.S24Packed.silence() == 0
+}
+
+test "each tag's last value, and a list whole" {
+    let b = Vec.filled(64, 0u8)
+    begin(mut b, eta.msg.HELLO, 7)?
+    add(mut b, eta.tag.VERSIONS, b"\x01")?
+    add(mut b, eta.tag.NAME, "a")?
+    add(mut b, eta.tag.VERSIONS, b"\x02\x03")?
+    add(mut b, eta.tag.NAME, "bc")?
+    add(mut b, eta.tag.TAKEOVER, "")?
+    let n = packet_len(b)
+    let t = Tlvs.read(b[..n])?
+    assert t.get(b, eta.tag.NAME).eq("bc")
+    assert !t.has(eta.tag.FORMATS) && t.get(b, eta.tag.FORMATS).is_empty()
+    assert t.has(eta.tag.TAKEOVER) && t.get(b, eta.tag.TAKEOVER).is_empty()
+    let out: [u8; 8] = [0; 8]
+    assert join(b[..n], eta.tag.VERSIONS, mut out)? == 3 && out[..3].eq(b"\x01\x02\x03")
+    assert (try join(b[..n], eta.tag.VERSIONS, mut out[..2])).err() is .Some(Bad.Space)
+    assert join(b[..n], eta.tag.FORMATS, mut out)? == 0
+    b[CONTROL_HEADER + 1] = 200
+    assert (try Tlvs.read(b[..n])).err() is .Some(Bad.Tlv)
+}
+
+test "UTF-8 characters: kept when valid; not when stray, cut off, overlong or a surrogate" {
+    let n: u64 = 1
+    for s in ["A", "é", "’", "🎵"] {
+        assert utf8_len(s, 0) == n
+        n += 1
+    }
+    let bad: Vec<Vec<u8>> = [b"\x80", b"\xc0\xaf", b"\xc3", b"\xe2\x80", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xff", b"\xe0\x80\xaf", b""]
+    for s in bad { assert utf8_len(s, 0) == 0 }
+}
+
+test "buffer levels: typed, in CAPS old and new, in SET" {
+    for (s, us) in [("1.5", 1500u32), ("20", 20000), ("500", 500000), ("0.25", 250)] { assert (buffer_parse(s) ?? 0) == us }
+    for s in ["", "20x", "0.2", "501", "10.5", "nan", "-3"] { assert buffer_parse(s).is_none() }
+    let us: [u8; 8] = [0; 8]
+    std.bytes.store_u32_le_slice(mut us, 0, 1500)
+    std.bytes.store_u32_le_slice(mut us, 4, 1000)
+    assert buffer_caps(b"\x0a\x00", us) == Buffer { level: 1500, least: 1000 }
+    assert buffer_caps(b"\x0a\x00", "") == Buffer { level: 10000, least: 10000 }
+    assert buffer_caps("", "") == Buffer { level: 50000, least: 10000 }
+    // not CAPS's length
+    assert buffer_caps(b"\x0a\x00", us[..4]) == Buffer { level: 10000, least: 10000 }
+    std.bytes.store_u32_le_slice(mut us, 0, 0)
+    assert buffer_caps(b"\x0a\x00", us) == Buffer { level: 10000, least: 10000 }
+    let b = Vec.filled(64, 0u8)
+    begin(mut b, eta.msg.SET, SND)?
+    add_buffer(mut b, 1500)?
+    add_buffer(mut b, 20000)?
+    assert b[8..18].eq(b"\x25\x04\xdc\x05\x00\x00\x1a\x02\x14\x00")
+}
+
+test "USB blocks as people type them" {
+    for (s, us) in [("auto", 0u32), ("0.125", 125), (".25", 250), ("0.5", 500), ("1", 1000), ("2", 2000), ("5", 5000), ("10", 10000)] {
+        assert (block_parse(s) ?? 1) == us
+    }
+    for s in ["", "0", "0.1", "0.375", "1.5", "3", "4", "5.5", "8", "20", "-1", "nan", "inf", "1x", "Auto"] { assert block_parse(s).is_none() }
+    assert !block_ok(0) && !block_ok(375) && !block_ok(4000)
+}
+
+test "the largest piece of an update gets through whole [7.5]" {
+    let b = Vec.filled(2048, 0u8)
+    let piece: Vec<u8> = [(i * 7).to_u8() for i in 0u64..1275]
+    begin(mut b, eta.msg.UPDATE, SND)?
+    add_u8(mut b, eta.tag.UPDATE_STEP, 2)?
+    add_u32(mut b, eta.tag.UPDATE_PLACE, 9000000)?
+    for i in 0u64..5 { add(mut b, eta.tag.UPDATE_DATA, piece[i * 255..(i + 1) * 255])? }
+    let n = packet_len(b)
+    assert n == 1302 && check(b[..n], 0)? == 1302
+    let out = Vec.filled(1275, 0u8)
+    assert join(b[..n], eta.tag.UPDATE_DATA, mut out)? == 1275 && out.view_of().eq(piece)
+    begin(mut b, eta.msg.UPDATE_STATE, RCV)?
+    assert check(b[..packet_len(b)], 0)? == 8
+}
+
+test "another system: offered in CAPS, asked for in UPDATE [6.3, 7.5]" {
+    let b = Vec.filled(2048, 0u8)
+    begin(mut b, eta.msg.CAPS, RCV)?
+    add_u8(mut b, eta.tag.NO_WAY_BACK, 1)?
+    add(mut b, eta.tag.OTHER_SYSTEM, "ode-os")?
+    add(mut b, eta.tag.SYSTEM, "beta-os 2.6.0")?
+    let n = packet_len(b)
+    assert check(b[..n], 0)? == n && b[8..19].eq(b"\x32\x01\x01\x33\x06ode-os")
+    assert Tlvs.read(b[..n])?.get(b, eta.tag.SYSTEM).eq("beta-os 2.6.0")
+}
+
+test "cycles" {
+    for us in [125u32, 250, 500, 4000] { assert cycle_ok(us) }
+    for us in [0u32, 300, 375, 4250] { assert !cycle_ok(us) }
+}

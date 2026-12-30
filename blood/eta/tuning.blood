@@ -1,0 +1,64 @@
+/// Every tuning constant in one place, with 2.8.1's values (eta_tuning.h).
+namespace eta.tuning
+
+// The clock loop.
+pub const KP_PPM_PER_MS: f64 = 28.0
+pub const KI_PPM_PER_MS_S: f64 = 0.4
+/// The same two for buffers under 10 ms.
+pub const KP_TIGHT: f64 = 300.0
+pub const KI_TIGHT: f64 = 10.0
+/// +-500 ppm.
+pub const PPB_CAP: i64 = 500_000
+/// 20 ppm/s.
+pub const SLEW_PPB_PER_S: f64 = 20_000.0
+/// STATUS reports averaged: 1 s.
+pub const LEVEL_AVG_N: u64 = 10
+/// Integration resumes inside +-20 ms after an underrun.
+pub const RESUME_BAND_MS: f64 = 20.0
+
+// Buffer levels.
+/// The default; the receiver's buffer_ms overrides it.
+pub const TARGET_MS: u32 = 50
+/// Below about 30 needs a real-time receiver (busy mode, PREEMPT_RT).
+pub const BUFFER_MIN_MS: u32 = 10
+/// What BUFFER_US can say; each receiver names its own smallest.
+pub const BUFFER_MIN_US: u32 = 250
+pub const BUFFER_MAX_MS: u32 = 500
+/// Queued to the DAC's driver; less for small buffers, see [[alsa_fill_ms]].
+pub const ALSA_FILL_MS: u32 = 20
+/// Buffers below this use 1 ms ALSA periods.
+pub const LOW_LATENCY_MS: u32 = 40
+/// SPEC 8.1: never start below this.
+pub const START_MIN_MS: u32 = 10
+/// Holds BUFFER_MAX_MS and jitter.
+pub const RX_RING_MS: u32 = 600
+pub const MAC_RING_MS: u32 = 250
+
+// The cycle.
+pub const CYCLE_NS: u64 = 500_000
+/// Sleep until this long before the deadline, then spin.
+pub const SEND_EARLY_WAKE_NS: u64 = 50_000
+
+// Timeouts.
+/// The clock freezes.
+pub const STATUS_TIMEOUT_NS: u64 = 500_000_000
+/// SPEC 12.3, T_IDLE.
+pub const RX_IDLE_TIMEOUT_NS: u64 = 2_000_000_000
+pub const LIVENESS_GRACE_S: u32 = 60
+/// Mac: an app that stops and starts again within this keeps its stream; silence goes out meanwhile, so the DAC stays open.
+pub const IO_HOLD_NS: u64 = 3_000_000_000
+/// How long the Mac's plug-in keeps its timeline running. Must be longer than IO_HOLD_NS.
+pub const IO_KEEP_NS: u64 = 10_000_000_000
+
+/// How much of a buffer level sits in the DAC driver's queue: 20 ms normally; for small buffers half the level, at
+/// least 3 ms, so the rest still covers network jitter.
+pub fn alsa_fill_ms(buffer_ms: u32) -> u32 { std.num.clamp(buffer_ms / 2, 3, ALSA_FILL_MS) }
+
+/// The same in us. Under 10 ms: half, or all but one 250 us cycle up to 750 us; busy mode tops it up all the time.
+pub fn alsa_fill_us(buffer_us: u32) -> u32 {
+    if buffer_us >= BUFFER_MIN_MS * 1000 { return alsa_fill_ms(buffer_us / 1000) * 1000 }
+    let half = buffer_us / 2
+    if half > 750 { return half }
+    let spare = if buffer_us > 500 { buffer_us - 250 } else { half }
+    std.num.min(spare, 750)
+}

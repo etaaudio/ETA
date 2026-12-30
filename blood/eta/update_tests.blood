@@ -1,0 +1,106 @@
+/// A receiver takes the right file only. The keys are for these tests.
+namespace eta.update
+
+const RECEIVER: str = "beta-os"
+
+priv fn seed(k: u8) -> [u8; 32] { [k; 32] }
+priv fn public(k: u8) -> [u8; 32] { std.crypto.ed25519_public(seed(k)) }
+
+priv fn sign(k: u8, mut f: Vec<u8>) {
+    let s = std.crypto.ed25519_sign_bytes(seed(k), f[..SIGNED])
+    let _ = std.slice.copy_bytes(mut f[SIGNED..HEADER], s)
+}
+
+/// A whole file for version `version`, signed by key `k`.
+priv fn made(k: u8, version: str) -> Vec<u8> fails { Refusal } {
+    let data = [(i * 31).to_u8() for i in 0u64..500]
+    let u = Update { system: RECEIVER, board: "pi4", version: version.clone(), length: 500, sha256: std.crypto.sha256(data), key_id: [0; 8] }
+    let _ = std.slice.copy_bytes(mut u.key_id, public(k)[..8])
+    let f = u.write()?.to_vec()
+    sign(k, mut f)
+    f.append_cloned(data)
+    f
+}
+
+/// What a receiver does with a file, in its order.
+priv fn receive(f: [u8], system: str, board: str, running: str) -> Option<Refusal> {
+    (try {
+        let u = Update.verify(f[..std.num.min(f.len(), HEADER)], [public(1), public(2)])?
+        u.allowed(system, .Some(board.clone()), running, .Some(1 << 24))?
+        u.check(f[HEADER..])?
+    }).err()
+}
+
+test "published answers for Ed25519 and SHA-256" {
+    let key: [u8; 32] = [0; 32]
+    // RFC 8032, 7.1, TEST 2
+    let _ = std.slice.copy_bytes(mut key, std.enc.hex_decode_vec("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")?)
+    let sig = std.enc.hex_decode_vec("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00")?
+    assert std.crypto.ed25519_verify_bytes(key, b"\x72", sig) == .Valid
+    assert std.crypto.ed25519_verify_bytes(key, b"\x73", sig) == .Invalid
+    // FIPS 180
+    assert std.enc.hex_str(std.crypto.sha256("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "the right file; the wrong system or board; older, the same, newer; too large" {
+    let f = made(1, "1.3.0")?
+    assert receive(f, RECEIVER, "pi4", "1.2.0").is_none()
+    assert receive(f, "lyte-os", "pi4", "1.2.0") is .Some(Refusal.System)
+    assert receive(f, RECEIVER, "pi5", "1.2.0") is .Some(Refusal.Board)
+    for running in ["1.3.0", "1.3.1-beta.1", "?"] { assert receive(f, RECEIVER, "pi4", running) is .Some(Refusal.Older) }
+    assert receive(f, RECEIVER, "pi4", "1.3.0-beta.10").is_none()
+    let u = Update.parse(f[..HEADER])?
+    assert u.board == "pi4" && u.version == "1.3.0" && u.length == 500
+    u.allowed(RECEIVER, .Some("pi4"), "1.2.0", .Some(500))?
+    assert (try u.allowed(RECEIVER, .Some("pi4"), "1.2.0", .Some(499))).err() is .Some(Refusal.Size)
+    u.allowed(RECEIVER, .None, "1.2.0", .None)?
+}
+
+test "cut short, lengthened, or one bit wrong anywhere" {
+    let f = made(1, "1.3.0")?
+    for n in 0..f.len() { assert receive(f[..n], RECEIVER, "pi4", "1.2.0") is .Some(why) && why == (if n < HEADER { Refusal.Header } else { .Data }) }
+    for i in 0..HEADER * 8 {
+        f[i / 8] ^= 1u8 << (i % 8).to_u8()
+        let why = receive(f, RECEIVER, "pi4", "1.2.0")
+        assert why is .Some(Refusal.Header | Refusal.Key | Refusal.Signature)
+        assert i / 8 < SIGNED || why is .Some(Refusal.Signature)
+        f[i / 8] ^= 1u8 << (i % 8).to_u8()
+    }
+    f.push(0)
+    assert receive(f, RECEIVER, "pi4", "1.2.0") is .Some(Refusal.Data)
+}
+
+test "keys: the second one; an unknown one, also under a known one's name; an empty slot" {
+    assert receive(made(2, "1.3.0")?, RECEIVER, "pi4", "1.2.0").is_none()
+    let f = made(3, "1.3.0")?
+    assert receive(f, RECEIVER, "pi4", "1.2.0") is .Some(Refusal.Key)
+    let _ = std.slice.copy_bytes(mut f[AT_KEY..SIGNED], public(1)[..8])
+    sign(3, mut f)
+    assert receive(f, RECEIVER, "pi4", "1.2.0") is .Some(Refusal.Signature)
+    // anyone can forge for a key of zeros: R is the neutral point, S is 0
+    for i in AT_KEY..HEADER { f[i] = 0 }
+    f[SIGNED] = 1
+    for i in 1u32..100 {
+        std.bytes.store_u32_le_slice(mut f, AT_LENGTH, i)
+        assert (try Update.verify(f[..HEADER], [[0u8; 32]])).err() is .Some(Refusal.Key)
+    }
+}
+
+test "versions in order, and what isn't one" {
+    let up = ["0.0.0", "0.0.1", "0.9.0", "0.10.0", "1.2.0-alpha.7", "1.2.0-beta.0", "1.2.0-beta.9", "1.2.0-beta.10", "1.2.0-rc.1", "1.2.0", "1.2.1-beta.1", "1.2.1", "1.10.0", "2.0.0", "999999999.0.0"]
+    let v: Vec<Version> = []
+    for s in up { v.push(Version.parse(s) ?? .{ n: [0; 3], word: "?", beta: 0 }) }
+    for i in 0..v.len() {
+        assert v[i].word != "?"
+        for j in 0..v.len() { assert v[i].order(v[j]) == i.cmp(j) }
+    }
+    for s in ["", "1", "1.2", "1.2.", ".1.2", "1..2", "1.2.3.4", "v1.2.3", " 1.2.3", "1.2.3 ", "1.2.3\n", "01.2.3", "1.2.00", "+1.2.3", "1.2.-3", "1.2.3-", "1.2.3-beta", "1.2.3-beta.", "1.2.3-beta.01", "1.2.3-beta.1.2", "1.2.3-.1", "1.2.3-Beta.1", "1.2.3-1", "1.2.3+build", "1000000000.0.0", "4294967296.0.0", "0x1.2.3"] {
+        assert Version.parse(s).is_none()
+    }
+}
+
+test "SYSTEM in CAPS" {
+    assert System.parse("beta-os 1.3.0-beta.1") is .Some(y) && y.name == "beta-os" && y.version == "1.3.0-beta.1"
+    let bad: Vec<Vec<u8>> = [b"beta-os 1.3.0\x00", b"beta-os", b"beta-os ", b" 1.3.0", b"", b"beta-os  1.3.0", b"Beta-OS 1.3.0", b"../beta 1.3.0", b"a-name-of-16-chr 1.3.0", b"\xc3\xa9 1.3.0"]
+    for s in bad { assert System.parse(s).is_none() }
+}

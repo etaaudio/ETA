@@ -1,0 +1,325 @@
+/// The Blood code against 2.8.1's C, on the same inputs: every answer must be the same, to the last bit.
+/// c/ is that C, a copy of eta-protocol b039962's common/. It is the spec: never change it.
+namespace oracle
+
+extern service C {
+    fn check(b: [u8], frame_bytes: u16) -> i32 = "eta_validate"
+    fn audio_read(b: [u8], mut out: [u64]) -> i32 = "c_audio_read"
+    fn tlvs(b: [u8], mut at: [u32], mut len: [u8]) -> i32 = "c_tlvs"
+    fn join(b: [u8], tag: u8, mut out: [u8]) -> i32 = "c_join"
+    fn begin(mut b: [u8], kind: u8, epoch: u16) -> i32 = "c_begin"
+    fn add(mut b: [u8], tag: u8, v: [u8]) -> i32 = "c_add"
+    fn utf8_len(b: [u8]) -> i32 = "c_utf8_len"
+    fn buffer_parse(s: [u8]) -> u32 = "c_buffer_parse"
+    fn block_parse(s: [u8]) -> i32 = "c_block_parse"
+    fn buffer_caps(ms: [u8], us: [u8]) -> u64 = "c_buffer_caps"
+
+    fn laps(host: u64, ring: u32, rate: u32, numer: u32, denom: u32, ppb: [i64], mut out: [u64]) -> () = "c_laps"
+    fn target(sample: u64, host: u64, ppb: i64, now: u64, rate: u32, numer: u32, denom: u32) -> i64 = "c_target"
+    fn packets(rate: u32, frame_bytes: u16, payload: u16, cycle_us: u32) -> u32 = "eta_packets_per_cycle"
+    fn split(due: u32, cap: u32, mut out: [u32]) -> u32 = "c_split"
+
+    fn sync_reset(rate: u32, step: u32, tau_ns: u64, band_ns: u32) -> () = "c_sync_reset"
+    fn sync_sample(pos: u64, played: f64, now: u64) -> () = "c_sync_sample"
+    fn sync_slip(target: i32, latency: i32) -> i32 = "c_sync_slip"
+    fn sync_lag(latency: i32) -> i32 = "c_sync_lag"
+    fn sync_drift() -> f64 = "c_sync_drift"
+    fn sync_start(rate: u32, target: i32, latency: i32) -> i64 = "eta_sync_start_frames"
+
+    fn clock_init(rate: u32, ppb: i64, integral: f64) -> () = "c_clock_init"
+    fn clock_status(sent: u64, played: u64, runs: u8, now: u64) -> i64 = "c_clock_status"
+    fn clock_sent(sent: u64, last: u64, now: u64, cycle_us: u32) -> u64 = "c_clock_sent"
+    fn clock_tick(now: u64) -> i64 = "c_clock_tick"
+    fn clock_underrun() -> () = "c_clock_underrun"
+    fn clock_target(us: u32) -> () = "c_clock_target"
+    fn clock_saved() -> f64 = "c_clock_saved"
+    fn clock_flags() -> i32 = "c_clock_flags"
+}
+
+/// ETA_E*: what C says for the same refusal.
+priv fn code(e: eta.proto.Bad) -> i32 {
+    match e { .Magic => -1, .Version => -2, .Type => -3, .Short => -4, .Tlv => -5, .Space => -6, .Format => -7 }
+}
+
+/// A packet that is mostly right: a real head and TLVs, then now and then a byte changed, the end cut off or padding.
+priv fn packet(mut r: std.rand.Rng) -> Vec<u8> {
+    let b = r.bytes_of(r.below(120) + 4)
+    if r.below(16) != 0 {
+        b[0] = 'W'
+        b[1] = 'F'
+        b[2] = 1
+    }
+    let kinds: [u8; 17] = [1, 1, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x20, 0x21, 0x7F, 0x55]
+    b[3] = kinds[r.below(17)]
+    if b.len() < 8 { return b }
+    b[7] = 0
+    if b[3] == 1 {
+        b[6] = r.below(14).to_u8()
+        return b
+    }
+    let at: u64 = 8
+    let end = 8 + r.below(b.len() - 7)
+    while at + 2 <= end {
+        b[at] = r.below(12).to_u8()
+        let n = r.below(std.num.min(end - at - 2, 20) + 1)
+        b[at + 1] = n.to_u8()
+        at += 2 + n
+    }
+    b[6] = (at - 8).to_u8()
+    if r.below(4) == 0 {
+        let i = r.below(b.len())
+        b[i] = r.next().to_u8()
+    }
+    b
+}
+
+priv fn std.rand.Rng.bytes_of(mut r: std.rand.Rng, n: u64) -> Vec<u8> { [r.next().to_u8() for _ in 0u64..n] }
+
+/// A number of any size: as many small ones as large ones.
+priv fn any_size(mut r: std.rand.Rng) -> u64 { r.next() >> r.below(64) }
+
+test "packets: what is accepted, and what is in them" {
+    let r = std.rand.seeded(1)
+    let ok: u64 = 0
+    provide { C } {
+        for _ in 0u64..300_000 {
+            let b = packet(mut r)
+            let fb = [0u16, 4, 6, 8][r.below(4)]
+            let mine = match try eta.proto.check(b, fb.to_u64()) { .Ok(n) => n.to_i32(), .Err(e) => code(e) }
+            assert C.check(b, fb) == mine
+            let f: [u64; 5] = [0; 5]
+            let rc = C.audio_read(b, mut f)
+            match try eta.proto.Audio.read(b) {
+                .Ok(h) => { assert rc == 0 && h.generation == f[0] && h.frames == f[1] && h.seq == f[2] && h.flags == f[3] && h.pos == f[4] }
+                .Err(e) => { assert rc == code(e) }
+            }
+            if mine < 0 || b[3] == 1 { continue }
+            ok += 1
+            let at: [u32; 256] = [0; 256]
+            let len: [u8; 256] = [0; 256]
+            assert C.tlvs(b, mut at, mut len) == 0
+            let t = eta.proto.Tlvs.read(b)?
+            for tag in 0u8..=255 {
+                assert t.has(tag) == (at[tag] != 0)
+                assert t.get(b, tag).eq(b[at[tag].to_u64()..at[tag].to_u64() + len[tag].to_u64()])
+            }
+            let x: [u8; 40] = [0; 40]
+            let y: [u8; 40] = [0; 40]
+            let tag = r.below(12).to_u8()
+            let n = C.join(b, tag, mut x)
+            assert n == match try eta.proto.join(b, tag, mut y) { .Ok(n) => n.to_i32(), .Err(e) => code(e) }
+            assert n < 0 || x.eq(y)
+        }
+    }
+    assert ok > 50_000
+}
+
+test "packets: made" {
+    let r = std.rand.seeded(2)
+    provide { C } {
+        for _ in 0u64..50_000 {
+            let cap = r.below(400)
+            let a = Vec.filled(cap, 0u8)
+            let b = Vec.filled(cap, 0u8)
+            let kind = r.next().to_u8()
+            let epoch = r.next().to_u16()
+            let began = C.begin(mut a, kind, epoch)
+            assert began == match try eta.proto.begin(mut b, kind, epoch) { .Ok(_) => 0, .Err(e) => code(e) }
+            if began != 0 { continue }
+            for _ in 0u64..r.below(6) {
+                let v = r.bytes_of(r.below(256))
+                let tag = r.next().to_u8()
+                assert C.add(mut a, tag, v) == match try eta.proto.add(mut b, tag, v) { .Ok(_) => 0, .Err(e) => code(e) }
+            }
+            assert a == b
+        }
+    }
+}
+
+test "text: UTF-8, buffer levels and USB blocks as typed" {
+    let r = std.rand.seeded(3)
+    provide { C } {
+        // every beginning of a character, with what can follow it
+        for c in 1u8..=255 {
+            for d in 0u8..=255 {
+                for e in [0x00u8, 0x7F, 0x80, 0xBF, 0xC0] {
+                    let b = [c, d, e, 0x80]
+                    assert C.utf8_len(b) == eta.proto.utf8_len(b, 0).to_i32()
+                }
+            }
+        }
+        let digits: [u8; 16] = b"0123456789..-+e "
+        for _ in 0u64..200_000 {
+            let s = ""
+            for _ in 0u64..r.below(6) { s.push(std.bytes.to_str([digits[r.below(16)]])?) }
+            let z = s.clone()
+            z.push("\0")
+            assert C.buffer_parse(z) == (eta.proto.buffer_parse(s) ?? 0)
+            assert C.block_parse(z) == (match eta.proto.block_parse(s) { .Some(v) => v.to_i32(), .None => -1 })
+        }
+        for i in 0u32..=600_000 {
+            let s = "${i / 1000}.${(i % 1000 + 1000).show_tail()}"
+            let z = "$s\0"
+            assert C.buffer_parse(z) == (eta.proto.buffer_parse(s) ?? 0)
+        }
+        let edges = [0u32, 249, 250, 9_999, 10_000, 10_001, 499_999, 500_000, 500_001]
+        for _ in 0u64..100_000 {
+            let ms = r.bytes_of([0u64, 2, 3][r.below(3)])
+            let us = Vec.filled([0u64, 4, 8][r.below(3)], 0u8)
+            for i in 0u64..us.len() / 4 {
+                let v = if r.below(2) == 0 { edges[r.below(9)] } else { any_size(mut r).to_u32() & 0xFFFFF }
+                std.bytes.store_u32_le_slice(mut us, 4 * i, v)
+            }
+            let b = eta.proto.buffer_caps(ms, us)
+            assert C.buffer_caps(ms, us) == (b.level.to_u64() << 32 | b.least.to_u64())
+        }
+    }
+}
+
+/// 1001 as "001".
+priv fn std.u32.show_tail(n: u32) -> str {
+    let s = "$n"
+    s[1..].clone()
+}
+
+const RATES: [u32; 11] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200]
+
+test "timeline: laps, and where it is at any moment" {
+    let r = std.rand.seeded(4)
+    provide { C } {
+        for _ in 0u64..2_000 {
+            let rate = RATES[r.below(11)]
+            let tb = [eta.timeline.Timebase { numer: 125, denom: 3 }, .{ numer: 1, denom: 1 }][r.below(2)]
+            let ppb: Vec<i64> = [r.range_i64(-500_000, 500_000) for _ in 0u64..50]
+            let theirs = Vec.filled(150, 0u64)
+            let host = any_size(mut r)
+            C.laps(host, rate / 4, rate, tb.numer, tb.denom, ppb, mut theirs)
+            let l = eta.timeline.Lap.start(host, rate / 4, rate, tb)
+            for i in 0u64..50 {
+                l.advance(ppb[i])
+                assert l.host == theirs[3 * i] && l.sample == theirs[3 * i + 1] && l.rem == theirs[3 * i + 2]
+            }
+        }
+        for _ in 0u64..1_000_000 {
+            let rate = RATES[r.below(11)]
+            let tb = [eta.timeline.Timebase { numer: 125, denom: 3 }, .{ numer: 1, denom: 1 }][r.below(2)]
+            let m = eta.timeline.Mark { sample: any_size(mut r) >> 8, host: any_size(mut r), ppb: r.range_i64(-500_000, 500_000) }
+            // up to 200 years either way
+            let dt = any_size(mut r) >> 4
+            let now = if r.below(2) == 0 { m.host.wrapping_add(dt) } else { m.host.wrapping_sub(dt) }
+            assert m.at(now, rate, tb) == C.target(m.sample, m.host, m.ppb, now, rate, tb.numer, tb.denom)
+        }
+    }
+}
+
+test "pacing: packets of a cycle, and how frames are shared" {
+    let r = std.rand.seeded(5)
+    provide { C } {
+        for rate in RATES {
+            for fb in [4u16, 6, 8] {
+                for payload in [1208u16, 1448, 1476, 8936] {
+                    for us in [125u32, 250, 500, 1000, 2000, 3000, 4000] {
+                        assert C.packets(rate, fb, payload, us) == eta.timeline.packets_per_cycle(rate, fb.to_u64(), payload.to_u64(), us)
+                    }
+                }
+            }
+        }
+        for _ in 0u64..300_000 {
+            let n = r.below(32) + 1
+            let a: [u32; 32] = [0; 32]
+            let b: [u32; 32] = [0; 32]
+            let due = r.below(6000).to_u32()
+            let cap = r.below(1117).to_u32()
+            assert C.split(due, cap, mut a[..n]) == eta.timeline.split(due, cap, mut b[..n])
+            assert a.eq(b)
+        }
+    }
+}
+
+test "sync: a follower's whole evening" {
+    let r = std.rand.seeded(6)
+    let seen: [u64; 4] = [0; 4]
+    provide { C } {
+        for _ in 0u64..60 {
+            let rate = RATES[r.below(11)]
+            let step = r.below(3).to_u32()
+            let tau = [0u64, 4_000_000_000][r.below(2)]
+            let band = [0u32, 20_000][r.below(2)]
+            C.sync_reset(rate, step, tau, band)
+            let s = eta.sync.Lag { step, tau_ns: tau, band_ns: band, ..eta.sync.Lag.new(rate) }
+            let pos: u64 = 0
+            let played = -r.range_f64(0.0, 4800.0)
+            let drift = r.range_f64(-300.0, 300.0) * 1e-6
+            let now = any_size(mut r) >> 1
+            let latency = r.range_i32(-1000, 3_000_000)
+            for _ in 0u64..20_000 {
+                let ns = 500_000 + r.below(1000) - 500
+                now = now.wrapping_add(ns)
+                let frames = rate.to_f64() * ns.to_f64() / 1e9
+                pos += frames.to_u64()
+                played += frames * (1.0 + drift) + r.range_f64(-20.0, 20.0)
+                C.sync_sample(pos, played, now)
+                s.sample(pos, played, now)
+                let target = C.sync_lag(latency) + r.range_i32(-60_000, 60_000)
+                assert s.ns(latency) == C.sync_lag(latency)
+                let slip = s.slip(target, latency)
+                assert C.sync_slip(target, latency) == (match slip { .Keep => 0, .Drop => 1, .Repeat => -1, .Realign => 2 })
+                assert s.drift.to_bits() == C.sync_drift().to_bits()
+                match slip { .Keep => { seen[0] += 1 }, .Drop => { seen[1] += 1 }, .Repeat => { seen[2] += 1 }, .Realign => { seen[3] += 1 } }
+                if r.below(5000) == 0 { played += 4000.0 }
+            }
+        }
+        for _ in 0u64..100_000 {
+            let rate = RATES[r.below(11)]
+            let a = r.next().to_i32()
+            let b = r.next().to_i32()
+            assert C.sync_start(rate, a, b) == eta.sync.start_frames(rate, a, b)
+        }
+    }
+    assert seen[1] > 100 && seen[2] > 100
+}
+
+test "clock: STATUS after STATUS" {
+    let r = std.rand.seeded(7)
+    provide { C } {
+        for _ in 0u64..200 {
+            let rate = RATES[r.below(11)]
+            let ppb = r.range_i64(-700_000, 700_000)
+            let integral = r.range_f64(-400.0, 400.0)
+            C.clock_init(rate, ppb, integral)
+            let c = eta.clock.Clock.new(rate, ppb, integral)
+            let sent: u64 = 100_000
+            let played: u64 = 100_000
+            let now: u64 = 1_000_000_000
+            for _ in 0u64..3_000 {
+                match r.below(60) {
+                    0 => {
+                        C.clock_underrun()
+                        c.underrun()
+                    }
+                    1 => {
+                        let us = any_size(mut r).to_u32() & 0xFFFFF
+                        C.clock_target(us)
+                        c.set_target_us(us)
+                    }
+                    2 => { now += r.below(3_000_000_000) }
+                    _ => {}
+                }
+                now += 100_000_000 + r.below(2_000_000)
+                sent += rate.to_u64() / 10 + r.below(rate.to_u64() / 500)
+                played += rate.to_u64() / 10 + r.below(rate.to_u64() / 500)
+                let cycle = [125u32, 250, 500, 4000][r.below(4)]
+                let last = now.wrapping_sub(r.below(6_000_000)).wrapping_add(r.below(100_000))
+                let even = c.evenly(sent, last, now, cycle)
+                assert even == C.clock_sent(sent, last, now, cycle)
+                let runs = r.below(10) == 0
+                assert c.on_status(even, played, runs, now) == C.clock_status(even, played, if runs { 1 } else { 0 }, now)
+                let later = now + r.below(700_000_000)
+                assert c.tick(later) == C.clock_tick(later)
+                assert C.clock_flags() == (if c.running { 1 } else { 0 }) + (if c.paused { 2 } else { 0 }) + (if c.frozen { 4 } else { 0 })
+                let (_, kept) = c.saved()
+                assert kept.to_bits() == C.clock_saved().to_bits()
+            }
+        }
+    }
+}

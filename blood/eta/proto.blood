@@ -1,0 +1,478 @@
+/// The wire format, version 1. docs/SPEC.md of eta-protocol decides; the numbers in brackets are its sections.
+/// It makes and checks packets. Nothing here allocates, blocks or keeps state, so all of it is safe on a real-time thread.
+namespace eta.proto
+
+pub const ETHERTYPE: u16 = 0x88B5
+pub const MAGIC: [u8; 2] = b"WF"
+pub const VERSION: u8 = 1
+pub const AUDIO_HEADER: u64 = 24
+pub const CONTROL_HEADER: u64 = 8
+pub const MAX_PACKET: u64 = 8960
+/// IPv6's smallest link (1,280) less 48: a smaller MAX_PACKET is a broken peer.
+pub const MIN_PACKET: u64 = 1232
+/// A control packet's most [2.4]; PROBE is the exception.
+pub const CONTROL_MAX: u64 = 1500
+pub const DEVICE_ID_LEN: u64 = 16
+
+/// The default cycle, and what it can be.
+pub const CYCLE_US: u32 = 500
+pub const CYCLE_MIN_US: u32 = 125
+pub const CYCLE_MAX_US: u32 = 4000
+pub const CYCLE_STEP_US: u32 = 250
+
+pub fn cycle_ok(us: u32) -> bool { us == CYCLE_MIN_US || (us != 0 && us <= CYCLE_MAX_US && us % CYCLE_STEP_US == 0) }
+
+/// Audio flags [4.1].
+pub const CYCLE_START: u32 = 1
+
+/// Why a packet is refused. Never on the wire. Silently dropped: Magic; dropped and counted: Type, Short, Tlv; Version: [3].
+@derive(Copy, Eq, Show)
+pub enum Bad {
+    /// Not an ETA packet.
+    Magic
+    Version
+    /// Unknown or reserved.
+    Type
+    /// The header claims more bytes than arrived.
+    Short
+    /// A TLV runs past the payload.
+    Tlv
+    /// The caller's buffer is too small.
+    Space
+    /// An unknown format, or a conversion that would lose bits.
+    Format
+}
+
+/// Message types [7.1].
+namespace eta.msg
+
+pub const AUDIO: u8 = 0x01
+pub const HELLO: u8 = 0x10
+pub const CAPS: u8 = 0x11
+pub const OPEN: u8 = 0x12
+pub const OPEN_OK: u8 = 0x13
+pub const CLOSE: u8 = 0x14
+pub const PROBE: u8 = 0x15
+pub const PROBE_OK: u8 = 0x16
+/// Revision 1.5: a paired sender changes the receiver's settings [7.4].
+pub const SET: u8 = 0x17
+/// Revision 1.9: to a group's follower, the leader's lag [10.3].
+pub const SYNC: u8 = 0x18
+/// Revision 1.17: a paired sender sends an update file [7.5].
+pub const UPDATE: u8 = 0x19
+pub const UPDATE_STATE: u8 = 0x1A
+pub const STATUS: u8 = 0x20
+/// Revision 1.19: from the receiver, what is missing of a song sent ahead [10.4].
+pub const NACK: u8 = 0x21
+pub const ERROR: u8 = 0x7F
+
+/// TLV tags [6.3].
+namespace eta.tag
+
+pub const VERSIONS: u8 = 0x01
+pub const NAME: u8 = 0x02
+pub const DAC_NAME: u8 = 0x03
+pub const FORMATS: u8 = 0x04
+pub const MAX_PACKET: u8 = 0x05
+pub const STATE: u8 = 0x06
+pub const GENERATION: u8 = 0x07
+pub const FORMAT: u8 = 0x08
+pub const RATE: u8 = 0x09
+pub const PACKETS_PER_CYCLE: u8 = 0x0A
+pub const CYCLE_US: u8 = 0x0B
+pub const ALSA_BUFFER: u8 = 0x0C
+pub const ALSA_PERIOD: u8 = 0x0D
+pub const PLAYED_POS: u8 = 0x10
+pub const OUTPUT_DELAY: u8 = 0x11
+pub const RING_LEVEL: u8 = 0x12
+pub const COUNTERS: u8 = 0x13
+pub const ARRIVAL_SUMMARY: u8 = 0x14
+pub const WRITE_SUMMARY: u8 = 0x15
+pub const OUTPUT_RUNNING: u8 = 0x16
+pub const PROBE_SIZE: u8 = 0x17
+pub const PAD: u8 = 0x18
+/// Revision 1.3: permanent device identifier [11.1].
+pub const DEVICE_ID: u8 = 0x19
+/// Revision 1.4: the receiver's buffer level, ms [8.1, 10.2].
+pub const BUFFER_MS: u8 = 0x1A
+/// Revision 1.5: the receiver's playback devices (list).
+pub const OUTPUTS: u8 = 0x1B
+/// Revision 1.5: a device id, in SET.
+pub const OUTPUT_ID: u8 = 0x1C
+/// Revision 1.7: empty; this OPEN may end another sender's stream [11].
+pub const TAKEOVER: u8 = 0x1D
+/// Revision 1.8: 16 bytes, the same for every sender on one computer [11.3].
+pub const HOST_ID: u8 = 0x1E
+/// Revision 1.8: in SET, the DEVICE_ID of a waiting sender to pair.
+pub const PAIR_ID: u8 = 0x1F
+pub const ERROR_CODE: u8 = 0x20
+pub const ERROR_TEXT: u8 = 0x21
+/// Revision 1.8: in CAPS, a sender waiting to pair: DEVICE_ID (16), the name's length (1), the name.
+pub const WAITING: u8 = 0x22
+/// Revision 1.9: in STATUS, lag ns (signed 4), then slips (4) [10.3].
+pub const SYNC_LAG: u8 = 0x23
+/// Revision 1.9: in SYNC, the lag to hold, ns (signed 4).
+pub const TARGET_LAG: u8 = 0x24
+/// Revision 1.12: the buffer level, us (4); in CAPS then the smallest it can do (4).
+pub const BUFFER_US: u8 = 0x25
+/// Revision 1.13: the USB block, us (4); in CAPS then the one asked for (4), 0 = automatic.
+pub const BLOCK_US: u8 = 0x26
+/// Revision 1.17: "beta-os 1.2.0".
+pub const SYSTEM: u8 = 0x27
+// These five: [7.5].
+pub const UPDATE_STEP: u8 = 0x28
+pub const UPDATE_HEADER: u8 = 0x29
+pub const UPDATE_PLACE: u8 = 0x2A
+pub const UPDATE_DATA: u8 = 0x2B
+pub const UPDATE_RESULT: u8 = 0x2C
+/// Revision 1.18: in CAPS, the largest USB block it takes, us (4); without it 2000.
+pub const BLOCK_MAX_US: u8 = 0x2D
+/// Revision 1.19 [10.4]: in CAPS, about how much music it can store (8).
+pub const AHEAD_BYTES: u8 = 0x2E
+/// In OPEN how far ahead the sender would send, in OPEN_OK how far it may, frames (4).
+pub const AHEAD_FRAMES: u8 = 0x2F
+/// In NACK, a list: position (8), frames (4).
+pub const MISSING: u8 = 0x30
+/// In STATUS: everything before this position has arrived (8).
+pub const ARRIVED_TO: u8 = 0x31
+/// Revision 1.20 [7.5]: in CAPS, 1 = the other system on the card had its one start and didn't stay (1).
+pub const NO_WAY_BACK: u8 = 0x32
+/// Revision 1.20: "ode-os"; in CAPS, another system that can be started; in UPDATE, the one to start.
+pub const OTHER_SYSTEM: u8 = 0x33
+
+/// A receiver's states, in STATE [6.3].
+namespace eta.state
+
+pub const UNPAIRED: u8 = 0
+pub const IDLE: u8 = 1
+pub const STREAMING: u8 = 2
+pub const NO_DAC: u8 = 3
+
+/// UPDATE_STEP [SPEC 7.5].
+namespace eta.step
+
+pub const BEGIN: u8 = 1
+pub const PIECE: u8 = 2
+pub const END: u8 = 3
+pub const KEEP: u8 = 4
+/// Revision 1.20.
+pub const SWITCH: u8 = 5
+
+/// UPDATE_RESULT; REFUSED comes with an [[eta.update.Refusal]].
+namespace eta.result
+
+pub const RECEIVING: u8 = 1
+pub const WRITING: u8 = 2
+pub const WRITTEN: u8 = 3
+pub const KEPT: u8 = 4
+pub const REFUSED: u8 = 5
+
+/// Errors on the wire, in ERROR_CODE [9.1].
+namespace eta.err
+
+pub const UNSUPPORTED_VERSION: u16 = 1
+pub const UNSUPPORTED_FORMAT: u16 = 2
+pub const NOT_PAIRED: u16 = 3
+pub const NO_DAC: u16 = 4
+pub const BAD_PACKET_SIZE: u16 = 5
+pub const INTERNAL: u16 = 6
+/// Another paired sender is streaming: try again later.
+pub const BUSY: u16 = 7
+/// SET out of range, or an unknown device [7.4].
+pub const BAD_SETTING: u16 = 8
+/// Revision 1.7: another sender's OPEN with TAKEOVER ended our stream.
+pub const TAKEN_OVER: u16 = 9
+
+namespace eta.proto
+
+/// Formats on the wire [5.1]. DSD: 32-bit words, by byte order.
+@derive(Copy, Eq, Show)
+pub enum Format { S16, S24Packed, S24, S32, DsdBe, DsdLe }
+
+pub fn Format.code(f: Format) -> u8 {
+    match f { .S16 => 0x01, .S24Packed => 0x02, .S24 => 0x03, .S32 => 0x04, .DsdBe => 0x10, .DsdLe => 0x11 }
+}
+
+pub fn Format.from_code(c: u8) -> Option<Format> {
+    match c {
+        0x01 => .Some(.S16)
+        0x02 => .Some(.S24Packed)
+        0x03 => .Some(.S24)
+        0x04 => .Some(.S32)
+        0x10 => .Some(.DsdBe)
+        0x11 => .Some(.DsdLe)
+        _ => .None
+    }
+}
+
+/// Bytes of a stereo frame.
+pub fn Format.frame_bytes(f: Format) -> u64 {
+    match f { .S16 => 4, .S24Packed => 6, .S24 | .S32 | .DsdBe | .DsdLe => 8 }
+}
+
+/// A byte of silence [5.3].
+pub fn Format.silence(f: Format) -> u8 { if f is .DsdBe | .DsdLe { 0x69 } else { 0 } }
+
+priv fn put_u64(mut b: [u8], at: u64, v: u64) {
+    std.bytes.store_u32_le_slice(mut b, at, v.to_u32())
+    std.bytes.store_u32_le_slice(mut b, at + 4, (v >> 32).to_u32())
+}
+
+priv fn put_head(mut b: [u8], kind: u8) {
+    b[0] = MAGIC[0]
+    b[1] = MAGIC[1]
+    b[2] = VERSION
+    b[3] = kind
+}
+
+/// The checks every packet gets first [3]. What it is: one of `eta.msg`.
+pub fn kind_of(b: [u8]) -> u8 fails { Bad } {
+    if b.len() < 4 || b[0] != MAGIC[0] || b[1] != MAGIC[1] { fail .Magic }
+    if b[2] != VERSION { fail .Version }
+    match b[3] {
+        eta.msg.AUDIO | eta.msg.HELLO | eta.msg.CAPS | eta.msg.OPEN | eta.msg.OPEN_OK | eta.msg.CLOSE | eta.msg.PROBE
+        | eta.msg.PROBE_OK | eta.msg.SET | eta.msg.SYNC | eta.msg.UPDATE | eta.msg.UPDATE_STATE | eta.msg.STATUS
+        | eta.msg.NACK | eta.msg.ERROR => b[3]
+        _ => fail .Type
+    }
+}
+
+/// An AUDIO packet's header [4.1].
+@derive(Copy, Eq, Show)
+pub struct Audio {
+    pub generation: u16
+    pub frames: u16
+    pub seq: u32
+    pub flags: u32
+    pub pos: u64
+}
+
+/// Into the first AUDIO_HEADER bytes of `b`.
+pub fn Audio.write(h: Audio, mut b: [u8]) {
+    put_head(mut b, eta.msg.AUDIO)
+    std.bytes.store_u16_le_slice(mut b, 4, h.generation)
+    std.bytes.store_u16_le_slice(mut b, 6, h.frames)
+    std.bytes.store_u32_le_slice(mut b, 8, h.seq)
+    std.bytes.store_u32_le_slice(mut b, 12, h.flags)
+    put_u64(mut b, 16, h.pos)
+}
+
+/// It doesn't check that the samples are all there: [[check]] does.
+pub fn Audio.read(b: [u8]) -> Audio fails { Bad } {
+    if kind_of(b)? != eta.msg.AUDIO { fail .Type }
+    if b.len() < AUDIO_HEADER { fail .Short }
+    Audio {
+        generation: std.bytes.load_u16_le(b, 4)
+        frames: std.bytes.load_u16_le(b, 6)
+        seq: std.bytes.load_u32_le(b, 8)
+        flags: std.bytes.load_u32_le(b, 12)
+        pos: std.bytes.load_u64_le(b, 16)
+    }
+}
+
+/// A control packet's header [6.1].
+@derive(Copy, Eq, Show)
+pub struct Control {
+    pub kind: u8
+    pub epoch: u16
+    /// Of the payload, after the header's 8 bytes.
+    pub length: u16
+}
+
+pub fn Control.read(b: [u8]) -> Control fails { Bad } {
+    let kind = kind_of(b)?
+    if kind == eta.msg.AUDIO { fail .Type }
+    if b.len() < CONTROL_HEADER || packet_len(b) > b.len() { fail .Short }
+    Control { kind, epoch: std.bytes.load_u16_le(b, 4), length: std.bytes.load_u16_le(b, 6) }
+}
+
+/// Starts a control packet in `b`; the `add` functions append to it. `b` must hold all of it.
+pub fn begin(mut b: [u8], kind: u8, epoch: u16) fails { Bad } {
+    if b.len() < CONTROL_HEADER { fail .Space }
+    put_head(mut b, kind)
+    std.bytes.store_u16_le_slice(mut b, 4, epoch)
+    std.bytes.store_u16_le_slice(mut b, 6, 0)
+}
+
+/// The length of the control packet in `b` so far.
+pub fn packet_len(b: [u8]) -> u64 { CONTROL_HEADER + std.bytes.load_u16_le(b, 6).to_u64() }
+
+/// Makes room for a TLV of `n` bytes and says where its value goes.
+priv fn grow(mut b: [u8], tag: u8, n: u64) -> u64 fails { Bad } {
+    let at = packet_len(b) + 2
+    if n > 255 || at + n > b.len() || at + n - CONTROL_HEADER > 0xFFFF { fail .Space }
+    b[at - 2] = tag
+    b[at - 1] = n.to_u8()
+    std.bytes.store_u16_le_slice(mut b, 6, (at + n - CONTROL_HEADER).to_u16())
+    at
+}
+
+pub fn add(mut b: [u8], tag: u8, value: [u8]) fails { Bad } {
+    let at = grow(mut b, tag, value.len())?
+    let _ = std.slice.copy_bytes(mut b[at..at + value.len()], value)
+}
+
+/// PAD, and COUNTERS that are all zero.
+pub fn add_zeros(mut b: [u8], tag: u8, n: u64) fails { Bad } {
+    let at = grow(mut b, tag, n)?
+    std.slice.fill(mut b[at..at + n], 0)
+}
+
+pub fn add_u8(mut b: [u8], tag: u8, v: u8) fails { Bad } {
+    let at = grow(mut b, tag, 1)?
+    b[at] = v
+}
+
+pub fn add_u16(mut b: [u8], tag: u8, v: u16) fails { Bad } {
+    let at = grow(mut b, tag, 2)?
+    std.bytes.store_u16_le_slice(mut b, at, v)
+}
+
+pub fn add_u32(mut b: [u8], tag: u8, v: u32) fails { Bad } {
+    let at = grow(mut b, tag, 4)?
+    std.bytes.store_u32_le_slice(mut b, at, v)
+}
+
+pub fn add_u64(mut b: [u8], tag: u8, v: u64) fails { Bad } {
+    let at = grow(mut b, tag, 8)?
+    put_u64(mut b, at, v)
+}
+
+/// A TLV: its value is `len` bytes of the packet from `at` on.
+@derive(Copy, Eq, Show)
+pub struct Tlv {
+    pub tag: u8
+    pub at: u64
+    pub len: u64
+}
+
+/// The TLV at `at`, which moves on to the next. Begin with CONTROL_HEADER; `.None` at the payload's end.
+pub fn next_tlv(b: [u8], mut at: u64) -> Option<Tlv> fails { Bad } {
+    if b.len() < CONTROL_HEADER || packet_len(b) > b.len() { fail .Short }
+    let end = packet_len(b)
+    if at >= end { return .None }
+    if at + 2 > end || at + 2 + b[at + 1].to_u64() > end { fail .Tlv }
+    let t = Tlv { tag: b[at], at: at + 2, len: b[at + 1].to_u64() }
+    at = t.at + t.len
+    .Some(t)
+}
+
+/// A control packet's TLVs by tag. One that is repeated has its last value [6.2]; a list has them all, see [[join]].
+pub struct Tlvs {
+    /// Where the value begins in the packet; 0: there is none.
+    priv at: [u32; 256]
+    priv len: [u8; 256]
+}
+
+pub fn Tlvs.read(b: [u8]) -> Tlvs fails { Bad } {
+    let t = Tlvs { at: [0; 256], len: [0; 256] }
+    let at = CONTROL_HEADER
+    while next_tlv(b, mut at)? is .Some(v) {
+        t.at[v.tag] = v.at.to_u32()
+        t.len[v.tag] = v.len.to_u8()
+    }
+    t
+}
+
+pub fn Tlvs.has(t: Tlvs, tag: u8) -> bool { t.at[tag] != 0 }
+
+/// Its value in `b`, the packet it was read from; nothing if it isn't there. A tag can also be there with no value.
+pub fn Tlvs.get(t: Tlvs, b: [u8], tag: u8) -> [u8] from { b } {
+    let at = t.at[tag].to_u64()
+    b[at..at + t.len[tag].to_u64()]
+}
+
+/// A list tag (VERSIONS, FORMATS) with its repeats one after another in `out`. How many bytes.
+pub fn join(b: [u8], tag: u8, mut out: [u8]) -> u64 fails { Bad } {
+    let at = CONTROL_HEADER
+    let n: u64 = 0
+    while next_tlv(b, mut at)? is .Some(t) {
+        if t.tag != tag { continue }
+        if n + t.len > out.len() { fail .Space }
+        n += std.slice.copy_bytes(mut out[n..n + t.len], b[t.at..t.at + t.len])
+    }
+    n
+}
+
+/// The whole check for what arrives. `b` can have Ethernet's padding at its end [2.3]; the packet's real length comes back.
+/// `frame_bytes`: the stream's, or 0 not to check that the samples are there.
+pub fn check(b: [u8], frame_bytes: u64) -> u64 fails { Bad } {
+    if kind_of(b)? == eta.msg.AUDIO {
+        let real = AUDIO_HEADER + Audio.read(b)?.frames.to_u64() * frame_bytes
+        if real > b.len() { fail .Short }
+        return real
+    }
+    let _ = Control.read(b)?
+    let at = CONTROL_HEADER
+    while next_tlv(b, mut at)? is .Some(_) {}
+    packet_len(b)
+}
+
+/// The length of the UTF-8 character at `at` (1 to 4 bytes), or 0 if there isn't a valid one. Names from the network are UTF-8 [5]:
+/// status JSON keeps the characters that are, and replaces only the rest.
+pub fn utf8_len(b: [u8], at: u64) -> u64 {
+    if at >= b.len() { return 0 }
+    let next = std.bytes.utf8_step(b, at) ?? at
+    next - at
+}
+
+/// HOST_ID from the machine's own id [11.3]: the same for every sender on one computer.
+/// ponytail: FNV-1a, not a cryptographic hash. It only has to be the same and not show the raw id; like DEVICE_ID it proves nothing [14].
+pub fn host_id(machine: [u8]) -> [u8; 16] {
+    let id: [u8; 16] = [0; 16]
+    let half: u64 = 0
+    for seed in [0xcbf29ce484222325u64, 0x84222325cbf29ce4] {
+        let x = seed
+        for c in b"eta-host:" { x = (x ^ c.to_u64()).wrapping_mul(0x100000001b3) }
+        for c in machine { x = (x ^ c.to_u64()).wrapping_mul(0x100000001b3) }
+        put_u64(mut id, half, x)
+        half += 8
+    }
+    id
+}
+
+/// A number as people type it.
+priv fn typed(s: str) -> Option<f64> { (try std.num.parse_f64(s.trim_start())).ok() }
+
+/// A buffer level as people type it, "1.5" or "20" ms, in us (revision 1.12). From 10 ms up it is whole, as BUFFER_MS carries it.
+pub fn buffer_parse(s: str) -> Option<u32> {
+    let ms = typed(s)?
+    if !(ms >= 0.25 && ms <= 500.0) { return .None }
+    let us = (ms * 1000.0 + 0.5).to_u32()
+    if us >= 10_000 && us % 1000 != 0 { .None } else { .Some(us) }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Buffer {
+    /// The level the receiver asks for, us.
+    pub level: u32
+    /// The smallest it can do; 10 ms if it doesn't say.
+    pub least: u32
+}
+
+/// From CAPS's BUFFER_MS and BUFFER_US, each empty if it isn't there.
+pub fn buffer_caps(ms: [u8], us: [u8]) -> Buffer {
+    if us.len() == 8 {
+        let level = std.bytes.load_u32_le(us, 0)
+        let least = std.bytes.load_u32_le(us, 4)
+        if level >= 250 && level <= 500_000 && least >= 250 { return Buffer { level, least: std.num.min(least, 10_000) } }
+    }
+    let v = if ms.len() == 2 { std.bytes.load_u16_le(ms, 0).to_u32() } else { 0 }
+    Buffer { level: (if v != 0 { v } else { eta.tuning.TARGET_MS }) * 1000, least: 10_000 }
+}
+
+/// A level into a SET: BUFFER_MS from 10 ms up, which every receiver with SET knows, else BUFFER_US.
+pub fn add_buffer(mut b: [u8], us: u32) fails { Bad } {
+    if us < 10_000 { add_u32(mut b, eta.tag.BUFFER_US, us)? } else { add_u16(mut b, eta.tag.BUFFER_MS, (us / 1000).to_u16())? }
+}
+
+/// A USB block, us. 5000 and 10000 only for a receiver whose BLOCK_MAX_US says so.
+pub fn block_ok(us: u32) -> bool { us is 125 | 250 | 500 | 1000 | 2000 | 5000 | 10_000 }
+
+/// A USB block (revision 1.13) as people type it, "0.125" to "10" ms or "auto", in us; 0: automatic.
+pub fn block_parse(s: str) -> Option<u32> {
+    if s == "auto" { return .Some(0) }
+    let v = typed(s)? * 1000.0
+    let us = v.to_u32()
+    if us.to_f64() == v && block_ok(us) { .Some(us) } else { .None }
+}

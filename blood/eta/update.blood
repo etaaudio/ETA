@@ -1,0 +1,222 @@
+/// Update files (.update): read, check and compare. Their layout: docs/update.md; sending one: SPEC 7.5.
+/// A header of 180 bytes, then at once the system file it describes. No I/O.
+///
+/// Before a release: Blood's Ed25519 is unaudited. 2.8.1 uses Monocypher, which is.
+namespace eta.update
+
+pub const HEADER: u64 = 180
+/// The signature covers the bytes before it.
+pub const SIGNED: u64 = 116
+/// Of the system file, in one UPDATE.
+pub const PIECE_MAX: u64 = 1275
+/// The last byte is the layout's version.
+const MAGIC: [u8; 8] = b"ETAUPD\x00\x01"
+const AT_SYSTEM: u64 = 8
+const AT_BOARD: u64 = 24
+const AT_VERSION: u64 = 40
+const AT_LENGTH: u64 = 72
+const AT_SHA: u64 = 76
+const AT_KEY: u64 = 108
+/// Of a system's or board's name, and of a version.
+const NAME_MAX: u64 = 15
+const VERSION_MAX: u64 = 31
+
+/// Why an update is refused; UPDATE_RESULT carries it. From Trial on, only the receiver itself can tell.
+@derive(Copy, Eq, Show)
+pub enum Refusal {
+    /// Not an update file, damaged, or a layout this program doesn't know.
+    Header
+    /// Signed with a key that isn't in the list.
+    Key
+    Signature
+    System
+    Board
+    /// Older than the running version, or the same.
+    Older
+    /// Larger than the place for it.
+    Size
+    /// The system file's length or SHA-256 isn't the header's.
+    Data
+    /// The receiver is itself on trial.
+    Trial
+    /// A stream is open, or another computer is updating.
+    Busy
+    /// A piece or an end without a begin, or given up: begin again.
+    NotBegun
+    /// The card can't be written or read back.
+    Write
+}
+
+/// 1 to 12.
+pub fn Refusal.code(r: Refusal) -> u8 {
+    match r {
+        .Header => 1, .Key => 2, .Signature => 3, .System => 4, .Board => 5, .Older => 6
+        .Size => 7, .Data => 8, .Trial => 9, .Busy => 10, .NotBegun => 11, .Write => 12
+    }
+}
+
+@derive(Eq, Show)
+pub struct Update {
+    pub system: str
+    pub board: str
+    pub version: str
+    /// Of the system file; never 0.
+    pub length: u32
+    /// Of the system file.
+    pub sha256: [u8; 32]
+    /// The public key's first 8 bytes.
+    pub key_id: [u8; 8]
+}
+
+/// "1.2.0", "1.3.0-beta.1": three numbers, then for a pre-release a word of a-z and a number.
+@derive(Eq, Show)
+pub struct Version {
+    pub n: [u32; 3]
+    /// Empty: a release.
+    pub word: str
+    pub beta: u32
+}
+
+/// A number without leading zeros, 9 digits at most; `at` moves past it.
+priv fn number(s: [u8], mut at: u64) -> Option<u32> {
+    let from = at
+    let n: u32 = 0
+    while at < s.len() && s[at] >= '0' && s[at] <= '9' {
+        if at - from == 9 || (at - from == 1 && n == 0) { return .None }
+        n = n * 10 + (s[at] - '0').to_u32()
+        at += 1
+    }
+    if at == from { .None } else { .Some(n) }
+}
+
+priv fn take(s: [u8], mut at: u64, c: u8) -> bool {
+    let yes = at < s.len() && s[at] == c
+    if yes { at += 1 }
+    yes
+}
+
+/// `.None` for anything that isn't one.
+pub fn Version.parse(s: [u8]) -> Option<Version> {
+    let v = Version { n: [0; 3], word: "", beta: 0 }
+    let at: u64 = 0
+    for i in 0u64..3 {
+        if i > 0 && !take(s, mut at, '.') { return .None }
+        v.n[i] = number(s, mut at)?
+    }
+    if at == s.len() { return .Some(v) }
+    if !take(s, mut at, '-') { return .None }
+    let from = at
+    while at < s.len() && s[at] >= 'a' && s[at] <= 'z' { at += 1 }
+    if at == from || at - from > VERSION_MAX { return .None }
+    v.word = std.bytes.to_str(s[from..at]) ?? ""
+    if !take(s, mut at, '.') { return .None }
+    v.beta = number(s, mut at)?
+    if at == s.len() { .Some(v) } else { .None }
+}
+
+/// A pre-release is older than its release.
+pub fn Version.order(a: Version, b: Version) -> std.Ordering {
+    for i in 0u64..3 {
+        if a.n[i] != b.n[i] { return a.n[i].cmp(b.n[i]) }
+    }
+    if a.word.is_empty() && b.word.is_empty() { return .Equal }
+    if a.word.is_empty() { return .Greater }
+    if b.word.is_empty() { return .Less }
+    std.text.cmp(a.word, b.word).then(a.beta.cmp(b.beta))
+}
+
+/// a-z, 0-9 and '-' inside: such a name is safe in a path, a log or JSON.
+priv fn name_ok(s: [u8]) -> bool {
+    let n = s.len()
+    if n == 0 || n > NAME_MAX || s[0] == '-' || s[n - 1] == '-' { return false }
+    s.all({ c => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' })
+}
+
+/// A field with zeros behind its text, one at least.
+priv fn text(b: [u8]) -> str fails { Refusal } {
+    let n = std.bytes.find_byte(b, 0, b.len(), 0)
+    if n >= b.len() || b[n..].any({ c => c != 0 }) { fail .Header }
+    std.bytes.to_str(b[..n]) catch { std.Malformed { .. } => { fail .Header } }
+}
+
+priv fn form_ok(u: Update) -> bool {
+    name_ok(u.system) && name_ok(u.board) && u.version.len() <= VERSION_MAX && Version.parse(u.version).is_some() && u.length != 0
+}
+
+/// Reads a header. Only its form is checked: until [[Update.verify]], anyone may have written what it says.
+pub fn Update.parse(b: [u8]) -> Update fails { Refusal } {
+    if b.len() != HEADER || !b[..8].eq(MAGIC) { fail .Header }
+    let u = Update {
+        system: text(b[AT_SYSTEM..AT_BOARD])?
+        board: text(b[AT_BOARD..AT_VERSION])?
+        version: text(b[AT_VERSION..AT_LENGTH])?
+        length: std.bytes.load_u32_le(b, AT_LENGTH)
+        sha256: [0; 32]
+        key_id: [0; 8]
+    }
+    let _ = std.slice.copy_bytes(mut u.sha256, b[AT_SHA..AT_KEY])
+    let _ = std.slice.copy_bytes(mut u.key_id, b[AT_KEY..SIGNED])
+    if !form_ok(u) { fail .Header }
+    u
+}
+
+/// The same, and signed by one of `keys`. It works on a copy, so memory that another program can still change is safe: use what this gives
+/// afterwards, never `b` again. An all-zero key, a slot not filled in, never matches: it would accept forgeries.
+pub fn Update.verify(b: [u8], keys: [[u8; 32]]) -> Update fails { Refusal } {
+    let h: [u8; 180] = [0; 180]
+    if b.len() != HEADER { fail .Header }
+    let _ = std.slice.copy_bytes(mut h, b)
+    let u = Update.parse(h)?
+    let why = Refusal.Key
+    for key in keys {
+        if key.all({ c => c == 0 }) || !key[..8].eq(u.key_id) { continue }
+        if std.crypto.ed25519_verify_bytes(key, h[..SIGNED], h[SIGNED..]) == .Valid { return u }
+        why = .Signature
+    }
+    fail why
+}
+
+/// Is it for this system and board, newer than the running version, and at most `room` bytes? `.None`: not checked, the sender doesn't know.
+pub fn Update.allowed(u: Update, system: str, board: Option<str>, running: str, room: Option<u32>) fails { Refusal } {
+    if u.system != system { fail .System }
+    if board is .Some(b) && u.board != b { fail .Board }
+    let .Some(new) = Version.parse(u.version) else { fail .Older }
+    // can't tell: no
+    let .Some(old) = Version.parse(running) else { fail .Older }
+    if new.order(old) != .Greater { fail .Older }
+    if room is .Some(n) && u.length > n { fail .Size }
+}
+
+/// Is this the system file it describes? For one read in parts, use std.crypto.Sha256.
+pub fn Update.check(u: Update, data: [u8]) fails { Refusal } {
+    if data.len() != u.length.to_u64() || std.crypto.sha256(data) != u.sha256 { fail .Data }
+}
+
+/// The header, with zeros for the signature. For the tool that signs.
+pub fn Update.write(u: Update) -> [u8; 180] fails { Refusal } {
+    if !form_ok(u) { fail .Header }
+    let b: [u8; 180] = [0; 180]
+    let _ = std.slice.copy_bytes(mut b[..8], MAGIC)
+    let _ = std.slice.copy_bytes(mut b[AT_SYSTEM..AT_SYSTEM + u.system.len()], u.system)
+    let _ = std.slice.copy_bytes(mut b[AT_BOARD..AT_BOARD + u.board.len()], u.board)
+    let _ = std.slice.copy_bytes(mut b[AT_VERSION..AT_VERSION + u.version.len()], u.version)
+    std.bytes.store_u32_le_slice(mut b, AT_LENGTH, u.length)
+    let _ = std.slice.copy_bytes(mut b[AT_SHA..AT_KEY], u.sha256)
+    let _ = std.slice.copy_bytes(mut b[AT_KEY..SIGNED], u.key_id)
+    b
+}
+
+/// What a receiver runs.
+@derive(Eq, Show)
+pub struct System {
+    pub name: str
+    pub version: str
+}
+
+/// CAPS SYSTEM, "beta-os 1.2.0": anyone can have sent it.
+pub fn System.parse(b: [u8]) -> Option<System> {
+    let at = std.bytes.find_byte(b, 0, b.len(), ' ')
+    if at >= b.len() || !name_ok(b[..at]) || b.len() - at - 1 > VERSION_MAX || Version.parse(b[at + 1..]).is_none() { return .None }
+    // both are ASCII
+    .Some(.{ name: std.bytes.to_str(b[..at]) ?? "", version: std.bytes.to_str(b[at + 1..]) ?? "" })
+}
