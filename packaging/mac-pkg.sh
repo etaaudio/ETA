@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build the Mac installer, ETA-<version>-macOS.pkg:  sh packaging/mac-pkg.sh [outdir]
 # For this Mac's chip; ARCH=x86_64 (Intel) or ARCH=arm64 for the other, with -x86_64 in the name for Intel.
-# eta-player makes it (its packaging/macos-pkg.sh). From here come ETA's version, which "Check for Updates…" compares, and eta-tui.
+# eta-player makes it (its packaging/macos-pkg.sh). From here come ETA's version, which "Check for Updates…" compares, eta-tui, and
+# ETA's add-ons (packaging/addons.txt).
 set -eu
 cd "$(dirname "$0")/.."
 sh packaging/check-parts.sh
@@ -14,5 +15,9 @@ TUI=$PWD/eta-receiver/tools/eta-tui/target/$rt/release/eta-tui
         && /usr/bin/strip -S -x "$TUI") \
     || { echo "eta-tui didn't build for $ARCH: rustup target add $rt" >&2; exit 1; }
 VERSION=$(cat VERSION) TUIMAN=$PWD/eta-receiver/man/eta-tui.1
-export ARCH TUI TUIMAN VERSION
+BUNDLED=$PWD/build/addons-mac
+sh packaging/addons.sh get mac "$BUNDLED" >&2
+export ARCH TUI TUIMAN VERSION BUNDLED
 sh eta-player/packaging/macos-pkg.sh "$out"
+# In the app after it was signed, each as it was: an eta-player that doesn't know BUNDLED would leave them out, and say nothing
+sh packaging/addons.sh check mac "eta-player/mac/build/$ARCH/ETA Player.app/Contents/Resources/Add-ons" >&2
