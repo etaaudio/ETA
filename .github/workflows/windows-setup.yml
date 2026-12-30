@@ -4,7 +4,7 @@ name: Windows installer
 # on pull requests that touch Windows code or its packaging, and by hand.
 on:
   pull_request:
-    paths: ['windows/**', 'packaging/windows*', 'packaging/windows/**', 'packaging/get-eta.ps1', 'tests/windows_*', 'eta-sender', 'eta-receiver', 'eta-player', '.github/workflows/windows-setup.yml']
+    paths: ['windows/**', 'packaging/windows*', 'packaging/windows/**', 'packaging/addons.*', 'packaging/licenses/**', 'packaging/get-eta.ps1', 'tests/windows_*', 'eta-sender', 'eta-receiver', 'eta-player', '.github/workflows/windows-setup.yml']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -39,7 +39,7 @@ jobs:
         with:
           msystem: UCRT64
           path-type: inherit   # powershell (Compress-Archive) and Windows' own tools
-          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-rust make
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-rust make openssl
       - name: Inno Setup
         shell: pwsh
         run: if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) { choco install innosetup -y --no-progress }

@@ -77,7 +77,11 @@ try {
     Expect 'eta-tui is open: nothing changed' (Run $setup) 102 "uninstaller, other files, $whole"
     if (-not $sender -or "$sender" -ne "$((Get-Process eta-send -ErrorAction SilentlyContinue).Id)") { Write-Host 'FAIL: eta-tui is open: the sender was stopped'; $fails++ }
     if (-not $tui.HasExited) { $tui.Kill(); $tui.WaitForExit() }
+    $mine = "$env:LOCALAPPDATA\ETA\Add-ons\eta-filter\version"   # an update leaves the user's own add-ons alone, and brings ETA's back
+    New-Item -ItemType Directory -Force (Split-Path $mine) | Out-Null; Set-Content $mine 'the user''s own'
+    Set-Content "$dest\Add-ons\eta-filter\version" 'another version'
     Expect 'eta-tui is closed: updated' (Run $setup) 0 "uninstaller, files, $whole"
+    if ((Get-Content $mine) -ne 'the user''s own') { Write-Host "FAIL: an update changed the user's own add-on"; $fails++ }
     Expect 'removed' (Run $uninstall) 0 ''
 
     # The one with the driver. install.ps1 goes by what bcdedit says, so off can be tried without a restart

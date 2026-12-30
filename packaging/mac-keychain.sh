@@ -2,7 +2,7 @@
 # ETA's signing key on a Mac, for one job, from this repository's secrets, where eta-player's packaging/mac-sign.sh looks for it.
 #   sh packaging/mac-keychain.sh secrets             names every secret that is missing; any computer
 #   sh packaging/mac-keychain.sh make                the keychain, from ETA_SIGNING_P12 (base64 of a .p12) and ETA_SIGNING_P12_PASSWORD
-#   sh packaging/mac-keychain.sh check <pkg> <arch>  the ETA Player in an installer is signed with ETA's certificate, for this chip
+#   sh packaging/mac-keychain.sh check <pkg> <arch>  the ETA Player in an installer is signed with ETA's certificate, for this chip, and has ETA's add-ons
 #   sh packaging/mac-keychain.sh remove
 # make and remove run on a GitHub-hosted Mac, which is thrown away, or with ETA_SIGNING, a folder in the job's own (RUNNER_TEMP). Our own Mac stays: its
 # other keychains are neither opened nor changed, and the list of those that are searched keeps every one of them.
@@ -58,6 +58,7 @@ check)
     grep -q "^ *\"$cert\"," eta-player/mac/App/MetaEngine.swift || fail "ETA Player doesn't know the certificate $cert: MetaEngine.swift"
     codesign --verify --strict -R="certificate leaf = H\"$cert\"" "$app" || fail "$2: not signed with ETA's key"
     [ "$(lipo -archs "$app/Contents/MacOS/ETA Player")" = "$3" ] || fail "$2: not for $3"
+    sh packaging/addons.sh check mac "$app/Contents/Resources/Add-ons" || fail "$2: not with ETA's add-ons, each as it was signed"
     echo "ok: $(basename "$2") is signed with ETA's key, for $3" ;;
 remove)
     ours remove

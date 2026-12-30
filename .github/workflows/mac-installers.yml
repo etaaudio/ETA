@@ -8,7 +8,7 @@ name: Mac installers
 # release.yml calls it for a tag, and takes the installers from it.
 on:
   pull_request:
-    paths: ['.github/workflows/mac-installers.yml', '.github/workflows/release.yml', 'packaging/mac-keychain.sh', 'packaging/mac-pkg.sh', 'packaging/mac-signed.sh', 'tests/mac_keychain_test.sh']
+    paths: ['.github/workflows/mac-installers.yml', '.github/workflows/release.yml', 'packaging/mac-keychain.sh', 'packaging/mac-pkg.sh', 'packaging/mac-signed.sh', 'packaging/addons.*', 'tests/mac_keychain_test.sh']
   workflow_dispatch:
   workflow_call:
     secrets:   # not `required`: the job below names the missing one
