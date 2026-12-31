@@ -203,9 +203,13 @@ priv fn busy_checks(cpu: i64, fair: str) -> str needs { std.sys.Fs, std.sys.Stdi
 
 // ---- the poll thread ----
 
-/// Until the program ends. It never allocates, waits for a lock or does file I/O. `cpu`: busy mode's core, for it alone.
-priv fn poll_loop(rx: Rx, cpu: Option<i32>) needs { Play } {
-    if cpu is .Some(c) { let _ = Linux.realtime(c) }
+/// Until the program ends. Once it runs, it never allocates, waits for a lock or does file I/O. `cpu`: busy mode's core, for it alone.
+priv fn poll_loop(rx: Rx, cpu: Option<i32>) needs { Play, std.sys.Stdio } {
+    if cpu is .Some(c) {
+        // it could a moment ago
+        let e = Linux.realtime(c)
+        if e != 0 { log("busy mode runs without real time (${std.os.Errno.message(.{ code: e })}): expect dropouts") }
+    }
     let p = Poll.new(rx.verify)
     let k = Packet.new()
     let next = Time.mono()

@@ -229,7 +229,7 @@ pub fn Song.take(mut s: Song, mut out: [u8], mut gaps: u32, mut verify: Verify, 
         s.playing = true
         s.sound = 0
         // it had to wait
-        if s.got.base != 0 { gaps += 1 }
+        if s.got.base != 0 { gaps = gaps.wrapping_add(1) }
     }
     while at < frames {
         let got = s.run()
@@ -250,7 +250,7 @@ pub fn Song.take(mut s: Song, mut out: [u8], mut gaps: u32, mut verify: Verify, 
             if check { verify.packet(s.format, s.got.base, out[at * b..(at + k) * b], k) }
         } else {
             std.slice.fill(mut out[at * b..(at + k) * b], s.format.silence())
-            if !s.in_gap { gaps += 1 }
+            if !s.in_gap { gaps = gaps.wrapping_add(1) }
         }
         s.in_gap = got == 0
         s.got.pass(s.got.base + k)

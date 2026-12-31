@@ -1368,6 +1368,13 @@ priv fn look(mut u: rx.UsbOut, alsa: Vec<eta.format.Cap>, mut id: str, busy: boo
     found
 }
 
+/// As the helper asks, which says itself that a rate is odd: it can't have the lock while the DAC plays.
+priv fn lost(mut u: rx.UsbOut) -> bool needs { rx.Usb, rx.Time } {
+    if u.odd { u.said = "the DAC asks for a rate far from the one that plays: ignored" }
+    u.odd = false
+    u.lost()
+}
+
 @target(os: "linux")
 test "USB: which DACs ETA takes, every transfer, byte and position, and what happens when one fails, as 2.8.1" {
     let r = std.rand.seeded(92)
@@ -1440,7 +1447,7 @@ test "USB: which DACs ETA takes, every transfer, byte and position, and what hap
             taken += 1
             // taken, not played yet: does it go?
             if r.below(20) == 0 { both(UNPLUGGED, 1) }
-            assert u.lost() == (C.usb_do(5, 0) == 1)
+            assert lost(mut u) == (C.usb_do(5, 0) == 1)
             if r.below(20) == 0 { both(STUCK, 1) }
             // native DSD, if it has it, more often than not: that comes last
             let c = caps[if r.below(2) == 0 { caps.len() - 1 } else { r.below(caps.len()) }]
@@ -1502,12 +1509,12 @@ test "USB: which DACs ETA takes, every transfer, byte and position, and what hap
                     started = true
                 }
                 same_world()
-                if step % 32 == 0 { assert u.lost() == (C.usb_do(5, 0) == 1) }
+                if step % 32 == 0 { assert lost(mut u) == (C.usb_do(5, 0) == 1) }
                 // a look every half millisecond, sometimes late, once in a while far too late
                 let late = if r.below(100) == 0 { 2_000_000 } else if r.below(400) == 0 { 30_000_000 } else { 0u64 }
                 both(PASS, (400_000 + r.below(200_000) + late).to_i64())
             }
-            assert u.lost() == (C.usb_do(5, 0) == 1) && u.bad.to_i64() == C.usb_do(6, 0) && src.ring.gaps.to_i64() == C.usb_do(9, 0)
+            assert lost(mut u) == (C.usb_do(5, 0) == 1) && u.bad.to_i64() == C.usb_do(6, 0) && src.ring.gaps.to_i64() == C.usb_do(9, 0)
             assert C.same_sound() == 1
             let w: [i64; 11] = [0; 11]
             C.mine_is(mut w)
@@ -1533,4 +1540,46 @@ test "USB: which DACs ETA takes, every transfer, byte and position, and what hap
         same_world()
     }
     assert taken > 100 && failed > 10 && gone > 5 && dry > 100 && native > 20 && denied > 10 && again > 20 && played > 20_000_000
+}
+
+@target(os: "linux")
+test "a latency saved under the configuration's name for the DAC counts when ETA drives it itself, after the DAC's own" {
+    provide { C, rx.Works, std.sys.SystemEnv, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.with_prefix("latency")?
+        defer { dir.close_quiet() }
+        let root = dir.path()
+        for own in ["c", "b"] {
+            std.sys.Fs.make_dir_all("$root/$own/usb/001")?
+            for card in ["card1", "Card11"] {
+                std.sys.Fs.make_dir_all("$root/$own/asound/$card")?
+                std.sys.write_text("$root/$own/asound/$card/usbbus", "001/003\n")?
+                std.sys.write_text("$root/$own/asound/$card/id", "Card11\n")?
+            }
+        }
+        C.cards(2 | 1 << 27)
+        new_world()
+        plug_in(root, plugs()[0])?
+        // ALSA offers what the DAC does: 16, 24 packed and 32 bits
+        C.card(1, 1, 0xffff_ffff_fffe_ff0b, 0, 0)
+        std.sys.Fs.make_dir_all("$root/state")?
+        let cases: Vec<(str, i32)> = [
+            ("hw:1 5000\n", 5000), ("hw:CARD=Card11,DEV=0 5000\n", 5000), ("hw:1 5000\nhw:CARD=Card11,DEV=0 6000\n", 6000)
+            ("hw:CARD=Card11,DEV=0 6000\nhw:1 5000\n", 6000), ("hw:2 5000\n", 700)
+        ]
+        for (saved, us) in cases {
+            std.sys.write_text("$root/state/latency", saved)?
+            let own = rx.Rx.new(.Usb, rx.Store.open("/proc/meminfo"))
+            own.busy = true
+            own.dac[0].with { mut o => o.usb = rx.UsbOut.new("$root/b/asound", "$root/b/usb") }
+            let setup = rx.Setup {
+                name: "box", interface: "lo", state_dir: "$root/state", seconds: 0.0, mode: "busy", busy_reason: "", hog: true, pair_all: true
+                remote_control: true, dnssd: false, dacs: ["hw:1"], configured: "hw:1", dac_label: "", dac_latency_ns: 700_000
+            }
+            let h = rx.Helper.new(own, setup, rx.Updater.new("", "", "", ""))
+            assert own.usb.direct.load(.Relaxed) && h.dacs[0] == "hw:CARD=Card11,DEV=0"
+            assert own.latency[0].load(.Relaxed) == us * 1000
+            own.dac[0].with { mut o => o.usb.close() }
+            own.close()
+        }
+    }
 }

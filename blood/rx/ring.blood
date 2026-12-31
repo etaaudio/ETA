@@ -143,7 +143,7 @@ priv fn Ring.advance(mut r: Ring, d: u64, frames: u64, sound: bool, mut out: [u8
             std.slice.fill(mut out[k * b..(k + n) * b], r.format.silence())
         }
         if d == 0 {
-            if !got && !r.in_gap { r.gaps += 1 }
+            if !got && !r.in_gap { r.gaps = r.gaps.wrapping_add(1) }
             r.in_gap = !got
         }
         k += n
