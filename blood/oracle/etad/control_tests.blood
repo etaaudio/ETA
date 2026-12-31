@@ -1,0 +1,1999 @@
+/// control.blood beside control.c. First the cases of 2.8.1's own tests/switch_rig.h and test_switch_mac.c, on which SPEC 11.5 to 11.8 rest; then
+/// everything at random.
+namespace oracle.etad
+
+const BEDROOM: u64 = 0
+const OLD: u64 = 1
+const NEW: u64 = 2
+const D: u64 = 3
+const BEDROOM_ID: str = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+const LYTE: str = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+const KITCHEN: str = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+const BETA: str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+const TWO: str = "group a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1,d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+
+/// The cable and Wi-Fi; four receivers, of which the second is on and gets paired.
+pub fn begin(d: Mutex<Desk>, chosen: str) -> Both needs { etad.Mac, Snd, Ctl } { begin_by(d, chosen, false) }
+
+/// `udp`: they answer over UDP, by another address then.
+priv fn begin_by(d: Mutex<Desk>, chosen: str, udp: bool) -> Both needs { etad.Mac, Snd, Ctl } {
+    d.with { mut k =>
+        k.plugs[1].up = false
+        k.plugs[3].there = false
+        // each case has a log of its own
+        k.said = ""
+    }
+    let files: Map<str, Vec<u8>> = Map.new()
+    if !chosen.is_empty() { files.insert("group", std.bytes.of_str(chosen)) }
+    let t = Both.new(d, files, 3, 0, "auto", 1000 * etad.SECOND)
+    t.set(.Rate, 48000)
+    t.set(.BytesPerFrame, 4)
+    t.set(.RingFrames, 12000)
+    t.timeline()
+    // Bedroom answers before the second: the unlucky order
+    t.rx = [Rx.new("Bedroom", 0xc1, 3), Rx.new("Beta-OS", 0xa1, 1), Rx.new("Lyte-OS", 0xb1, 1), Rx.new("Kitchen", 0xd1, 4)]
+    t.rx[OLD].on = true
+    t.cycles = 1
+    t.udp = udp
+    t.run(d, 4.0)
+    assert t.to() == "Beta-OS" && t.switched() == ""
+    t
+}
+
+priv fn next(move t: Both, d: Mutex<Desk>) -> Both needs { etad.Mac, Snd, Ctl } {
+    // the whole state, not only what each case looks at
+    for ask in ["status", "peers", "interfaces"] { let _ = t.ask(d, ask) }
+    t.kept(d)
+    let off = t.c.no_switch
+    t.close()
+    let n = begin(d, "")
+    // stays as it is from case to case
+    if off { n.ok(d, "autoswitch off") }
+    n
+}
+
+/// ETA's defaults are being tried on the first one [SPEC 11.7], and the user's cycle is 2 ms.
+priv fn trying(move t: Both, d: Mutex<Desk>) -> Both needs { etad.Mac, Snd, Ctl } {
+    let n = next(move t, d)
+    n.settings(2000)
+    n.rx[OLD].how = .OnlyDefaults
+    n.rx[D].on = true
+    n.music(true)
+    n.wait(d, { t => t.c.trial is .On && t.plays(OLD) })
+    assert n.c.cycle == 500
+    n
+}
+
+/// Who it plays to or is ready for, or "".
+priv fn Both.to(t: Both) -> str {
+    for m in t.c.m { if m.state.answers() && !m.off { return m.name.clone() } }
+    ""
+}
+priv fn Both.shows(t: Both, s: str, at: u64) -> str { if t.now.saturating_sub(at) < etad.switch.SHOWN { s.clone() } else { "" } }
+priv fn Both.switched(t: Both) -> str { t.shows(t.c.switched_from, t.c.switched_at) }
+priv fn Both.says_it(t: Both, part: str) -> bool { t.shows(t.c.notice, t.c.notice_at).contains(part) }
+priv fn Both.error(t: Both, part: str) -> bool { t.c.m[0].error.contains(part) }
+priv fn Both.chosen(t: Both) -> u64 { t.c.m.filter({ m => !m.off }).len() }
+priv fn Both.plays(t: Both, i: u64) -> bool { t.rx[i].playing }
+priv fn Both.opens(t: Both, i: u64) -> u64 { t.rx[i].opens }
+pub fn Both.off(mut t: Both, i: u64) {
+    t.rx[i].on = false
+    t.rx[i].knows = false
+    t.rx[i].playing = false
+}
+priv fn Both.settings(mut t: Both, us: u32) needs { Ctl } {
+    t.c.cycle = us
+    Ctl.set_cycle(us)
+}
+priv fn Both.played_before(mut t: Both, i: u64) needs { etad.Mac, Ctl } {
+    let id = [t.rx[i].id; 16]
+    if t.c.known.touch(id, true) {
+        let b: Vec<u8> = []
+        t.c.known.bytes(mut b)
+        assert etad.World.save("known", b)
+    }
+    Ctl.played(id)
+}
+/// All but the second are reached over Wi-Fi.
+priv fn Both.wifi(mut t: Both) { for i in [BEDROOM, NEW, D] { t.rx[i].port = 2 } }
+/// It was last at this place, and is looked for.
+priv fn Both.search(mut t: Both, place: str) needs { etad.Mac, Ctl } {
+    t.c.m[0].who.interface = place.clone()
+    t.c.pin(t.w, .None)
+    t.c.go(t.w, 0, .Discovering)
+    Ctl.hop(zed(place))
+}
+/// The DAC's clock: what is saved (-1: as it is), what is measured now, and the DAC's name.
+priv fn Both.measured(mut t: Both, saved: i64, now: i64, dac: str) needs { Ctl } {
+    if saved >= 0 {
+        t.c.saved_ppb = saved
+        t.c.saved_integral = saved.to_f64() / 1000.0
+    }
+    if now >= 0 { t.c.clock.ppb = now }
+    if !dac.is_empty() { t.c.m[0].dac = dac.clone() }
+    Ctl.measured(saved, now, if dac.is_empty() { .None } else { .Some(zed(dac)) })
+}
+priv fn Both.leads(mut t: Both, i: u64) needs { Ctl } {
+    t.c.leader = .Some(i)
+    Ctl.leads(i.to_i32())
+}
+/// The start of both rings.
+priv fn Both.write(t: Both, b: [u8]) needs { etad.shm.Region } {
+    t.a.write(0, b)
+    t.b.write(0, b)
+}
+priv fn Both.hop(mut t: Both, d: Mutex<Desk>, i: u64, wifi: bool) needs { etad.Mac, Snd, Ctl } {
+    t.rx[i].port = if wifi { 2 } else { 0 }
+    t.search(CARDS[t.rx[i].port])
+    t.run(d, 8.0)
+}
+pub fn Both.ok(mut t: Both, d: Mutex<Desk>, cmd: str) needs { etad.Mac, Snd, Ctl } { assert t.ask(d, cmd) == "{\"ok\":true}\n" }
+/// `autoswitch`, in the status and saved for the next start.
+priv fn Both.kept_switch(mut t: Both, d: Mutex<Desk>, on: bool) -> bool needs { etad.Mac, Snd, Ctl } {
+    let saved = etad.name_of(etad.World.load("auto_switch"), 9)
+    t.ask(d, "status").contains("\"auto_switch\":$on") && !saved.starts_with(if on { "off" } else { "on" })
+}
+priv fn Both.shows_off(mut t: Both, d: Mutex<Desk>, name: str) -> bool needs { etad.Mac, Snd, Ctl } {
+    let s = t.ask(d, "peers")
+    let .Ok(at) = try s.find("\"name\":\"$name\"") else { return false }
+    let end = s.find_from("}", at) ?? s.len()
+    s[at..end].contains("not answering")
+}
+priv fn Both.takes_over(mut t: Both, d: Mutex<Desk>, i: u64) needs { etad.Mac, Snd, Ctl } {
+    t.rx[i].playing = false
+    t.rx[i].other = true
+    t.rx[i].err = eta.err.TAKEN_OVER
+    t.says(d, i, eta.msg.ERROR)
+}
+/// Another sender has it, and only its report says so.
+priv fn Both.reports_other(mut t: Both, d: Mutex<Desk>, i: u64) needs { etad.Mac, Snd, Ctl } {
+    t.rx[i].playing = false
+    t.rx[i].other = true
+    t.says(d, i, eta.msg.STATUS)
+}
+priv fn Both.saved(t: Both) -> str needs { etad.World } { etad.name_of(etad.World.load("group"), 600).trim().clone() }
+/// Turns it on: it plays within 6 s.
+priv fn Both.plays_soon(mut t: Both, d: Mutex<Desk>, i: u64) needs { etad.Mac, Snd, Ctl } {
+    let from = t.now
+    t.rx[i].on = true
+    while !t.plays(i) && t.now - from < 60 * etad.SECOND { t.run(d, 0.1) }
+    assert t.now - from < 6 * etad.SECOND && t.to() == t.rx[i].name
+}
+priv fn Both.wait(mut t: Both, d: Mutex<Desk>, what: (Both) -> bool) needs { etad.Mac, Snd, Ctl } {
+    let from = t.now
+    while !what(t) && t.now - from < 20 * etad.SECOND { t.run(d, 0.1) }
+    assert what(t)
+}
+
+test "switch_rig: a receiver that is gone, and another in its place [SPEC 11.5]" {
+    let d: Mutex<Desk> = Mutex.new(Desk.new())
+    let done: u64 = 0
+    provide { Snd, Ctl, etad.shm.Region, Mock(d), Cable(d) } {
+        // a card swapped in the same Pi: the new one within 3 s, and the apps say so
+        let t = begin(d, "")
+        t.off(OLD)
+        t.run(d, 20.0)
+        assert t.to() == ""
+        t.rx[NEW].on = true
+        t.run(d, 3.0)
+        assert t.to() == "Lyte-OS" && t.switched() == "Beta-OS"
+        t.run(d, 700.0)
+        assert t.to() == "Lyte-OS" && t.switched() == ""
+
+        // the same card set up again: followed, nothing to tell
+        t = next(move t, d)
+        t.off(OLD)
+        t.rx[NEW].on = true
+        t.rx[NEW].name = "Beta-OS"
+        t.run(d, 3.0)
+        assert t.to() == "Beta-OS" && t.switched() == ""
+
+        // two receiver programs at one address: no endless restarts, the one that came last plays; it stops: the other plays
+        t = next(move t, d)
+        t.rx[NEW].id = t.rx[OLD].id
+        t.rx[NEW].name = "Beta-OS"
+        t.rx[NEW].epoch = 0x77
+        t.rx[NEW].on = true
+        t.rx[NEW].knows = true
+        t.run(d, 5.0)
+        let n = t.hellos
+        t.music(true)
+        t.run(d, 30.0)
+        assert t.to() == "Beta-OS" && t.hellos - n < 15 && t.opens(NEW) == 1 && t.plays(NEW)
+        t.off(NEW)
+        t.rx[OLD].playing = false
+        t.run(d, 8.0)
+        assert t.to() == "Beta-OS" && t.plays(OLD)
+
+        // the old one restarts within 45 s, another is there: stays with the old one
+        t = next(move t, d)
+        t.rx[BEDROOM].on = true
+        t.off(OLD)
+        t.run(d, 45.0)
+        assert t.to() == ""
+        t.rx[OLD].on = true
+        t.run(d, 3.0)
+        assert t.to() == "Beta-OS"
+        t.run(d, 120.0)
+        assert t.to() == "Beta-OS" && t.switched() == ""
+
+        // gone for good, one other: switches after about a minute, and stays when the old one returns
+        t = next(move t, d)
+        t.rx[BEDROOM].on = true
+        t.off(OLD)
+        t.run(d, 48.0)
+        assert t.to() == ""
+        t.run(d, 20.0)
+        assert t.to() == "Bedroom" && t.switched() == "Beta-OS"
+        t.rx[OLD].on = true
+        t.run(d, 120.0)
+        assert t.to() == "Bedroom"
+
+        // two others: the user picks
+        t = next(move t, d)
+        t.rx[BEDROOM].on = true
+        t.rx[D].on = true
+        t.off(OLD)
+        t.run(d, 300.0)
+        assert t.to() == ""
+
+        // the other one plays from another sender: left alone until it stops
+        t = next(move t, d)
+        t.rx[BEDROOM].on = true
+        t.rx[BEDROOM].busy = true
+        t.off(OLD)
+        t.run(d, 300.0)
+        assert t.to() == ""
+        t.rx[BEDROOM].busy = false
+        t.run(d, 4.0)
+        assert t.to() == "Bedroom"
+
+        // the other one doesn't pair by itself (pair_all = off): never
+        t = next(move t, d)
+        t.rx[BEDROOM].on = true
+        t.rx[BEDROOM].refuses = true
+        t.off(OLD)
+        t.run(d, 300.0)
+        assert t.to() == ""
+
+        // our own cable out for five minutes, then both answer, the other one first: stays
+        t = next(move t, d)
+        t.rx[BEDROOM].on = true
+        t.off(OLD)
+        t.off(BEDROOM)
+        t.run(d, 300.0)
+        assert t.to() == ""
+        t.rx[OLD].on = true
+        t.rx[BEDROOM].on = true
+        t.run(d, 100.0)
+        assert t.to() == "Beta-OS"
+
+        // the other one only on Wi-Fi: never
+        t = next(move t, d)
+        t.off(OLD)
+        t.wifi()
+        t.rx[BEDROOM].on = true
+        t.run(d, 300.0)
+        assert t.to() == ""
+
+        // one was on all along, another is turned on after ours went: the new one
+        t = next(move t, d)
+        t.rx[BEDROOM].on = true
+        t.off(OLD)
+        t.run(d, 12.0)
+        t.rx[D].on = true
+        t.run(d, 6.0)
+        assert t.to() == "Kitchen"
+
+        // two are turned on one after the other: the last one
+        t = next(move t, d)
+        t.off(OLD)
+        t.run(d, 12.0)
+        t.rx[BEDROOM].on = true
+        t.run(d, 1.5)
+        t.rx[D].on = true
+        t.run(d, 6.0)
+        assert t.to() == "Kitchen"
+
+        // two were on all along: after a minute the one played to last
+        t = next(move t, d)
+        t.played_before(D)
+        t.played_before(BEDROOM)
+        t.rx[BEDROOM].on = true
+        t.rx[D].on = true
+        t.off(OLD)
+        t.run(d, 50.0)
+        assert t.to() == ""
+        t.run(d, 15.0)
+        assert t.to() == "Bedroom"
+        let known = etad.World.load("known")
+        assert known.len() >= 32 && known[0] == 0xc1 && known[16] == 0xd1
+
+        // turned on, only on Wi-Fi: never without having played to it, soon if so; on all along: a minute
+        t = next(move t, d)
+        t.wifi()
+        t.off(OLD)
+        t.run(d, 12.0)
+        t.rx[D].on = true
+        t.run(d, 300.0)
+        assert t.to() == ""
+        t = next(move t, d)
+        t.wifi()
+        t.played_before(D)
+        t.music(true)
+        t.run(d, 5.0)
+        t.off(OLD)
+        t.run(d, 12.0)
+        t.plays_soon(d, D)
+        t = next(move t, d)
+        t.wifi()
+        t.played_before(D)
+        t.rx[D].on = true
+        t.off(OLD)
+        t.run(d, 50.0)
+        assert t.to() == ""
+        t.run(d, 15.0)
+        assert t.to() == "Kitchen"
+        done = t.now
+        t.close()
+    }
+    let _ = Mutex.into_inner(move d)
+    assert done > 0
+}
+
+test "switch_rig: music that plays goes on at the one that is turned on [SPEC 11.5]" {
+    let d: Mutex<Desk> = Mutex.new(Desk.new())
+    let done: u64 = 0
+    provide { Snd, Ctl, etad.shm.Region, Mock(d), Cable(d) } {
+        let t = begin(d, "")
+
+        // music plays, ours is turned off, another is turned on: the music goes there by itself, and stays
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.plays(OLD)
+        t.off(OLD)
+        t.run(d, 12.0)
+        t.plays_soon(d, D)
+        // ours is turned on again: it joins, and the other plays on
+        t.rx[OLD].on = true
+        t.run(d, 100.0)
+        assert t.to() == "Kitchen"
+        assert t.opens(D) == 1 && t.plays(D) && t.plays(OLD)
+
+        // the same with 4 s between them, and with 10 minutes
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 5.0)
+        t.off(OLD)
+        t.run(d, 4.0)
+        t.plays_soon(d, D)
+        t.off(D)
+        t.run(d, 600.0)
+        t.plays_soon(d, BEDROOM)
+
+        // switched off by the user: stays with ours, which plays again when it is back; on again: switches
+        t = next(move t, d)
+        assert t.kept_switch(d, true)
+        t.ok(d, "autoswitch off")
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.kept_switch(d, false) && t.plays(OLD)
+        t.rx[BEDROOM].on = true
+        t.off(OLD)
+        t.run(d, 12.0)
+        t.rx[D].on = true
+        t.run(d, 200.0)
+        assert t.opens(D) == 0 && t.opens(BEDROOM) == 0 && t.to() != "Kitchen" && t.to() != "Bedroom" && t.switched() == ""
+        t.rx[OLD].on = true
+        t.run(d, 10.0)
+        assert t.to() == "Beta-OS"
+        assert t.plays(OLD)
+        t.ok(d, "autoswitch on")
+        t.off(BEDROOM)
+        t.off(D)
+        t.off(OLD)
+        t.run(d, 12.0)
+        assert t.kept_switch(d, true)
+        t.plays_soon(d, D)
+
+        // switched off, and ours is set up again (its address and name, another identity): followed
+        t = next(move t, d)
+        t.ok(d, "autoswitch off")
+        t.off(OLD)
+        t.rx[NEW].on = true
+        t.rx[NEW].name = "Beta-OS"
+        t.run(d, 5.0)
+        assert t.to() == "Beta-OS"
+        assert t.switched() == ""
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.plays(NEW)
+
+        // switched off, and another receiver has its address: not taken, and said
+        t = next(move t, d)
+        t.ok(d, "autoswitch off")
+        t.off(OLD)
+        t.rx[NEW].on = true
+        t.run(d, 100.0)
+        assert t.to() == ""
+        assert t.switched() == "" && t.error("another receiver answers")
+        t.ok(d, "autoswitch on")
+        t.run(d, 5.0)
+        assert t.to() == "Lyte-OS"
+        assert !t.error("another receiver")
+
+        // the same with the music paused
+        t = next(move t, d)
+        t.off(OLD)
+        t.run(d, 12.0)
+        t.rx[D].on = true
+        t.run(d, 6.0)
+        assert t.to() == "Kitchen"
+        assert t.opens(D) == 0
+
+        // ours restarts within 9 s (Lyte OS) while the music plays, another plays with it: that one plays on, ours joins again
+        t = next(move t, d)
+        t.rx[BEDROOM].on = true
+        t.music(true)
+        t.run(d, 12.0)
+        assert t.plays(BEDROOM) && t.plays(OLD)
+        t.off(OLD)
+        t.run(d, 9.0)
+        t.rx[OLD].on = true
+        t.run(d, 100.0)
+        assert t.to() == "Beta-OS"
+        assert t.plays(OLD) && t.plays(BEDROOM) && t.opens(BEDROOM) == 1
+
+        // a second sender here (BAE beside ETA) took ours; ours goes, another comes: we don't take that from it
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.plays(OLD)
+        t.rx[OLD].playing = false
+        t.rx[OLD].other = true
+        t.rx[OLD].err = eta.err.TAKEN_OVER
+        t.says(d, OLD, eta.msg.ERROR)
+        t.run(d, 20.0)
+        assert t.rx[OLD].other && t.rx[OLD].taken == 0
+        t.off(OLD)
+        t.rx[OLD].other = false
+        t.run(d, 12.0)
+        t.rx[D].on = true
+        t.wait(d, { t => t.to() == "Kitchen" })
+        assert t.to() == "Kitchen"
+        assert t.opens(D) == 0
+        t.rx[D].other = true
+        // both senders switched; the other one plays first
+        t.run(d, 100.0)
+        assert t.rx[D].other && t.rx[D].taken == 0 && !t.plays(D)
+        // it stops: ours plays
+        t.rx[D].other = false
+        t.run(d, 5.0)
+        assert t.plays(D)
+
+        // ours played, both switched, and the other sender got there first: we don't take it, and ours plays when it stops
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.plays(OLD)
+        t.off(OLD)
+        t.run(d, 12.0)
+        t.rx[D].on = true
+        t.wait(d, { t => t.to() == "Kitchen" })
+        assert t.to() == "Kitchen"
+        assert t.opens(D) == 0
+        t.rx[D].other = true
+        t.run(d, 100.0)
+        assert t.rx[D].other && t.rx[D].taken == 0 && !t.plays(D)
+        t.rx[D].other = false
+        t.run(d, 5.0)
+        assert t.plays(D)
+
+        // the same, and ours only restarts
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 5.0)
+        t.rx[OLD].playing = false
+        t.rx[OLD].other = true
+        t.rx[OLD].err = eta.err.TAKEN_OVER
+        t.says(d, OLD, eta.msg.ERROR)
+        t.run(d, 20.0)
+        t.off(OLD)
+        t.run(d, 9.0)
+        t.rx[OLD].on = true
+        t.run(d, 100.0)
+        assert t.rx[OLD].other && t.rx[OLD].taken == 0
+
+        // the second sender switched first and plays: we wait where we are, and never take it
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 5.0)
+        t.off(OLD)
+        t.run(d, 12.0)
+        t.rx[D].other = true
+        t.rx[D].on = true
+        t.run(d, 100.0)
+        assert t.rx[D].other && t.opens(D) == 0
+        t.rx[D].other = false
+        t.run(d, 6.0)
+        assert t.plays(D)
+        done = t.now
+        t.close()
+    }
+    let _ = Mutex.into_inner(move d)
+    assert done > 0
+}
+
+test "switch_rig: groups, and one that is switched off since it does not answer [SPEC 11.6]" {
+    let d: Mutex<Desk> = Mutex.new(Desk.new())
+    let done: u64 = 0
+    provide { Snd, Ctl, etad.shm.Region, Mock(d), Cable(d) } {
+        let t = begin(d, "")
+
+        // ours is gone, the user turns on another: it takes its place, no group, one stream
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.off(OLD)
+        t.run(d, 12.0)
+        t.music(true)
+        t.ok(d, TWO)
+        t.run(d, 10.0)
+        assert t.to() == "Kitchen"
+        assert t.chosen() == 1 && t.opens(D) == 1 && t.plays(D) && t.shows_off(d, "Beta-OS")
+        t.rx[OLD].on = true
+        t.run(d, 20.0)
+        assert t.to() == "Kitchen"
+        assert t.opens(D) == 1 && t.chosen() == 2 && t.plays(OLD) && !t.shows_off(d, "Beta-OS")
+
+        // both answer: turning on another makes a group
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.run(d, 5.0)
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.chosen() == 2 && t.plays(D) && t.plays(OLD)
+        // the first of that group goes: the other plays on without a break; switched off after a minute
+        let n = t.opens(D)
+        t.off(OLD)
+        t.run(d, 50.0)
+        assert t.to() == "Kitchen"
+        assert t.chosen() == 2 && t.opens(D) == n
+        t.run(d, 15.0)
+        assert t.to() == "Kitchen"
+        assert t.chosen() == 1 && t.opens(D) == n && t.shows_off(d, "Beta-OS")
+        t.music(false)
+        t.run(d, 12.0)
+        t.music(true)
+        t.run(d, 12.0)
+        assert t.to() == "Kitchen"
+        assert t.plays(D) && t.chosen() == 1
+        n = t.opens(D)
+        t.rx[OLD].on = true
+        t.run(d, 30.0)
+        assert t.opens(D) == n && t.plays(OLD) && !t.shows_off(d, "Beta-OS")
+
+        // the second of a group goes, and is back within the minute: it joins again
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.run(d, 5.0)
+        t.music(true)
+        t.run(d, 5.0)
+        t.off(D)
+        t.run(d, 40.0)
+        t.rx[D].on = true
+        t.run(d, 10.0)
+        assert t.chosen() == 2 && t.plays(D) && t.plays(OLD) && t.opens(OLD) == 1
+
+        // a group behind our own unplugged cable: both still chosen after five minutes
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.run(d, 5.0)
+        t.off(D)
+        t.off(OLD)
+        t.run(d, 300.0)
+        t.rx[D].on = true
+        t.run(d, 5.0)
+        t.rx[OLD].on = true
+        t.run(d, 5.0)
+        assert t.chosen() == 2
+
+        // a group that is gone, and one other answers: it takes over after about a minute
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.run(d, 5.0)
+        t.off(D)
+        t.off(OLD)
+        t.rx[BEDROOM].on = true
+        t.run(d, 45.0)
+        assert t.to() == ""
+        t.run(d, 30.0)
+        assert t.to() == "Bedroom"
+        assert t.chosen() == 1
+        done = t.now
+        t.close()
+    }
+    let _ = Mutex.into_inner(move d)
+    assert done > 0
+}
+
+test "switch_rig: a receiver joins the music by itself [SPEC 11.8]" {
+    let d: Mutex<Desk> = Mutex.new(Desk.new())
+    let done: u64 = 0
+    provide { Snd, Ctl, etad.shm.Region, Mock(d), Cable(d) } {
+        let t = begin(d, "")
+        // ---- SPEC 11.8 ----
+        // music plays, another is turned on: it joins, and the first one notices nothing
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.plays(OLD)
+        let from = t.now
+        t.rx[D].on = true
+        t.wait(d, { t => t.plays(D) })
+        assert t.now - from < 6 * etad.SECOND
+        t.run(d, 1.0)
+        assert t.says_it("Kitchen joined")
+        t.run(d, 200.0)
+        assert t.chosen() == 2 && t.opens(OLD) == 1 && t.opens(D) == 1 && t.plays(OLD) && t.rx[D].target == 20000000 && t.rx[OLD].target == 0
+        // a pause: both again after it
+        t.music(false)
+        t.run(d, 12.0)
+        assert !t.plays(OLD) && !t.plays(D)
+        t.music(true)
+        t.run(d, 8.0)
+        assert t.plays(OLD) && t.plays(D) && t.opens(D) == 2
+        // taken out by hand: the first plays on, and it stays out, also after it is turned on again
+        t.ok(d, "group $BETA")
+        t.run(d, 100.0)
+        assert !t.plays(D) && t.chosen() == 1 && t.plays(OLD) && t.opens(OLD) == 2
+        t.off(D)
+        t.run(d, 20.0)
+        t.rx[D].on = true
+        t.run(d, 100.0)
+        assert !t.plays(D) && t.opens(OLD) == 2
+        assert etad.World.load("taken_out") == Vec.filled(16, 0xd1u8)
+        // after a restart too
+        // turned on by hand: it plays, and joins by itself from then on
+        t.ok(d, TWO)
+        t.run(d, 10.0)
+        assert t.plays(D) && t.plays(OLD)
+        t.off(D)
+        t.run(d, 80.0)
+        assert t.chosen() == 1
+        t.rx[D].on = true
+        t.run(d, 20.0)
+        assert t.plays(D)
+
+        // the first one is taken out by hand: the other plays on
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(D)
+        t.ok(d, "group $KITCHEN")
+        t.run(d, 60.0)
+        assert t.to() == "Kitchen"
+        assert !t.plays(OLD) && t.plays(D) && t.opens(D) == 1 && t.chosen() == 1
+        t.music(false)
+        t.run(d, 12.0)
+        t.music(true)
+        t.run(d, 12.0)
+        assert t.to() == "Kitchen"
+        assert t.plays(D) && !t.plays(OLD)
+
+        // two are turned on at once: both join
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 5.0)
+        t.rx[D].on = true
+        t.rx[BEDROOM].on = true
+        t.run(d, 20.0)
+        assert t.chosen() == 3 && t.plays(BEDROOM) && t.plays(D) && t.opens(OLD) == 1
+
+        // it can't get in sync: off again after 5 s, and said; not tried again; by hand it is
+        t = next(move t, d)
+        t.rx[D].off = 3000000
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 20.0)
+        assert !t.plays(D) && t.opens(D) == 1 && t.chosen() == 1 && t.opens(OLD) == 1 && t.ask(d, "peers").contains("couldn't stay in sync")
+        assert t.says_it("Kitchen couldn't stay in sync")
+        t.run(d, 100.0)
+        t.off(D)
+        t.run(d, 20.0)
+        t.rx[D].on = true
+        t.run(d, 100.0)
+        assert t.opens(D) == 1
+        t.rx[D].off = 0
+        t.ok(d, TWO)
+        t.run(d, 10.0)
+        assert t.plays(D) && !t.ask(d, "peers").contains("couldn't")
+
+        // it never answers OPEN: off, the first plays on
+        t = next(move t, d)
+        t.rx[D].how = .Never
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 30.0)
+        assert t.chosen() == 1 && t.opens(OLD) == 1 && t.plays(OLD)
+        assert t.says_it("Kitchen didn't start")
+
+        // the one that plays can't be followed (no group sync): nobody joins, and said once; by hand they still play together
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.rx[OLD].nosync = true
+        t.music(true)
+        t.run(d, 12.0)
+        assert t.opens(D) == 0 && t.chosen() == 1
+        assert t.says_it("Beta-OS can't play in sync with others, so Kitchen didn't join")
+        t.ok(d, TWO)
+        t.run(d, 60.0)
+        assert t.chosen() == 2 && t.plays(D) && t.plays(OLD) && t.opens(D) == 1
+
+        // the newcomer can't follow (no group sync): off again, the first plays on
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.rx[D].nosync = true
+        t.music(true)
+        t.run(d, 20.0)
+        assert !t.plays(D) && t.opens(D) == 1 && t.chosen() == 1 && t.opens(OLD) == 1
+        assert t.says_it("Kitchen couldn't stay in sync")
+
+        // it plays for another computer: not joined, nor within a minute after that stops; then it is
+        t = next(move t, d)
+        t.rx[D].busy = true
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 100.0)
+        assert t.opens(D) == 0
+        t.rx[D].busy = false
+        t.run(d, 50.0)
+        assert t.opens(D) == 0
+        t.run(d, 20.0)
+        assert t.plays(D)
+        // that computer takes it back: it leaves, and never takes it from there
+        t.rx[D].playing = false
+        t.rx[D].other = true
+        t.rx[D].err = eta.err.TAKEN_OVER
+        t.says(d, D, eta.msg.ERROR)
+        t.run(d, 100.0)
+        assert t.rx[D].other && t.rx[D].taken == 0 && t.chosen() == 1 && t.opens(OLD) == 1
+        t.rx[D].other = false
+        t.run(d, 50.0)
+        assert !t.plays(D)
+        t.run(d, 20.0)
+        assert t.plays(D)
+        // new music here doesn't take it from there either
+        t.music(false)
+        t.run(d, 12.0)
+        t.rx[D].other = true
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.rx[D].other && t.rx[D].taken == 0 && t.plays(OLD)
+
+        // its automatic pairing is off: not joined
+        t = next(move t, d)
+        t.rx[D].refuses = true
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 100.0)
+        assert t.opens(D) == 0 && t.chosen() == 1
+
+        // it can't play this rate: not joined, and said
+        t = next(move t, d)
+        t.rx[D].only = 44100
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 100.0)
+        assert t.opens(D) == 0 && t.chosen() == 1
+        assert t.says_it("Kitchen can't play 48 kHz")
+
+        // no DAC yet: joins once it has one
+        t = next(move t, d)
+        t.rx[D].how = .NoDac
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 30.0)
+        assert t.opens(D) == 0
+        t.rx[D].how = .Works
+        t.run(d, 8.0)
+        assert t.plays(D)
+
+        // switching by itself is off: nor does another join
+        t = next(move t, d)
+        t.ok(d, "autoswitch off")
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 100.0)
+        assert t.opens(D) == 0 && t.chosen() == 1
+        t.ok(d, "autoswitch on")
+        t.run(d, 8.0)
+        assert t.plays(D)
+
+        // a group that plays loses one three times in a minute: the one that stayed plays alone
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 20.0)
+        for _ in 0..3 {
+            t.off(D)
+            t.run(d, 4.0)
+            t.rx[D].on = true
+            t.run(d, 9.0)
+        }
+        t.run(d, 60.0)
+        assert t.chosen() == 1 && t.plays(OLD) && !t.plays(D) && t.opens(OLD) == 1
+        assert t.says_it("only Beta-OS plays now")
+
+        // the newest falls out of sync three times: it plays alone
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 20.0)
+        t.rx[D].off = 3000000
+        t.run(d, 40.0)
+        assert t.chosen() == 1 && t.plays(D) && !t.plays(OLD)
+        assert t.says_it("only Kitchen plays now")
+        t.run(d, 100.0)
+        assert !t.plays(OLD)
+
+        // twice, then it holds: still a group
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 20.0)
+        t.rx[D].off = 3000000
+        t.run(d, 11.0)
+        t.rx[D].off = 0
+        t.run(d, 100.0)
+        assert t.chosen() == 2 && t.plays(D) && t.plays(OLD)
+
+        // the cable is pulled for 5 s: both play again
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 20.0)
+        t.off(D)
+        t.off(OLD)
+        t.run(d, 5.0)
+        t.rx[OLD].on = true
+        t.rx[D].on = true
+        t.run(d, 15.0)
+        assert t.chosen() == 2 && t.plays(D) && t.plays(OLD)
+
+        // on Wi-Fi, never played to: not joined
+        t = next(move t, d)
+        t.wifi()
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 100.0)
+        assert t.opens(D) == 0
+
+        // on Wi-Fi, played to before: joins, with a larger buffer until a pause
+        t = next(move t, d)
+        t.settings(1000)
+        // the user's own sizes: not ETA's for Wi-Fi
+        t.wifi()
+        t.played_before(D)
+        t.music(true)
+        t.run(d, 5.0)
+        t.rx[D].on = true
+        t.run(d, 20.0)
+        assert t.plays(D) && t.plays(OLD) && t.opens(OLD) == 1
+        assert t.c.level == 200_000 && t.c.sp.lead == (200 - 50) * 48 && t.a.get(.BufferMs) == 200 && t.says_it("Kitchen joined; the buffer is 200 ms")
+        // it leaves: the buffer stays until the next song
+        t.ok(d, "group $BETA")
+        t.run(d, 10.0)
+        assert t.c.level == 200_000 && t.opens(OLD) == 1
+        t.music(false)
+        t.run(d, 12.0)
+        t.music(true)
+        t.run(d, 8.0)
+        assert t.c.m[0].buffer == 50_000 && t.c.level == 50_000 && t.c.sp.lead == 0 && t.plays(OLD)
+        // a group with it starts at the larger buffer
+        t.ok(d, TWO)
+        t.run(d, 10.0)
+        t.music(false)
+        t.run(d, 12.0)
+        t.music(true)
+        t.run(d, 10.0)
+        assert t.plays(D) && t.plays(OLD) && t.c.sp.lead == 200 * 48 && t.c.level == 200_000
+        done = t.now
+        t.close()
+    }
+    let _ = Mutex.into_inner(move d)
+    assert done > 0
+}
+
+test "switch_rig: a first stream that fails, and the sizes for Wi-Fi [SPEC 11.7]" {
+    let d: Mutex<Desk> = Mutex.new(Desk.new())
+    let done: u64 = 0
+    provide { Snd, Ctl, etad.shm.Region, Mock(d), Cable(d) } {
+        let t = begin(d, "")
+        // ---- SPEC 11.7 ----
+
+        // the first stream works: nobody's settings change
+        t = next(move t, d)
+        t.settings(2000)
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(OLD) && t.rx[OLD].cycle == 2000 && t.rx[OLD].buffer == 50000 && t.rx[OLD].sets == 0 && t.shows(t.c.notice, t.c.notice_at) == ""
+        // later failures are not a first stream: nothing changes
+        t.rx[OLD].how = .Never
+        t.off(OLD)
+        t.run(d, 2.0)
+        t.rx[OLD].on = true
+        t.run(d, 30.0)
+        assert t.rx[OLD].sets == 0 && t.c.cycle == 2000
+
+        // someone sets the receiver's buffer during the first stream, so it ends that one: their choice stays
+        t = next(move t, d)
+        t.settings(2000)
+        t.music(true)
+        t.run(d, 3.0)
+        assert t.plays(OLD)
+        t.rx[OLD].playing = false
+        t.rx[OLD].buffer = 120000
+        t.says(d, OLD, eta.msg.CAPS)
+        t.says(d, OLD, eta.msg.STATUS)
+        t.run(d, 20.0)
+        assert t.plays(OLD) && t.rx[OLD].sets == 0 && t.rx[OLD].buffer == 120000 && t.c.cycle == 2000 && t.shows(t.c.notice, t.c.notice_at) == ""
+
+        // the receiver is away for a moment during the first stream: nobody's settings change
+        t = next(move t, d)
+        t.settings(2000)
+        t.music(true)
+        t.run(d, 3.0)
+        t.off(OLD)
+        t.rx[OLD].playing = false
+        t.run(d, 2.0)
+        t.rx[OLD].on = true
+        t.run(d, 20.0)
+        assert t.plays(OLD) && t.rx[OLD].sets == 0 && t.c.cycle == 2000
+
+        // the first stream fails and ETA's defaults work: kept, and said
+        t = next(move t, d)
+        t.settings(2000)
+        t.rx[OLD].how = .OnlyDefaults
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(OLD) && t.rx[OLD].cycle == 500 && t.rx[OLD].buffer == 20000 && t.rx[OLD].sets == 1 && t.says_it("Using ETA's default settings: 20 ms, 0.5 ms")
+
+        // the defaults don't help either: tried once, then the user's settings again
+        t = next(move t, d)
+        t.settings(2000)
+        t.rx[OLD].how = .Never
+        t.music(true)
+        t.run(d, 60.0)
+        assert t.rx[OLD].buffer == 50000 && t.rx[OLD].sets == 2 && t.c.cycle == 2000 && t.says_it("yours are back")
+
+        // it takes the stream but its DAC never starts: the same
+        t = next(move t, d)
+        t.settings(2000)
+        t.rx[OLD].how = .SilentDac
+        t.music(true)
+        t.run(d, 60.0)
+        assert t.rx[OLD].buffer == 50000 && t.rx[OLD].sets == 2 && t.c.cycle == 2000
+
+        // it plays from another sender: settings left alone, and said why
+        t = next(move t, d)
+        t.settings(2000)
+        t.rx[OLD].how = .PlaysAnother
+        t.music(true)
+        t.run(d, 60.0)
+        assert t.rx[OLD].sets == 0 && t.c.cycle == 2000 && t.error("another sender")
+
+        // from the cable to Wi-Fi and back: Everyday's sizes follow, before the music plays
+        t = next(move t, d)
+        t.rx[OLD].buffer = 20000
+        t.says(d, OLD, eta.msg.CAPS)
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.plays(OLD) && t.rx[OLD].sets == 0
+        t.music(false)
+        t.run(d, 12.0)
+        t.hop(d, OLD, true)
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(OLD) && t.rx[OLD].buffer == 200000 && t.rx[OLD].cycle == 4000 && t.c.cycle == 4000 && t.rx[OLD].sets == 2
+        t.music(false)
+        t.run(d, 12.0)
+        t.hop(d, OLD, false)
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(OLD) && t.rx[OLD].buffer == 20000 && t.rx[OLD].cycle == 500 && t.rx[OLD].sets == 4
+        // sizes the user chose stay, on Wi-Fi too
+        t.music(false)
+        t.run(d, 12.0)
+        t.settings(1000)
+        t.rx[OLD].buffer = 500000
+        t.says(d, OLD, eta.msg.CAPS)
+        t.hop(d, OLD, true)
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(OLD) && t.rx[OLD].buffer == 500000 && t.rx[OLD].cycle == 1000 && t.rx[OLD].sets == 4
+
+        // no DAC: settings left alone, and said why
+        t = next(move t, d)
+        t.settings(2000)
+        t.off(OLD)
+        t.rx[OLD].how = .NoDac
+        t.run(d, 2.0)
+        t.rx[OLD].on = true
+        t.music(true)
+        t.run(d, 30.0)
+        assert t.rx[OLD].sets == 0 && t.opens(OLD) == 0 && t.c.cycle == 2000 && t.error("no DAC")
+        done = t.now
+        t.close()
+    }
+    let _ = Mutex.into_inner(move d)
+    assert done > 0
+}
+
+test "switch_mac: one that joined, another computer takes it, formats its DAC refuses" {
+    let d: Mutex<Desk> = Mutex.new(Desk.new())
+    let done: u64 = 0
+    provide { Snd, Ctl, etad.shm.Region, Mock(d), Cable(d) } {
+        let t = begin(d, "")
+
+        // the first of a group is off for over a minute and joins again by itself: never taken from another computer either
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 8.0)
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.run(d, 5.0)
+        t.off(OLD)
+        t.run(d, 70.0)
+        assert t.chosen() == 1
+        t.rx[OLD].on = true
+        t.run(d, 20.0)
+        assert t.plays(OLD) && t.plays(D) && t.opens(D) == 1
+        t.music(false)
+        t.run(d, 12.0)
+        t.rx[OLD].other = true
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.rx[OLD].other && t.rx[OLD].taken == 0 && t.plays(D)
+        // nor asked for again until a minute after that one stopped
+        let n = t.opens(OLD)
+        t.run(d, 60.0)
+        assert t.opens(OLD) == n && t.chosen() == 1
+        t.rx[OLD].other = false
+        t.run(d, 50.0)
+        assert !t.plays(OLD)
+        t.run(d, 20.0)
+        assert t.plays(OLD)
+        // the other computer takes it back while it plays: it leaves
+        t.takes_over(d, OLD)
+        n = t.opens(OLD)
+        t.run(d, 100.0)
+        assert t.rx[OLD].other && t.rx[OLD].taken == 0 && t.opens(OLD) == n && t.chosen() == 1 && t.plays(D) && t.opens(D) == 2
+        // after a pause its place is still not one of the user's choice
+        t.rx[OLD].other = false
+        t.run(d, 70.0)
+        assert t.plays(OLD)
+        t.rx[BEDROOM].on = true
+        t.run(d, 10.0)
+        assert t.chosen() == 3
+        t.off(BEDROOM)
+        t.run(d, 70.0)
+        assert t.chosen() == 2
+        t.music(false)
+        t.run(d, 12.0)
+        assert t.c.m.len() == 2 && t.c.m[0].joined
+        t.rx[OLD].other = true
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.rx[OLD].other && t.rx[OLD].taken == 0 && t.plays(D)
+
+        // another computer takes it and the message about it gets lost: its reports tell, and it isn't taken back
+        t = next(move t, d)
+        t.music(true)
+        t.wait(d, { t => t.c.m[0].state == .Streaming })
+        t.reports_other(d, OLD)
+        assert t.c.m[0].state == .Streaming
+        // from just before our stream
+        t.rx[OLD].playing = true
+        t.rx[OLD].other = false
+        t.run(d, 5.0)
+        t.reports_other(d, OLD)
+        assert t.c.m[0].state == .Ready && t.error("took over receiver")
+        t.run(d, 20.0)
+        assert t.rx[OLD].other && t.rx[OLD].taken == 0
+        t.rx[OLD].other = false
+        t.run(d, 5.0)
+        assert t.plays(OLD)
+        // the same with one of a group, and with one that joined by itself: that one is let go
+        t.ok(d, "autoswitch off")
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.run(d, 5.0)
+        t.ok(d, "autoswitch on")
+        assert !t.c.m[1].joined
+        t.reports_other(d, D)
+        assert t.c.m[1].state == .Ready && t.c.m[1].error.contains("took over") && t.chosen() == 2 && t.plays(OLD)
+        t.run(d, 20.0)
+        assert t.rx[D].other && t.rx[D].taken == 0 && t.chosen() == 2
+        t.rx[D].other = false
+        t.run(d, 5.0)
+        assert t.plays(D)
+        t.rx[BEDROOM].on = true
+        t.run(d, 15.0)
+        assert t.plays(BEDROOM)
+        t.reports_other(d, BEDROOM)
+        assert t.chosen() == 2
+        n = t.opens(BEDROOM)
+        t.run(d, 30.0)
+        assert t.opens(BEDROOM) == n && t.rx[BEDROOM].taken == 0 && t.plays(D) && t.plays(OLD)
+        // ---- SPEC 9.1: a format it lists, and its DAC doesn't open with ----
+        t.ok(d, "autoswitch off")
+        // no CAPS every 5 s
+
+        // its DAC refuses one format and takes another at that rate: that one plays
+        t = next(move t, d)
+        t.rx[OLD].wide = 1
+        t.rx[OLD].wont = 48000
+        t.says(d, OLD, eta.msg.CAPS)
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(OLD) && t.rx[OLD].fmt == eta.proto.Format.S32.code() && t.opens(OLD) == 2
+
+        // it takes no other: that is said, and only its next CAPS makes us ask again
+        t = next(move t, d)
+        t.rx[OLD].wont = 48000
+        t.music(true)
+        t.run(d, 20.0)
+        t.rx[OLD].wont = 0
+        t.run(d, 20.0)
+        assert t.opens(OLD) == 1 && t.error("refused the format")
+        t.says(d, OLD, eta.msg.CAPS)
+        t.run(d, 3.0)
+        assert t.plays(OLD) && t.opens(OLD) == 2 && !t.error("refused")
+        for i in [OLD, D] {
+            // a group, and one of it refuses the format: the other plays on
+            t = next(move t, d)
+            t.rx[D].on = true
+            t.run(d, 2.0)
+            t.ok(d, TWO)
+            t.run(d, 3.0)
+            t.rx[i].wont = 48000
+            t.music(true)
+            t.run(d, 20.0)
+            assert t.opens(i) == 1 && !t.plays(i) && t.plays(OLD + D - i)
+            t.rx[i].wont = 0
+            t.says(d, i, eta.msg.CAPS)
+            t.run(d, 3.0)
+            assert t.plays(OLD) && t.plays(D)
+        }
+        t.ok(d, "autoswitch on")
+        done = t.now
+        t.close()
+    }
+    let _ = Mutex.into_inner(move d)
+    assert done > 0
+}
+
+test "switch_mac: groups, unpaired and chosen" {
+    let d: Mutex<Desk> = Mutex.new(Desk.new())
+    let done: u64 = 0
+    provide { Snd, Ctl, etad.shm.Region, Mock(d), Cable(d) } {
+        let t = begin(d, "")
+
+        // the music pauses before a newcomer is in sync: it plays along afterwards
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 5.0)
+        t.rx[D].on = true
+        t.rx[D].off = 3000000
+        t.wait(d, { t => t.plays(D) })
+        t.run(d, 1.0)
+        t.music(false)
+        t.run(d, 12.0)
+        t.rx[D].off = 0
+        t.rx[D].knows = false
+        t.music(true)
+        t.wait(d, { t => t.plays(D) })
+        t.run(d, 0.1)
+        t.rx[D].knows = true
+        t.run(d, 20.0)
+        assert t.plays(D) && t.plays(OLD) && t.chosen() == 2
+        // its first report comes a moment after the stream began
+
+        // two that can't play this rate: said once for each
+        t = next(move t, d)
+        t.rx[D].only = 44100
+        t.rx[BEDROOM].only = 44100
+        t.rx[D].on = true
+        t.rx[BEDROOM].on = true
+        t.music(true)
+        t.run(d, 15.0)
+        assert t.says_it("can't play 48 kHz")
+        let at = t.c.notice_at
+        t.run(d, 60.0)
+        assert t.opens(BEDROOM) == 0 && t.opens(D) == 0 && t.c.notice_at == at
+
+        // a new receiver is put in a group before it has played 5 s by itself: a third still joins
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        assert t.c.trial is .Watch
+        t.ok(d, TWO)
+        t.music(true)
+        t.run(d, 10.0)
+        assert t.plays(D) && t.plays(OLD)
+        t.rx[BEDROOM].on = true
+        t.run(d, 20.0)
+        assert t.plays(BEDROOM) && t.chosen() == 3 && t.opens(OLD) == 1
+
+        // nobody was chosen, and another joined by itself; it goes, then unpaired: whoever answers first
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(D)
+        t.off(D)
+        t.run(d, 70.0)
+        t.music(false)
+        t.run(d, 12.0)
+        assert t.c.m.len() == 1 && t.c.m[0].paired && t.saved() == ""
+        assert t.ask(d, "unpair").contains("true")
+        t.off(OLD)
+        t.rx[BEDROOM].on = true
+        t.run(d, 3.0)
+        assert t.to() == "Bedroom"
+
+        // the same, unpaired while both play
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(D)
+        assert t.ask(d, "unpair").contains("true") && !t.plays(OLD) && !t.plays(D)
+        t.off(OLD)
+        t.off(D)
+        t.rx[BEDROOM].on = true
+        t.run(d, 3.0)
+        assert t.to() == "Bedroom"
+        assert t.c.m.len() == 1
+
+        // the same, but the first one goes
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(D)
+        t.off(OLD)
+        t.run(d, 70.0)
+        t.music(false)
+        t.run(d, 12.0)
+        assert t.c.m.len() == 1 && t.saved() == ""
+        assert t.to() == "Kitchen"
+        assert t.ask(d, "unpair").contains("true")
+        t.off(D)
+        t.rx[BEDROOM].on = true
+        t.run(d, 3.0)
+        assert t.to() == "Bedroom"
+
+        // the user chose the first: it stays the one
+        t.close()
+        t = begin(d, "Beta-OS")
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(D)
+        t.off(D)
+        t.run(d, 70.0)
+        t.music(false)
+        t.run(d, 12.0)
+        assert t.c.m.len() == 1 && t.saved() == BETA
+        assert t.ask(d, "unpair").contains("true")
+        t.off(OLD)
+        t.rx[BEDROOM].on = true
+        t.run(d, 20.0)
+        assert t.to() == ""
+        t.rx[OLD].on = true
+        t.run(d, 3.0)
+        assert t.to() == "Beta-OS"
+
+        // the user takes the newcomer out: the first is chosen from then on
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(D)
+        t.ok(d, "group $BETA")
+        t.run(d, 5.0)
+        assert t.saved() == BETA
+        t.music(false)
+        t.run(d, 12.0)
+        assert t.c.m.len() == 1 && t.c.m[0].sel == BETA
+
+        // unpaired while it plays: the receiver is told, not left to find out
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.plays(OLD)
+        assert t.ask(d, "unpair").contains("true") && !t.plays(OLD)
+        // a group: each one
+        t.rx[D].on = true
+        t.run(d, 5.0)
+        t.ok(d, TWO)
+        t.run(d, 10.0)
+        assert t.plays(OLD) && t.plays(D)
+        assert t.ask(d, "unpair").contains("true") && !t.plays(OLD) && !t.plays(D)
+
+        // the first is taken out while its packet size is being asked for: it stays out
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.music(true)
+        t.run(d, 10.0)
+        assert t.plays(OLD) && t.plays(D)
+        t.rx[OLD].playing = false
+        t.rx[OLD].epoch = 0x55
+        t.wait(d, { t => t.c.m[0].state == .Probing })
+        t.ok(d, "group $KITCHEN")
+        t.run(d, 60.0)
+        assert !t.plays(OLD) && t.plays(D) && t.opens(D) == 1 && t.chosen() == 1
+
+        // one of the group restarts while its stream closes: what it can do is asked again
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.music(true)
+        t.run(d, 10.0)
+        assert t.plays(D)
+        t.music(false)
+        t.moment(d, 10 * etad.MS)
+        t.moment(d, 100 * etad.MS)
+        assert t.c.m[1].state == .Closing
+        t.rx[D].epoch = 0x55
+        t.rx[D].buffer = 80000
+        t.run(d, 2.0)
+        assert t.c.m[1].buffer == 80_000
+
+        // only the cable is chosen while one of the group plays over Wi-Fi: that one stops
+        t = next(move t, d)
+        t.wifi()
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.music(true)
+        t.run(d, 10.0)
+        assert t.plays(OLD) && t.plays(D)
+        assert t.ask(d, "interface en3").contains("true") && !t.plays(D)
+        let n = t.opens(D)
+        t.run(d, 20.0)
+        assert t.plays(OLD) && !t.plays(D) && t.opens(D) == n
+        // any path again: it is back
+        assert t.ask(d, "interface auto").contains("true")
+        t.run(d, 10.0)
+        assert t.plays(OLD) && t.plays(D)
+        done = t.now
+        t.close()
+    }
+    let _ = Mutex.into_inner(move d)
+    assert done > 0
+}
+
+test "switch_mac: settings that are being tried, the clock, what is said" {
+    let d: Mutex<Desk> = Mutex.new(Desk.new())
+    let done: u64 = 0
+    provide { Snd, Ctl, etad.shm.Region, Mock(d), Cable(d) } {
+        let t = begin(d, "")
+        // ---- SPEC 11.7: ETA's defaults are being tried ----
+        // another receiver is chosen while ETA's defaults are tried: the user's cycle is used for it
+        t = trying(move t, d)
+        t.ok(d, "group $KITCHEN")
+        t.run(d, 20.0)
+        assert t.plays(D) && t.rx[D].cycle == 2000 && t.c.cycle == 2000
+
+        // the same, unpaired
+        t = trying(move t, d)
+        assert t.ask(d, "unpair").contains("true")
+        t.off(OLD)
+        t.run(d, 20.0)
+        assert t.plays(D) && t.rx[D].cycle == 2000 && t.c.cycle == 2000
+
+        // the same, put in a group
+        t = trying(move t, d)
+        t.ok(d, TWO)
+        t.run(d, 5.0)
+        assert t.plays(D) && t.rx[D].cycle == 2000 && t.c.cycle == 2000 && t.c.trial is .Off
+
+        // the same, and a buffer is chosen by hand
+        t = trying(move t, d)
+        t.ok(d, "rx buffer 100")
+        t.run(d, 10.0)
+        assert t.rx[OLD].buffer == 100000 && t.c.cycle == 2000 && t.c.trial is .Off
+
+        // a buffer only the cycle being tried fits in: that cycle is kept
+        t = trying(move t, d)
+        t.ok(d, "rx buffer 3")
+        t.run(d, 10.0)
+        assert t.rx[OLD].buffer == 3000 && t.c.cycle == 500
+        assert etad.World.load("cycle_us") == std.bytes.of_str("500\n")
+
+        // the DAC's clock: another DAC doesn't start with what was measured for this one
+        t = next(move t, d)
+        t.measured(80_000, -1, "the one before")
+        t.says(d, OLD, eta.msg.CAPS)
+        assert t.c.m[0].dac == "" && t.c.saved_ppb != 80_000
+        // nor does the first receiver with what was measured for the one that led the group
+        t.measured(1000, -1, "")
+        t.ok(d, "autoswitch off")
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.music(true)
+        t.run(d, 5.0)
+        t.leads(1)
+        t.measured(-1, 90_000, "")
+        t.music(false)
+        t.run(d, 1.0)
+        assert !t.c.sp.live && t.c.saved_ppb == 1000
+        // nor the cable with what was measured over Wi-Fi
+        t.ok(d, "group $BETA")
+        t.run(d, 12.0)
+        t.hop(d, OLD, true)
+        t.run(d, 20.0)
+        assert t.c.m[0].on == .Some(2) && t.c.path == .Wifi
+        t.music(true)
+        t.run(d, 5.0)
+        t.music(false)
+        while t.c.sp.live {
+            // each report measures the pretend receiver's
+            t.measured(-1, 70_000, "")
+            t.run(d, 0.1)
+        }
+        assert t.c.saved_ppb > 60_000
+        t.hop(d, OLD, false)
+        t.run(d, 8.0)
+        assert t.c.m[0].on == .Some(0) && t.c.path == .Cable && t.c.saved_ppb < 60_000
+        t.ok(d, "autoswitch on")
+        t.ok(d, "autoswitch off")
+
+        // lost on Wi-Fi, just after the cable was asked: it is called at once all the same
+        t = next(move t, d)
+        t.hop(d, OLD, true)
+        t.run(d, 20.0)
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.plays(OLD) && t.c.m[0].on == .Some(2)
+        let n = t.hellos
+        while t.hellos == n { t.run(d, 0.1) }
+        t.off(OLD)
+        while t.c.m[0].state != .Fault { t.run(d, 0.1) }
+        n = t.hellos
+        t.run(d, 0.2)
+        assert t.hellos > n
+        t.ok(d, "autoswitch on")
+
+        // another interface is chosen while an OPEN is out, and the answer to that comes after it: looked for as before
+        t = next(move t, d)
+        t.rx[OLD].how = .Never
+        t.music(true)
+        while t.opens(OLD) == 0 { t.run(d, 0.1) }
+        assert t.ask(d, "interface en3").contains("true") && t.c.m[0].state == .Discovering
+        t.rx[OLD].err = eta.err.UNSUPPORTED_FORMAT
+        t.says(d, OLD, eta.msg.ERROR)
+        assert t.c.m[0].state == .Discovering
+        t.rx[OLD].how = .Works
+        t.run(d, 3.0)
+        assert t.plays(OLD)
+        assert t.ask(d, "interface auto").contains("true")
+        t.run(d, 3.0)
+        t.ok(d, "autoswitch off")
+
+        // an old one is a group's second: it waits for the next stream, which has the 500 us cycle for all
+        t = next(move t, d)
+        t.settings(2000)
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.rx[D].old = true
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(OLD) && t.opens(OLD) == 1 && t.rx[OLD].cycle == 2000 && !t.plays(D) && t.opens(D) == 1 && t.c.m[1].error.contains("needs the 500 us cycle")
+        t.music(false)
+        t.run(d, 12.0)
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.plays(OLD) && t.plays(D) && t.rx[OLD].cycle == 500 && t.rx[D].cycle == 500
+        // it is taken out: the user's cycle again from the next stream on
+        t.ok(d, "group $BETA")
+        t.run(d, 2.0)
+        t.music(false)
+        t.run(d, 12.0)
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.c.m.len() == 1 && t.plays(OLD) && t.rx[OLD].cycle == 2000
+
+        // it is updated and restarts, or the user sets another cycle: asked again
+        t = next(move t, d)
+        t.settings(2000)
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.rx[D].old = true
+        t.music(true)
+        t.run(d, 5.0)
+        assert !t.plays(D)
+        t.off(D)
+        t.run(d, 1.0)
+        t.rx[D].on = true
+        t.rx[D].old = false
+        t.rx[D].epoch = 0x55
+        t.run(d, 8.0)
+        assert t.plays(D) && t.rx[D].cycle == 2000 && t.opens(OLD) == 1
+        t.rx[D].old = true
+        t.rx[D].playing = false
+        t.run(d, 5.0)
+        assert t.ask(d, "cycle 500").contains("true")
+        t.run(d, 5.0)
+        assert t.plays(D) && t.rx[D].cycle == 500 && t.plays(OLD)
+        t.ok(d, "autoswitch on")
+
+        // one that joins the music by itself changes nobody's cycle
+        t = next(move t, d)
+        t.settings(2000)
+        t.music(true)
+        t.run(d, 5.0)
+        t.rx[D].on = true
+        t.rx[D].old = true
+        t.run(d, 20.0)
+        t.music(false)
+        t.run(d, 12.0)
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.plays(OLD) && t.rx[OLD].cycle == 2000 && !t.plays(D)
+
+        // another sender took it, and nothing plays here: that is said until the other one stops
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 5.0)
+        t.takes_over(d, OLD)
+        t.music(false)
+        t.run(d, 20.0)
+        assert t.error("another sender")
+        t.rx[OLD].other = false
+        t.run(d, 2.0)
+        assert t.c.m[0].error == ""
+
+        // the same, and this Mac's music waited for a while
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 5.0)
+        t.takes_over(d, OLD)
+        t.run(d, 5.0)
+        assert t.error("waiting")
+        t.music(false)
+        t.run(d, 20.0)
+        assert t.error("waiting")
+        t.rx[OLD].other = false
+        t.run(d, 2.0)
+        assert t.c.m[0].error == ""
+
+        // and in a group
+        t = next(move t, d)
+        t.ok(d, "autoswitch off")
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.music(true)
+        t.run(d, 5.0)
+        t.takes_over(d, D)
+        t.music(false)
+        t.run(d, 20.0)
+        assert t.c.m[1].error.contains("another sender")
+        t.rx[D].other = false
+        t.run(d, 2.0)
+        assert t.c.m[1].error == ""
+        t.ok(d, "autoswitch on")
+        done = t.now
+        t.close()
+    }
+    let _ = Mutex.into_inner(move d)
+    assert done > 0
+}
+
+test "switch_mac: an old receiver, slow DACs and lost probes" {
+    let d: Mutex<Desk> = Mutex.new(Desk.new())
+    let done: u64 = 0
+    provide { Snd, Ctl, etad.shm.Region, Mock(d), Cable(d) } {
+        let t = begin(d, "")
+
+        // one from before revision 1.6: it gets the 500 us cycle; another in its place gets the user's
+        t = next(move t, d)
+        t.settings(2000)
+        t.rx[OLD].old = true
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.plays(OLD) && t.rx[OLD].cycle == 500 && t.opens(OLD) == 2
+        t.off(OLD)
+        t.run(d, 20.0)
+        t.rx[NEW].on = true
+        t.run(d, 6.0)
+        assert t.to() == "Lyte-OS"
+        assert t.plays(NEW) && t.rx[NEW].cycle == 2000 && t.opens(NEW) == 1
+
+        // the user chooses another
+        t = next(move t, d)
+        t.ok(d, "autoswitch off")
+        t.settings(2000)
+        t.rx[OLD].old = true
+        t.music(true)
+        t.run(d, 5.0)
+        t.rx[D].on = true
+        t.run(d, 1.0)
+        t.ok(d, "group $KITCHEN")
+        t.run(d, 5.0)
+        assert t.c.m.len() == 1 && t.plays(D) && t.rx[D].cycle == 2000
+        t.ok(d, "autoswitch on")
+
+        // another had joined by itself, and the old one is taken out: the stream goes on as it is, the next one has the user's cycle
+        t = next(move t, d)
+        t.settings(2000)
+        t.rx[OLD].old = true
+        t.music(true)
+        t.run(d, 5.0)
+        t.rx[D].on = true
+        t.run(d, 20.0)
+        assert t.plays(D)
+        t.ok(d, "group $KITCHEN")
+        t.run(d, 5.0)
+        assert t.plays(D) && t.opens(D) == 1 && !t.plays(OLD)
+        t.music(false)
+        t.run(d, 12.0)
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.plays(D) && t.rx[D].cycle == 2000
+
+        // it is updated and restarts: the user's cycle
+        t = next(move t, d)
+        t.settings(2000)
+        t.rx[OLD].old = true
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.rx[OLD].cycle == 500
+        t.off(OLD)
+        t.run(d, 2.0)
+        t.rx[OLD].on = true
+        t.rx[OLD].old = false
+        t.rx[OLD].epoch = 0x55
+        t.run(d, 6.0)
+        assert t.plays(OLD) && t.rx[OLD].cycle == 2000
+        t.ok(d, "autoswitch off")
+
+        // it is a group's first one, and on again while the others play: it waits for the next stream, and says so
+        t = next(move t, d)
+        t.settings(2000)
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.off(OLD)
+        t.run(d, 3.0)
+        t.music(true)
+        t.run(d, 8.0)
+        t.rx[OLD].on = true
+        t.rx[OLD].old = true
+        t.run(d, 20.0)
+        assert t.plays(D) && t.opens(D) == 1 && t.rx[D].cycle == 2000 && !t.plays(OLD) && t.opens(OLD) == 1 && t.error("needs the 500 us cycle")
+        t.says(d, OLD, eta.msg.CAPS)
+        t.run(d, 5.0)
+        assert t.opens(OLD) == 1 && t.error("needs the 500 us cycle")
+        t.music(false)
+        t.run(d, 12.0)
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.plays(OLD) && t.plays(D) && t.rx[OLD].cycle == 500 && t.rx[D].cycle == 500
+        t.ok(d, "autoswitch on")
+        // three PROBEs are lost on UDP: what fits there, and the user's cycle; larger packets on both sides, and not on the way: UDP's own headers
+        // count; the same on raw Ethernet
+        for (udp, mtu, room, size) in [(true, 1500u32, 1452u32, 1452u32), (true, 9000, 8952, 1452), (false, 9000, 8960, 1500)] {
+            t.close()
+            d.with { mut k => for i in 0..4 { k.plugs[i].mtu = mtu } }
+            t = begin_by(d, "", udp)
+            t.ok(d, "autoswitch off")
+            t.rx[D].on = true
+            t.run(d, 2.0)
+            t.ok(d, TWO)
+            t.settings(4000)
+            t.rx[D].room = room
+            t.rx[OLD].room = room
+            t.says(d, OLD, eta.msg.CAPS)
+            t.says(d, D, eta.msg.CAPS)
+            t.rx[D].deaf = 3
+            t.rx[OLD].deaf = 3
+            t.music(true)
+            t.run(d, 5.0)
+            assert t.plays(OLD) && t.opens(OLD) == 1 && t.rx[OLD].size == size && t.rx[OLD].cycle == 4000
+            assert t.plays(D) && t.opens(D) == 1 && t.rx[D].size == size && t.rx[D].cycle == 4000
+            t.ok(d, "autoswitch on")
+        }
+        t.close()
+        d.with { mut k => for i in 0..4 { k.plugs[i].mtu = 1500 } }
+        t = begin(d, "")
+
+        // its DAC takes 0.3 s to open, or 0.9 s, and it says nothing meanwhile: the music plays, in one stream
+        for (slow, opens) in [(300u64, 2u64), (900, 5)] {
+            t = next(move t, d)
+            t.rx[OLD].slow = slow
+            t.music(true)
+            while t.opens(OLD) == 0 { t.run(d, 0.1) }
+            let from = t.now
+            t.wait(d, { t => t.c.m[0].state == .Streaming })
+            assert t.c.m[0].state == .Streaming && t.now - from <= slow * etad.MS && t.opens(OLD) == opens
+            t.run(d, 20.0)
+            assert t.plays(OLD) && t.c.m[0].state == .Streaming && t.opens(OLD) == opens
+        }
+
+        // the music ends while it opens: closed again, and open for the next
+        t = next(move t, d)
+        t.rx[OLD].slow = 900
+        t.music(true)
+        while t.opens(OLD) == 0 { t.run(d, 0.1) }
+        t.run(d, 0.3)
+        t.music(false)
+        t.run(d, 5.0)
+        assert !t.plays(OLD) && t.c.m[0].state == .Ready
+        t.music(true)
+        t.run(d, 3.0)
+        assert t.plays(OLD) && t.c.m[0].state == .Streaming
+
+        // in a group: it joins the others once it is open
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.rx[D].slow = 900
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.run(d, 2.0)
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(OLD) && t.plays(D) && t.opens(OLD) == 1 && t.opens(D) == 5 && t.c.m[0].state == .Streaming && t.c.m[1].state == .Streaming
+
+        // it is gone while it opens: found again when it is back
+        t = next(move t, d)
+        t.rx[OLD].slow = 900
+        t.music(true)
+        while t.opens(OLD) == 0 { t.run(d, 0.1) }
+        t.off(OLD)
+        t.run(d, 3.0)
+        assert t.c.m[0].state is .Fault | .Discovering
+        t.rx[OLD].slow = 0
+        t.rx[OLD].on = true
+        t.run(d, 5.0)
+        assert t.plays(OLD) && t.c.m[0].state == .Streaming
+        t.ok(d, "autoswitch off")
+        done = t.now
+        t.close()
+    }
+    let _ = Mutex.into_inner(move d)
+    assert done > 0
+}
+
+test "switch_mac: pair, a short stop, standby" {
+    let d: Mutex<Desk> = Mutex.new(Desk.new())
+    let done: u64 = 0
+    provide { Snd, Ctl, etad.shm.Region, Mock(d), Cable(d) } {
+        let t = begin(d, "")
+        t.ok(d, "autoswitch off")
+
+        // a group, and `pair` with one of it: all play on
+        t = next(move t, d)
+        t.rx[BEDROOM].on = true
+        t.rx[D].on = true
+        t.run(d, 2.0)
+        t.ok(d, TWO)
+        t.music(true)
+        t.run(d, 5.0)
+        assert t.ask(d, "pair $KITCHEN").contains("true")
+        t.run(d, 60.0)
+        assert t.plays(OLD) && t.plays(D) && t.opens(OLD) == 1 && t.opens(D) == 1 && t.saved() == "$BETA,$KITCHEN"
+        // with another one: it plays in the first one's place, also after a restart
+        t.says(d, BEDROOM, eta.msg.CAPS)
+        assert t.ask(d, "pair $BEDROOM_ID").contains("true")
+        t.run(d, 5.0)
+        assert t.plays(BEDROOM) && t.plays(D) && !t.plays(OLD) && t.saved() == "$BEDROOM_ID,$KITCHEN"
+        t.ok(d, "autoswitch on")
+        t.run(d, 30.0)
+        assert !t.plays(OLD) && t.chosen() == 2
+        // with one that was taken out a moment ago
+        t.ok(d, "group $BEDROOM_ID")
+        t.run(d, 2.0)
+        assert !t.plays(D)
+        t.says(d, D, eta.msg.CAPS)
+        assert t.ask(d, "pair $KITCHEN").contains("true")
+        t.run(d, 10.0)
+        assert t.plays(D) && !t.plays(BEDROOM) && t.saved() == KITCHEN
+
+        // nobody was chosen and another joined by itself, and `pair` with a third: that one is the user's choice
+        t = next(move t, d)
+        t.rx[D].on = true
+        t.music(true)
+        t.run(d, 20.0)
+        assert t.plays(D) && t.c.any
+        t.ok(d, "autoswitch off")
+        t.rx[BEDROOM].on = true
+        t.run(d, 1.0)
+        t.says(d, BEDROOM, eta.msg.CAPS)
+        assert t.ask(d, "pair $BEDROOM_ID").contains("true")
+        t.run(d, 5.0)
+        assert t.plays(BEDROOM) && !t.plays(OLD) && t.saved() == BEDROOM_ID
+        t.ok(d, "autoswitch on")
+
+        // the music stops for a moment and another has joined by itself: both keep their stream, silent, as one alone does
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 5.0)
+        t.rx[D].on = true
+        t.run(d, 20.0)
+        assert t.plays(D) && t.c.m[1].joined
+        t.music(false)
+        t.run(d, 2.5)
+        assert t.c.sp.hold && t.plays(OLD) && t.plays(D)
+        t.music(true)
+        t.run(d, 5.0)
+        assert !t.c.sp.hold && t.opens(OLD) == 1 && t.opens(D) == 1 && t.plays(D) && t.chosen() == 2
+        t.music(false)
+        t.run(d, 2.5)
+        assert t.plays(OLD) && t.plays(D)
+        t.run(d, 1.0)
+        assert !t.plays(OLD) && !t.plays(D)
+
+        // it answers on another interface than last time: others are still heard there too
+        t = next(move t, d)
+        t.rx[OLD].port = 2
+        t.search("en3")
+        t.run(d, 12.0)
+        assert t.to() == "Beta-OS"
+        assert t.c.m[0].on == .Some(2) && t.c.hears() == .None
+        t.ok(d, "autoswitch off")
+        assert t.c.hears().is_some()
+        t.ok(d, "autoswitch on")
+        assert t.c.hears() == .None
+
+        // the receiver chosen by name: the choice moves too, for the next start
+        t.close()
+        t = begin(d, "Beta-OS")
+        t.off(OLD)
+        t.rx[NEW].on = true
+        t.run(d, 3.0)
+        assert t.to() == "Lyte-OS"
+        assert t.saved() == LYTE && t.c.m[0].sel == LYTE
+
+        // the network changed too (cable swapped): looks everywhere, still switches
+        t = next(move t, d)
+        t.off(OLD)
+        t.run(d, 2.0)
+        t.search("en3")
+        t.run(d, 10.0)
+        t.rx[NEW].on = true
+        t.run(d, 3.0)
+        assert t.to() == "Lyte-OS"
+
+        // the same Pi, paired over Wi-Fi: its new card is found on the cable
+        t = next(move t, d)
+        t.off(OLD)
+        t.search("en0")
+        t.rx[NEW].on = true
+        t.run(d, 4.0)
+        assert t.to() == "Lyte-OS"
+
+        // a second receiver turned on right after the app stopped its sound: the group isn't silent
+        t = next(move t, d)
+        t.music(true)
+        t.run(d, 3.0)
+        assert t.plays(OLD) && !t.c.sp.hold
+        t.rx[NEW].mac = 5
+        t.rx[NEW].on = true
+        t.run(d, 2.0)
+        // a short stop
+        t.music(false)
+        t.moment(d, 10 * etad.MS)
+        assert t.c.sp.hold
+        t.music(true)
+        t.ok(d, "group Beta-OS,Lyte-OS")
+        t.run(d, 5.0)
+        assert t.plays(OLD) && t.plays(NEW) && t.c.sp.live && !t.c.sp.hold
+
+        // that group's music stops: the sender gets time to fade out, then both are given back; a restart in between plays on
+        t = next(move t, d)
+        t.music(true)
+        t.rx[NEW].mac = 5
+        t.rx[NEW].on = true
+        t.run(d, 2.0)
+        t.ok(d, "group Beta-OS,Lyte-OS")
+        t.run(d, 5.0)
+        assert t.plays(OLD) && t.plays(NEW) && !t.c.sp.hold
+        let opens = t.opens(OLD)
+        t.music(false)
+        t.moment(d, 10 * etad.MS)
+        assert t.c.sp.hold && t.c.sp.live && t.plays(OLD) && t.plays(NEW)
+        t.music(true)
+        t.moment(d, 10 * etad.MS)
+        assert !t.c.sp.hold && t.c.sp.live && t.opens(OLD) == opens
+        t.music(false)
+        t.moment(d, 10 * etad.MS)
+        t.moment(d, 100 * etad.MS)
+        assert !t.c.sp.live && !t.plays(OLD) && !t.plays(NEW)
+        t.run(d, 2.0)
+        t.music(true)
+        t.run(d, 5.0)
+        assert !t.c.sp.hold && t.plays(OLD) && t.plays(NEW)
+
+        // ETA Player stops while another app holds the output open, silent: no stream for that; its sound starts one
+        t = next(move t, d)
+        let sound: Vec<u8> = Vec.filled(48000, 7u8)
+        let none: Vec<u8> = Vec.filled(48000, 0u8)
+        t.write(sound)
+        // the player's last music
+        t.set(.WritePos, 12000)
+        t.set(.IoRunning, 1)
+        t.music(true)
+        t.run(d, 3.0)
+        assert t.plays(OLD)
+        opens = t.opens(OLD)
+        t.music(false)
+        // the other app's silence, as the plug-in writes it
+        for _ in 0..20 {
+            t.write(none)
+            t.set(.WritePos, t.a.get(.WritePos) + 4800)
+            t.count(.PluginHeartbeat)
+            t.run(d, 0.1)
+        }
+        assert !t.plays(OLD) && t.opens(OLD) == opens
+        t.write(sound)
+        t.set(.WritePos, t.a.get(.WritePos) + 4800)
+        t.count(.PluginHeartbeat)
+        t.run(d, 0.5)
+        assert t.opens(OLD) == opens + 1
+        t.set(.IoRunning, 0)
+        t.run(d, 5.0)
+
+        // standby: nothing is sent until play is pressed; any other mode stays
+        t = next(move t, d)
+        t.ok(d, "sender standby")
+        t.music(true)
+        t.run(d, 3.0)
+        assert t.opens(OLD) == 0
+        t.ok(d, "play resume")
+        assert t.c.mode == .Normal
+        t.run(d, 3.0)
+        assert t.plays(OLD)
+        t.ok(d, "sender priority")
+        t.ok(d, "play resume")
+        assert t.c.mode == .Priority
+        // a song that plays is paused by it, so that the next press plays it
+        t.ok(d, "sender normal")
+        assert !t.w.play.hold.load(.Relaxed)
+        t.ok(d, "sender standby")
+        assert t.w.play.hold.load(.Relaxed)
+
+        // unpaired by the user: nothing to tell any more
+        t = next(move t, d)
+        t.off(OLD)
+        t.rx[NEW].on = true
+        t.run(d, 3.0)
+        assert t.to() == "Lyte-OS" && t.switched() != ""
+        t.ok(d, "unpair")
+        assert t.switched() == ""
+        done = t.now
+        t.close()
+    }
+    let _ = Mutex.into_inner(move d)
+    assert done > 0
+}

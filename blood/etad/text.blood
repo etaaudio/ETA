@@ -1,0 +1,101 @@
+/// Names, addresses and JSON as the log, the status socket and the state files have them.
+namespace etad
+
+// A receiver is known by where it answers: its MAC, or on UDP the last 6 bytes that identify its link-local address, with the group bit set.
+// No MAC a frame comes from has that bit, so the two can't be mixed up. Its DEVICE_ID [SPEC 11.1] is 16 bytes.
+
+/// Announced by DNS-SD only, or not known.
+pub const NO_MAC: [u8; 6] = [0; 6]
+pub const EVERYONE: [u8; 6] = [0xFF; 6]
+
+pub fn is_udp(m: [u8; 6]) -> bool { m[0] & 1 != 0 }
+
+pub fn mac_text(m: [u8; 6]) -> str {
+    let s = ""
+    for i in 0..6 {
+        if i != 0 { s.push(":") }
+        s.push(std.enc.hex_str(m[i..i + 1]))
+    }
+    s
+}
+
+/// DEVICE_ID as people and the socket's commands write it.
+pub fn id_parse(s: str) -> Option<[u8; 16]> {
+    if s.len() != 32 { return .None }
+    let b: Vec<u8> = []
+    if (try b.push_hex_decoded(s)).is_err() { return .None }
+    .Some(id_of(b))
+}
+
+/// A name from the network, a file or the system: up to its NUL, `most` bytes at most, and what isn't UTF-8 becomes `?`.
+pub fn name_of(b: [u8], most: u64) -> str {
+    let end = std.num.min(std.bytes.find_byte(b, 0, b.len(), 0), most)
+    let o = std.bytes.Bytes.with_capacity(end)
+    let at: u64 = 0
+    while at < end {
+        let n = if b[at] < 0x80 { 1 } else { eta.proto.utf8_len(b[..end], at) }
+        if n == 0 { o.push_byte('?') } else { o.push_bytes(b[at..at + n]) }
+        at += std.num.max(n, 1)
+    }
+    o.to_str() ?? ""
+}
+
+/// `s` as a JSON string.
+pub fn quoted(s: str) -> str { quote(s, false) }
+
+/// The same in ASCII: a `?` for each byte that isn't.
+pub fn quoted_plain(s: str) -> str { quote(s, true) }
+
+priv fn quote(s: str, plain: bool) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len() + 2)
+    o.push_byte('"')
+    for c in std.bytes.of_str(s) {
+        if c == '"' || c == '\\' { o.push_byte('\\') }
+        if c < 0x20 || c == 0x7F {
+            o.push_str("\\u00${std.enc.hex_str([c])}")
+        } else {
+            o.push_byte(if plain && c >= 0x80 { '?' } else { c })
+        }
+    }
+    o.push_byte('"')
+    o.to_str() ?? "\"\""
+}
+
+/// C's "%.<n>f".
+pub fn fixed(v: f64, decimals: u8) -> str {
+    let s = ""
+    std.text.push_f64_ties_even(mut s, v, if decimals > 18 { 18 } else { decimals })
+    s
+}
+
+/// C's "%g": six digits, without the zeros at the end.
+pub fn short(v: f64) -> str {
+    if v == 0.0 { return "0" }
+    let most = v.abs()
+    // the exponent, once it is rounded to six digits
+    let e: i64 = -5
+    while e < 6 && (std.num.parse_f64(fixed(most, (5 - e).to_u8())) ?? 0.0) >= std.f64.pow(10.0, (e + 1).to_f64()) { e += 1 }
+    if e >= -4 && e < 6 { return trimmed(move fixed(v, (5 - e).to_u8())) }
+    let x = most.log10().floor()
+    let m = most / std.f64.pow(10.0, x)
+    if (std.num.parse_f64(fixed(m, 5)) ?? 0.0) >= 10.0 {
+        m /= 10.0
+        x += 1.0
+    }
+    let far = x.abs().to_u64()
+    "${if v < 0.0 { "-" } else { "" }}${trimmed(move fixed(m, 5))}e${if x < 0.0 { "-" } else { "+" }}${if far < 10 { "0" } else { "" }}$far"
+}
+
+priv fn trimmed(move s: str) -> str {
+    if !s.contains(".") { return s }
+    let n = s.len()
+    while s.byte(n - 1) == '0' { n -= 1 }
+    if s.byte(n - 1) == '.' { n -= 1 }
+    s[..n].clone()
+}
+
+/// At most `most` bytes of `s`, as C's "%.40s".
+pub fn clip(s: str, most: u64) -> str { name_of(std.bytes.of_str(s), most) }
+
+pub fn hex2(v: u8) -> str { std.enc.hex_str([v]) }
+pub fn hex4(v: u16) -> str { std.enc.hex_str([(v >> 8).to_u8(), (v & 0xFF).to_u8()]) }

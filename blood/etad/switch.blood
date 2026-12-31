@@ -1,0 +1,356 @@
+/// What happens by itself when receivers come and go [SPEC 11.5 to 11.8]: 2.8.1's linux/eta-send/switch.h, one rule for every sender. Only
+/// decisions. Times are ns of one clock.
+namespace etad.switch
+
+const SEC: u64 = 1_000_000_000
+/// The others were on all along: the old one may only be restarting.
+const WAIT: u64 = 60 * SEC
+/// First answer this long after the old one went: turned on since. Wi-Fi is asked a few seconds later than the cable.
+const FRESH: u64 = 3 * SEC
+const FRESH_WIFI: u64 = 7 * SEC
+/// It has to answer this long: our cable back in brings the old one back too.
+const SURE: u64 = 3 * SEC
+/// Rounds of HELLOs to the old one alone before everyone is asked.
+pub const LOOK: u32 = 1
+pub const LOOK_WIFI: u32 = 4
+/// "Answers now", so one lost reply doesn't matter.
+pub const HEARD: u64 = 2_500_000_000
+/// Silent for longer: it answers anew.
+pub const LAPSE: u64 = 5 * SEC
+/// The apps say so for this long.
+pub const SHOWN: u64 = 600 * SEC
+
+const NO_ID: [u8; 16] = [0; 16]
+
+/// A receiver other than the paired one that answers now.
+@derive(Copy)
+pub struct Seen {
+    /// At the paired one's address.
+    pub same_addr: bool
+    /// It plays from another sender.
+    pub busy: bool
+    pub wifi: bool
+    /// Its place in [[Known]], `.None` for a stranger.
+    pub used: Option<u64>
+    /// When it began to answer.
+    pub since: u64
+}
+
+priv fn before(a: Option<u64>, b: Option<u64>) -> bool { a is .Some(x) && !(b is .Some(y) && y <= x) }
+
+/// The one to pair with. `lost_at`: when the paired one stopped answering.
+pub fn pick(o: [Seen], lost_at: u64, now: u64) -> Option<u64> {
+    let fresh: Option<u64> = .None
+    let used: Option<u64> = .None
+    let only: Option<u64> = .None
+    let can: u64 = 0
+    let tie = false
+    for i in 0..o.len() {
+        let s = o[i]
+        // a new card in the same computer: the old one can't come back beside it
+        if s.same_addr { return .Some(i) }
+        // a stranger on Wi-Fi may be the neighbour's
+        if s.busy || (s.wifi && s.used.is_none()) { continue }
+        can += 1
+        only = .Some(i)
+        if before(s.used, if used is .Some(u) { o[u].used } else { .None }) { used = .Some(i) }
+        if s.since < lost_at + (if s.wifi { FRESH_WIFI } else { FRESH }) { continue }
+        let .Some(f) = fresh else {
+            fresh = .Some(i)
+            continue
+        }
+        if s.since > o[f].since + SEC / 2 {
+            fresh = .Some(i)
+            tie = false
+            continue
+        }
+        if s.since + SEC / 2 < o[f].since { continue }
+        // both answered the same HELLO: the last used
+        tie = s.used.is_none() && o[f].used.is_none()
+        if before(s.used, o[f].used) { fresh = .Some(i) }
+    }
+    // one off, another on: the newest is meant
+    if fresh is .Some(f) { return if now.wrapping_sub(o[f].since) >= SURE && !tie { fresh } else { .None } }
+    if now.wrapping_sub(lost_at) < WAIT { return .None }
+    // several, none played to before: the user picks
+    if can == 1 { only } else { used }
+}
+
+/// Two receiver programs at one address (a test beside the installed one) answer in turn. A receiver that restarted never comes back with its
+/// last epoch, so that one is the other program: keep to the newer while it answers, else each answer looks like a restart, whose HELLO both
+/// answer again, without end.
+@derive(Copy)
+pub struct EpochWatch {
+    priv old: Option<u16>
+    priv told: bool
+    /// Any packet of the one we keep to.
+    pub heard: u64
+}
+
+pub fn EpochWatch.new() -> EpochWatch { EpochWatch { old: .None, told: false, heard: 0 } }
+
+@derive(Copy, Eq)
+pub enum Epoch { Ours, Stray { first: bool } }
+
+pub fn EpochWatch.changed(mut w: EpochWatch, was: u16) {
+    w.old = .Some(was)
+    w.told = false
+}
+
+/// Whose packet is it, with this epoch? `cur`: the one we keep to. A stray's is left; the first is worth a word.
+pub fn EpochWatch.packet(mut w: EpochWatch, cur: Option<u16>, epoch: u16, now: u64) -> Epoch {
+    let .Some(c) = cur else {
+        w.old = .None
+        w.heard = now
+        return .Ours
+    }
+    if w.old is .Some(o) && epoch == o && epoch != c && now.wrapping_sub(w.heard) < HEARD {
+        let first = !w.told
+        w.told = true
+        return .Stray { first }
+    }
+    w.heard = now
+    .Ours
+}
+
+/// The receivers this sender played to, the last one first. A file keeps 16 bytes of DEVICE_ID each.
+pub struct Known {
+    priv id: [[u8; 16]; 16]
+    pub n: u64
+}
+
+pub fn Known.new() -> Known { Known { id: [[0; 16]; 16], n: 0 } }
+
+pub fn Known.parse(b: [u8]) -> Known {
+    let k = Known.new()
+    while k.n < 16 && b.len() >= 16 * (k.n + 1) {
+        k.id[k.n] = etad.id_of(b[16 * k.n..])
+        k.n += 1
+    }
+    k
+}
+
+pub fn Known.bytes(k: Known, mut out: Vec<u8>) { for i in 0..k.n { out.push_bytes(k.id[i]) } }
+
+pub fn Known.find(k: Known, id: [u8; 16]) -> Option<u64> {
+    for i in 0..k.n { if k.id[i] == id { return .Some(i) } }
+    .None
+}
+
+/// It plays to `id`. `alone`: not in a group, whose members keep their order. True: it changed.
+pub fn Known.touch(mut k: Known, id: [u8; 16], alone: bool) -> bool {
+    let at = k.find(id)
+    if at == .Some(0) || (at.is_some() && !alone) { return false }
+    if at.is_none() && k.n < 16 { k.n += 1 }
+    // full: the oldest goes
+    let i = at ?? k.n - 1
+    while i != 0 {
+        k.id[i] = k.id[i - 1]
+        i -= 1
+    }
+    k.id[0] = id
+    true
+}
+
+pub fn Known.drop(mut k: Known, id: [u8; 16]) -> bool {
+    let .Some(at) = k.find(id) else { return false }
+    k.n -= 1
+    for i in at..k.n { k.id[i] = k.id[i + 1] }
+    true
+}
+
+// ---- receivers switched off because they don't answer [SPEC 11.6] ----
+
+/// Seconds a member may be silent while another answers.
+pub const GONE_ROUNDS: u32 = 60
+/// Not answering, when the user picks another.
+pub const GONE_NOW: u64 = 3 * SEC
+/// Between HELLOs to everyone while one is listed as not answering.
+pub const GONE_ASK: u64 = 5 * SEC
+
+pub struct Gone {
+    /// All 0: it was chosen by its name, and never answered.
+    pub id: [u8; 16]
+    pub name: str
+    /// 0: a free place.
+    pub at: u64
+}
+
+pub fn Gone.known(g: Gone) -> bool { g.id != NO_ID }
+
+pub struct GoneList {
+    pub g: Vec<Gone>
+}
+
+pub fn GoneList.new() -> GoneList { GoneList { g: [Gone { id: NO_ID, name: "", at: 0 } for _ in 0u64..8] } }
+
+pub fn GoneList.drop(mut g: GoneList, id: [u8; 16]) { for i in 0..g.g.len() { if g.g[i].id == id { g.g[i].at = 0 } } }
+
+pub fn GoneList.add(mut g: GoneList, id: [u8; 16], name: str, now: u64) {
+    for i in 0..g.g.len() { if g.g[i].id == id && (id != NO_ID || g.g[i].name == name) { g.g[i].at = 0 } }
+    // a free place, else the oldest
+    let k: u64 = 0
+    for i in 1..g.g.len() { if g.g[i].at < g.g[k].at { k = i } }
+    g.g[k] = Gone { id, name: name.clone(), at: now }
+}
+
+/// Any listed still? They go after [[SHOWN]].
+pub fn GoneList.any(mut g: GoneList, now: u64) -> bool {
+    let any = false
+    for i in 0..g.g.len() {
+        if g.g[i].at != 0 && now.wrapping_sub(g.g[i].at) > SHOWN { g.g[i].at = 0 }
+        if g.g[i].at != 0 { any = true }
+    }
+    any
+}
+
+// ---- ETA's defaults, when the first stream to a newly paired receiver fails [SPEC 11.7] ----
+
+/// Wi-Fi delivers in bursts: fewer, bigger packets, and a buffer that rides them out.
+pub fn def_cycle(wifi: bool) -> u32 { if wifi { 4000 } else { 500 } }
+pub fn def_buffer(wifi: bool, min_us: u32) -> u32 { std.num.max(min_us, if wifi { 200_000 } else { 20_000 }) }
+/// A first stream has to play this long.
+pub const FIRST_OK: u64 = 5 * SEC
+
+/// The send cycle here, and the receiver's buffer; 0: it has no such setting.
+@derive(Copy, Eq, Show)
+pub struct Setting {
+    pub cycle_us: u32
+    pub buffer_us: u32
+}
+
+/// `Watch`: the first stream hasn't played yet. `Want`, `Undo`: change the settings before the next one. `On`: trying the defaults. `own`: the
+/// user's settings before that.
+@derive(Copy, Eq, Show)
+pub enum Trial { Off, Watch, Want, On { own: Setting }, Undo { own: Setting } }
+
+pub fn Trial.failed(mut t: Trial) {
+    match t {
+        .Watch => t = .Want
+        .On { own } => t = .Undo { own }
+        _ => {}
+    }
+}
+
+/// Another receiver, or a group: the trial starts anew (`watch`) or is over. Defaults still being tried were the last one's: the user's own cycle
+/// comes back. The buffer is the receiver's.
+pub fn Trial.anew(mut t: Trial, watch: bool, mut cycle_us: u32) {
+    match t {
+        .On { own } | .Undo { own } => cycle_us = own.cycle_us
+        _ => {}
+    }
+    t = if watch { .Watch } else { .Off }
+}
+
+/// The settings for the next stream. True: they change. `min_us`: the receiver's smallest buffer.
+pub fn Trial.step(mut t: Trial, wifi: bool, mut set: Setting, min_us: u32) -> bool {
+    match t {
+        .Want => {
+            let own = set
+            set.cycle_us = def_cycle(wifi)
+            if set.buffer_us != 0 { set.buffer_us = def_buffer(wifi, min_us) }
+            // no change: they are the defaults already
+            t = if set == own { .Off } else { .On { own } }
+            set != own
+        }
+        .Undo { own } => {
+            t = .Off
+            set = own
+            true
+        }
+        _ => false
+    }
+}
+
+/// How the receiver was reached last time.
+@derive(Copy, Eq, Show)
+pub enum Path { Unknown, Cable, Wifi }
+
+/// The receiver is reached another way now: ETA's defaults follow. True: they change. Any other settings are the user's own and stay. 50 ms is what
+/// a new receiver starts with.
+pub fn path_step(mut was: Path, wifi: bool, mut set: Setting, min_us: u32) -> bool {
+    let is: Path = if wifi { .Wifi } else { .Cable }
+    if was == is || set.buffer_us == 0 { return false }
+    let known = was != .Unknown
+    was = is
+    // the first start with this rule: on the cable nothing was wrong
+    if !known && !wifi { return false }
+    if set.cycle_us != def_cycle(!wifi) && !(wifi && set.cycle_us == 4000) { return false }
+    if set.buffer_us != def_buffer(!wifi, min_us) && set.buffer_us != 50_000 { return false }
+    set = .{ cycle_us: def_cycle(wifi), buffer_us: def_buffer(wifi, min_us) }
+    true
+}
+
+// ---- receivers join the music by themselves [SPEC 11.8] ----
+
+/// It played for another computer: a pause there doesn't bring our music.
+const JOIN_FREE: u64 = 60 * SEC
+/// Further from the leader than this, for [[SYNC_BAD]]: out of sync. A first guess, to be measured.
+const SYNC_MAX_NS: i64 = 1_000_000
+const SYNC_BAD: u64 = 5 * SEC
+/// A member that fails three times within this ends the group.
+const FAIL_WINDOW: u64 = 60 * SEC
+/// The smallest buffer with a member on Wi-Fi. To be measured: 50, 100 or 200 ms.
+pub const GROUP_WIFI_US: u32 = 200_000
+/// A buffer this much too small grows at once; the clock takes minutes for it.
+pub const GROW_MIN_US: u32 = 50_000
+
+@derive(Copy)
+pub struct Joiner {
+    pub busy: bool
+    /// When it last played for another sender, 0: never heard so.
+    pub busy_at: u64
+    pub wifi: bool
+    /// Played to before.
+    pub used: bool
+}
+
+pub fn Joiner.may(j: Joiner, now: u64) -> bool {
+    !j.busy && (j.busy_at == 0 || now.wrapping_sub(j.busy_at) >= JOIN_FREE) && (!j.wifi || j.used)
+}
+
+@derive(Copy)
+pub struct SyncWatch {
+    /// It has been in sync for [[SYNC_BAD]].
+    pub settled: bool
+    priv good: u64
+    priv bad: u64
+}
+
+pub fn SyncWatch.new() -> SyncWatch { SyncWatch { settled: false, good: 0, bad: 0 } }
+
+/// What it counted doesn't count any more.
+pub fn SyncWatch.rest(mut w: SyncWatch) {
+    w.good = 0
+    w.bad = 0
+}
+
+/// Asked every 100 ms while the group plays; true once the member has failed. `newcomer`: joined by itself, so it has to start and get in sync.
+/// `off_ns`: how far from the leader, if both report their lag. One that never synced (before revision 1.9) and was chosen by the user plays on.
+pub fn SyncWatch.failed(mut w: SyncWatch, newcomer: bool, off_ns: Option<i64>, now: u64) -> bool {
+    if off_ns is .Some(ns) && ns <= SYNC_MAX_NS && ns >= -SYNC_MAX_NS {
+        w.bad = 0
+        if w.good == 0 { w.good = now }
+        if now.wrapping_sub(w.good) >= SYNC_BAD { w.settled = true }
+        return false
+    }
+    w.good = 0
+    if if w.settled { off_ns.is_none() } else { !newcomer } {
+        w.bad = 0
+        return false
+    }
+    if w.bad == 0 { w.bad = now }
+    now.wrapping_sub(w.bad) >= SYNC_BAD
+}
+
+@derive(Copy)
+pub struct FailLog {
+    priv at: [u64; 3]
+}
+
+pub fn FailLog.new() -> FailLog { FailLog { at: [0; 3] } }
+
+pub fn FailLog.thrice(mut f: FailLog, now: u64) -> bool {
+    f.at = [f.at[1], f.at[2], now]
+    f.at[0] != 0 && now.wrapping_sub(f.at[0]) <= FAIL_WINDOW
+}

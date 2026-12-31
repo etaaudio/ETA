@@ -106,9 +106,9 @@ priv fn word_in(w: [u8], words: str) -> bool {
 }
 
 /// In [[mastering]], for "[MFSL]", "[MoFi]" and the like: Mobile Fidelity's.
-const MFSL: u32 = 1
+pub const MFSL: u32 = 1
 /// One of these is in it for a concert or a special mix: "(Live at Dover)", "(Demos)", "(2018 Mix)".
-const TAKE: u32 = 0xFC00
+pub const TAKE: u32 = 0xFC00
 priv const MIX: u32 = 1 << 14
 priv const MONO: u32 = 4
 

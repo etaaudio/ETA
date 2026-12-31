@@ -1,0 +1,358 @@
+/// Songs, and the albums they make. No music file is read here. The songs stay in one list, and an album has their numbers.
+namespace player.album
+
+@derive(Eq)
+pub struct Song {
+    pub path: str
+    /// When its file changed, in seconds since 1970.
+    pub changed: f64 = 0.0
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub album_artist: str = ""
+    pub genre: str = ""
+    pub composer: str = ""
+    pub year: Option<i64> = .None
+    /// 817 for August 17, 800 for only August, 0: its file has none. None: read before ETA Player had it.
+    pub day: Option<i64> = .None
+    pub track: Option<i64> = .None
+    pub seconds: f64 = 0.0
+    pub bpm: Option<f64> = .None
+    /// The tempo comes from listening, not from a tag.
+    pub heard: bool = false
+    /// None: read before ETA Player had it.
+    pub format: Option<library.sound.Sound> = .None
+    /// The musical key, heard: 0 is C major, 11 B major, 12 C minor, 23 B minor; -1: there is none. None: not listened for yet.
+    pub key: Option<i64> = .None
+    /// Of MP3 and the like, to know the better of two copies; 0: not known. None: lossless, or read before ETA Player had it.
+    pub kbps: Option<i64> = .None
+}
+
+pub fn Song.lossy(s: Song) -> bool { s.format is .Some(f) && f.bits == 0 && !f.kind.is_empty() }
+
+/// Read by an older ETA Player, which left something out.
+pub fn Song.lacks(s: Song) -> bool { s.format.is_none() || s.day.is_none() || s.lossy() && s.kbps.is_none() }
+
+pub fn Song.folder(s: Song) -> str { split(s.path).0 }
+
+/// Its file's.
+pub fn Song.name(s: Song) -> str { split(s.path).1 }
+
+/// Songs with the same album name in the same folder are an album; "CD 1" and "Disc 2" folders count as the one they are in.
+pub fn Song.album_id(s: Song) -> str {
+    let folder = s.folder()
+    let (above, last) = split(folder)
+    let disc = library.search.is_disc(last) ?? library.search.is_disc(letters(last)) ?? false
+    "${if disc { above } else { folder }}\n${player.text.lower(s.album)}"
+}
+/// Every letter that isn't ASCII as x, every other sign as a space.
+priv fn letters(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if c < 128 { out.push_char(c) } else { out.push(if std.text.is_alphanumeric(c) { "x" } else { " " }) } }
+    out
+}
+
+priv fn split(path: str) -> (str, str) {
+    if library.search.slash(path) is .Some(i) { return (path[..std.num.max(i, 1)].clone(), path[i + 1..].clone()) }
+    // not a plain path: as macOS takes those apart
+    let end = std.text.rskip_bytes(path, path.len(), { c => c == '/' })
+    if end == 0 { return if path.is_empty() { ("", "") } else { ("/", "/") } }
+    let at = path[..end].rfind("/") catch { NotFound => return ("", path[..end].clone()) }
+    let above = std.text.rskip_bytes(path, at, { c => c == '/' })
+    (if above == 0 { "/" } else { path[..above].clone() }, path[at + 1..end].clone())
+}
+
+/// What a cover looks like.
+@derive(Eq)
+pub struct Look {
+    /// None: black, white or grey.
+    pub hue: Option<f64> = .None
+    pub light: f64
+    /// What is on it, such as "hat". None: not looked for yet.
+    pub things: Option<Vec<str>> = .Some([])
+    /// 12 x 12 spots of red, green and blue, to know it again. None: read before ETA Player had it.
+    pub small: Option<Vec<u8>> = .None
+}
+
+/// "Red" to "Pink", "White", "Grey" or "Black".
+pub fn Look.name(l: Look) -> str { library.order.colour(l.hue ?? -1.0, l.light) }
+
+/// Red first, round the colour wheel; then covers without colour, light to dark.
+pub fn Look.place(l: Look) -> f64 { library.order.place(l.hue ?? -1.0, l.light) }
+
+/// Songs with what is worked out once for each: how they read in plain text ([[player.text.plain]]).
+pub struct Songs {
+    pub all: Vec<Song>
+    priv plain: Vec<Plain>
+}
+priv struct Plain {
+    title: str
+    artist: str
+    text: str
+}
+pub fn Songs.of(move all: Vec<Song>) -> Songs {
+    let plain = [Plain { title: player.text.plain(s.title), artist: player.text.plain(s.artist), text: text(s) } for s in all]
+    Songs { all: move all, plain: move plain }
+}
+priv fn text(s: Song) -> str {
+    let out = player.text.plain(s.title)
+    for x in [s.artist.clone(), s.album.clone(), s.album_artist.clone(), s.genre.clone(), s.composer.clone(), if s.year is .Some(y) { "$y" } else { "" }, s.name()] {
+        out.push("\n")
+        out.push(player.text.plain(x))
+    }
+    out
+}
+pub fn Songs.title(s: Songs, i: u32) -> view str from { s } { s.plain[i.to_u64()].title }
+pub fn Songs.artist(s: Songs, i: u32) -> view str from { s } { s.plain[i.to_u64()].artist }
+/// What a search looks through, a line for each field.
+pub fn Songs.text(s: Songs, i: u32) -> view str from { s } { s.plain[i.to_u64()].text }
+pub fn Songs.get(s: Songs, i: u32) -> view Song from { s } { s.all[i.to_u64()] }
+
+/// The same type, sample rate and bits, and as long.
+pub fn Songs.alike(s: Songs, a: u32, b: u32) -> bool {
+    let x = s.get(a)
+    let y = s.get(b)
+    x.format == y.format && x.format is .Some(f) && !f.kind.is_empty() && (x.seconds - y.seconds).abs() <= 2.0
+}
+/// And the same title and artist.
+pub fn Songs.same(s: Songs, a: u32, b: u32) -> bool { s.alike(a, b) && s.title(a) == s.title(b) && s.artist(a) == s.artist(b) }
+
+/// An album. Its songs are numbers of [[Songs]].
+@derive(Eq)
+pub struct Album {
+    pub id: str
+    pub title: str
+    pub artist: str
+    pub songs: Vec<u32>
+    pub look: Option<Look> = .None
+    pub bpm: Option<f64> = .None
+    pub heard: bool = false
+    /// The one most of its songs have.
+    pub key: Option<i64> = .None
+    /// The artist as it is sorted, "beacons", and its shelf, "B".
+    pub filed: str = ""
+    pub initial: str = ""
+    /// Of its first song to come out; the day as in [[Song]], 0: not known.
+    pub year: Option<i64> = .None
+    pub day: i64 = 0
+    pub genre: str = ""
+    /// For shelves: "Hip-Hop", "hip hop" and "HipHop" stand together.
+    pub genre_id: str = ""
+    /// "96 kHz / 24-bit", "FLAC", "96 kHz": see [[library.sound.Sound]].
+    pub format: str = ""
+    pub kind: str = ""
+    pub section: str = ""
+    pub worth: f64 = -1.0
+    /// The song with its cover, if that isn't the first.
+    pub face: Option<u32> = .None
+    /// Where each begins in `songs`. More than one: the same songs in several formats or editions.
+    pub versions: Vec<u64> = [0]
+}
+
+/// The album of these songs, which stay in this order.
+pub fn make(s: Songs, id: str, move songs: Vec<u32>, look: Option<Look>) -> Album requires songs.len() > 0 {
+    let first = s.get(songs[0])
+    let names: Set<str> = Set.new()
+    for i in songs { names.insert(player.text.exact(s.get(i).artist)) }
+    let years = [s.get(i).year for i in songs]
+    let year = years.filter({ y => y is .Some(n) && n >= 1000 }).fold(Option<i64>.None, { a, y => if a is .Some(n) && n <= (y ?? n) { a } else { y } })
+    let day: i64 = 0
+    for i in songs {
+        let x = s.get(i)
+        if x.year == year && x.day is .Some(d) && d > 0 && (day == 0 || d < day) { day = d }
+    }
+    // the middle song's tempo; tags count before what was heard
+    let tagged: Vec<f64> = []
+    let all: Vec<f64> = []
+    for i in songs {
+        let x = s.get(i)
+        if x.bpm is .Some(b) {
+            all.push(b)
+            if !x.heard { tagged.push(b) }
+        }
+    }
+    let heard = tagged.is_empty() && !all.is_empty()
+    let artist = (if !first.album_artist.is_empty() { first.album_artist } else if names.len() == 1 { first.artist } else { VARIOUS }).clone()
+    let a = Album {
+        id: id.clone()
+        title: if first.album.is_empty() { split(first.folder()).1 } else { first.album.clone() }
+        artist: ""
+        look: look.clone()
+        bpm: middle(if tagged.is_empty() { move all } else { move tagged })
+        heard: heard
+        key: often([s.get(i).key ?? -1 for i in songs].filter({ k => k >= 0 }))
+        year: year
+        day: day
+        songs: move songs
+    }
+    a.by(artist)
+    genre(mut a, s)
+    format(mut a, s)
+    a
+}
+pub const VARIOUS: str = "Various Artists"
+
+/// Its artist is this one.
+pub fn Album.by(mut a: Album, artist: str) {
+    let plain = player.text.plain(artist)
+    a.artist = artist.clone()
+    a.filed = library.order.filed(plain).to_owned()
+    a.initial = library.order.initial(a.filed)
+}
+
+priv fn middle(move x: Vec<f64>) -> Option<f64> {
+    x.sort_by({ a, b => a.cmp(b) })
+    x.get_cloned(x.len() / 2)
+}
+
+/// The one that is there most often; of several the first.
+pub fn often<T: Eq + Hash + Clone>(all: [T]) -> Option<T> {
+    let n: Map<T, u64> = Map.new()
+    let most: u64 = 0
+    for x in all {
+        let k = (n.lookup(x) ?? 0) + 1
+        n.insert(x.clone(), k)
+        most = std.num.max(most, k)
+    }
+    for x in all { if n.lookup(x) == .Some(most) { return .Some(x.clone()) } }
+    .None
+}
+
+/// The genre most of its songs have; of "Jazz; Fusion" the first.
+priv fn genre(mut a: Album, s: Songs) {
+    let names: Vec<str> = []
+    let ids: Vec<str> = []
+    // most songs of an album share it
+    let last = ""
+    for i in a.songs {
+        let g = s.get(i).genre.clone()
+        if g.is_empty() { continue }
+        if g != last || names.is_empty() {
+            last = g.clone()
+            for part in g.split(";") {
+                let name = player.text.trim(part)
+                if name.is_empty() { continue }
+                ids.push(genre_id(name))
+                names.push(move name)
+                break
+            }
+        } else {
+            ids.push(ids[ids.len() - 1].clone())
+            names.push(names[names.len() - 1].clone())
+        }
+    }
+    let .Some(most) = often(ids) else { return }
+    a.genre = names[ids.find_index({ x => x == most }) ?? 0].clone()
+    a.genre_id = move most
+}
+
+/// Only the letters and digits of a genre.
+pub fn genre_id(name: str) -> str {
+    let p = player.text.plain(name)
+    let out = only_letters(p, "")
+    if out.is_empty() { p } else { out }
+}
+/// Without other signs, or each with `gap` for it. A mark behind a letter is part of it.
+priv fn only_letters(plain: str, gap: str) -> str {
+    let out = ""
+    let inside = false
+    for c in plain.chars() {
+        inside = std.text.is_alphanumeric(c) || inside && std.text.mark_kind(c).is_some()
+        if inside { out.push_char(c) } else { out.push(gap) }
+    }
+    out
+}
+/// The words of a name in plain text.
+pub fn words(name: str) -> Vec<str> { only_letters(player.text.plain(name), " ").split(" ").filter({ w => !w.is_empty() }) }
+
+/// The format most of its songs have; of two as frequent, the better one.
+priv fn format(mut a: Album, s: Songs) {
+    let all: Vec<library.sound.Sound> = []
+    for i in a.songs { if s.get(i).format is .Some(f) { all.push(f.clone()) } }
+    if all.is_empty() { return }
+    // nearly always all have the same, and that is quicker
+    let one = all.len() == a.songs.len() && all.all({ f => f == all[0] })
+    if !one {
+        all.retain({ f => !f.label().is_empty() })
+        all = most(move all, { f => f.section() })
+        all = most(move all, { f => f.kind.clone() })
+        all = most(move all, { f => f.label() })
+        if all.is_empty() { return }
+    }
+    let f = all[0]
+    if f.section().is_empty() { return }
+    a.format = f.label()
+    a.kind = f.kind.clone()
+    a.section = f.section()
+    a.worth = f.worth()
+}
+priv fn most(move all: Vec<library.sound.Sound>, name: library.sound.Sound -> str) -> Vec<library.sound.Sound> {
+    let at: Map<str, u64> = Map.new()
+    let groups: Vec<Vec<library.sound.Sound>> = []
+    for f in all {
+        let n = name(f)
+        if at.lookup(n) is .Some(i) { groups[i].push(f.clone()) } else {
+            at.insert(move n, groups.len())
+            groups.push([f.clone()])
+        }
+    }
+    let best: Option<u64> = .None
+    for i in 0..groups.len() {
+        let .Some(b) = best else {
+            best = .Some(i)
+            continue
+        }
+        let more = groups[i].len().cmp(groups[b].len())
+        if more == .Greater || more == .Equal && groups[i][0].worth() > groups[b][0].worth() { best = .Some(i) }
+    }
+    if best is .Some(b) { groups[b].clone() } else { [] }
+}
+
+/// Every album as it is in the folders. `looks`: by the album's ID.
+pub fn gather(s: Songs, looks: Map<str, Look>) -> Vec<Album> {
+    let at: Map<str, u64> = Map.new()
+    let ids: Vec<str> = []
+    let groups: Vec<Vec<u32>> = []
+    for i in 0..s.all.len() {
+        let id = s.all[i].album_id()
+        let key = player.text.exact(id)
+        if at.lookup(key) is .Some(g) { groups[g].push(i.to_u32()) } else {
+            at.insert(move key, groups.len())
+            ids.push(move id)
+            groups.push([i.to_u32()])
+        }
+    }
+    let out: Vec<Album> = Vec.with_capacity(groups.len())
+    for g in 0..groups.len() {
+        // by folder, then number
+        let row = [(s.get(i).folder(), i) for i in groups[g]]
+        row.sort_by({ a, b =>
+            let x = s.get(a.1)
+            let y = s.get(b.1)
+            player.text.order(a.0, b.0).then((x.track ?? 0).cmp(y.track ?? 0)).then(player.text.order(x.path, y.path))
+        })
+        out.push(make(s, ids[g], [r.1 for r in row], looks.lookup(ids[g])))
+    }
+    out
+}
+
+/// "Aug 17, 1959", "Aug 1959" or "1959". None: not known.
+pub fn Album.released(a: Album) -> Option<str> { a.year.map({ move y => library.tags.date_name(y.to_u32(), a.day.to_u32()) }) }
+
+/// The song with its picture.
+pub fn Album.pictured(a: Album) -> u32 { a.face ?? a.songs[0] }
+
+/// Track numbers that look wrong. Songs without an album's name are loose ones, whose numbers say nothing.
+pub fn Album.odd(a: Album, s: Songs) -> library.titles.Odd {
+    if s.get(a.songs[0]).album.is_empty() { return .Not }
+    let ids: Map<str, u32> = Map.new()
+    let songs: Vec<(u32, u32)> = []
+    for i in a.songs {
+        let x = s.get(i)
+        let t = if x.title.is_empty() { player.text.plain(x.name()) } else { s.title(i).to_owned() }
+        let id = ids.lookup(t) ?? ids.len().to_u32()
+        ids.insert(move t, id)
+        songs.push((std.num.clamp(x.track ?? 0, 0, std.i32.MAX.to_i64()).to_u32(), id))
+    }
+    library.titles.odd_tracks(songs)
+}

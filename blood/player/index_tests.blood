@@ -1,0 +1,209 @@
+/// The saved library as 2.8.1's eta-library/tests/library_test.swift checks it: older versions' files, damaged ones, and what is kept beside the new one.
+namespace player.index
+
+/// As 2.8.1 writes it: every field, one song with everything and one with nothing.
+const NOW_FILE: str = r#"{"small":["AQID",null],"kbps":[null,0],"album":["b","Box"],"track":[3,null],"changed":[1.5,2],"light":[0.25,1],"folders":["\/m"],"version":2,"seconds":[61.25,0],"title":["t","\u00e9"],"heard":[true,false],
+"key":[21,null],"date":[5,6.5],"whole":true,"things":[["hat","people"],null],"composer":["k",""],"artist":["a",""],"path":["\/m\/1.flac","\/away\/é\/2.mp3"],"day":[817,null],"albumArtist":["c",""],"dated":["\/m","\/m\/x"],
+"bpm":[120.5,null],"formats":[{"bits":24,"kind":"FLAC","rate":96000}],"format":[0,-1],"lookID":["\/m\nb","\/away\nbox"],"hue":[0.5,null],"genre":["g",""],"year":[1999,null],"later":{"x":[1]}}"#
+
+fn full() -> player.album.Song {
+    .{
+        path: "/m/1.flac", changed: 1.5, title: "t", artist: "a", album: "b", album_artist: "c", genre: "g", composer: "k", year: .Some(1999), day: .Some(817), track: .Some(3), seconds: 61.25, bpm: .Some(120.5), heard: true
+        format: .Some(.{ kind: "FLAC", rate: 96_000, bits: 24 }), key: .Some(21)
+    }
+}
+fn bare() -> player.album.Song { .{ path: "/away/é/2.mp3", changed: 2.0, title: "é", album: "Box", kbps: .Some(0) } }
+fn index() -> Index {
+    let x = Index { folders: ["/m"], is_whole: true }
+    for s in [full(), bare()] { x.songs.insert(s.path.clone(), s.clone()) }
+    x.looks.insert("/m\nb", .{ hue: .Some(0.5), light: 0.25, things: .Some(["hat", "people"]), small: .Some([1, 2, 3]) })
+    x.looks.insert("/away\nbox", .{ light: 1.0, things: .None })
+    x.dates = .Some(dates(["/m", "/m/x"], [5.0, 6.5]))
+    x
+}
+/// Without one field of the file.
+fn without(field: str) -> str {
+    let at = NOW_FILE.find("\"$field\":") catch { NotFound => return "" }
+    let end = NOW_FILE.find_from(",\"", at) catch { NotFound => return "" }
+    // a list's own strings: up to the next name
+    while !is_name(NOW_FILE, end + 1) { end = NOW_FILE.find_from(",\"", end + 1) catch { NotFound => return "" } }
+    "${NOW_FILE[..at]}${NOW_FILE[end + 1..]}"
+}
+fn is_name(s: str, at: u64) -> bool {
+    let end = s.find_from("\"", at + 1) catch { NotFound => return false }
+    s.byte(end + 1) == ':'
+}
+fn put(name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write("/lib/$name", std.bytes.of_str(text))? }
+fn saved_text(name: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/lib/$name") ?? "-" }
+fn names() -> Vec<str> needs { std.sys.Fs } {
+    let all = [e.name.clone() for e in std.sys.Fs.list("/lib") ?? []]
+    all.sort()
+    all
+}
+
+test "2.8.1's file, and what is written is the same again" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib")?
+        put("library.json", NOW_FILE)?
+        let (f, x, saved) = File.open("/lib")
+        assert saved && x == index()
+        assert [s.path.clone() for s in x.current()] == ["/m/1.flac"]
+        f.save(x)?
+        assert names() == ["library.json"]
+        let text = saved_text("library.json")
+        let (_, again, _) = File.open("/lib")
+        assert again == x && text.contains("\"lookID\":[") && text.contains("\"albumArtist\":[\"c\",\"\"]") && text.contains("\"format\":[0,-1]") && text.contains("\"version\":2,\"whole\":true")
+    }
+}
+
+test "nothing there yet, and a folder with a slash at its end" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let (f, x, saved) = File.open("/new/ETA Library")
+        assert saved && x == Index {}
+        for p in ["/m/a.flac", "/mm/a.flac"] { x.songs.insert(p.clone(), .{ path: p.clone() }) }
+        x.folders = ["/m/"]
+        assert x.current().len() == 1
+        f.save(x)?
+        let (_, again, _) = File.open("/new/ETA Library")
+        assert again == x
+    }
+}
+
+test "files of older versions open as they are, and stay beside the new one" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib")?
+        // of 1.2.11 and before: without these. What is missing is missing in the songs
+        let old = NOW_FILE.replace("\"version\":2,", "").replace("\"formats\":[{\"bits\":24,\"kind\":\"FLAC\",\"rate\":96000}],\"format\":[0,-1],", "").replace("\"small\":[\"AQID\",null],", "").replace("\"kbps\":[null,0],", "")
+        put("library.json", old)?
+        let (f, x, saved) = File.open("/lib")
+        assert !saved && !x.is_whole && x.songs.len() == 2 && x.songs.values_view().all({ s => s.format.is_none() && s.kbps.is_none() }) && x.looks.values_view().all({ l => l.small.is_none() })
+        // each cover is looked for once more
+        assert x.dates == .Some(dates(["/m", "/m/x"], [-1.0, -1.0]))
+        f.save(x)?
+        assert saved_text("library.before.json") == old && names() == ["library.before.json", "library.json"] && saved_text("library.json").contains("\"version\":2")
+        // only once
+        x.folders = ["/m", "/n"]
+        f.save(x)?
+        assert saved_text("library.before.json") == old
+
+        // cut short: opens the copy, and keeps the damaged one
+        put("library.json", "{\"folders\":[")?
+        let (f, y, saved) = File.open("/lib")
+        assert !saved && y.folders == ["/m"] && y.songs.len() == 2
+        f.save(y)?
+        let all = names()
+        assert all.len() == 3 && all[1].starts_with("library.damaged ") && all[1].ends_with(".json") && saved_text(all[1]) == "{\"folders\":[" && saved_text("library.before.json") == old
+        let (_, z, _) = File.open("/lib")
+        assert z == y
+        // a newer version's is kept too
+        put("library.json", NOW_FILE.replace("\"version\":2,", "\"version\":3,"))?
+        let (f, y, saved) = File.open("/lib")
+        assert saved && y == index()
+        f.save(y)?
+        assert saved_text("library.before.json").contains("\"version\":3")
+    }
+}
+
+test "the file of 1.2.6, with an object for each song" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib")?
+        let was = r#"{"folders":["\/away"],"songs":{"\/away\/1.flac":{"path":"\/away\/1.flac","changed":1.5,"title":"t","artist":"a","album":"b","albumArtist":"c","genre":"g","composer":"k","year":1999,"track":3,"seconds":61.25,"bpm":120.5,"heard":true},
+"\/away\/é\/2.flac":{"path":"\/away\/é\/2.flac","changed":2,"title":"","artist":"","album":"","albumArtist":"","genre":"","composer":"","seconds":0,"heard":false}},"looks":{"\/away\nb":{"hue":0.5,"light":0.25}},"dates":{"\/away":5}}"#
+        put("index.json", was)?
+        let (f, x, saved) = File.open("/lib")
+        let one = full()
+        one.path = "/away/1.flac"
+        one.format = .None
+        one.day = .None
+        one.key = .None
+        assert !saved && x.current() == [one.clone(), player.album.Song { path: "/away/é/2.flac", changed: 2.0 }] && x.looks.lookup("/away\nb") == .Some(.{ hue: .Some(0.5), light: 0.25, things: .None }) && x.dates == .Some(dates(["/away"], [5.0]))
+        f.save(x)?
+        // as it was, for that version; now only the new one has them
+        assert saved_text("index.json") == was && names() == ["index.json", "library.json"]
+        put("index.json", "")?
+        let (_, again, _) = File.open("/lib")
+        assert again == x
+    }
+}
+
+fn opens(text: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("library.json", text)?
+    let (_, x, _) = File.open("/lib")
+    x.songs.len() == 2
+}
+
+test "what counts as damaged" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib")?
+        assert opens(NOW_FILE)? && opens(NOW_FILE.replace("\"formats\"", "\"unknown\""))?
+        for field in ["path", "title", "artist", "album", "albumArtist", "genre", "composer", "changed", "seconds", "year", "track", "bpm", "heard", "lookID", "hue", "light", "folders", "dated", "date"] { assert !opens(without(field))? }
+        for field in ["format", "key", "day", "kbps", "whole", "version", "things", "small"] { assert opens(without(field))? }
+        for x in [
+            ("\"track\":[3,null]", "\"track\":[3]"), ("\"key\":[21,null]", "\"key\":[21,null,1]"), ("\"format\":[0,-1]", "\"format\":[0]"), ("\"day\":[817,null]", "\"day\":[]"), ("\"kbps\":[null,0]", "\"kbps\":[0]"), ("\"hue\":[0.5,null]", "\"hue\":[0.5]")
+            ("\"light\":[0.25,1]", "\"light\":[1]"), ("null],\"composer\"", "null,null],\"composer\""), ("\"AQID\",null", "\"AQID\""), ("AQID", "AQI"), ("AQID", "A*ID"), ("\"date\":[5,6.5]", "\"date\":[5]"), ("\"heard\":[true,false]", "\"heard\":[true,0]")
+            ("\"title\":[\"t\"", "\"title\":[7"), ("\"rate\":96000", "\"rate\":\"96000\""), ("}],\"format\"", "}],\"format\":7,\"format\""), ("\"year\":[1999", "\"year\":[1999.5"), ("\"x\":[1]}}", "\"x\":[1]}")
+        ] { assert NOW_FILE.contains(x.0) && !opens(NOW_FILE.replace(x.0, x.1))? }
+        // a format that isn't in the list isn't known, and of two songs with one path the later one counts
+        put("library.json", NOW_FILE.replace("\"format\":[0,-1]", "\"format\":[7,0]"))?
+        let (_, x, _) = File.open("/lib")
+        assert x.songs.lookup("/m/1.flac").map({ move s => s.format.is_none() }) == .Some(true) && x.songs.lookup("/away/é/2.mp3").map({ move s => s.lossy() || s.format.is_none() }) == .Some(false)
+        put("library.json", NOW_FILE.replace("\\/away\\/é\\/2.mp3", "\\/m\\/1.flac"))?
+        let (_, x, _) = File.open("/lib")
+        assert x.songs.len() == 1 && x.current()[0].title == "é"
+    }
+}
+
+test "a number JSON doesn't have can't spoil the file" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let (f, _, _) = File.open("/lib")
+        let x = index()
+        x.songs.insert("/m/3", .{ path: "/m/3", seconds: std.f64.INFINITY, bpm: .Some(0.0 / 0.0), changed: -std.f64.INFINITY })
+        f.save(x)?
+        let (_, y, _) = File.open("/lib")
+        assert y.songs.lookup("/m/3") == .Some(.{ path: "/m/3", bpm: .Some(0.0) }) && y.songs.len() == 3
+    }
+}
+
+fn joined(a: [u8], b: [u8], c: [u8]) -> Vec<u8> {
+    let all = a.to_vec()
+    for x in b { all.push(x) }
+    for x in c { all.push(x) }
+    all
+}
+
+test "3000 files with something wrong in them" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib")?
+        let r = std.rand.seeded(7)
+        let good = std.bytes.of_str(NOW_FILE)
+        let opened: u64 = 0
+        for _ in 0u64..3000 {
+            let b = good.clone()
+            for _ in 0..1 + r.below(3) {
+                let at = r.below(b.len())
+                match r.below(6) {
+                    0 => b.truncate(at)
+                    1 => b[at] = r.below(256).to_u8()
+                    2 => b = joined(b[..at], [], b[std.num.min(at + r.below(20), b.len())..])
+                    3 => b[at] = b"0,[]{}\"\\-e."[r.below(11)]
+                    4 => b = joined(b[..at], good[r.below(good.len())..], b[at..])
+                    _ => b[at] = 0
+                }
+                if b.is_empty() { b.push(' ') }
+            }
+            std.sys.Fs.write("/lib/library.json", b)?
+            let (f, x, _) = File.open("/lib")
+            // damaged: as if there were none
+            let none = x == Index {}
+            assert none || x.songs.len() <= 2
+            opened += if none { 0 } else { 1 }
+            f.save(x)?
+            let (_, again, saved) = File.open("/lib")
+            assert saved && again == x
+            // what couldn't be read isn't lost
+            if none { assert names().any({ n => n.starts_with("library.damaged ") && (std.sys.Fs.read("/lib/$n") ?? []) == b }) }
+            for n in names() { std.sys.Fs.remove("/lib/$n")? }
+        }
+        assert opened > 50 && opened < 2950
+    }
+}

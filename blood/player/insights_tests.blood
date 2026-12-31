@@ -1,0 +1,118 @@
+/// The cases of 2.8.1's tests/insights_test.swift.
+namespace player.insights
+
+/// Thursday, 2026-05-14, eight in the evening.
+const NOW: f64 = 1778788800.0
+
+priv fn play(title: str, artist: str, album: str = "Ultramarine", days: i64 = 0, seconds: f64 = 60.0) -> player.log.Play {
+    player.log.Play { key: player.log.key("", title, artist, album), title: title.clone(), artist: artist.clone(), album: album.clone(), start: NOW - (days * 86400 + 3600).to_f64(), seconds }
+}
+priv fn song(title: str, artist: str, album: str = "Ultramarine", genre: str = "") -> player.Song {
+    player.Song { path: "/m/$artist/$album/$title.flac", title: title.clone(), artist: artist.clone(), album: album.clone(), genre: genre.clone() }
+}
+priv fn made(plays: Vec<player.log.Play>, library: [player.Song] = [], heard: u64 = 0, skipped: u64 = 0, days: i64 = 0) -> Insights {
+    provide { std.sys.MemFs } {
+        let l = player.log.open("/none", false)
+        l.plays = plays.clone()
+        for i in 0..heard + skipped {
+            l.choices.push(.{ path: "", title: "", artist: "", album: "", mood: .Calm, time: NOW - (days * 86400).to_f64(), end: if i < heard { .Listen } else { .Skip(1.0) } })
+        }
+        of(l, library, NOW, time.TimeZone.utc(), 1)
+    }
+}
+priv fn on(days: [i64]) -> Insights { made([play("a", "Copper Fable", "Ultramarine", d) for d in days]) }
+
+test "days in a row, and the calendar" {
+    assert on([]).streak == 0 && on([]).longest == 0 && on([]).weeks.len() == 12 && on([]).before.is_none()
+    let run = on([0, 1, 2, 10, 11, 12, 13])
+    assert run.streak == 3 && run.longest == 4
+    // today may still come, a day without music ends it
+    assert on([1, 2]).streak == 2 && on([2, 3]).streak == 0
+    let last = run.weeks[11].clone()
+    assert last.first == player.day.number(time.TimeZone.utc(), NOW) - 3 && last.played == [false, true, true, true]
+    for i in 0u64..11 { assert run.weeks[i].played.len() == 7 && run.weeks[i].first == last.first - 7 * (11 - i.to_i64()) }
+    assert run.weeks[10].played == [true, false, false, false, false, false, false] && run.weeks[9].played == [false, false, false, false, true, true, true]
+}
+
+test "sums, and the time before" {
+    let some = [play("a", "Copper Fable", "x", 0, 100.0), play("b", "Copper Fable", "x", 29, 50.0), play("c", "Copper Fable", "x", 30, 7.0), play("d", "Copper Fable", "x", 59, 3.0), play("e", "Copper Fable", "x", 60, 1000.0)]
+    let i = made(some.to_vec())
+    assert i.span == .{ songs: 2, seconds: 150.0 } && i.today == .{ songs: 1, seconds: 100.0 } && i.before == .Some(.{ songs: 2, seconds: 10.0 })
+}
+
+test "ETA's choices" {
+    assert made([], [], 6, 1).gauge().is_none() && made([], [], 6, 1).missing() == 3 && made([], [], 7, 3).gauge() == .Some(70) && made([], [], 7, 3).missing() == 0
+    assert made([], [], 0, 12).gauge() == .Some(0) && made([], [], 7, 3, 40).gauge().is_none() && made([], [], 1, 199).gauge() == .Some(1) && made([], [], 1, 200).gauge() == .Some(0)
+}
+
+priv fn says(h: [(str, f64)]) -> Vec<str> { ["${s.name} ${s.percent}" for s in shares(h)] }
+
+test "genres" {
+    assert says([]).is_empty() && says([("Jazz", 0.0)]).is_empty()
+    assert says([("Hip-Hop", 10.0), ("hip hop", 30.0), ("HipHop", 10.0), ("Jazz", 50.0)]) == ["hip hop 50", "Jazz 50"]
+    assert says([("hip hop", 1.0), ("Hip-Hop", 1.0)]) == ["Hip-Hop 100"] && says([("Hip-Hop", 1.0), ("hip hop", 1.0)]) == ["Hip-Hop 100"]
+    assert says([("Jazz; Fusion", 60.0), (" ; Fusion", 40.0)]) == ["Jazz 60", "Fusion 40"] && says([("Jazz\0Fusion", 60.0)]) == ["Jazz 100"]
+    assert says([("A", 1.0), ("B", 1.0), ("C", 1.0)]) == ["A 34", "B 33", "C 33"]
+    assert says([("A", 30.0), ("B", 25.0), ("C", 15.0), ("D", 10.0), ("E", 8.0), ("F", 7.0), ("", 5.0)]) == ["A 30", "B 25", "C 15", "D 10", "E 8", "Other 12"]
+    // no row with nothing, and 100 in all
+    assert says([("A", 9999.0), ("B", 1.0)]) == ["A 100"]
+    let r = std.rand.seeded(7)
+    for _ in 0u64..500 {
+        let n: u64 = 0
+        for s in shares([("G$k", (1 + r.below(1000)).to_f64()) for k in 0..1 + r.below(12)]) { n += s.percent }
+        assert n == 100
+    }
+    // other scripts, accents as a letter or behind it, and a name of signs
+    assert says([("ÉTUDE", 2.0), ("e\u{301}tude", 1.0), ("Рок-н-ролл", 1.0), ("РОК Н РОЛЛ", 2.0), ("etude", 1.0), ("???", 1.0), ("!!!", 1.0)]) == ["ÉTUDE 34", "РОК Н РОЛЛ 33", "!!! 11", "??? 11", "etude 11"]
+}
+
+test "genres of the library" {
+    let gone = made([play("a", "Copper Fable", "Ultramarine", 0, 75.0), play("b", "Copper Fable", "Ultramarine", 0, 25.0)], [song("a", "Copper Fable", "Ultramarine", "Jazz")])
+    // a song that has left the library has no genre, and isn't guessed
+    assert gone.genres == [Share { name: "Jazz", percent: 75, kind: .Genre }, .{ name: "No genre", percent: 25, kind: .Untagged }]
+    assert made([play("A", "COPPER FABLE")], [song("a", "Copper Fable", "Ultramarine", "Jazz")]).genres[0].name == "Jazz"
+}
+
+priv fn who(artist: str, title: str = "Lattice") -> Vec<str> {
+    let known: Set<str> = Set.new()
+    for n in ["Copper Fable", "Velvet Parallax", "Salt, Pine & Sons", "Copper Fable and Velvet Parallax"] { let _ = known.insert(same(n)) }
+    artists(artist, title, known)
+}
+
+test "artists and guests" {
+    assert who("Copper Fable", "Lattice (feat. Odalys)") == ["Copper Fable", "Odalys"] && who("Copper Fable", "Lattice [ft. Odalys] (Live)") == ["Copper Fable", "Odalys"]
+    assert who("Copper Fable", "Lattice featuring Odalys (Live)") == ["Copper Fable", "Odalys"] && who("Copper Fable", "(feat. Odalys [of Fen])") == ["Copper Fable", "Odalys [of Fen]"]
+    assert who("Copper Fable feat. Odalys") == ["Copper Fable", "Odalys"] && who("Copper Fable FT Odalys") == ["Copper Fable", "Odalys"] && who("feat. Odalys") == ["Odalys"]
+    assert who("Copper Fable feat. Odalys", "Lattice (feat.  ODALYS)") == ["Copper Fable", "Odalys"] && who("Copper Fable; Odalys") == ["Copper Fable", "Odalys"]
+    // a band's name stays whole, also as a guest
+    assert who("Salt, Pine & Sons") == ["Salt, Pine & Sons"] && who("Ember/Oak with Marl and Fen") == ["Ember/Oak with Marl and Fen"]
+    assert who("Copper Fable", "Lattice (feat. Salt, Pine & Sons)") == ["Copper Fable", "Salt, Pine & Sons"] && who("Odalys", "Lattice (feat. Marl & Fen)") == ["Odalys", "Marl & Fen"]
+    // guests the library knows
+    for between in [" & ", ",", " , ", "/", " with "] { assert who("Odalys", "Lattice (feat. Copper Fable${between}Velvet  Parallax)") == ["Odalys", "Copper Fable", "Velvet  Parallax"] }
+    assert who("Odalys", "Lattice (feat. Copper Fable &Velvet Parallax)") == ["Odalys", "Copper Fable &Velvet Parallax"]
+    // two who are a band, too
+    assert who("Odalys", "Lattice (feat. Copper Fable and Velvet Parallax)") == ["Odalys", "Copper Fable and Velvet Parallax"]
+    // words that only look like it
+    assert who("Odalys", "Defeat. The Loft Craft") == ["Odalys"] && who("Odalys", "Lattice (feat.Marl)") == ["Odalys"] && who("Odalys", "Feature Ft") == ["Odalys"]
+    assert who("Various Artists").is_empty() && who("").is_empty()
+}
+
+test "the artists heard most, and their covers" {
+    let plays = [
+        play("a", "Copper Fable", "Ultramarine", 0, 100.0), play("b (feat. Odalys)", "Copper  fable", "Slow Prisms", 0, 60.0), play("c", "Odalys", "Ember", 0, 30.0), play("d", "Marl", "x", 0, 20.0)
+        play("e", "Fen", "x", 0, 10.0), play("f", "Oak", "x", 0, 5.0), play("g", "Various Artists", "x", 0, 500.0)
+    ]
+    let top = made(plays.to_vec(), [song("z", "Copper Fable"), song("y", "Copper Fable", "Slow Prisms")]).artists
+    assert [a.name.clone() for a in top] == ["Copper Fable", "Odalys", "Marl", "Fen"] && [a.seconds for a in top] == [160.0, 90.0, 20.0, 10.0]
+    // the cover of the album played most, where the library has one
+    assert [a.picture.clone() ?? "-" for a in top] == ["/m/Copper Fable/Ultramarine/z.flac", "-", "-", "-"]
+    let other = made(plays.to_vec(), [song("y", "Copper Fable", "Slow Prisms")]).artists
+    assert other[0].picture == .Some("/m/Copper Fable/Slow Prisms/y.flac")
+}
+
+test "60,000 plays and 30,000 songs" {
+    let plays = Vec.from_fn(60_000, { i => play("s${i % 9000}", "Artist ${i % 700}", "Album ${i % 900}", (i % 400).to_i64()) })
+    let library = Vec.from_fn(30_000, { i => song("s$i", "Artist ${i % 700}", "Album ${i % 900}", "Genre ${i % 20}") })
+    let i = made(plays, library)
+    assert i.streak == 400 && i.genres.len() == 6 && i.artists.len() == 4
+}

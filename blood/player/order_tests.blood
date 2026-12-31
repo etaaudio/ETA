@@ -1,0 +1,122 @@
+/// The orders, shelves and the bar as 2.8.1's eta-library/tests/library_test.swift checks them, with the same answers.
+namespace player.order
+
+/// An album in a folder of its own, with songs that differ in genre, format or key.
+struct On {
+    id: str
+    songs: Vec<player.album.Song>
+    look: Option<player.album.Look> = .None
+}
+fn made(all: [On]) -> Vec<player.album.Album> {
+    let songs: Vec<player.album.Song> = []
+    let looks: Map<str, player.album.Look> = Map.new()
+    for o in all {
+        for i in 0..o.songs.len() {
+            let s = o.songs[i].clone()
+            s.path = "/${o.id}/$i"
+            songs.push(move s)
+        }
+        if o.look is .Some(l) { looks.insert("/${o.id}\n", l.clone()) }
+    }
+    player.album.gather(player.album.Songs.of(move songs), looks)
+}
+/// The folders in this order.
+fn row(o: library.order.Order, albums: [player.album.Album]) -> str { std.text.join([albums[i].id[1..].trim() for i in sort(o, albums)], "") }
+fn shelves(o: library.order.Order, albums: [player.album.Album]) -> str { std.text.join([shelf(o, albums[i]) for i in sort(o, albums)], "/") }
+fn bar(o: library.order.Order, albums: [player.album.Album]) -> Strip { Strip.of(albums, sort(o, albums), o) }
+
+fn pcm(kind: str, rate: u32, bits: u32) -> Option<library.sound.Sound> { .Some(.{ kind: kind.clone(), rate: rate, bits: bits }) }
+fn keyed(id: str, bpm: Option<f64>, keys: [i64]) -> On { On { id: id.clone(), songs: [player.album.Song { path: "", bpm: bpm, key: .Some(k) } for k in keys] } }
+
+test "by format: DSD, then the sample rate, then the type, and the bits last" {
+    assert row(.Format, made([
+        On { id: "a", songs: [.{ path: "", artist: "B", year: .Some(1960), format: pcm("FLAC", 96_000, 24) }] }, On { id: "b", songs: [.{ path: "", artist: "A", format: pcm("FLAC", 96_000, 24) }] }
+        On { id: "c", songs: [.{ path: "", artist: "A", year: .Some(1970), format: pcm("FLAC", 96_000, 24) }] }, On { id: "d", songs: [.{ path: "", artist: "A", year: .Some(1959), format: pcm("FLAC", 96_000, 24) }] }
+    ])) == "dcba"
+    let types: Vec<(str, str, u32, u32)> = [("a", "FLAC", 44_100, 16), ("b", "WAV", 44_100, 24), ("c", "FLAC", 44_100, 24), ("d", "WAV", 48_000, 16), ("e", "MP3", 48_000, 0), ("f", "PCM", 5_644_800, 32), ("g", "DSF", 0, 1), ("h", "DSF", 2_822_400, 1)]
+    assert row(.Format, made([On { id: t.0.clone(), songs: [.{ path: "", format: pcm(t.1, t.2, t.3) }] } for t in types])) == "hgfdcabe"
+    let small: Vec<(str, str, u32, u32)> = [("a", "MP3", 48_000, 0), ("b", "AAC", 44_100, 0), ("c", "MP3", 44_100, 0), ("d", "AAC", 48_000, 0), ("e", "FLAC", 8000, 16), ("f", "", 0, 0)]
+    let albums = made([On { id: t.0.clone(), songs: [.{ path: "", format: pcm(t.1, t.2, t.3) }] } for t in small])
+    assert row(.Format, albums) == "edbacf" && shelves(.Format, albums) == "8 kHz/AAC/AAC/MP3/MP3/No format"
+    // the format of most songs, else the better one
+    let (cd, high) = (player.album.Song { path: "", format: pcm("FLAC", 44_100, 16) }, player.album.Song { path: "", format: pcm("FLAC", 96_000, 24) })
+    let two = made([On { id: "a", songs: [cd.clone(), high.clone(), cd.clone()] }, On { id: "b", songs: [cd.clone(), high.clone(), .{ path: "" }] }])
+    assert two[0].format == "44.1 kHz / 16-bit" && two[1].format == "96 kHz / 24-bit"
+}
+
+test "by tempo and by key" {
+    let k = made([keyed("a", .Some(121.0), [-1]), keyed("b", .Some(122.0), [0]), keyed("c", .Some(129.0), [21]), keyed("d", .Some(124.0), [21]), keyed("e", .Some(131.0), [21]), keyed("f", .Some(119.0), [4, 0, 4]), keyed("g", .None, [21])])
+    assert row(.Tempo, k) == "fdcbaeg" && k[5].key == .Some(4) && k[0].key == .None
+    assert row(.Key, k) == "dcegbfa" && shelves(.Key, k) == "8A/8A/8A/8A/8B/12B/No key"
+    assert bar(.Key, k).shelves == [(0, 4), (4, 5), (5, 6), (6, 7)] && bar(.Tempo, k).shelves == [(0, 1), (1, 5), (5, 6), (6, 7)]
+    assert shelves(.Tempo, k) == "110–119 BPM/120–129 BPM/120–129 BPM/120–129 BPM/120–129 BPM/130–139 BPM/No tempo"
+    // those have no names below the bar, and by colour there are no shelves
+    assert bar(.Key, k).names.is_empty() && bar(.Tempo, k).names.is_empty() && bar(.Colour, k).shelves.is_empty()
+}
+
+fn tagged(id: str, genres: [str]) -> On { On { id: id.clone(), songs: [.{ path: "", artist: id.clone(), genre: g.clone() } for g in genres] } }
+
+fn coloured(id: str, genre: str, hue: Option<f64>) -> On { On { id: id.clone(), songs: [.{ path: "", artist: id.clone(), genre: genre.clone() }], look: .Some(.{ hue: hue, light: 0.0 }) } }
+
+fn both(id: str, genre: str, rate: u32) -> On { On { id: id.clone(), songs: [.{ path: "", genre: genre.clone(), format: if rate > 0 { pcm("FLAC", rate, 16) } else { .None } }] } }
+
+test "by genre, however it is spelled" {
+    let g = made([tagged("a", [""]), tagged("b", ["Rock"]), tagged("c", ["hip hop"]), tagged("d", ["House"]), tagged("e", ["Hip-Hop", "Rock", "HipHop"]), tagged("f", ["; Jazz; Fusion"]), tagged("g", ["Électro"]), tagged("h", ["演歌"])])
+    assert row(.Genre, g) == "gcedfbha" && shelves(.Genre, g) == "Électro/hip hop/Hip-Hop/House/Jazz/Rock/演歌/No genre"
+    let spelled = bar(.Genre, g)
+    assert spelled.shelves[1] == (1, 3) && spelled.names[1] == "hip hop"
+    let all = made([coloured("a", "Rock", .Some(0.6)), coloured("b", "Jazz", .None), coloured("c", "Jazz", .Some(0.3)), coloured("d", "Rock", .Some(0.1)), coloured("e", "Jazz", .Some(0.0))])
+    assert row(.Genre, all) == "ecbda" && bar(.Genre, all).shelves == [(0, 3), (3, 5)]
+    // by both: each genre by format
+    let mix = made([both("a", "", 192_000), both("b", "Rock", 44_100), both("c", "Jazz", 48_000), both("d", "Rock", 96_000), both("e", "Jazz", 192_000), both("f", "Jazz", 0)])
+    assert row(.Both, mix) == "ecfdba" && shelf(.Both, mix[4]) == "Jazz · 192 kHz" && bar(.Both, mix).shelves == [(0, 3), (3, 5), (5, 6)] && bar(.Both, mix).names == ["Jazz", "Rock", "No genre"]
+}
+
+fn out(id: str, artist: str, date: i64) -> On { On { id: id.clone(), songs: [if date > 0 { .{ path: "", artist: artist.clone(), year: .Some(date / 10_000), day: .Some(date % 10_000) } } else { .{ path: "", artist: artist.clone() } }] } }
+
+fn shown(s: Strip, length: f64, here: u64) -> str { std.text.join([s.names[l.0].clone() for l in s.labels(Vec.filled(s.names.len(), 40.0f64), length, here)], "/") }
+
+test "by artist and by release, and the names below the bar" {
+    let shop = made([
+        out("a", "The Beacons", 19_650_806), out("b", "Beacons", 19_630_322), out("c", "blöma", 19_970_000), out("d", "", 19_970_922), out("e", "ARLO", 0), out("f", "The Beacons", 19_651_203), out("g", "2nd Tide", 19_650_000)
+    ])
+    assert row(.Artist, shop) == "gebafcd" && row(.Date, shop) == "bgafcde" && shop[3].released() == .Some("Sep 22, 1997")
+    let line = bar(.Date, shop)
+    assert line.shelves == [(0, 4), (4, 6), (6, 7)] && line.names == ["1960s", "1990s", "No date"] && bar(.Artist, shop).names == ["#", "A", "B", "No artist"]
+    // what has room, and always the one you are in
+    assert shown(line, 700.0, 0) == "1960s/1990s/No date" && shown(line, 100.0, 0) == "1960s/1990s" && shown(line, 100.0, 6) == "1960s/No date"
+}
+
+fn hued(id: str, hue: Option<f64>, light: f64) -> On { On { id: id.clone(), songs: [.{ path: "" }], look: .Some(.{ hue: hue, light: light }) } }
+
+test "by colour, each hue as long as it has albums" {
+    let c = made([hued("a", .None, 0.5), On { id: "b", songs: [.{ path: "" }] }, hued("c", .Some(0.6), 0.5), hued("d", .Some(0.99), 0.0), hued("e", .Some(0.3), 0.5), hued("f", .None, 0.95)])
+    assert row(.Colour, c).starts_with("dec") && row(.Colour, c).ends_with("b") && shelf(.Colour, c[3]) == "Red" && shelf(.Colour, c[5]) == "White" && shelf(.Colour, c[1]) == "No cover"
+    let s = bar(.Colour, c)
+    assert s.at(0) == 0.5 / 6.0 && s.place(s.at(3)) == 3.0 && s.place(9.0) == 5.0 && s.place(-1.0) == 0.0
+}
+
+test "Singles stand at the end in every order, on a shelf of their own" {
+    let songs: Vec<player.album.Song> = [.{ path: "/m/a/1", album: "Blue", artist: "Zoe", track: .Some(1) }, .{ path: "/m/Unsorted/Loose songs/1", title: "Alone", artist: "Arlo", album: "One" }]
+    let s = player.album.Songs.of(move songs)
+    let all = player.together.of(s, player.album.gather(s, Map.new()), true, { _ => false }).albums
+    let singles = all.find_index({ a => a.is_singles() }) ?? 9
+    for o in ALL {
+        assert sort(o, all)[1] == singles && (shelf(o, all[singles]) == "Singles") == is_shelved(o) && from_raw(raw(o)) == .Some(o)
+    }
+    assert raw(.Date) == "Date" && label(.Date) == "Decade" && label(.Colour) == "Color" && from_raw("Decade") == .None
+}
+
+test "the dot on the bar has the last hue it isn't on" {
+    let t = Trail {}
+    t.went(0.6)
+    assert t.last(.Some(0.6)) == .None && t.last(.None) == .Some(0.6)
+    t.went(0.01)
+    assert t.last(.Some(0.01)) == .Some(0.6) && t.last(.Some(0.97)) == .Some(0.6)
+    t.went(0.08)
+    t.went(0.99)
+    assert t.last(.Some(0.99)) == .Some(0.6)
+    t.went(0.33)
+    assert t.last(.Some(0.33)) == .Some(0.99)
+    assert hue([1.0, 0.0, 0.0]) == .Some(0.0) && hue([0.0, 0.0, 1.0]) == .Some(4.0 / 6.0) && hue([0.5, 0.5, 0.5]) == .None
+}

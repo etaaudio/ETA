@@ -1,0 +1,312 @@
+/// The receiver's row in the panel, "Switch to ODE" and ETA's own update: the promises of 2.8.1's tests/check_update_test.swift.
+namespace oracle.player_net
+
+const RX: str = "\"rx_system\":\"beta-os\",\"rx_version\":\"1.2.0-beta.2\""
+
+priv fn status(more: str) -> updates.Receiver { updates.Receiver.parse(std.bytes.of_str("{\"ok\":true,\"level_ms\":1.5,$RX$more}")) }
+/// With an update in this state; the version is the receiver's now.
+priv fn updating(state: str, version: str = "1.2.0-beta.2") -> updates.Receiver {
+    updates.Receiver.parse(std.bytes.of_str("{\"rx_system\":\"beta-os\",\"rx_version\":\"$version\",\"update\":{\"state\":\"$state\",\"system\":\"beta-os\",\"version\":\"1.2.0-beta.3\",\"percent\":42,\"error\":\"It went back.\"}}"))
+}
+
+priv fn beta3() -> updates.Found { .New { version: "1.2.0-beta.3", early: true, file: .{ name: "x.update", url: "https://x/x.update", sha256: [0; 32] } } }
+priv fn key() -> str { "beta-os1.2.0-beta.2" }
+
+priv fn said(r: Option<updates.Row>) -> str {
+    let .Some(x) = r else { return "nothing" }
+    "${x.title} / ${x.note} / ${if x.button is .Some(b) { b.text() } else { "-" }}"
+}
+
+/// Something was found for the receiver.
+priv fn found(f: updates.Found) -> updates.ReceiverUpdate {
+    let u = updates.ReceiverUpdate.new()
+    u.now = status("")
+    assert u.check() is .Some(.Check { repo: .Some("etaaudio/beta-os"), running: "1.2.0-beta.2", .. })
+    assert u.done(.Checked { found: f.clone(), key: key() }).is_none()
+    u
+}
+
+/// The update was handed over from the row.
+priv fn handed() -> updates.ReceiverUpdate {
+    let u = found(beta3())
+    assert u.install() is .Some(.Get(_)) && u.done(.Got(.Ok("/t/x.update"))) is .Some(.Give("/t/x.update"))
+    assert u.done(.Given { error: .None, now: updating("asking") }).is_none()
+    u
+}
+
+test "row: what it says at each step" {
+    let u = updates.ReceiverUpdate.new()
+    assert u.row().is_none()
+    u.now = status("")
+    assert said(u.row()) == "βETA OS 1.2.0-beta.2 / Installed / Check for Update"
+    assert u.row() is .Some(r) && r.lines().is_empty() && r.label() == "Check for Update"
+    assert u.check().is_some() && said(u.row()) == "βETA OS 1.2.0-beta.2 / Checking / -"
+    // pressed twice
+    assert u.check().is_none()
+
+    let n = found(beta3())
+    assert said(n.row()) == "1.2.0-beta.3 is available / This is a test version. The music stops for about a minute. / Install"
+    // it was found for the receiver before
+    n.now.rx_version = "1.1.0"
+    assert said(n.row()) == "βETA OS 1.1.0 / Installed / Check for Update"
+    let up = found(.UpToDate)
+    assert said(up.row()) == "βETA OS 1.2.0-beta.2 / Up to date / Check for Update"
+    assert up.row() is .Some(r) && r.lines() == ["βETA OS 1.2.0-beta.2"] && r.label() == "Up to date"
+    assert said(found(.Failed("No internet connection.")).row()) == "βETA OS 1.2.0-beta.2 / No internet connection. / Check for Update"
+    assert said(found(.NoFile("1.3.0")).row()) == "βETA OS 1.2.0-beta.2 / 1.3.0 is available, but you can't install it from here. Write it to the receiver's card on your computer. / Check for Update"
+
+    let g = found(beta3())
+    assert g.install() is .Some(.Get(_)) && g.install().is_none() && g.check().is_none()
+    assert said(g.row()) == "Updating to 1.2.0-beta.3… / Downloading / -"
+    assert g.done(.Got(.Err(updates.Wrong { why: "No internet connection." }))).is_none()
+    assert said(g.row()) == "1.2.0-beta.3 is available / No internet connection. / Install" && g.row() is .Some(r) && r.red
+
+    let h = handed()
+    h.now = updating("sending")
+    assert said(h.row()) == "Updating to 1.2.0-beta.3… 42% / Keep the receiver switched on. / -"
+    h.now = updating("done", "1.2.0-beta.3")
+    assert said(h.row()) == "βETA OS 1.2.0-beta.3 / Up to date / Check for Update"
+    h.now = updating("failed")
+    assert said(h.row()) == "βETA OS 1.2.0-beta.2 / It went back. / Check for Update"
+    // from a dropped file; and an older failure isn't told
+    let d = updates.ReceiverUpdate.new()
+    d.now = updating("restarting")
+    assert said(d.row()) == "Updating to 1.2.0-beta.3… / Keep the receiver switched on. / -"
+    d.now = updating("failed")
+    assert said(d.row()) == "βETA OS 1.2.0-beta.2 / Installed / Check for Update"
+    // a system without releases, and an answer that says nothing
+    d.now.rx_system = "lyte-os"
+    assert d.row().is_none() && updates.Receiver.parse(b"{\"ok\":false,\"error\":\"x\"}") == updates.Receiver.parse(b"junk")
+}
+
+test "row: the panel is closed and opened again" {
+    let u = found(beta3())
+    assert u.install().is_some()
+    u.closed()
+    assert u.check().is_none() && u.install().is_none() && said(u.row()) == "Updating to 1.2.0-beta.3… / Downloading / -"
+    assert u.done(.Got(.Ok("/t/x.update"))) is .Some(.Give(_))
+    u.closed()
+    assert u.done(.Given { error: .None, now: updating("sending") }).is_none()
+    // the version is the poll's, only the update is etad's new one
+    assert u.now.rx_version == "1.2.0-beta.2" && updates.runs(u.now.update)
+    u.closed()
+    u.now = updating("failed")
+    assert said(u.row()) == "βETA OS 1.2.0-beta.2 / It went back. / Check for Update"
+    // its end was seen once
+    u.closed()
+    assert said(u.row()) == "βETA OS 1.2.0-beta.2 / Installed / Check for Update"
+
+    let f = found(beta3())
+    assert f.install().is_some()
+    f.closed()
+    assert f.done(.Got(.Err(updates.Wrong { why: "x" }))).is_none() && said(f.row()) == "1.2.0-beta.3 is available / x / Install"
+    f.closed()
+    assert said(f.row()) == "βETA OS 1.2.0-beta.2 / Installed / Check for Update"
+}
+
+test "row: another receiver chosen meanwhile doesn't get it" {
+    let u = found(beta3())
+    assert u.install().is_some()
+    u.now.rx_version = "1.1.0"
+    assert u.done(.Got(.Ok("/t/x.update"))) is .Some(.Drop("/t/x.update"))
+    assert u.done(.Dropped).is_none() && said(u.row()) == "βETA OS 1.1.0 / This receiver isn't connected any more. Nothing was changed. / Check for Update"
+    // etad says no
+    let n = found(beta3())
+    assert n.install().is_some() && n.done(.Got(.Ok("/t/x.update"))).is_some()
+    assert n.done(.Given { error: .Some("An update is already running."), now: updating("sending") }).is_none()
+    assert said(n.row()) == "1.2.0-beta.3 is available / An update is already running. / Install"
+}
+
+priv fn switched(state: str, error: str = "null", other: str = "ode-os") -> updates.Receiver {
+    status(",\"rx_other\":\"$other\",\"switch\":{\"state\":\"$state\",\"system\":\"ode-os\",\"error\":$error}")
+}
+priv fn ode(now: updates.Receiver, to_ode: updates.Switch = .None) -> str {
+    let u = updates.ReceiverUpdate.new()
+    u.now = now.clone()
+    u.to_ode = to_ode.clone()
+    let .Some(r) = u.ode_row() else { return "nothing" }
+    "${r.note} / ${if r.button is .Some(b) { b.text() } else { "-" }}"
+}
+
+test "Switch to ODE: when it is offered, and what came of it" {
+    let away = "ETA can't reach the Pi. Open ODE's page: if it is there, ODE runs, and ETA may be switched off on it. If there is no page, switch the Pi off and on: βETA OS comes back, or ODE starts again."
+    // an etad that doesn't know it; no ODE on the card; ODE itself runs
+    assert ode(status("")) == "nothing" && ode(status(",\"rx_other\":\"\",\"switch\":null")) == "nothing" && ode(status(",\"rx_other\":\"beta-os\"")) == "nothing"
+    let there = status(",\"rx_other\":\"ode-os\",\"switch\":null,\"update\":null")
+    assert ode(there) == " / Switch to ODE"
+    let busy = updating("sending")
+    busy.rx_other = "ode-os"
+    assert ode(busy) == "nothing"
+    let gets = found(beta3())
+    gets.now.rx_other = "ode-os"
+    assert gets.install().is_some() && gets.ode_row().is_none()
+    assert ode(there, .Asking) == "Switching to ODE… / -" && ode(switched("restarting")) == "Switching to ODE… / -"
+    assert ode(switched("done", "null", ""), .Asked) == "ODE is running. / -"
+    assert ode(switched("failed", "\"ODE didn't start. βETA OS is running again.\""), .Asked) == "ODE didn't start. βETA OS is running again. / Switch to ODE"
+    assert ode(switched("failed", "\"ODE doesn't answer. Switch the receiver's power off and on: the old system comes back.\"", ""), .Asked) == "$away / -"
+    assert ode(switched("failed", "\"The receiver doesn't answer. Check its power and the network, then try again.\""), .Asked)
+        == "The receiver doesn't answer. Check its power and the network, then try again. / Switch to ODE"
+    assert ode(switched("failed"), .Asked) == "The switch failed. / Switch to ODE"
+    assert ode(switched("done")) == " / Switch to ODE" && ode(there, .Refused("No receiver is connected.")) == "No receiver is connected. / Switch to ODE"
+    let first = "The music stops and the Pi restarts. ODE then starts every time. You can go back on ODE's page: System → βETA OS."
+    assert there.ode_question() == first
+    assert status(",\"rx_no_way_back\":true").ode_question() == "$first\n\nODE didn't come up last time. If it doesn't show up within 5 minutes, switch the Pi off and on, and βETA OS is back."
+}
+
+// ---- with a made-up etad, internet, disk and user ----
+
+pub struct Mac {
+    /// etad's answers by command, and what it says to a file.
+    pub status: str
+    pub reply: str
+    pub refuses: Option<str>
+    /// The user's answer to each question, in order; then yes.
+    pub answers: Vec<bool>
+    pub opens: bool
+    pub switching: bool
+    /// Everything that was done, in order.
+    pub log: Vec<str>
+}
+pub fn Mac.new() -> Mac { .{ status: "{$RX}", reply: "{\"ok\":true}", refuses: .None, answers: [], opens: true, switching: false, log: [] } }
+
+pub layer Service(m: view std.sync.Shared<std.sync.Mutex<Mac>>): updates.Etad needs { std.sys.Fs } {
+    fn update(path: str, ask: bool) -> str fails { updates.Wrong } {
+        let there = std.sys.Fs.exists(path) ?? false
+        m.with_mutex { mut m =>
+            m.log.push("${if ask { "ask" } else { "update" }} ${std.path.relative("/tmp", path).split("/").len()} $there")
+            if m.refuses is .Some(e) { fail updates.Wrong { why: e.clone() } }
+            "1.3.0"
+        }
+    }
+    fn ask(cmd: str) -> Vec<u8> {
+        m.with_mutex { mut m =>
+            m.log.push(cmd.clone())
+            std.bytes.of_str(if cmd == "status" { m.status } else { m.reply })
+        }
+    }
+}
+
+pub layer User(m: view std.sync.Shared<std.sync.Mutex<Mac>>): updates.Desk needs { std.sys.Fs } {
+    fn say(title: str, text: str, buttons: [str]) -> bool {
+        m.with_mutex { mut m =>
+            m.log.push("$title | $text | ${std.text.join(buttons.to_vec(), ", ")}")
+            if m.answers.is_empty() { true } else { m.answers.remove(0) ?? true }
+        }
+    }
+    fn open(path: str) -> bool {
+        let text = std.sys.Fs.read_text(path) ?? "gone"
+        m.with_mutex { mut m =>
+            m.log.push("open $text")
+            m.opens
+        }
+    }
+    fn quit() { m.with_mutex { mut m => m.log.push("quit") } }
+    fn switching() -> bool { m.with_mutex { mut m => m.switching } }
+}
+
+priv fn release(move m: std.sync.Shared<std.sync.Mutex<Mac>>) { m.release_mutex() }
+
+test "jobs: from the button to etad, and nothing is left in the folder" {
+    let file = update_file(1, b"a system")?
+    let us = [std.crypto.ed25519_public([1; 32])]
+    let all = github(["1.3.0"])
+    all.push(reply("$BASE/download/v1.3.0/SHA256SUMS", 200, std.bytes.of_str("${std.enc.hex_str(std.crypto.sha256(file))}  beta-os-1.3.0.update\n")))
+    for r in served(file) { all.push(r.clone()) }
+    for refuses in [Option<str>.None, .Some("The receiver is busy.")] {
+        let net = std.sync.Shared.new_mutex(Net.new(all.clone()))
+        defer net.release_mutex()
+        let mac = std.sync.Shared.new_mutex(Mac { refuses: refuses.clone(), status: "{$RX,\"update\":{\"state\":\"asking\",\"version\":\"1.3.0\"}}", ..Mac.new() })
+        defer release(move mac)
+        provide { Internet(net), Time(net.share()), std.sys.MemFs, std.sys.Random.Fixed, Service(mac) } {
+            std.sys.Fs.make_dir_all("/tmp")?
+            let g = updates.GitHub.new()
+            let u = updates.ReceiverUpdate.new()
+            u.now = status("")
+            let job = u.check()
+            while job is .Some(j) { job = u.done(updates.run(j, mut g, us, "/tmp")) }
+            assert said(u.row()) == "1.3.0 is available / This is a test version. The music stops for about a minute. / Install"
+            job = u.install()
+            while job is .Some(j) { job = u.done(updates.run(j, mut g, us, "/tmp")) }
+            // a file in a folder of its own, which was there for etad and is gone
+            assert mac.with_mutex({ mut m => m.log.clone() }) == ["update 2 true", "status"]
+            assert std.sys.Fs.list("/tmp")?.is_empty()
+            assert said(u.row()) == (if refuses is .Some(_) { "1.3.0 is available / The receiver is busy. / Install" } else { "Updating to 1.3.0… / Keep the receiver switched on. / -" })
+            // the same file with a key that isn't ours never reaches etad
+            let v = found(.New { version: "1.3.0", early: true, file: offered(file) })
+            job = v.install()
+            while job is .Some(j) { job = v.done(updates.run(j, mut g, [[9; 32]], "/tmp")) }
+            assert mac.with_mutex({ mut m => m.log.len() }) == 2 && std.sys.Fs.list("/tmp")?.is_empty()
+        }
+    }
+}
+
+test "jobs: etad is asked for ODE once" {
+    let net = std.sync.Shared.new_mutex(Net.new([]))
+    defer net.release_mutex()
+    let mac = std.sync.Shared.new_mutex(Mac { status: "{\"switch\":{\"state\":\"asking\",\"error\":null}}", ..Mac.new() })
+    defer release(move mac)
+    provide { Internet(net), Time(net.share()), std.sys.MemFs, std.sys.Random.Fixed, Service(mac) } {
+        let g = updates.GitHub.new()
+        let u = updates.ReceiverUpdate.new()
+        u.now = status(",\"rx_other\":\"ode-os\"")
+        let .Some(job) = u.switch_to_ode() else { fail NotFound {} }
+        assert u.switch_to_ode().is_none() && u.switching()
+        assert u.done(updates.run(job, mut g, [], "/tmp")).is_none()
+        assert u.switches == 1 && u.to_ode == .Asked && updates.runs(u.now.switch)
+        assert mac.with_mutex({ mut m => m.log.clone() }) == ["rx switch ode-os", "status"]
+        // remembered until its end was seen
+        u.closed()
+        assert u.to_ode == .Asked
+        u.now = switched("done")
+        u.closed()
+        assert u.to_ode == .None
+        for (reply, why) in [("{\"ok\":false,\"error\":\"No receiver is connected.\"}", "No receiver is connected."), ("{\"ok\":false}", "The switch failed."), ("", "The switch failed.")] {
+            mac.with_mutex { mut m => m.reply = reply.clone() }
+            let _ = u.switch_to_ode()
+            assert u.done(updates.run(.SwitchToOde, mut g, [], "/tmp")).is_none()
+            assert u.to_ode == .Refused(why.clone()) && !u.switching() && u.switches == 1
+        }
+    }
+}
+
+const PKG: str = "https://github.com/etaaudio/ETA/releases"
+
+/// All that is said and done when ETA itself is updated, on a Mac with version 2.8.0.
+priv fn own(mac: Mac, sums: str, package: str) -> Vec<str> needs { std.sys.Fs } {
+    let all: Vec<Reply> = [moved("$PKG/latest", "$PKG/tag/v2.8.1"), reply("$PKG/tag/v2.8.1", 200, b""), reply("$PKG.atom", 200, b"")]
+    all.push(reply("$PKG/download/v2.8.1/SHA256SUMS", 200, std.bytes.of_str(sums)))
+    all.push(reply("$PKG/download/v2.8.1/ETA-2.8.1-macOS.pkg", 200, std.bytes.of_str(package)))
+    let net = std.sync.Shared.new_mutex(Net.new(move all))
+    defer net.release_mutex()
+    let m = std.sync.Shared.new_mutex(mac.clone())
+    defer release(move m)
+    provide { Internet(net), Time(net.share()), std.sys.Random.Fixed, Service(m), User(m) } {
+        let g = updates.GitHub.new()
+        updates.update_own(mut g, "2.8.0", .AppleSilicon, "/tmp")
+        m.with_mutex { mut m => m.log.clone() }
+    }
+}
+
+test "ETA itself: asked, checked, and then the Installer" {
+    provide { std.sys.MemFs } {
+        let sums = "${std.enc.hex_str(std.crypto.sha256(b"xar!"))}  ETA-2.8.1-macOS.pkg\n"
+        let ask = "ETA 2.8.1 is available | You have version 2.8.0.\n\nETA Player closes and the Installer opens. Enter your Mac's password there. The music stops for a moment. Your pairing and settings stay. | Install, Not Now"
+        for (package, opens, end) in [("xar!", true, ["open xar!", "quit"]), ("xar!", false, ["open xar!", "Couldn't open the installer | Nothing was changed. | OK"])] {
+            std.sys.Fs.make_dir_all("/tmp")?
+            let want: Vec<str> = [ask.clone(), "status", "status"]
+            for e in end { want.push(e.clone()) }
+            assert own(Mac { opens, ..Mac.new() }, sums, package) == want
+            std.sys.Fs.remove_tree("/tmp")?
+        }
+        std.sys.Fs.make_dir_all("/tmp")?
+        assert own(Mac.new(), sums, "xar?") == [ask.clone(), "status", "Couldn't download the update | The download is damaged. Try again. | OK"]
+        assert own(Mac { answers: [false], ..Mac.new() }, sums, "xar!") == [ask.clone()]
+        // the receiver comes first
+        let wait = "Wait until it finishes. Then update ETA. | OK"
+        assert own(Mac { status: "{\"update\":{\"state\":\"sending\"}}", ..Mac.new() }, sums, "xar!") == [ask.clone(), "status", "The receiver is being updated | $wait"]
+        assert own(Mac { switching: true, ..Mac.new() }, sums, "xar!") == [ask.clone(), "status", "The receiver is switching to ODE | $wait"]
+        assert own(Mac { status: "{\"switch\":{\"state\":\"restarting\"}}", ..Mac.new() }, sums, "xar!") == [ask.clone(), "status", "The receiver is switching to ODE | $wait"]
+        assert own(Mac.new(), "", "xar!") == ["ETA 2.8.1 is available | There is no installer for this Mac. You have version 2.8.0. | OK"]
+        assert std.sys.Fs.list("/tmp")?.is_empty()
+    }
+}

@@ -1,0 +1,797 @@
+/// `eta play`, the bit-perfect player: songs (music.blood) or the test signal fill the ring in the driver's place, just as the driver does it: the
+/// format, a timeline in laps, and the samples ahead of it. The sending side can't tell the two apart. The timeline starts once the stream is open,
+/// so the stream begins with the song's first frame. A receiver that stores songs gets them as fast as it takes them instead [SPEC 10.4].
+namespace etad
+
+/// What the play thread asks of the state machine, and of the Mac for itself.
+pub service Stage {
+    fn dsd_way(word_rate: u32) -> eta.format.DsdWay
+    /// The rate a lossy song of this one goes out at.
+    fn up_rate(rate: u32) -> u32
+    fn dithers() -> bool
+    fn takes(phys: eta.format.Phys, rate: u32) -> bool
+    /// The DAC takes this song in no form.
+    fn skipped(rate: u32, dsd: u32)
+    /// Something changed: look at it now, not at the next tick.
+    fn wake()
+    /// This thread before others: it writes 50 ms ahead, and on a busy Mac a normal thread waited its turn longer than that.
+    fn hurry()
+    /// The Mac's clock, in its ticks: the driver's and the sender's.
+    fn clock() -> u64
+    fn nap(us: u64)
+}
+
+/// All that the play thread touches.
+pub layer Studio = { Mac, Stage, Codec, std.os.Libc, std.sys.Fs, std.sys.Threads }
+
+pub struct Track {
+    pub name: str
+    /// Opened by `eta` as the user, whose files the service can't see. `.None`: it couldn't be; it keeps its place all the same.
+    pub file: Option<i32>
+}
+
+pub enum Ask {
+    /// `start`: the first to play. `seconds`: no longer than that, 0: to the end.
+    Songs { tracks: Vec<Track>, start: u64, seconds: f64 }
+    Signal { seed: u64, phys: Option<eta.format.Phys>, rate: u32, seconds: f64 }
+}
+
+pub const NO_MARK: eta.timeline.Mark = .{ sample: 0, host: 0, ppb: 0 }
+/// Read at a time.
+const BLOCK: u64 = 4096
+
+/// The next track, opened while this one plays, so that a change without a gap never waits for the disk.
+priv linear struct Next {
+    index: u64
+    quit: std.sync.Shared<Atomic<bool>>
+    thread: Vec<std.sys.Thread<Opened>>
+    /// What the thread gave.
+    got: Vec<Opened>
+}
+
+/// The tracks, and the one that is read.
+priv linear struct Reel {
+    tracks: Vec<Track>
+    index: u64
+    /// None is open past the last one.
+    song: Vec<Music>
+    /// How the open song goes out.
+    phys: eta.format.Phys
+    rate: u32
+    dsd: u32
+    dop: bool
+    exact: bool
+    /// Its length, 0: not known, and the frames read of it.
+    frames: u64
+    pos: u64
+    /// A lossy song goes through it, from one into the next without a gap: at so many times its rate, 1: not at all.
+    up: etad.up.Up
+    times: u32
+    /// The next song goes on in it where this one ended.
+    joins: bool
+    /// It has nothing to go on with: the filter's rest is due.
+    last: bool
+    /// So many frames of the song before come first.
+    lag: u64
+    /// The track read before it, to its end, and its frames.
+    before: Option<(u64, u64)>
+    next: Vec<Next>
+}
+
+/// What ends a stream. `Again`: it is to be opened once more, at the place that is heard. `Refused`: the DAC doesn't take the format any more.
+@derive(Copy, Eq)
+priv enum Why { End, Stop, Pause, Skip, Seek, Again, Refused }
+
+/// The play thread's own. One stream after the other: each is tracks of one format, without a gap.
+priv linear struct Run {
+    reel: Reel
+    /// In place of tracks.
+    signal: Option<eta.testsignal.Signal>
+    /// The stream's.
+    phys: eta.format.Phys
+    rate: u32
+    /// Frames written in all, and how many at the most; 0: no end.
+    total: u64
+    limit: u64
+    block: Vec<u8>
+}
+
+// ---- the next track ----
+
+priv fn Next.start(w: Board, tracks: [Track], i: u64) -> Option<Next> needs { Studio } {
+    let file = if i < tracks.len() { tracks[i].file } else { return .None }
+    let quit = std.sync.Shared.new_atomic(false)
+    let next = Next { index: i, quit: quit.share(), thread: Vec.new_linear<std.sys.Thread<Opened>>(), got: Vec.new_linear<Opened>() }
+    let parts = w.play.queue.load(.Relaxed)
+    match move std.sys.Thread.spawn((move quit, w.play.stopping.share(), file, parts), .{ name: .Some("eta-next") }, { move a =>
+        let (quit, stop, file, parts) = move a
+        let got = open_song(file, parts, { => quit.with { q => q.load(.Acquire) } || stop.with { q => q.load(.Acquire) } })
+        quit.release_atomic()
+        stop.release_atomic()
+        got
+    }) {
+        .Ok(t) => next.thread.push_linear(move t)
+        .Err(e) => {
+            // it is opened when it is its turn
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let (quit, stop, _, _) = move arg
+            quit.release_atomic()
+            stop.release_atomic()
+            next.got.push_linear(.Not)
+        }
+    }
+    .Some(move next)
+}
+
+/// Waits until it is open.
+priv fn Next.settle(mut n: Next) { if (try n.thread.pop_linear()) is .Ok(t) { n.got.push_linear(t.join()) } }
+
+/// The song it opened goes on where this one ends: lossy too, and at the same rate once it is made so much faster.
+priv fn Next.continues(n: Next, rate: u32, times: u32) -> bool {
+    n.got.len_linear() != 0 && n.got[0] is .Yes(m) && m.lossy && m.phys == .S24Packed && m.rate.to_u64() * times.to_u64() == rate.to_u64()
+}
+
+/// Its song if it is track `i`; any other is thrown away.
+priv fn Next.take(move n: Next, w: Board, i: u64) -> Opened needs { Studio } {
+    if n.index != i { n.quit.with { q => q.store(true, .Release) } }
+    n.settle()
+    let Next { index, quit, thread, got } = move n
+    quit.release_atomic()
+    thread.drain_with { move t => put_away(w, t.join()) }
+    let song = got.pop_linear() catch { NotFound {} => Opened.Not }
+    got.drain_with { move o => put_away(w, move o) }
+    if index == i { return song }
+    put_away(w, move song)
+    .Not
+}
+
+priv fn put_away(w: Board, move o: Opened) needs { Studio } {
+    match move o { .Yes(m) => close_song(w, move m), .No(_) | .Not | .Live => {} }
+}
+
+priv fn close_song(w: Board, move m: Music) needs { Studio } {
+    let loaders: Vec<std.sys.Thread<()>> = Vec.new_linear<std.sys.Thread<()>>()
+    m.close(mut loaders)
+    w.play.keep(mut loaders)
+    loaders.drain_with { move t => t.join() }
+}
+
+// ---- the tracks ----
+
+priv fn Reel.new(move tracks: Vec<Track>) -> Reel {
+    Reel {
+        tracks, index: 0, song: Vec.new_linear<Music>(), phys: .S16, rate: 0, dsd: 0, dop: false, exact: false, frames: 0, pos: 0, up: etad.up.Up.new(), times: 1
+        joins: false, last: false, lag: 0, before: .None, next: Vec.new_linear<Next>()
+    }
+}
+
+priv fn Reel.is_open(r: Reel) -> bool { r.song.len_linear() != 0 }
+
+/// Nothing is open any more: past the last track.
+priv fn Reel.shut(mut r: Reel, w: Board) needs { Studio } { if (try r.song.pop_linear()) is .Ok(m) { close_song(w, move m) } }
+
+priv fn faster(mut up: etad.up.Up, mut song: Music, mut out: [u8], n: u32, last: bool) -> u32 needs { Studio } {
+    up.read(mut out, n, last, { mut b, k => song.read(mut b, k) })
+}
+
+priv fn from_there(mut up: etad.up.Up, mut song: Music, frame: u64) needs { Studio } { up.at(frame, { mut b, k => song.read(mut b, k) }) }
+
+/// The song's next frames as they are sent; fewer at its end.
+priv fn Reel.read(mut r: Reel, mut out: [u8], n: u32) -> u32 needs { Studio } {
+    let got = if r.times > 1 {
+        faster(mut r.up, mut r.song[0], mut out, n, r.last)
+    } else {
+        r.song[0].read(mut out, n)
+    }
+    let lag = std.num.min(got.to_u64(), r.lag)
+    r.lag -= lag
+    r.pos += got.to_u64() - lag
+    got
+}
+
+priv fn Reel.seek(mut r: Reel, frame: u64) -> bool needs { Studio } {
+    if !r.song[0].seek(if r.times > 1 { r.up.from(frame) } else { frame }) { return false }
+    if r.times > 1 { from_there(mut r.up, mut r.song[0], frame) }
+    r.last = false
+    r.lag = 0
+    r.pos = frame
+    true
+}
+
+/// [[Reel.read]] gave fewer frames. True: on to the next song. False: the filter has the last ones, read on: the next song doesn't go on in it.
+priv fn Reel.ended(mut r: Reel) -> bool {
+    if r.times < 2 || r.last { return true }
+    if r.next.len_linear() != 0 && r.next[0].index == r.index + 1 {
+        // opening it waits for it just the same
+        r.next[0].settle()
+        r.joins = r.next[0].continues(r.rate, r.times)
+    }
+    r.last = !r.joins
+    r.joins
+}
+
+/// Track `i`, opened already or now.
+priv fn Reel.fetch(mut r: Reel, w: Board, i: u64) -> Opened needs { Studio } {
+    if (try r.next.pop_linear()) is .Ok(n) {
+        match move n.take(w, i) {
+            .Yes(m) => return .Yes(move m)
+            .No(why) => return .No(why)
+            .Live | .Not => {}
+        }
+    }
+    let file = r.tracks[i].file
+    match move open_song(file, w.play.queue.load(.Relaxed), { => w.play.is_stopping() }) {
+        .Yes(m) => Opened.Yes(move m)
+        .No(why) => Opened.No(why)
+        .Live | .Not => open_live(file, { => w.play.is_stopping() })
+    }
+}
+
+/// Opens track `i` in place of the one that is open, to go on at `place`, in frames of a stream at the rate `at`. What is shown changes in one step:
+/// looking up a place can take a while. False: it can't be played, which was said.
+priv fn Reel.open(mut r: Reel, w: Board, i: u64, place: u64, at: u32) -> bool needs { Studio } {
+    r.shut(w)
+    let got = r.fetch(w, i)
+    if w.play.is_stopping() {
+        put_away(w, move got)
+        return false
+    }
+    match move got {
+        .Yes(m) => r.song.push_linear(move m)
+        .No(why) => {
+            World.say("etad: play: skipping ${r.tracks[i].name}: $why")
+            return false
+        }
+        .Not | .Live => return false
+    }
+    // as the file has it, then as it goes out
+    let (phys, rate, frames) = (r.song[0].phys, r.song[0].rate, r.song[0].frames)
+    let word = rate
+    let dsd = if phys == .Dsd32 { rate.saturating_mul(32) } else { 0 }
+    let way: Option<eta.format.Dsd> = .None
+    if dsd != 0 {
+        let how = Stage.dsd_way(word)
+        way = .Some(how.way)
+        phys = how.phys
+        rate = how.rate
+    }
+    let dither = Stage.dithers()
+    let on = r.joins && i == r.index + 1 && place == 0
+    r.joins = false
+    let times: u32 = 1
+    if r.song[0].lossy && phys == .S24Packed { times = Stage.up_rate(rate) / rate }
+    if times > 1 && !(on && times == r.up.times) { r.up.open(times, dither) }
+    rate = rate.saturating_mul(times)
+    frames = frames.saturating_mul(times.to_u64())
+    if !Stage.takes(phys, rate) || way == .Some(.Pcm) && !r.song[0].set_pcm(phys, rate, dither) {
+        Stage.skipped(rate, dsd)
+        r.shut(w)
+        return false
+    }
+    if way == .Some(.Pcm) {
+        frames = r.song[0].frames
+        World.say("etad: play: DSD made into PCM${if dither { ", with dither" } else { "" }}")
+    }
+    if way == .Some(.Dop) {
+        r.song[0].set_dop()
+        frames = r.song[0].frames
+    }
+    let from = if at != 0 { place.saturating_mul(rate.to_u64()) / at.to_u64() } else { place }
+    if frames != 0 { from = std.num.min(from, frames) }
+    if from != 0 && !r.song[0].seek(if times > 1 { r.up.from(from) } else { from }) {
+        from = 0
+    } else if from != 0 && times > 1 {
+        from_there(mut r.up, mut r.song[0], from)
+    }
+    if Next.start(w, r.tracks, i + 1) is .Some(n) { r.next.push_linear(move n) }
+    r.index = i
+    r.phys = phys
+    r.rate = rate
+    r.dsd = dsd
+    r.dop = way == .Some(.Dop)
+    r.exact = r.song[0].exact
+    r.frames = frames
+    r.pos = from
+    r.times = times
+    r.last = false
+    r.lag = if on && times > 1 { r.up.rest() } else { 0 }
+    w.play.live.store(r.song[0].is_live(), .Release)
+    w.play.shown.with { mut s =>
+        s.index = i
+        s.name = r.tracks[i].name.clone()
+        s.dsd = dsd
+        s.dop = r.dop
+        s.exact = r.exact
+        s.frames = frames
+        s.from = from
+        // the stream before counts for nothing here
+        s.began = .None
+    }
+    let long = if rate != 0 { frames.to_f64() / rate.to_f64() } else { 0.0 }
+    World.say("etad: play ${i + 1}/${r.tracks.len()}: ${r.tracks[i].name} (format ${phys_code(phys)}, $rate Hz, ${fixed(long, 1)} s)")
+    true
+}
+
+/// The next track that can be played, from `first` on or back. False at the end.
+priv fn Reel.open_from(mut r: Reel, w: Board, first: u64, back: bool, at: u32) -> bool needs { Studio } {
+    let i = first
+    while i < r.tracks.len() && !w.play.is_stopping() {
+        if r.open(w, i, 0, at) { return true }
+        if back && i == 0 { return false }
+        i = if back { i - 1 } else { i + 1 }
+    }
+    false
+}
+
+/// Past the last track.
+priv fn Reel.finish(mut r: Reel, w: Board) needs { Studio } {
+    r.shut(w)
+    r.index = r.tracks.len()
+    w.play.shown.with { mut s => s.index = s.names.len() }
+}
+
+/// On to the next track that can be played. True: in the same stream.
+priv fn Reel.go_on(mut r: Reel, w: Board, phys: eta.format.Phys, rate: u32) -> bool needs { Studio } {
+    if !r.open_from(w, r.index + 1, false, rate) {
+        r.finish(w)
+        return false
+    }
+    r.phys == phys && r.rate == rate
+}
+
+/// The next stream starts at this frame of the open song. A song that can't go there goes on where it is.
+priv fn Reel.go(mut r: Reel, w: Board, frame: u64) needs { Studio } {
+    if !r.is_open() || !r.seek(frame) { return }
+    w.play.shown.with { mut s =>
+        s.from = frame
+        s.began = .None
+    }
+}
+
+priv fn Reel.close(move r: Reel, w: Board) needs { Studio } {
+    r.shut(w)
+    let Reel { tracks, song, next, .. } = move r
+    song.drain_with { move m => close_song(w, move m) }
+    next.drain_with { move n => put_away(w, n.take(w, std.u64.MAX)) }
+    close_files(tracks)
+}
+
+pub fn close_files(tracks: [Track]) needs { std.sys.Fs } { for t in tracks { if t.file is .Some(f) { std.sys.close_quiet(std.os.from_raw(f)) } } }
+
+// ---- a stream ----
+
+priv fn streams(w: Board) -> bool needs { etad.shm.Region } { w.shm.get(.LinkState) == etad.shm.LinkState.Streaming.code() }
+
+priv fn now_ns(w: Board) -> u64 needs { Stage } { w.ns(Stage.clock()) }
+
+/// What the user wants. `.None`: play on.
+priv fn asked_for(p: Player) -> Option<Why> {
+    if p.is_stopping() { return .Some(.Stop) }
+    if p.hold.load(.Acquire) { return .Some(.Pause) }
+    if p.skip.load(.Acquire) != 0 { return .Some(.Skip) }
+    if p.seek.load(.Acquire) >= 0 { return .Some(.Seek) }
+    .None
+}
+
+/// Frames in the ring.
+priv fn Run.ring(t: Run) -> u64 { etad.shm.RING_BYTES / t.phys.frame_bytes() }
+
+/// So many of `n` may still be played.
+priv fn Run.left(t: Run, n: u64) -> u64 { if t.limit != 0 { std.num.min(n, t.limit.saturating_sub(t.total)) } else { n } }
+
+/// Says the format as the driver would. Control opens a stream for it; no timeline until then.
+priv fn Run.announce(t: Run, w: Board) needs { Studio } {
+    w.play.shown.with { mut s =>
+        s.phys = .Some(t.phys)
+        s.rate = t.rate
+    }
+    w.shm.mark(NO_MARK)
+    w.shm.set(.Phys, phys_code(t.phys).to_u64())
+    w.shm.set(.Rate, t.rate.to_u64())
+    w.shm.set(.BytesPerFrame, t.phys.frame_bytes())
+    w.shm.set(.RingFrames, t.ring())
+    w.shm.set(.Numer, w.tb.numer.to_u64())
+    w.shm.set(.Denom, w.tb.denom.to_u64())
+    w.shm.set(.BitPerfect, 1)
+    w.shm.set(.WritePos, 0)
+    w.shm.count(.FormatEpoch)
+    w.play.again.store(false, .Release)
+    w.play.fresh.store(true, .Release)
+    w.play.published.store(true, .Release)
+    Stage.wake()
+}
+
+/// Writes up to `n` frames of the stream into the ring, from `pos` on, across tracks of one format. Fewer: the stream ends there.
+priv fn Run.fill(mut t: Run, w: Board, pos: u64, n: u64) -> u64 needs { Studio } {
+    let ring = t.ring()
+    let size = t.phys.frame_bytes()
+    let most = t.left(n)
+    let done: u64 = 0
+    while done < most {
+        let at = (pos + done) % ring
+        let k = std.num.min(std.num.min(ring - at, most - done), BLOCK)
+        let got = k
+        if t.signal is .Some(s) {
+            if t.phys.wire() is .Some(f) { let _ = (try s.fill(f, pos + done, k, mut t.block)).is_ok() }
+        } else if t.reel.is_open() {
+            got = t.reel.read(mut t.block, k.to_u32()).to_u64()
+        } else {
+            break
+        }
+        w.shm.write(at * size, t.block[..got * size])
+        done += got
+        if got < k && t.reel.ended() {
+            let rest = if t.reel.joins { t.reel.up.rest() } else { 0 }
+            t.reel.before = .Some((t.reel.index, t.reel.pos + rest))
+            if !t.reel.go_on(w, t.phys, t.rate) { break }
+            let began = pos + done + t.reel.lag
+            w.play.shown.with { mut s => s.began = .Some(began) }
+        }
+    }
+    t.total += done
+    done
+}
+
+/// A pause, a stop or a skip cuts the music: what the sender hasn't taken yet fades out, and this waits until that is sent. The position after it,
+/// or as far as it was sent; `end` where nothing fades: DSD, the test signal, the last moments.
+priv fn Run.fade_out(t: Run, w: Board, end: u64) -> u64 needs { Studio } {
+    let rate = t.rate.to_u64()
+    let n = rate * FADE_MS.to_u64() / 1000
+    // the sender may take one cycle more meanwhile, and 2 ms if it is late. Not longer: the next song waits for this
+    let at = w.shm.get(.ReadPos).saturating_add(rate * (w.cycle_us() + 2000).to_u64() / 1_000_000)
+    let to = at.saturating_add(n)
+    if t.signal.is_some() || t.phys == .Dsd32 || t.reel.dop || to > end { return end }
+    let size = t.phys.frame_bytes()
+    let frame: [u8; 8] = [0; 8]
+    for pos in at..end {
+        let place = pos % t.ring() * size
+        if pos < to {
+            w.shm.read(place, mut frame[..size])
+            fade_frame(t.phys, mut frame[..size], (to - 1 - pos).to_u32(), n.to_u32())
+        } else {
+            frame = [0; 8]
+        }
+        w.shm.write(place, frame[..size])
+    }
+    for _ in 0..200 {
+        if !streams(w) || w.shm.get(.ReadPos) >= to { break }
+        Stage.nap(500)
+    }
+    // the stream ended before the fade did: what wasn't sent wasn't heard
+    std.num.min(w.shm.get(.ReadPos), to)
+}
+
+/// Goes on later where the DAC stopped, not where decoding had got to: `heard` of the `end` frames written.
+priv fn Run.back(mut t: Run, w: Board, end: u64, heard: u64) needs { Studio } {
+    let sent = if heard < end { heard } else { w.shm.get(.ReadPos) }
+    let unsent = end.saturating_sub(sent) + t.reel.lag
+    let here = if t.reel.is_open() { t.reel.pos } else { 0 }
+    if unsent > here && t.reel.before is .Some((i, frames)) && frames != 0 {
+        // that is in the track before, or everything is decoded
+        unsent -= here
+        if t.reel.open(w, i, frames.saturating_sub(unsent), t.rate) { return }
+    }
+    let pos = t.reel.pos.saturating_sub(unsent)
+    t.reel.go(w, pos)
+}
+
+/// How much faster the timeline is to run.
+priv fn offset(w: Board) -> i64 needs { etad.shm.Region } {
+    std.num.clamp(w.shm.get(.RateOffset).to_i64(), -eta.tuning.PPB_CAP, eta.tuning.PPB_CAP)
+}
+
+/// One stream: waits until it is open, then keeps the ring 50 ms ahead of its timeline.
+priv fn Run.stream(mut t: Run, w: Board) -> Why needs { Studio } {
+    t.announce(w)
+    let files = t.signal.is_none()
+    // one that is open, for another format or from before a skip, closes first: this waits for its own
+    let waits: u64 = 0
+    while !streams(w) || w.open_format.load(.Acquire).to_u64() != w.shm.get(.FormatEpoch) {
+        if w.play.is_stopping() { return .Stop }
+        if w.play.skip.load(.Acquire) != 0 { return .Skip }
+        // paused before it began: nothing was read
+        if w.play.hold.load(.Acquire) { return .Pause }
+        if files && waits % 50 == 0 && !Stage.takes(t.phys, t.rate) { return .Refused }
+        waits += 1
+        Stage.nap(2000)
+    }
+    w.play.fresh.store(false, .Release)
+    if w.songs.with({ mut s => s.on }) {
+        let why = t.ahead(w)
+        w.play.again.store(false, .Release)
+        // none is left behind for the next stream
+        w.play.shown.with { mut s =>
+            s.songs.clear()
+            s.asked = .None
+        }
+        return why
+    }
+    let ahead = std.num.min(t.rate.to_u64() * eta.tuning.TARGET_MS.to_u64() / 1000, t.ring())
+    w.play.shown.with { mut s =>
+        // the last stream's place, or the one shown would jump
+        w.shm.set(.ReadPos, 0)
+        s.began = .Some(0)
+    }
+    let end = t.fill(w, 0, ahead)
+    let ends = end < ahead
+    w.shm.set(.WritePos, end)
+    w.shm.set(.ReadPos, 0)
+    // The sender naps up to 20 ms between streams. The timeline starts with its next cycle, or the first moments would be over before a packet left.
+    let beat = w.shm.get(.DaemonHeartbeat)
+    for _ in 0..200 {
+        if w.shm.get(.DaemonHeartbeat) != beat { break }
+        Stage.nap(200)
+    }
+    // the offset counts from the next lap on: every 250 ms
+    let ppb = offset(w)
+    let next = eta.timeline.Lap.start(Stage.clock(), (t.rate.to_u64() * eta.tuning.MAC_RING_MS.to_u64() / 1000).to_u32(), t.rate, w.tb)
+    let mark: eta.timeline.Mark = .{ sample: next.sample, host: next.host, ppb }
+    next.advance(ppb)
+    w.shm.mark(mark)
+    let why = Why.End
+    while true {
+        if asked_for(w.play) is .Some(x) {
+            why = x
+            break
+        }
+        // a new stream, or another DAC now that doesn't take this format: a pause that ends by itself
+        if files && w.play.again.swap(false, .AcqRel) {
+            why = .Pause
+            break
+        }
+        if files && !streams(w) {
+            if waits % 100 == 0 && !Stage.takes(t.phys, t.rate) {
+                why = .Pause
+                break
+            }
+            waits += 1
+        }
+        let now = Stage.clock()
+        while now >= next.host {
+            ppb = offset(w)
+            mark = .{ sample: next.sample, host: next.host, ppb }
+            next.advance(ppb)
+            w.shm.mark(mark)
+        }
+        let sent = w.shm.get(.ReadPos)
+        // never over frames that aren't sent yet
+        let want = std.num.min(std.num.max(mark.at(now, t.rate, w.tb), 0).to_u64().saturating_add(ahead), sent.saturating_add(t.ring()))
+        if !ends && want > end {
+            let got = t.fill(w, end, want - end)
+            ends = got < want - end
+            end += got
+            w.shm.set(.WritePos, end)
+            w.shm.count(.PluginHeartbeat)
+        }
+        if ends && sent >= end { break }
+        Stage.nap(1000)
+    }
+    let heard = if why == .End { end } else { t.fade_out(w, end) }
+    // before the file is looked up, which can take a while on a busy Mac
+    w.shm.mark(NO_MARK)
+    if why == .Pause && files { t.back(w, end, heard) }
+    why
+}
+
+// ---- songs sent ahead ----
+
+priv fn Reel.list(r: Reel, w: Board, pos: u64) {
+    let s: Song = .{ pos, from: r.pos, frames: r.frames, index: r.index, dsd: r.dsd, dop: r.dop, exact: r.exact }
+    w.play.shown.with { mut x => x.songs.push(s) }
+}
+
+/// A stream the receiver stores [SPEC 10.4]: whole songs one after the other, as far as it takes them, then until they have been played. Lost for any
+/// reason: once more, at the place where the DAC stopped.
+priv fn Run.ahead(mut t: Run, w: Board) -> Why needs { Studio } {
+    let put: u64 = 0
+    // there is more to read for this stream
+    let more = true
+    t.reel.list(w, 0)
+    let why = Why.End
+    while true {
+        if asked_for(w.play) is .Some(x) {
+            why = x
+            break
+        }
+        let over = !more && w.songs.with({ mut s => s.played_out() })
+        if w.play.again.load(.Acquire) || !over && !streams(w) {
+            why = .Again
+            break
+        }
+        if over { break }
+        let now = now_ns(w)
+        let room = if more { w.songs.with({ mut s => s.room() }).to_u64() } else { 0 }
+        while more && room != 0 {
+            let k = t.left(std.num.min(room, BLOCK))
+            let got: u64 = 0
+            if k != 0 {
+                k = std.num.min(k, t.reel.song[0].ready().to_u64())
+                // not loaded yet: the receiver has minutes of it, or waits
+                if k == 0 { break }
+                got = t.reel.read(mut t.block, k.to_u32()).to_u64()
+                w.songs.with { mut s => s.put(w, t.block, got) }
+            }
+            t.total += got
+            put += got
+            room -= got
+            if k != 0 && (got == k || !t.reel.ended()) { continue }
+            if k == 0 { t.reel.finish(w) }
+            // a song of another format waits until these have been played
+            more = k != 0 && t.reel.go_on(w, t.phys, t.rate)
+            if more { t.reel.list(w, put + t.reel.lag) }
+        }
+        let on = w.pinned.load(.Acquire)
+        Stage.nap(if w.songs.with({ mut s => s.send(on, now) }) != 0 { 4000 } else { 20_000 })
+    }
+    if why is .End | .Stop { return why }
+    let pos: Option<u64> = .None
+    if why is .Pause | .Again {
+        // exactly where the DAC stops, which the receiver says once it has faded out. Control closes the stream
+        if why == .Pause || w.play.again.load(.Acquire) { w.play.paused.store(true, .Release) }
+        Stage.wake()
+        let since = now_ns(w)
+        w.play.shown.with { mut s => s.asked = .Some(since) }
+        while true {
+            pos = w.songs.with { mut s => s.stopped() }
+            if pos.is_some() { break }
+            if w.play.is_stopping() { return .Stop }
+            if w.play.skip.load(.Acquire) != 0 || w.play.seek.load(.Acquire) >= 0 { break }
+            Stage.nap(2000)
+        }
+    }
+    let now = now_ns(w)
+    let heard = pos ?? w.songs.with({ mut s => s.heard(now) })
+    // the songs ended meanwhile
+    if why == .Again && !more && heard >= put { return .End }
+    let x = w.play.shown.with { mut s => s.songs[s.song(heard)] }
+    let place = heard - x.pos + x.from
+    if why == .Skip {
+        // another one is opened next; until then this one is shown, where it was heard
+        t.reel.index = x.index
+        t.reel.pos = place
+        w.play.shown.with { mut s =>
+            s.index = x.index
+            s.name = t.reel.tracks[x.index].name.clone()
+            s.frames = x.frames
+            s.dsd = x.dsd
+            s.dop = x.dop
+            s.exact = x.exact
+            s.from = place
+            s.began = .None
+        }
+        return why
+    }
+    if t.reel.is_open() && t.reel.index == x.index {
+        t.reel.go(w, if x.frames != 0 { std.num.min(place, x.frames) } else { place })
+    } else {
+        // one that can't be opened any more was logged: then this was the last
+        let _ = t.reel.open(w, x.index, place, t.rate)
+    }
+    if why == .Again && w.play.paused.load(.Acquire) { .Pause } else { why }
+}
+
+// ---- the thread ----
+
+/// Until everything is played, or it is stopped.
+priv fn Run.all(mut t: Run, w: Board, start: u64) needs { Studio } {
+    let files = t.signal.is_none()
+    if files && !t.reel.open_from(w, start, false, 0) { return }
+    while !w.play.is_stopping() {
+        if files {
+            if !t.reel.is_open() { return }
+            t.phys = t.reel.phys
+            t.rate = t.reel.rate
+        }
+        let ms = w.play.seek.swap(-1, .AcqRel)
+        if files && ms >= 0 {
+            let to = ms.to_u64().saturating_mul(t.rate.to_u64()) / 1000
+            t.reel.go(w, if t.reel.frames != 0 { std.num.min(to, t.reel.frames - 1) } else { to })
+        }
+        match t.stream(w) {
+            .Stop => return
+            .Pause => rest(w)
+            // go on in what the DAC takes now, or with the next song
+            .Refused => {
+                let (i, pos) = (t.reel.index, t.reel.pos)
+                if !t.reel.open(w, i, pos, t.rate) && !t.reel.open_from(w, i + 1, false, t.rate) { return }
+            }
+            .Skip if files => {
+                let by = w.play.skip.swap(0, .AcqRel).to_i64()
+                // back: this track again, if more than 3 s of it have played
+                let again: i64 = if by < 0 && t.reel.pos > 3 * t.reel.rate.to_u64() { 1 } else { 0 }
+                let to = std.num.max(t.reel.index.to_i64() + by + again, 0).to_u64()
+                // nothing that plays back there: on from here
+                if !t.reel.open_from(w, to, by <= 0, t.rate) && !(by < 0 && t.reel.open_from(w, to, false, t.rate)) { return }
+            }
+            .End | .Skip | .Seek | .Again => if !files || t.limit != 0 && t.total >= t.limit { return }
+        }
+    }
+}
+
+/// Paused, until the user wants something else.
+priv fn rest(w: Board) needs { Studio } {
+    // control closes the stream
+    w.play.paused.store(true, .Release)
+    Stage.wake()
+    // a pause pressed after a skip: the next song is shown, paused
+    while asked_for(w.play) == .Some(.Pause) && w.play.skip.load(.Acquire) == 0 && w.play.seek.load(.Acquire) < 0 { Stage.nap(2000) }
+    // no stream before it is known what plays
+    w.play.published.store(false, .Release)
+    w.play.paused.store(false, .Release)
+    Stage.wake()
+    // resumed at once: the old one is still closing
+    for _ in 0..1000 {
+        if !streams(w) || w.play.is_stopping() { break }
+        Stage.nap(2000)
+    }
+}
+
+/// What is to be played, ready to go.
+pub struct Plan {
+    pub tracks: Vec<Track>
+    pub start: u64
+    /// In place of tracks.
+    pub signal: Option<eta.testsignal.Signal>
+    pub phys: eta.format.Phys
+    pub rate: u32
+    /// Frames, 0: to the end.
+    pub limit: u64
+}
+
+priv fn frames_in(seconds: f64, rate: u32) -> u64 { (std.f64.min(std.f64.max(seconds, 0.0), 1e9) * rate.to_f64()).to_u64() }
+
+/// `eta play`: stops what plays, checks what is asked for and shows it while it loads. Then [[play_all]] in a thread of its own, and [[Control.play]].
+/// Or why not; the files are to be closed then ([[close_files]]). What plays may need the state machine to stop: not to be called under its lock.
+pub fn ready(w: Board, ask: Ask) -> Result<Plan, str> needs { Studio } {
+    if ask is .Songs { tracks, start, .. } && start < tracks.len() && tracks[start].file.is_none() { return .Err("can't open this song") }
+    if w.play.is_active() {
+        w.play.stop()
+        for _ in 0..200 {
+            if !w.play.is_active() { break }
+            Stage.nap(10_000)
+        }
+        if w.play.is_active() { return .Err("previous play did not stop") }
+    }
+    let shown = Shown.new()
+    let plan = match ask {
+        .Songs { tracks, start, seconds } => {
+            if tracks.is_empty() { return .Err("no files") }
+            let first = if start < tracks.len() { start } else { 0 }
+            shown.files = true
+            shown.names = [t.name.clone() for t in tracks]
+            shown.index = first
+            shown.name = tracks[first].name.clone()
+            // about right for every rate; for tests
+            Plan { tracks: tracks.clone(), start: first, signal: .None, phys: .S16, rate: 0, limit: frames_in(seconds, 44100) }
+        }
+        .Signal { seed, phys, rate, seconds } => {
+            let bits: u8 = match phys { .Some(.S16) => 16, .Some(.S24Packed | .S24) => 24, .Some(.S32) => 32, _ => 0 }
+            if bits == 0 || rate == 0 { return .Err("testsignal needs format S16|S24|S32 and a rate") }
+            shown.name = "test signal, seed $seed"
+            shown.frames = frames_in(seconds, rate)
+            Plan { tracks: [], start: 0, signal: .Some(.{ seed, start: 0, bits }), phys: phys ?? .S16, rate, limit: shown.frames }
+        }
+    }
+    // the driver's sound is ignored
+    w.shm.set(.SourceOverride, 1)
+    w.play.begin(shown)
+    .Ok(plan)
+}
+
+/// The play thread. After [[ready]].
+pub fn play_all(w: Board, p: Plan) needs { Studio } {
+    let t = Run {
+        reel: Reel.new(p.tracks.clone()), signal: p.signal, phys: p.phys, rate: p.rate, total: 0, limit: p.limit, block: Vec.filled(BLOCK * 8, 0u8)
+    }
+    t.all(w, p.start)
+    World.say("etad: play finished")
+    // the driver's again: it says its own timeline
+    w.shm.mark(NO_MARK)
+    w.shm.set(.SourceOverride, 0)
+    w.songs.with { mut s => s.free() }
+    let Run { reel, .. } = move t
+    reel.close(w)
+    w.play.paused.store(false, .Release)
+    w.play.active.store(false, .Release)
+    Stage.wake()
+}

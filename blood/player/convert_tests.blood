@@ -1,0 +1,177 @@
+/// Cases of 2.8.1's tests/test_convert.c. (oracle/player compares every bit with the C.)
+namespace player.convert
+
+priv fn made(p: eta.format.Phys, from: u32, deep: bool, to: u32) -> Convert fails { NotFound } {
+    let .Some(c) = open(p, from, if deep { .S24Packed } else { .S16 }, to, { x => std.f64.sin(x) }) else { fail NotFound {} }
+    c
+}
+
+/// What an output with these rates gets; deep: it takes 24 bits.
+priv fn best(song: u32, has: [u32], deep: bool = true, lossy: bool = false) -> (u32, bool) {
+    for a in asks(song, lossy, 0) { if has.any({ h => h == a.rate }) && (deep || a.format == .S16) { return (a.rate, a.format == .S24Packed) } }
+    (0, false)
+}
+
+test "what an output gets" {
+    let both = [44100u32, 48000]
+    let usb = [44100u32, 48000, 88200, 96000]
+    let tv = [48000u32, 96000, 192000]
+    assert best(96000, both) == (48000u32, true) && best(96000, both, false) == (48000u32, false)
+    assert best(88200, both).0 == 44100 && best(192000, usb).0 == 96000 && best(176400, usb).0 == 88200 && best(352800, both).0 == 44100
+    assert best(44100, tv).0 == 48000 && best(88200, tv).0 == 96000 && best(176400, tv).0 == 192000 && best(22050, both).0 == 44100
+    assert best(44100, both, false) == (44100u32, false) && best(44100, [8000u32]).0 == 0
+    // above the output's highest: down, in its own kind; the other kind if it has nothing else
+    let gaps = [44100u32, 48000, 96000]
+    assert best(176400, gaps).0 == 44100 && best(352800, [44100u32, 88200, 192000]).0 == 88200 && best(384000, [44100u32, 88200, 192000]).0 == 192000
+    assert best(705600, gaps, false) == (44100u32, false) && best(176400, [48000u32, 96000]).0 == 96000
+    // lossy: four times its rate, or the highest multiple below
+    assert best(44100, RATES, true, true) == (176400u32, true) && best(48000, RATES, true, true).0 == 192000 && best(32000, RATES, true, true).0 == 96000
+    assert best(44100, usb, true, true).0 == 88200 && best(44100, both, true, true).0 == 44100 && best(44100, tv, true, true).0 == 48000 && best(44100, RATES).0 == 44100
+    // DSD as asked for, in the song's kind first; the next lower; then PCM
+    let d = asks(96000, false, 128)
+    assert d[..4] == [Ask { format: .S24Packed, rate: 384000, dsd: true }, .{ format: .S24Packed, rate: 352800, dsd: true }, .{ format: .S24Packed, rate: 192000, dsd: true }, .{ format: .S24Packed, rate: 176400, dsd: true }]
+    assert d[4] == .{ format: .S24Packed, rate: 96000 } && !asks(44100, false, 96000)[0].dsd
+    assert dsd_pcm(88200) == .Some(88200) && dsd_pcm(352800) == .Some(88200) && dsd_pcm(44100).is_none() && dsd_name(176400) == 64 && dsd_name(705600) == 256
+}
+
+@budget(max_heap_allocs: 0)
+priv fn play(mut c: Convert, song: [u8], mut out: [u8], volume: f64) { c.run(song, mut out, volume) }
+@budget(max_heap_allocs: 0)
+priv fn rest(mut b: [u8], mut mark: u8) -> u64 {
+    quiet(.S24Packed, mut b, 2, mut mark)
+    before_dop(b)
+}
+
+/// A tone, or anything else, through it in pieces of odd sizes; from -1 to 1. The right side is silent.
+priv fn heard(mut c: Convert, p: eta.format.Phys, deep: bool, n: u64, volume: f64, song: u64 -> f64) -> Vec<f64> {
+    let form: eta.proto.Format = if deep { .S24Packed } else { .S16 }
+    let from = p.wire() ?? .S16
+    let raw = Vec.filled(c.most() * p.frame_bytes(), 0u8)
+    let out = Vec.filled(PIECE * form.frame_bytes(), 0u8)
+    let y: Vec<f64> = []
+    let at: u64 = 0
+    let k: u64 = 1
+    while y.len() < n {
+        let m = std.num.min(k, n - y.len())
+        let need = c.need(m)
+        for i in 0..need {
+            eta.format.put(from, mut raw, 2 * i, (std.f64.clamp(song(at + i), -1.0, 1.0 - 1.0 / 8388608.0) * 2147483648.0).to_i32().to_u32())
+            eta.format.put(from, mut raw, 2 * i + 1, 0)
+        }
+        play(mut c, raw[..need * p.frame_bytes()], mut out[..m * form.frame_bytes()], volume)
+        for i in 0..m { y.push(eta.format.take(form, out, 2 * i).to_i32().to_f64() / 2147483648.0) }
+        at += need
+        k = k * 7 % 509 + 1
+    }
+    y
+}
+priv fn tone(f: f64, rate: u32, level: f64, i: u64) -> f64 { level * std.f64.sin(2.0 * std.f64.PI * f * i.to_f64() / rate.to_f64()) }
+
+/// How loud this tone is in y, its start put aside, and all else.
+priv fn loud(y: [f64], f: f64, rate: u32) -> (f64, f64) {
+    let s: f64 = 0.0
+    let c: f64 = 0.0
+    let e: f64 = 0.0
+    let from = y.len() / 4
+    let n = (y.len() - from).to_f64()
+    for i in from..y.len() {
+        let w = 2.0 * std.f64.PI * f * i.to_f64() / rate.to_f64()
+        s += y[i] * std.f64.sin(w)
+        c += y[i] * std.f64.cos(w)
+        e += y[i] * y[i]
+    }
+    let level = 2.0 * std.f64.sqrt(s * s + c * c) / n
+    (level, std.f64.sqrt(std.f64.max(0.0, 2.0 * e / n - level * level)))
+}
+
+test "tones stay as they are, and what the new rate can't hold is gone" {
+    for x in [(44100u32, 48000u32), (48000, 44100), (192000, 44100), (44100, 176400)] {
+        // whole periods in what is measured
+        let n = x.1.to_u64() / 25 * 4
+        for f in [1000.0f64, 17500.0] {
+            let c = made(.S24Packed, x.0, true, x.1)?
+            let y = heard(mut c, .S24Packed, true, n, 1.0, { i => tone(f, x.0, 0.5, i) })
+            let (level, other) = loud(y, f, x.1)
+            assert (level - 0.5).abs() < 0.0005 && other < 0.5 * 3.2e-5
+        }
+        if x.1 < x.0 {
+            let c = made(.S24Packed, x.0, true, x.1)?
+            let y = heard(mut c, .S24Packed, true, n, 1.0, { i => tone(x.1.to_f64() * 0.52, x.0, 0.5, i) })
+            for i in n / 4..n { assert y[i].abs() < 0.5 * 3.2e-6 + 2.0 / 8388608.0 }
+        }
+    }
+}
+
+test "at full volume every sample as it was; lossy songs get dither" {
+    let r = std.rand.seeded(3)
+    let song = Vec.from_fn(9000, { _ => (r.below(65536).to_f64() - 32768.0) / 32768.0 })
+    for x in [(eta.format.Phys.S16, true), (.S16, false), (.S24Packed, true)] {
+        let c = made(x.0, 96000, x.1, 96000)?
+        // turned down, and up again
+        let _ = heard(mut c, x.0, x.1, 3000, 0.1, { i => song[i] })
+        let y = heard(mut c, x.0, x.1, 6000, 1.0, { i => song[3000 + i] })
+        assert y[2000..] == song[5000..9000]
+    }
+    let c = made(.S24, 44100, true, 44100)?
+    let y = heard(mut c, .S24, true, 9000, 1.0, { i => song[i] })
+    let other: u64 = 0
+    for i in 0u64..9000 {
+        assert (y[i] - song[i]).abs() < 1.5 / 8388608.0
+        if y[i] != song[i] { other += 1 }
+    }
+    assert other > 900
+}
+
+test "the volume, soft sounds and silence" {
+    assert loudness(100) == 1.0 && loudness(0) == 0.0 && loudness(-5) == 0.0 && (loudness(50) - 0.0316227766).abs() < 1e-9
+    // no jump on the way down to nothing
+    let c = made(.S24Packed, 48000, true, 48000)?
+    let _ = heard(mut c, .S24Packed, true, 512, 1.0, { _ => 0.5 })
+    let y = heard(mut c, .S24Packed, true, 1500, 0.0, { _ => 0.5 })
+    for i in 1u64..1500 { assert (y[i] - y[i - 1]).abs() < 0.001 }
+    assert y[1499] == 0.0
+    // a tone smaller than one step of 16 bits is still there, without overtones
+    let small = made(.S24Packed, 44100, false, 44100)?
+    let level = 0.6 / 32768.0
+    let soft = heard(mut small, .S24Packed, false, 441_000, 1.0, { i => tone(1000.0, 44100, level, i) })
+    assert (loud(soft, 1000.0, 44100).0 / level - 1.0).abs() < 0.035 && loud(soft, 3000.0, 44100).0 < level * 0.018
+    // silence is silence, after a while
+    let none = made(.S16, 44100, false, 48000)?
+    assert heard(mut none, .S16, false, 9000, 1.0, { _ => 0.0 })[1100..].all({ v => v == 0.0 })
+    // the loudest doesn't turn over
+    let up = made(.S16, 44100, false, 48000)?
+    let high = heard(mut up, .S16, false, 9000, 1.0, { i => tone(440.0, 44100, 0.99996, i) })
+    for i in 200u64..9000 { assert (high[i] - tone(440.0, 48000, 0.99996, i)).abs() < 1e-3 }
+}
+
+test "crossfeed on the other side, and no click when it is switched on" {
+    let c = made(.S24Packed, 48000, true, 48000)?
+    let raw = Vec.filled(PIECE * 6, 0u8)
+    let out = raw.clone()
+    for i in 0..PIECE { eta.format.put(.S24Packed, mut raw, 2 * i, 0x40000000) }
+    play(mut c, raw, mut out, 1.0)
+    assert out == raw
+    c.cross.feed = .Some(.{ db: 6.0, hz: 700.0, us: 280.0 })
+    let was: f64 = 0.0
+    for _ in 0u64..8 {
+        play(mut c, raw, mut out, 1.0)
+        for i in 0..PIECE {
+            let now = eta.format.take(.S24Packed, out, 2 * i + 1).to_i32().to_f64() / 2147483648.0
+            assert (now - was).abs() < 0.002
+            was = now
+        }
+    }
+    assert was > 0.1
+}
+
+test "DoP and silence" {
+    let dop = [1u8, 2, 3, 4, 5, 6, 1, 2, 0xFA, 1, 2, 9, 1, 2, 0x05, 3, 4, 0x05, 5, 6, 0xFA, 7, 8, 0xFA, 5, 6, 0x05, 7, 8, 0x05]
+    assert before_dop(dop) == 2 && before_dop(dop[..12]) == 2 && before_dop(dop[12..]) == 0 && before_dop([]) == 0
+    let b = [1u8, 2, 0x05, 3, 4, 0x05, 5, 6, 0xFA, 7, 8, 0xFA, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    // goes on as DoP
+    let mark: u8 = 0
+    assert rest(mut b, mut mark) == 0 && mark == 0xFA && b[12..] == [0x69u8, 0x69, 0x05, 0x69, 0x69, 0x05, 0x69, 0x69, 0xFA, 0x69, 0x69, 0xFA]
+    let w = [1u8, 2, 0x83, 4, 5, 6, 7, 8, 9, 10, 11, 0xFC, 0, 0, 0, 0]
+    widen(mut w, 2)
+    assert w == [1u8, 2, 0x83, 0xFF, 4, 5, 6, 0, 7, 8, 9, 0, 10, 11, 0xFC, 0xFF]
+}

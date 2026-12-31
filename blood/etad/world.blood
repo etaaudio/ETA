@@ -1,0 +1,62 @@
+/// What the service needs of the Mac: its network, its files, its log and its clock. The Mac's own is in mac.blood; the tests have a pretend one.
+namespace etad
+
+/// A network interface, opened at the start. One plugged in later needs a restart.
+pub struct Port {
+    pub name: str
+    /// For people: "Wi-Fi", "USB 10/100/1000 LAN".
+    pub label: str
+    pub wifi: bool
+    pub mtu: u32
+    /// False: it couldn't be opened.
+    pub open: bool
+}
+
+/// How an interface is now.
+@derive(Copy, Eq, Show)
+pub struct Link {
+    pub up: bool
+    pub mtu: u32
+}
+
+/// An interface there is now.
+pub struct Card {
+    pub name: str
+    pub wifi: bool
+    pub up: bool
+}
+
+/// A receiver announced by DNS-SD [SPEC 2.6]: only what it says of itself.
+pub struct Announced {
+    pub id: [u8; 16]
+    pub name: str
+    /// It takes raw Ethernet.
+    pub raw: bool
+    /// Where it was announced, "" on this Mac itself.
+    pub interface: str
+    /// Told by its address there.
+    pub mac: Option<[u8; 6]>
+    pub last: u64
+}
+
+pub service World {
+    /// A line for the log.
+    fn say(line: str)
+    /// Which address the interface hears; `.None`: everyone.
+    fn hear(on: u64, only: Option<[u8; 6]>)
+    fn link(name: str) -> Link
+    fn cards() -> Vec<Card>
+    fn announced() -> Vec<Announced>
+    /// As people named it, "" if they didn't.
+    fn computer() -> str
+    /// What an errno means.
+    fn why(errno: i32) -> str
+    /// A file of the state's directory, empty if there is none.
+    fn load(name: str) -> Vec<u8>
+    fn save(name: str, b: [u8]) -> bool
+    /// True also if there was none.
+    fn remove(name: str) -> bool
+}
+
+/// All that the state machine touches.
+pub layer Mac = { World, etad.shm.Region, Wire }

@@ -1,0 +1,216 @@
+/// The memory that the service shares with the sound driver, laid out as 2.8.1's eta_shm.h has it: either side may be the older one after an
+/// update. The driver fills a ring with what the Mac plays and says how far its timeline is; the service says what the receiver takes, how far it has
+/// read and how fast the timeline should run. Each field has one writer. Nothing in it is trusted: any number may stand there, and none traps.
+namespace etad.shm
+
+pub const MAGIC: u32 = 0x5746_5348
+pub const LAYOUT: u32 = 3
+/// 0.25 s at the largest format.
+pub const RING_BYTES: u64 = 5_644_800
+/// Formats it has room for.
+pub const FORMATS: u64 = 64
+/// All of it.
+pub const SIZE: u64 = RING + RING_BYTES
+/// In whole pages, of Apple's 16 KB: what is mapped and shared.
+pub const SHARED: u64 = (SIZE + 16383) / 16384 * 16384
+
+// Blocks begin at 128 bytes, a cache line of Apple's: one writer each.
+const CAPS_SEQ: u64 = 128
+const CAPS_COUNT: u64 = 136
+const CAPS_NAME: u64 = 140
+const CAPS_NAME_MAX: u64 = 63
+const CAPS_FORMATS: u64 = 204
+const MARK: u64 = 1024
+const RING: u64 = 1280
+
+@derive(Copy)
+pub enum Field {
+    // the service's: the link and the clock
+    LinkState
+    /// One more every cycle; the driver takes the service for gone after 200 ms.
+    DaemonHeartbeat
+    /// ppb the timeline should be faster.
+    RateOffset
+    /// The receiver's buffer, 0: not known.
+    BufferMs
+    /// The driver's frame up to which it is sent.
+    ReadPos
+    /// The driver's frame that is the stream's first.
+    StreamBase
+    /// 1: ETA's own player fills the ring, and the driver writes nothing here.
+    SourceOverride
+    // the driver's: the format. It writes them, then counts FormatEpoch.
+    IoRunning
+    FormatEpoch
+    Phys
+    Rate
+    BytesPerFrame
+    RingFrames
+    BitPerfect
+    // its cycles
+    WritePos
+    PluginHeartbeat
+    LateIo
+    Overwrites
+    // what it offers, counted
+    CapsGeneration
+    // mach_timebase_info
+    Numer
+    Denom
+}
+
+/// Where it is, and whether it has 8 bytes or 4.
+priv fn Field.place(f: Field) -> (u64, bool) {
+    match f {
+        .CapsGeneration => (132, false)
+        .LinkState => (768, false)
+        .DaemonHeartbeat => (776, true)
+        .RateOffset => (784, true)
+        .BufferMs => (792, false)
+        .ReadPos => (800, true)
+        .StreamBase => (808, true)
+        .SourceOverride => (816, false)
+        .IoRunning => (896, false)
+        .FormatEpoch => (900, false)
+        .Phys => (904, false)
+        .Rate => (908, false)
+        .BytesPerFrame => (912, false)
+        .RingFrames => (916, false)
+        .BitPerfect => (920, false)
+        .Numer => (1056, false)
+        .Denom => (1060, false)
+        .WritePos => (1152, true)
+        .PluginHeartbeat => (1160, true)
+        .LateIo => (1168, true)
+        .Overwrites => (1176, true)
+    }
+}
+
+/// What the driver shows of the network.
+@derive(Copy, Eq)
+pub enum LinkState { Discovering, Ready, Streaming, Fault }
+
+pub fn LinkState.code(l: LinkState) -> u64 { match l { .Discovering => 0, .Ready => 1, .Streaming => 2, .Fault => 3 } }
+
+/// The C library's: Blood has no atomics in memory that isn't its own. The order: 0 relaxed, 2 acquire, 3 release.
+pub shareable extern service Region {
+    fn map(at: u64, size: u64, access: i32, how: i32, file: i32, from: i64) -> i64 fails { std.os.Errno } = "mmap"
+    fn unmap(at: u64, size: u64) -> i32 = "munmap"
+    fn take(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    fn give(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy"
+    fn load4(at: u64, order: i32) -> u32 = "__atomic_load_4"
+    fn load8(at: u64, order: i32) -> u64 = "__atomic_load_8"
+    fn store4(at: u64, v: u32, order: i32) -> () = "__atomic_store_4"
+    fn store8(at: u64, v: u64, order: i32) -> () = "__atomic_store_8"
+    fn add4(at: u64, v: u32, order: i32) -> u32 = "__atomic_fetch_add_4"
+    fn add8(at: u64, v: u64, order: i32) -> u64 = "__atomic_fetch_add_8"
+}
+
+const RELAXED: i32 = 0
+const ACQUIRE: i32 = 2
+const RELEASE: i32 = 3
+
+const READ_WRITE: i32 = 3
+/// MAP_SHARED and MAP_ANON, whose number each system has its own of.
+priv fn shared_anon() -> i32 { if std.os.target() is .MacOs { 0x1001 } else { 0x21 } }
+
+@derive(Copy)
+pub struct Shm { priv at: u64 }
+
+pub fn Shm.new() -> Shm needs { Region } fails { std.os.Errno } {
+    let at = Region.map(0, SHARED, READ_WRITE, shared_anon(), -1, 0)?.to_u64()
+    for (i, v) in [(0u64, MAGIC), (4, LAYOUT), (8, RING_BYTES.to_u32())] { Region.store4(at + i, v, RELEASE) }
+    .{ at }
+}
+
+/// What another process shared, mapped at `at`. `.None`: that isn't one of these, or another layout.
+pub fn Shm.of(at: u64, size: u64) -> Option<Shm> needs { Region } {
+    if at == 0 || size < SIZE { return .None }
+    let ours = Region.load4(at, ACQUIRE) == MAGIC && Region.load4(at + 4, RELAXED) == LAYOUT && Region.load4(at + 8, RELAXED).to_u64() == RING_BYTES
+    if ours { .Some(.{ at }) } else { .None }
+}
+
+/// Where it is mapped, for what shares it.
+pub fn Shm.address(s: Shm) -> u64 { s.at }
+
+/// Nobody may use it after this.
+pub fn Shm.free(s: Shm) needs { Region } {
+    let _ = Region.unmap(s.at, SHARED)
+}
+
+pub fn Shm.get(s: Shm, f: Field) -> u64 needs { Region } {
+    let (at, wide) = f.place()
+    if wide { Region.load8(s.at + at, ACQUIRE) } else { Region.load4(s.at + at, ACQUIRE).to_u64() }
+}
+
+/// Cut to the field's width.
+pub fn Shm.set(s: Shm, f: Field, v: u64) needs { Region } {
+    let (at, wide) = f.place()
+    if wide { Region.store8(s.at + at, v, RELEASE) } else { Region.store4(s.at + at, (v & 0xFFFF_FFFF).to_u32(), RELEASE) }
+}
+
+pub fn Shm.count(s: Shm, f: Field) needs { Region } {
+    let (at, wide) = f.place()
+    if wide {
+        let _ = Region.add8(s.at + at, 1, RELEASE)
+    } else {
+        let _ = Region.add4(s.at + at, 1, RELEASE)
+    }
+}
+
+/// The timeline: this frame at this time, at this speed. host 0: there is none. The count before and after it is odd while it is written; each
+/// store after the first is a release, so whoever sees a new number sees that too.
+pub fn Shm.mark(s: Shm, m: eta.timeline.Mark) needs { Region } {
+    let at = s.at + MARK
+    let odd = Region.load4(at, RELAXED) | 1
+    Region.store4(at, odd, RELAXED)
+    Region.store8(at + 8, m.sample, RELEASE)
+    Region.store8(at + 16, m.host, RELEASE)
+    Region.store8(at + 24, m.ppb.to_u64(), RELEASE)
+    Region.store4(at, odd.wrapping_add(1), RELEASE)
+}
+
+/// The driver's timeline, or ETA's own player's.
+pub fn Shm.marked(s: Shm) -> eta.timeline.Mark needs { Region } {
+    let at = s.at + MARK
+    // a write takes nanoseconds; one that never ends is no timeline
+    for _ in 0..1000 {
+        let was = Region.load4(at, ACQUIRE)
+        let m = eta.timeline.Mark { sample: Region.load8(at + 8, ACQUIRE), host: Region.load8(at + 16, ACQUIRE), ppb: Region.load8(at + 24, ACQUIRE).to_i64() }
+        if was & 1 == 0 && Region.load4(at, RELAXED) == was { return m }
+    }
+    .{ sample: 0, host: 0, ppb: 0 }
+}
+
+pub fn Shm.timebase(s: Shm) -> eta.timeline.Timebase needs { Region } { .{ numer: s.get(.Numer).to_u32(), denom: s.get(.Denom).to_u32() } }
+
+/// From `at` on in the ring. What isn't in the ring is left as it is.
+pub fn Shm.read(s: Shm, at: u64, mut b: [u8]) needs { Region } {
+    if at <= RING_BYTES && b.len() <= RING_BYTES - at {
+        let _ = Region.take(mut b, s.at + RING + at, b.len())
+    }
+}
+
+pub fn Shm.write(s: Shm, at: u64, b: [u8]) needs { Region } {
+    if at <= RING_BYTES && b.len() <= RING_BYTES - at {
+        let _ = Region.give(s.at + RING + at, b, b.len())
+    }
+}
+
+/// What the device offers, each its format's code << 24 | its rate, and its name.
+pub fn Shm.offer(s: Shm, formats: [u32], name: [u8]) needs { Region } {
+    let n = std.num.min(formats.len(), FORMATS)
+    let len = std.num.min(name.len(), CAPS_NAME_MAX)
+    let was = Region.load4(s.at + CAPS_SEQ, RELAXED)
+    Region.store4(s.at + CAPS_SEQ, was.wrapping_add(1), RELAXED)
+    Region.store4(s.at + CAPS_COUNT, n.to_u32(), RELEASE)
+    for i in 0..n {
+        Region.store4(s.at + CAPS_FORMATS + 8 * i, formats[i] >> 24, RELEASE)
+        Region.store4(s.at + CAPS_FORMATS + 8 * i + 4, formats[i] & 0xFF_FFFF, RELEASE)
+    }
+    let text: [u8; 64] = [0; 64]
+    let _ = std.slice.copy_bytes(mut text[..len], name[..len])
+    for i in 0..16u64 { Region.store4(s.at + CAPS_NAME + 4 * i, std.bytes.load_u32_le(text, 4 * i), RELEASE) }
+    Region.store4(s.at + CAPS_SEQ, was.wrapping_add(2), RELEASE)
+    s.count(.CapsGeneration)
+}

@@ -1,0 +1,124 @@
+/// The cases of 2.8.1's tests/suggest_test.swift: a script stands in for the add-on.
+namespace player.addon
+
+/// A script, at this place.
+priv fn put(at: str, script: str, mode: u32 = 0o755) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = try std.sys.Fs.remove(at)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(at), .Truncate, mode)?
+    defer { std.sys.Fs.close(move fd) ?? {} }
+    std.sys.Fs.write_all(fd, std.bytes.of_str("#!/bin/sh\n$script\n"))?
+}
+/// Only for these cases: the numbers between the points, then a test version before its release.
+priv fn older(a: str, b: str) -> bool {
+    let x = a.split("-")
+    let y = b.split("-")
+    let p = x[0].split(".")
+    let q = y[0].split(".")
+    for i in 0..std.num.min(p.len(), q.len()) {
+        let m = std.num.parse_u64(p[i]) ?? 0
+        let n = std.num.parse_u64(q[i]) ?? 0
+        if m != n { return m < n }
+    }
+    x.len() > y.len()
+}
+priv fn answer(paths: [str]) -> str { "{\"version\":1,\"songs\":[${std.text.join(["{\"path\":\"$p\"}" for p in paths], ",")}]}" }
+priv fn question() -> player.Request {
+    player.Request { seed: "/m/\"1\" ä.flac", mood: .Calm, count: 3, dice: 11, played: ["/m/0.flac", "/m/2.flac"], feedback: [.{ path: "/m/0.flac", kind: .Skip(3.0) }, .{ path: "/m/2.flac", kind: .Listen }] }
+}
+
+/// "": there is none. not: a path that isn't trusted.
+priv fn which(asked: str, bundled: str, own: str, not: str = "") -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { player.NoSongs } {
+    find(if asked.is_empty() { .None } else { .Some(asked.clone()) }, if bundled.is_empty() { .None } else { .Some(bundled.clone()) }, own, { p => p != not }, { a, b => older(a, b) })?
+}
+priv fn says(v: str, talks: str = "1") -> str { "[ \"$$*\" = version ] || exit 2\necho '{\"version\":$talks,\"engine\":\"$v\"}'" }
+
+test "which add-on" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("eta-suggest")?
+        defer { dir.close_quiet() }
+        let at = dir.path()
+        let its = "$at/its"
+        let own = "$at/own"
+        let mine = "$at/mine"
+        assert (try which("", "", own)).err() == .Some(.Missing)
+        put(own, "", 0o644)?
+        assert (try which("", "", own)).err() == .Some(.Missing)
+        put(own, "")?
+        assert which("", "", own)? == own && which("", its, own)? == own
+        assert (try which("", "", own, own)).err() == .Some(.Unsigned)
+        // the one asked for, and no other
+        put(mine, "")?
+        assert which(mine, its, own)? == mine && (try which(mine, "", own, mine)).err() == .Some(.Unsigned)
+        assert (try which("/nowhere/eta-suggest", "", own)).err() == .Some(.Missing) && (try which(at, "", own)).err() == .Some(.Missing)
+
+        // with the one that came with the player: the user's only if it is newer
+        put(its, says("0.2.0"))?
+        for x in [("0.1.0", false), ("0.2.0-beta.3", false), ("0.2.0", false), ("0.2.1-beta.1", true), ("0.10.0", true)] {
+            put(own, says(x.0))?
+            assert which("", its, own)? == (if x.1 { own } else { its })
+        }
+        assert which(mine, its, own)? == mine && which("", its, own, own)? == its && which("", its, own, its)? == own
+        // what doesn't say its version well isn't newer
+        for script in ["", "echo 9.9.9", says("new"), says("9.9.9", "2"), "${says("9.9.9")}\nexit 1", says("9."), says("9.9-"), says("9.9-b c")] {
+            put(own, script)?
+            assert which("", its, own)? == its
+        }
+        put(own, says("9.9.9"), 0o644)?
+        assert which("", its, own)? == its && version(its) == .Some("0.2.0") && version("/nowhere").is_none()
+    }
+}
+
+/// What it answers, or why not.
+priv fn asks(exe: str, script: str, limit: f64 = 10.0, q: player.Request = question()) -> Result<Vec<str>, player.NoSongs> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    put(exe, script)?
+    let r = try ask(exe, q, limit)
+    if r is .Ok(s) { .Ok([x.path.clone() for x in s]) } else { .Err(r.err() ?? .Failed) }
+}
+
+test "a question to the add-on" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("eta-suggest")?
+        defer { dir.close_quiet() }
+        let at = dir.path()
+        let exe = "$at/eta-suggest"
+        let input = "$at/input"
+        // its songs in order, without those that played, no more than asked for
+        let all = answer(["/m/9", "/m/2.flac", "/m/\\\"1\\\" ä.flac", "/m/8", "/m/9", "/m/7", "/m/6"])
+        assert asks(exe, "[ \"$$*\" = radio ] || exit 9\ncat > '$input'\necho '$all'\necho words >&2")? == .Ok(["/m/9", "/m/8", "/m/7"])
+        assert std.sys.Fs.read_text(input)? == question().json()
+        assert asks(exe, "cat >/dev/null; echo '${answer(["/a"])}'")? == .Ok(["/a"])
+
+        let bad: Vec<(str, player.NoSongs)> = [
+            ("exit 2", .Failed), ("exit 3", .Library), ("exit 4", .Nothing), ("exit 1", .Failed), ("exit 127", .Failed), ("echo '${answer(["/a"])}'; exit 1", .Failed)
+            // a signal has numbers, too
+            ("ulimit -c 0; kill -3 $$$$", .Failed), ("ulimit -c 0; kill -4 $$$$", .Failed), ("echo '${answer(["/m/2.flac"])}'", .Nothing), ("echo words", .Failed), ("echo '{\"version\":2}'", .Version)
+        ]
+        for b in bad { assert asks(exe, "cat >/dev/null; ${b.0}")?.err() == .Some(b.1) }
+        assert (try ask("$at/gone", question(), 10.0)).err() == .Some(.Failed)
+
+        // it takes too long, or talks too much
+        let pid = "$at/pid"
+        for script in [
+            "echo $$$$ > '$pid'; exec sleep 30", "sleep 30; :", "cat >/dev/null; echo '${answer(["/a"])}'; exec >&-; sleep 30", "while :; do echo x; sleep 0.05; done"
+            "sh -c 'echo $$$$ > \"$pid\"; exec sleep 30' &\nsleep 30"
+        ] {
+            let start = std.sys.Clock.now()
+            assert asks(exe, script, 0.4)?.err() == .Some(.Failed) && std.sys.Clock.now() - start < 3_000_000_000
+        }
+        // and what it started has ended with it
+        let left = std.num.parse_u64(std.sys.Fs.read_text(pid)?.trim())?
+        assert !std.sys.Fs.exists("/proc/$left/cmdline")? || std.sys.Fs.read_text("/proc/$left/cmdline")?.is_empty()
+        let start = std.sys.Clock.now()
+        assert asks(exe, "cat >/dev/null; head -c 5000000 /dev/zero; sleep 30", 20.0)?.err() == .Some(.Failed) && std.sys.Clock.now() - start < 10_000_000_000
+
+        // more than fits in a pipe, both ways at once
+        let big = question()
+        big.played = Vec.from_fn(20_000, { i => "/m/a rather long folder name/$i.flac" })
+        big.count = 20_000
+        std.sys.Fs.write("$at/big", std.bytes.of_str(answer(Vec.from_fn(20_000, { i => "/n/$i.flac" }))))?
+        assert asks(exe, "cat '$at/big'; cat > '$input'", 10.0, big)?.ok().map({ move v => v.len() }) == .Some(20_000)
+        assert std.sys.Fs.read_text(input)? == big.json()
+        // it ends without reading the question
+        assert asks(exe, "echo '${answer(["/a"])}'", 10.0, big)? == .Ok(["/a"])
+    }
+}

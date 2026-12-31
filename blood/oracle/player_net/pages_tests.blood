@@ -1,0 +1,30 @@
+namespace oracle.player_net
+
+priv fn lines(name: str) -> Vec<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    [std.json.decode<Vec<str>>(l)? for l in std.sys.Fs.read_text("oracle/player_net/swift/$name.txt")?.split("\n") if !l.is_empty()]
+}
+
+priv fn shown(f: Option<updates.File>) -> str { if f is .Some(x) { "${x.url} ${std.enc.hex_str(x.sha256)}" } else { " " } }
+
+test "GitHub's pages: what 2.8.1's own code finds in them" {
+    provide { std.sys.SystemFs } {
+        let files: u64 = 0
+        for l in lines("pages")? {
+            match l[0] {
+                "feed" => { assert std.text.join([v.clone() for v in updates.in_feed(l[1]) if updates.versions.ok(v)], "|") == std.text.join([v.clone() for v in l[2].split("|") if updates.versions.ok(v)], "|") }
+                "offers" => {
+                    let latest: Option<str> = if l[2] == "none" { .None } else { .Some(l[2].clone()) }
+                    let got = [if o.early { "${o.version} test" } else { o.version.clone() } for o in updates.offers(latest, l[3].split("|"), l[1])]
+                    assert std.text.join(got, "|") == l[4]
+                }
+                _ => {
+                    let kind: updates.Kind = if l[0].ends_with("update") { .Update } else { .AppleSilicon }
+                    let got = if l[0].starts_with("api-") { updates.described(std.bytes.of_str(l[1]), "etaaudio/x", "1.2.0", kind) } else { updates.listed(l[1], "etaaudio/x", "1.2.0", kind) }
+                    assert shown(got) == "${l[2]} ${l[3]}"
+                    files += if got.is_some() { 1 } else { 0 }
+                }
+            }
+        }
+        assert files > 50
+    }
+}

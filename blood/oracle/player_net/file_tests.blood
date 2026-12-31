@@ -1,0 +1,124 @@
+/// The window for an update file that the user has: 2.8.1's mac/App/UpdateReceiver.swift.
+namespace oracle.player_net
+
+priv fn beta(more: str = "") -> updates.Receiver { status(",\"paired\":true,\"receiver\":\"Kitchen\"$more") }
+
+/// The window with this file, which installs 1.3.0.
+priv fn window(r: updates.Receiver, ode: bool = false) -> updates.FileWindow {
+    let w = updates.FileWindow.new()
+    assert w.pick(r, "/x.update") == .Some(.Look { path: "/x.update", beta: true })
+    let now = r.clone()
+    w.done(mut now, .Looked { path: "/x.update", version: .Ok("1.3.0"), ode })
+    w
+}
+
+/// A header, and this.
+priv fn with(data: str) -> Vec<u8> {
+    let f: Vec<u8> = Vec.filled(180, 7)
+    f.append_move(std.bytes.of_str(data))
+    f
+}
+
+test "file: a βETA OS update that brings another system" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/with", with("ETA-WITH-OTHER-1 and more"))?
+        std.sys.Fs.write("/normal", with("ETA-WITH-OTHER-2 and more"))?
+        std.sys.Fs.write("/short", with("ETA-WITH"))?
+        std.sys.Fs.write("/empty", [])?
+        assert updates.brings_other("/with")
+        for f in ["/normal", "/short", "/empty", "/none"] { assert !updates.brings_other(f) }
+        std.sys.Fs.write("/most", Vec.filled(180 + (16 << 20), 0))?
+        std.sys.Fs.write("/large", Vec.filled(180 + (16 << 20) + 1, 0))?
+        assert !updates.brings_other("/most") && updates.brings_other("/large")
+    }
+}
+
+test "file: without a receiver that takes one" {
+    let w = updates.FileWindow.new()
+    assert w.panel(updates.Receiver.parse(b"{}")) == .Not("No receiver is connected.")
+    let old = "can't be updated from here yet. First, write a newer version to its card on your computer."
+    assert w.panel(updates.Receiver.parse(b"{\"paired\":true,\"receiver\":\"Kitchen\"}")) == .Not("Kitchen $old")
+    assert w.panel(updates.Receiver.parse(b"{\"paired\":true,\"receiver\":\"\"}")) == .Not("This receiver $old")
+}
+
+test "file: chosen, asked, started, done" {
+    let r = beta()
+    let w = updates.FileWindow.new()
+    assert w.panel(r) == .Choose { name: "Kitchen", runs: "βETA OS 1.2.0-beta.2", does: .None, means: "", warning: false }
+    assert w.buttons(r) == .{ pick: "Choose an update file…", close: "Close", go: .None, ready: false } && w.start(r).is_none()
+    w = window(r)
+    assert w.panel(r) is .Choose { does: .Some("βETA OS 1.2.0-beta.2 becomes 1.3.0"), warning: false, .. }
+    assert w.buttons(r) == .{ pick: "Choose another file…", close: "Cancel", go: .Some("Stop music and update"), ready: true }
+    assert w.start(r) == .Some(.Start("/x.update"))
+    // pressed twice
+    assert w.start(r).is_none() && !w.buttons(r).ready
+    w.done(mut r, .Started { error: .None, now: updating("asking") })
+    assert w.panel(r) == .Runs { text: "Checking the receiver", percent: .None } && w.buttons(r).go.is_none() && w.buttons(r).close == "Close"
+    // a file dropped meanwhile is only kept
+    assert w.pick(r, "/y.update").is_none()
+    for (state, text) in [("writing", "The receiver is saving the update"), ("restarting", "The receiver is restarting"), ("keeping", "The new version works. Finishing the update")] {
+        r.update = updating(state).update.clone()
+        assert w.panel(r) == .Runs { text: text.clone(), percent: .None }
+    }
+    r.update = updating("sending").update.clone()
+    assert w.panel(r) == .Runs { text: "Sending version 1.2.0-beta.3", percent: .Some(42) }
+    r.update = updating("done").update.clone()
+    assert w.panel(r) == .Done("Done. The receiver runs version 1.2.0-beta.3.")
+    r.update = updating("failed").update.clone()
+    assert w.panel(r) == .Failed("It went back.")
+    // a new window doesn't show how it ended, but one that is under way
+    assert updates.FileWindow.new().panel(r) is .Choose { .. }
+    r.update = updating("sending").update.clone()
+    assert updates.FileWindow.new().panel(r) is .Runs { .. }
+}
+
+test "file: refused, by its look or at the start" {
+    let r = beta()
+    let w = updates.FileWindow.new()
+    assert w.pick(r, "/x.update").is_some()
+    w.done(mut r, .Looked { path: "/x.update", version: .Err(updates.Wrong { why: "This isn't an update file." }), ode: false })
+    assert w.error == .Some("This isn't an update file.") && w.buttons(r).go.is_none() && w.start(r).is_none()
+    // the answer about the file before counts no more
+    assert w.pick(r, "/y.update").is_some() && w.error.is_none()
+    w.done(mut r, .Looked { path: "/x.update", version: .Ok("9.9.9"), ode: true })
+    assert w.buttons(r).go.is_none()
+    w = window(r)
+    assert w.start(r).is_some()
+    w.done(mut r, .Started { error: .Some("An update is already running."), now: updating("sending") })
+    assert w.error == .Some("An update is already running.") && r.update.is_none() && w.buttons(r).go.is_none()
+}
+
+test "file: with ODE, and after a trial start that failed" {
+    let r = beta()
+    let w = window(r, true)
+    assert w.panel(r) is .Choose { does: .Some("Install ODE beside βETA OS, and switch to it?"), warning: false, .. }
+    assert w.buttons(r).go == .Some("Install ODE and switch") && w.buttons(r).ready
+    r.rx_no_way_back = true
+    assert w.panel(r) is .Choose { warning: true, .. } && w.buttons(r).go == .Some("Install ODE anyway") && !w.buttons(r).ready && w.start(r).is_none()
+    w.understood = true
+    assert w.buttons(r).ready
+    // for each file anew
+    assert w.pick(r, "/z.update").is_some() && !w.understood
+    w = window(r, true)
+    w.understood = true
+    assert w.start(r).is_some()
+    w.done(mut r, .Started { error: .None, now: updating("done") })
+    assert w.panel(r) == .Done("Done. The Pi now starts ODE. If ODE doesn't show up in a few minutes, switch the Pi off and on: βETA OS comes back.")
+}
+
+test "file: what etad is asked, and the user's file stays" {
+    let mac = std.sync.Shared.new_mutex(Mac { status: "{\"update\":{\"state\":\"asking\"}}", ..Mac.new() })
+    defer release(move mac)
+    provide { std.sys.MemFs, Service(mac) } {
+        std.sys.Fs.make_dir_all("/tmp/mine")?
+        std.sys.Fs.write("/tmp/mine/x.update", with("ETA-WITH-OTHER-1"))?
+        let path = "/tmp/mine/x.update"
+        assert updates.run_file(.Look { path: path.clone(), beta: true }) is .Looked { version: .Ok("1.3.0"), ode: true, .. }
+        assert updates.run_file(.Look { path: path.clone(), beta: false }) is .Looked { ode: false, .. }
+        assert updates.run_file(.Start(path.clone())) is .Started { error: .None, .. }
+        assert mac.with_mutex({ mut m => m.log.clone() }) == ["ask 2 true", "ask 2 true", "update 2 true", "status"] && std.sys.Fs.exists(path)?
+        mac.with_mutex { mut m => m.refuses = .Some("This file is for another system.") }
+        assert updates.run_file(.Look { path: path.clone(), beta: true }) is .Looked { version: .Err(e), .. } && e.why == "This file is for another system."
+        assert updates.run_file(.Start(path.clone())) is .Started { error: .Some("This file is for another system."), .. }
+    }
+}

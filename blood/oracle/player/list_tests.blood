@@ -1,0 +1,134 @@
+/// 2.8.1's Windows player, whose rules for the Mix list are the Mac's, and the Blood code side by side.
+namespace oracle.player
+
+extern service List {
+    fn new(dice: i32) -> () = "c_list_new"
+    fn plays(id: u32) -> () = "c_list_plays"
+    fn choose(songs: [u32], from: u32, album: u32) -> i32 = "c_list_choose"
+    fn stands(songs: [u32]) -> i32 = "c_list_stands"
+    fn ask(mood: u32, fresh: bool, instead: bool, dice: i32) -> bool = "c_list_ask"
+    fn take(number: u32, songs: [u32], why: [u32]) -> bool = "c_list_take"
+    fn lose(k: i32) -> () = "c_list_lose"
+    fn batch(row: u32, give: bool, mut out: [u8]) -> i32 = "c_list_batch"
+    fn state(mut out: [u8]) -> i32 = "c_list_state"
+}
+
+fn said(n: i32, b: [u8]) -> str {
+    assert n >= 0
+    std.text.from_utf8_lossy(b[..n.to_u64()])
+}
+
+/// As the C's: every seventh can't be played.
+priv fn song(i: u32) -> player.Track { player.Track { path: "/$i", title: "/$i", format: "FLAC 16/44.1", seconds: 200.0, playable: i % 7 != 6 } }
+
+priv fn place(at: Option<u64>) -> i32 { if at is .Some(i) { i.to_i32() } else { -1 } }
+priv fn bit(b: bool) -> u8 { if b { 1 } else { 0 } }
+priv fn index_of(m: player.Mood) -> u64 { player.MOODS.find_index({ x => x == m }) ?? 0 }
+
+const WHYS: [player.Why; 3] = [.Genre, .Tempo, .Mood]
+fn why_bits(why: [player.Why]) -> u32 {
+    let bits: u32 = 0
+    for k in 0..WHYS.len() { if why.any({ w => w == WHYS[k] }) { bits |= 1 << k.to_u32() } }
+    bits
+}
+
+/// As C wants a text.
+fn zero_ended(s: str) -> Vec<u8> {
+    let z = std.bytes.of_str(s)
+    z.push(0)
+    z
+}
+
+priv fn state(l: player.List) -> str {
+    let s = "now ${l.now ?? 0} following ${place(l.following())} led ${bit(l.led())} ahead ${l.ahead()} renews ${bit(l.renews())} dice ${l.dice}"
+    for r in l.rows {
+        let from = match r.from { .Picked => 0u8, .Album => 1, .Mix(_) => 2 }
+        let mood = if r.mood() is .Some(m) { index_of(m).to_i32() } else { -1i32 }
+        s.push("\n${r.track.id} ${r.track.path} $from $mood ${why_bits(r.why)}")
+    }
+    if l.question is .Some(q) {
+        s.push("\nasks ${q.number} ${index_of(q.mood)} ${bit(q.fresh)} ${bit(q.instead)} after ${q.after ?? 0}:")
+        for p in q.played { s.push(" $p") }
+    }
+    s
+}
+
+test "the Mix list: everything that can happen to it, in any order" {
+    let r = std.rand.seeded(21)
+    let b = Vec.filled(1 << 16, 0u8)
+    let long: u64 = 0
+    let answered: u64 = 0
+    let found: u64 = 0
+    provide { List } {
+        for round in 0u64..400 {
+            List.new(7)
+            let l = player.List.new(7)
+            for _ in 0u64..60 {
+                let n = 1 + r.below(if round % 8 == 0 { 60 } else { 6 })
+                let songs = Vec.from_fn(n, { _ => r.below(64).to_u32() })
+                let tracks = songs.map({ i => song(i) })
+                match r.below(12) {
+                    0 | 1 | 2 => {
+                        if l.rows.len() > 0 {
+                            let row = if r.below(2) == 0 { place(l.following()).to_u64() % l.rows.len() } else { r.below(l.rows.len()) }
+                            let id = l.rows[row].track.id
+                            List.plays(id.to_u32())
+                            l.plays(id)
+                        }
+                    }
+                    3 => {
+                        let from = r.below(n)
+                        let album = r.below(2)
+                        assert List.choose(songs, from.to_u32(), album.to_u32()) == l.choose(tracks, from, if album == 1 { .Album } else { .Picked }).to_i32()
+                    }
+                    4 | 5 => {
+                        let mood = r.below(4)
+                        let fresh = r.below(2) == 0
+                        let instead = r.below(4) == 0
+                        let dice = r.below(3).to_i64()
+                        assert List.ask(mood.to_u32(), fresh, instead, dice.to_i32()) == l.ask(player.MOODS[mood], fresh, instead, if dice == 0 { .None } else { .Some(dice) }).is_some()
+                    }
+                    6 | 7 | 8 => {
+                        let number = if r.below(5) == 0 { r.below(6) } else if l.question is .Some(q) { q.number } else { 0 }
+                        let why = Vec.from_fn(n, { _ => r.below(8).to_u32() })
+                        let mood = if l.question is .Some(q) { q.mood } else { player.Mood.Calm }
+                        let new: Vec<player.Row> = []
+                        for i in 0..n { new.push(.{ track: tracks[i].clone(), from: .Mix(mood), why: [WHYS[k] for k in 0u64..3 if why[i] >> k.to_u32() & 1 == 1] }) }
+                        let took = l.take(move new, number)
+                        assert List.take(number.to_u32(), songs, why) == took
+                        if took { answered += 1 }
+                    }
+                    9 => {
+                        let k = r.below(3)
+                        List.lose(k.to_i32())
+                        l.lose({ x => (std.num.parse_u64(x.track.path[1..]) ?? 0) % 3 == k })
+                    }
+                    10 => {
+                        // some of what is there, so that it can stand
+                        let from = r.below(l.rows.len() + 1)
+                        let these = l.rows.slice(from, std.num.min(l.rows.len(), from + r.below(4) + 1)).map({ x => (std.num.parse_u64(x.track.path[1..]) ?? 0).to_u32() })
+                        if !these.is_empty() {
+                            let at = place(l.stands(these.map({ i => "/$i" })))
+                            assert List.stands(these) == at
+                            if at >= 0 { found += 1 }
+                        }
+                    }
+                    _ => {
+                        if l.rows.len() > 0 {
+                            let row = r.below(l.rows.len())
+                            let give = r.below(2) == 0
+                            let (given, start) = l.batch(row)
+                            let mine = "$start"
+                            for t in given { mine.push(" ${t.id}") }
+                            assert said(List.batch(row.to_u32(), give, mut b), b) == mine
+                            if give { l.given = given }
+                        }
+                    }
+                }
+                assert said(List.state(mut b), b) == state(l)
+                long = std.num.max(long, l.rows.len())
+            }
+        }
+    }
+    assert long > 120 && answered > 1000 && found > 100
+}

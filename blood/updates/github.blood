@@ -1,0 +1,204 @@
+/// Which newer version of ETA, or of a receiver's system, GitHub has for this one, and the file of it. Only when the user asks for it: nothing here
+/// runs by itself. The questions say nothing about the user, the computer or the receiver.
+namespace updates
+
+/// Where the releases of this system (`rx_system`) are. Others can't be updated over the network yet.
+pub fn repo(system: str) -> Option<str> { if system == "beta-os" { .Some("etaaudio/beta-os") } else { .None } }
+pub const OWN_REPO: str = "etaaudio/ETA"
+
+/// What is looked for in a release.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// A receiver's update file.
+    Update
+    /// ETA's installer, for a Mac with this chip.
+    AppleSilicon
+    Intel
+}
+
+priv fn Kind.fits(k: Kind, name: str, version: str) -> bool {
+    match k { .Update => name.ends_with(".update"), .AppleSilicon => name == "ETA-$version-macOS.pkg", .Intel => name == "ETA-$version-macOS-x86_64.pkg" }
+}
+
+@derive(Eq, Show)
+pub struct File {
+    pub name: str
+    pub url: str
+    /// GitHub's: it finds a damaged download. It doesn't say who made the file.
+    pub sha256: [u8; 32]
+}
+
+@derive(Eq, Show)
+pub enum Found {
+    UpToDate
+    New { version: str, early: bool, file: File }
+    /// Newer, but without a file for this one: a receiver's can only be written to a card.
+    NoFile(str)
+    /// Why, for the user.
+    Failed(str)
+}
+
+@derive(Eq, Show)
+pub struct Offer {
+    pub version: str
+    /// A test version.
+    pub early: bool
+}
+
+/// Newer than the newest stable version, or named like a test version.
+priv fn is_early(v: str, stable: Option<str>) -> bool { v.contains("-") || (if stable is .Some(s) { updates.versions.older(s, v) } else { true }) }
+
+/// The versions to offer, the newest first. GitHub's "latest" is the newest stable one. A stable version is offered stable ones only.
+pub fn offers(latest: Option<str>, feed: [str], running: str) -> Vec<Offer> {
+    let stable: Option<str> = if latest is .Some(v) && updates.versions.ok(v) && !v.contains("-") { .Some(v.clone()) } else { .None }
+    let from = feed.to_vec()
+    if !is_early(running, stable) { from.clear() }
+    if stable is .Some(s) { from.push(s.clone()) }
+    let all = [v.clone() for v in from if updates.versions.ok(v) && updates.versions.older(running, v)]
+    all.sort_by({ a, b => if updates.versions.older(b, a) { .Less } else if updates.versions.older(a, b) { .Greater } else { std.text.cmp(a, b) } })
+    [.{ version: all[i].clone(), early: is_early(all[i], stable) } for i in 0..all.len() if i == 0 || all[i] != all[i - 1]]
+}
+
+/// The versions in GitHub's feed of releases.
+pub fn in_feed(feed: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let entries = feed.split("<id>tag:github.com,2008:Repository/")
+    for i in 1..entries.len() {
+        let id = entries[i].split("</id>")
+        if id.len() < 2 { continue }
+        let at = std.bytes.find_byte(id[0], 0, id[0].len(), '/')
+        let tag: view str = id[0][at..]
+        if at > 0 && std.bytes.of_str(id[0][..at]).all({ c => c >= '0' && c <= '9' }) && tag.starts_with("/v") && tag.len() > 2 && !tag.contains("<") {
+            out.push(tag[2..].clone())
+        }
+    }
+    out
+}
+
+/// The name goes into an address and into a path.
+priv fn file(name: str, sum: str, repo: str, version: str) -> Option<File> {
+    let plain = std.bytes.of_str(name).all { c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || c == '-' }
+    let f = File { name: name.clone(), url: "https://github.com/$repo/releases/download/v$version/$name", sha256: [0; 32] }
+    if !plain || sum.len() != 64 || (std.enc.hex_decode(sum, mut f.sha256) ?? 0) != 32 { return .None }
+    .Some(f)
+}
+
+/// The file and its checksum in a release's SHA256SUMS: "<sum>  <name>" on each line.
+pub fn listed(sums: str, repo: str, version: str, kind: Kind) -> Option<File> {
+    for line in sums.lines() {
+        let f = [w.clone() for w in line.trim().split(" ") if !w.is_empty()]
+        if f.len() != 2 { continue }
+        let name = if f[1].starts_with("*") { f[1][1..].clone() } else { f[1].clone() }
+        if kind.fits(name, version) { return file(name, f[0], repo, version) }
+    }
+    .None
+}
+
+@derive(std.Json)
+struct Release { assets: Vec<Asset> }
+@derive(std.Json)
+struct Asset {
+    name: str = ""
+    digest: Option<str>
+}
+
+/// The same from GitHub's description of one release, for those without a SHA256SUMS.
+pub fn described(json: [u8], repo: str, version: str, kind: Kind) -> Option<File> {
+    let .Ok(r) = try std.json.decode_bytes<Release>(json) else { return .None }
+    for a in r.assets {
+        if !kind.fits(a.name, version) { continue }
+        let sum = a.digest.clone()?
+        return if sum.starts_with("sha256:") { file(a.name, sum[7..], repo, version) } else { .None }
+    }
+    .None
+}
+
+/// What can be asked of GitHub, and from when on.
+pub struct GitHub {
+    /// Seconds since 1970. Until then it isn't asked again.
+    priv until: f64 = 0.0
+    priv why: str = ""
+}
+pub fn GitHub.new() -> GitHub { .{} }
+
+priv fn seconds_now() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1_000_000_000.0 }
+
+priv fn seconds(s: Option<str>) -> Option<f64> {
+    let n = std.num.parse_f64(s?.trim()) catch { std.Malformed { .. } => { return .None } }
+    if n.is_nan() { .None } else { .Some(n) }
+}
+
+/// "3:05 PM"
+// ponytail: always in English and with 12 hours. 2.8.1 follows the Mac's settings
+priv fn time_of_day(at: f64) -> str needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: at.to_i64() * 1_000_000_000 }
+    let minute = (at.to_i64() + 86400 + (std.sys.Clock.zone_offset(t) ?? 0)) % 86400 / 60
+    let hour = minute / 60
+    "${(hour + 11) % 12 + 1}:${if minute % 60 < 10 { "0" } else { "" }}${minute % 60} ${if hour < 12 { "AM" } else { "PM" }}"
+}
+
+/// The year 2100: a time that a calendar has.
+const LAST: f64 = 4_102_444_800.0
+
+/// GitHub's hourly limit for one internet address, used up: also by others who share it.
+priv fn GitHub.refused(mut g: GitHub, h: web.Head) -> str needs { std.sys.Clock } {
+    let named: Option<f64> = if seconds(h.after) is .Some(n) { .Some(seconds_now() + n) } else { seconds(h.reset) }
+    if (h.code == 403 || h.code == 429) && named is .Some(at) {
+        g.until = std.num.clamp(at, 0.0, LAST)
+        g.why = "GitHub got too many requests from your internet connection. Try again after ${time_of_day(g.until + 60.0)}."
+        return g.why.clone()
+    }
+    "GitHub sent an error (${h.code}). Try again later."
+}
+
+pub fn why(b: web.Broken) -> str { match b { .NoInternet => "No internet connection.", .NoAnswer => "GitHub isn't answering. Try again later." } }
+
+const PAGE_MAX: u64 = 4 << 20
+/// For a whole check: a server that sends a byte now and then would hold it for ever.
+const CHECK_NS: u64 = 120_000_000_000
+
+struct Page {
+    head: web.Head
+    body: str
+}
+
+priv fn page(url: str, until: u64) -> Page needs { web.Web, std.sys.Clock } fails { web.Broken } {
+    let a = web.open(url, .All)?
+    defer web.Web.close()
+    let body = std.bytes.Bytes.new()
+    web.read(a, .{ bytes: PAGE_MAX, until }) { b => body.push_bytes(b) } catch { web.TooLarge {} => { fail .NoAnswer }, _ => ? }
+    .{ head: a.head.clone(), body: std.text.from_utf8_lossy(body) }
+}
+
+/// The feed, the latest release and SHA256SUMS are plain pages without an hourly limit; only a release without SHA256SUMS needs the API.
+/// It waits for GitHub, 2 minutes at most: not for the window's thread.
+pub fn GitHub.check(mut g: GitHub, repo: Option<str>, running: str, kind: Kind) -> Found needs { web.Web, std.sys.Clock } {
+    let .Some(r) = repo else { return .Failed("This receiver can't be updated from here.") }
+    if seconds_now() < g.until { return .Failed(g.why.clone()) }
+    g.look(r, running, kind) catch { e => .Failed(why(e)) }
+}
+
+priv fn GitHub.look(mut g: GitHub, repo: str, running: str, kind: Kind) -> Found needs { web.Web, std.sys.Clock } fails { web.Broken } {
+    let base = "https://github.com/$repo/releases"
+    let until = std.sys.Clock.now() + CHECK_NS
+    let latest = web.open("$base/latest", .Head)?.url.split("/")
+    web.Web.close()
+    let feed = page("$base.atom", until)?
+    if feed.head.code != 200 { return .Failed(g.refused(feed.head)) }
+    // it leads to .../releases/tag/v1.2.0; without a stable release it doesn't
+    let n = latest.len()
+    let stable: Option<str> = if n >= 2 && latest[n - 2] == "tag" && latest[n - 1].starts_with("v") { .Some(latest[n - 1][1..].clone()) } else { .None }
+    // from the newest down to the first that GitHub has: its feed also names the tag of a release that is still a draft, whose files nobody can get
+    for o in offers(stable, in_feed(feed.body), running) {
+        let v = o.version.clone()
+        let sums = page("$base/download/v$v/SHA256SUMS", until)?
+        let file = if sums.head.code == 200 { listed(sums.body, repo, v, kind) } else {
+            let api = page("https://api.github.com/repos/$repo/releases/tags/v$v", until)?
+            if api.head.code == 404 { continue }
+            if api.head.code != 200 { return .Failed(g.refused(api.head)) }
+            described(std.bytes.of_str(api.body), repo, v, kind)
+        }
+        return match move file { .Some(f) => .New { version: v, early: o.early, file: f }, .None => .NoFile(v) }
+    }
+    .UpToDate
+}

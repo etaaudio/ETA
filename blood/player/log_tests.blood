@@ -1,0 +1,265 @@
+/// The cases of 2.8.1's tests/listening_log_test.swift.
+namespace player.log
+
+const FILE: str = "/new/listening.jsonl"
+
+priv fn song(title: str, artist: str = "Bright Cartography", album: str = "Atlas of Small Rooms", file: str = "") -> player.Track {
+    player.Track { path: if file.is_empty() { "/Demo Music/$title.flac" } else { file.clone() }, title: title.clone(), artist: artist.clone(), album: album.clone(), format: "FLAC 16/44.1" }
+}
+
+/// A log with a clock, in New York.
+struct Desk {
+    l: Log
+    zone: time.TimeZone
+    noon: f64
+    t: f64
+}
+priv fn desk() -> Desk needs { std.sys.Fs } {
+    let zone = player.day.zone("EST5EDT,M3.2.0,M11.1.0")
+    let noon = player.day.begins(zone, 20600) + 12.0 * 3600.0
+    Desk { l: open(FILE, false), zone, noon, t: noon }
+}
+/// Plays a song from one second to another, with a status every second.
+priv fn Desk.plays(mut d: Desk, t: player.Track, from: u64, to: u64, long: f64 = 200.0) needs { std.sys.Fs } {
+    for s in from..to + 1 {
+        d.l.hear(t, s.to_f64(), long, d.t, d.zone)
+        d.t += 1.0
+    }
+}
+priv fn Desk.play(mut d: Desk, title: str, from: u64, to: u64, long: f64 = 200.0) needs { std.sys.Fs } { d.plays(song(title), from, to, long) }
+priv fn Desk.day(d: Desk, t: f64) -> i64 { player.day.number(d.zone, t) }
+/// Plays, and the seconds of the day; -1: no numbers.
+priv fn Desk.stats(d: Desk, title: str, at: f64 = 0.0) -> (u64, f64) {
+    if d.l.stats(.Some(song(title)), d.day(if at == 0.0 { d.noon } else { at }), d.zone) is .Some(s) { (s.plays, s.today) } else { (0, -1.0) }
+}
+priv fn seconds(l: Log) -> Vec<f64> { [p.seconds for p in l.plays] }
+priv fn titles(l: Log) -> Vec<str> { [p.title.clone() for p in l.plays] }
+priv fn again() -> Log needs { std.sys.Fs } { open(FILE, false) }
+
+test "what counts as a play" {
+    provide { std.sys.MemFs } {
+        let d = desk()
+        assert d.stats("Paper Harbor") == (0u64, -1.0) && !d.l.speaks()
+        d.play("Paper Harbor", 0, 29)
+        assert d.stats("Paper Harbor").1 == -1.0
+        d.play("Paper Harbor", 30, 40)
+        assert d.stats("Paper Harbor") == (1u64, 40.0)
+        // a pause is no listening and no new play, nor is a jump, nor one during a pause
+        d.l.rest()
+        d.t += 600.0
+        d.play("Paper Harbor", 40, 50)
+        assert d.stats("Paper Harbor") == (1u64, 50.0)
+        d.play("Paper Harbor", 150, 160)
+        assert d.stats("Paper Harbor") == (1u64, 60.0)
+        d.l.rest()
+        d.t += 600.0
+        d.play("Paper Harbor", 180, 190)
+        assert d.stats("Paper Harbor") == (1u64, 70.0)
+        d.play("Paper Harbor", 0, 40)
+        assert d.stats("Paper Harbor") == (2u64, 110.0)
+        d.play("Stairs at Nine", 0, 5)
+        d.play("Short Hallway", 0, 10, 20.0)
+        assert d.stats("Stairs at Nine") == (0u64, 120.0) && d.stats("Short Hallway") == (1u64, 120.0)
+        assert d.l.stats(.None, d.day(d.noon), d.zone) == .Some(.{ plays: 0, today: 120.0 })
+        d.l.rest()
+        assert seconds(again()) == [70.0, 40.0, 10.0] && again().stats(.Some(song("Paper Harbor")), d.day(d.noon), d.zone) == .Some(.{ plays: 2, today: 120.0 })
+        assert std.sys.Fs.read_text(FILE)?.split("\n")[1] == r#"{"key":"bright cartography\u001fatlas of small rooms\u001fpaper harbor","title":"Paper Harbor","artist":"Bright Cartography","album":"Atlas of Small Rooms","start":"2026-05-27T16:00:00Z","seconds":30.0}"#
+    }
+}
+
+test "paused, nothing is recorded, and what was there is kept" {
+    provide { std.sys.MemFs } {
+        let d = desk()
+        d.play("Lantern Weather", 0, 40)
+        d.l.pause(true)
+        assert d.stats("Lantern Weather").1 == -1.0 && !d.l.speaks()
+        d.play("Lantern Weather", 41, 80)
+        d.play("Map of the Attic", 0, 40)
+        d.l.rest()
+        d.l.pause(false)
+        assert d.stats("Lantern Weather") == (1u64, 40.0) && d.stats("Map of the Attic") == (0u64, 40.0)
+        // the song goes on, without the time in between
+        d.play("Lantern Weather", 81, 91)
+        assert d.stats("Lantern Weather") == (1u64, 50.0)
+        // a week later it is another play, also if it goes on in the middle
+        let week = d.noon + 7.0 * 86400.0
+        d.l.pause(true)
+        d.t = week
+        d.l.pause(false)
+        d.play("Lantern Weather", 0, 40)
+        assert d.stats("Lantern Weather", week) == (2u64, 40.0)
+        d.l.rest()
+        d.t += 86400.0
+        d.play("Lantern Weather", 41, 81)
+        assert d.stats("Lantern Weather", week + 86400.0) == (3u64, 40.0) && d.stats("Lantern Weather") == (3u64, 50.0)
+    }
+}
+
+test "a line that was cut off spoils no other; Clear" {
+    provide { std.sys.MemFs } {
+        let d = desk()
+        d.play("Paper Harbor", 0, 40)
+        d.l.rest()
+        let old = std.sys.Fs.read_text(FILE)?
+        std.sys.Fs.write(FILE, std.bytes.of_str("$old\n{\"key\":\"cut o"))?
+        d.l = again()
+        d.play("The Slow Elevator", 0, 40)
+        d.l.rest()
+        assert titles(again()) == ["Paper Harbor", "The Slow Elevator"]
+        d.play("The Slow Elevator", 41, 45)
+        assert d.l.clear() && d.stats("The Slow Elevator").1 == -1.0 && !std.sys.Fs.exists(FILE)? && again().plays.is_empty() && d.l.clear()
+        d.play("The Slow Elevator", 46, 50)
+        assert d.stats("The Slow Elevator").1 == -1.0
+        d.t = d.noon
+        d.play("Key Under the Lamp", 0, 40)
+        assert d.stats("Key Under the Lamp") == (1u64, 40.0)
+    }
+}
+
+test "the same song: by its tags, without them by its file" {
+    provide { std.sys.MemFs } {
+        let d = desk()
+        d.play("Key Under the Lamp", 0, 40)
+        d.plays(song("Études", "ÅSA"), 0, 40)
+        assert d.l.played(song("key under the lamp", "BRIGHT CARTOGRAPHY", "Atlas of Small Rooms", "/Demo Music/copy.m4a")) == .Some((1u64, d.noon))
+        assert d.l.played(song("Key Under the Lamp", "Bright Cartography", "Ultramarine")).is_none()
+        // an accent that is its own letter
+        assert d.l.played(song("E\u{301}TUDES", "a\u{30a}sa")).is_some() && d.l.played(song("Etudes", "Åsa")).is_none()
+        d.plays(song("01", "", "", "/Demo Music/a/01.flac"), 0, 31, 0.0)
+        assert d.l.played(song("01", "", "", "/Demo Music/a/01.flac")).is_some() && d.l.played(song("01", "", "", "/Demo Music/b/01.flac")).is_none()
+    }
+}
+
+test "midnight" {
+    provide { std.sys.MemFs } {
+        let d = desk()
+        let midnight = player.day.begins(d.zone, 20601)
+        d.t = midnight
+        d.play("Paper Harbor", 0, 40)
+        assert d.stats("Paper Harbor") == (1u64, 0.0) && d.stats("Paper Harbor", midnight) == (1u64, 40.0)
+        d.t = midnight - 1.0
+        d.play("Stairs at Nine", 0, 50)
+        assert d.stats("Stairs at Nine") == (1u64, 50.0) && d.stats("Stairs at Nine", midnight) == (1u64, 40.0)
+    }
+}
+
+test "top: the songs played most" {
+    provide { std.sys.MemFs } {
+        let d = desk()
+        d.play("Paper Harbor", 0, 35)
+        d.plays(song("Tin Orchard", "Copper Fable"), 0, 90)
+        let same = [song(["Amber Kettle", "Moth Parade", "Winter Ferry"][i / 2], ["Copper Fable", "Velvet Parallax"][i % 2], "Ultramarine") for i in 0u64..6]
+        for i in 0u64..6 { d.plays(same[5 - i], 0, 40) }
+        d.t += 86400.0
+        d.plays(song("Paper harbor", "BRIGHT CARTOGRAPHY", "Atlas of Small Rooms", "/Demo Music/copy.m4a"), 0, 35)
+        let top = d.l.top(9)
+        assert top[0] == .{ title: "Paper harbor", artist: "BRIGHT CARTOGRAPHY", plays: 2, seconds: 70.0 }
+        assert top[1] == .{ title: "Tin Orchard", artist: "Copper Fable", plays: 1, seconds: 90.0 }
+        assert top[2..] == [Top { title: t.title.clone(), artist: t.artist.clone(), plays: 1, seconds: 40.0 } for t in same]
+        assert d.l.top(3) == top[..3]
+        d.l.rest()
+        assert again().top(9) == top
+        d.l.pause(true)
+        assert d.l.top(9).is_empty()
+        d.l.pause(false)
+        assert d.l.top(9) == top && d.l.clear() && d.l.top(9).is_empty()
+    }
+}
+
+test "after a restart the player goes on with its last song, and that is no new play" {
+    provide { std.sys.MemFs } {
+        let d = desk()
+        d.t += 0.4
+        d.play("Paper Harbor", 0, 40)
+        d.l.rest()
+        d.l = again()
+        d.t += 600.0
+        d.play("Paper Harbor", 40, 80)
+        assert d.stats("Paper Harbor") == (1u64, 80.0)
+        d.l.rest()
+        assert seconds(again()) == [80.0]
+        // no line without news
+        let lines = std.sys.Fs.read_text(FILE)?
+        d.l.rest()
+        d.l.pause(false)
+        assert std.sys.Fs.read_text(FILE)? == lines
+        d.l = again()
+        d.play("Paper Harbor", 0, 40)
+        assert d.stats("Paper Harbor") == (2u64, 120.0)
+        d.l.rest()
+        d.l = again()
+        d.t += 86400.0
+        d.play("Paper Harbor", 40, 80)
+        assert d.stats("Paper Harbor", d.t) == (3u64, 40.0)
+    }
+}
+
+test "ETA's choices" {
+    provide { std.sys.MemFs } {
+        let d = desk()
+        let all = [("Paper Harbor", player.Heard.Listen, true), ("Stairs at Nine", .Skip(3.5), true), ("Tin Orchard", .Skip(40.0), true), ("Moth Parade", .Listen, false)]
+        for x in all { d.l.chose(.{ path: "/Demo Music/${x.0}.flac", kind: x.1 }, .{ track: song(x.0), from: if x.2 { .Mix(.Calm) } else { .Picked } }, d.t) }
+        assert d.l.speaks() && d.l.plays.is_empty() && [c.end for c in d.l.choices] == [player.Heard.Listen, .Skip(3.5), .Skip(40.0)]
+        assert std.sys.Fs.read_text(FILE)?.split("\n")[1..3] == [
+            r#"{"choice":"heard","path":"/Demo Music/Paper Harbor.flac","title":"Paper Harbor","artist":"Bright Cartography","album":"Atlas of Small Rooms","mood":"calm","time":"2026-05-27T16:00:00Z"}"#
+            r#"{"choice":"skipped","path":"/Demo Music/Stairs at Nine.flac","title":"Stairs at Nine","artist":"Bright Cartography","album":"Atlas of Small Rooms","mood":"calm","time":"2026-05-27T16:00:00Z","seconds":3.5}"#
+        ]
+        let l = again()
+        assert l.choices == d.l.choices && l.learnt() == d.l.learnt() && l.learnt()[1] == .{ path: "/Demo Music/Stairs at Nine.flac", kind: .Skip(3.5) }
+        d.l.pause(true)
+        d.l.chose(.{ path: "/x", kind: .Listen }, .{ track: song("x"), from: .Mix(.Calm) }, d.t)
+        assert d.l.choices.len() == 3 && !d.l.speaks()
+        d.l.pause(false)
+        for i in 0u64..150 { d.l.chose(.{ path: "/$i", kind: .Listen }, .{ track: song("x"), from: .Mix(.Calm) }, d.t) }
+        assert d.l.learnt().len() == 100 && d.l.learnt()[99].path == "/149" && again().learnt() == d.l.learnt()
+    }
+}
+
+test "files of 2.8.1, damaged and hand-edited" {
+    provide { std.sys.MemFs } {
+        let line = r#"{"title":"A","album":"C","seconds":61,"start":"2026-12-01T20:15:30Z","key":"k","artist":"B","new":[1]}"#
+        let other = r#"{"choice":"skipped","path":"\/m\/1.flac","title":"A","artist":"B","album":"C","mood":"calm","time":"2026-12-01T20:15:30Z"}"#
+        for x in [
+            // text, plays, choices
+            ("$line\n\n$line\r\n", 1u64, 0u64), (line.replace("61", "61.25"), 1, 0), (line.replace("Z", "+02:00"), 1, 0), (line.replace("30Z", "30.5Z"), 0, 0)
+            (line.replace("2026-12-01T", "yesterday "), 0, 0), (line.replace("\"key\":\"k\",", ""), 0, 0), (line.replace("61", "\"61\""), 0, 0), (line[..90].clone(), 0, 0)
+            (other.clone(), 0, 1), ("$line\n$other\n$line", 1, 1), (other.replace("calm", "sleepy"), 0, 0), (other.replace("skipped", "slept"), 0, 0), (other.replace("\"path\"", "\"file\""), 0, 0)
+            ("\u{feff}", 0, 0), ("{}", 0, 0), ("[]\nnull\n1", 0, 0), ("$line\n${line.replace("\"k\"", "\"l\"")}\n$line", 3, 0)
+        ] {
+            std.sys.Fs.make_dir_all("/new")?
+            std.sys.Fs.write(FILE, std.bytes.of_str(x.0))?
+            let l = again()
+            assert l.plays.len() == x.1 && l.choices.len() == x.2
+        }
+    }
+}
+
+test "what the player says goes into the log" {
+    provide { std.sys.MemFs } {
+        let d = desk()
+        let p = player.Player.new({ _ => .None }, move std.rand.seeded(1))
+        says(mut d, mut p, song("Cupboard Moonlight"), "paused", 0.0)
+        says(mut d, mut p, song("Cupboard Moonlight"), "paused", 1.5)
+        assert d.l.plays.is_empty()
+        says(mut d, mut p, song("Cupboard Moonlight"), "playing", 0.1)
+        says(mut d, mut p, song("Cupboard Moonlight"), "playing", 1.6)
+        assert seconds(d.l) == [1.5]
+        says(mut d, mut p, song("Cupboard Moonlight"), "playing", 10.0)
+        says(mut d, mut p, song("Cupboard Moonlight"), "playing", 11.5)
+        p.status = .{ player: .None }
+        d.l.follow(p, d.t, d.zone)
+        // the player says 0 until it is there
+        for at in [0.0f64, 11.5, 13.0] { says(mut d, mut p, song("Cupboard Moonlight"), "playing", at) }
+        assert seconds(d.l) == [4.5]
+        let radio = player.Track.of_station(.{ id: "1", name: "Radio", url: "http://127.0.0.1:9/radio", others: .None })
+        says(mut d, mut p, radio, "playing", 0.1)
+        says(mut d, mut p, radio, "playing", 1.5)
+        assert titles(d.l) == ["Cupboard Moonlight"]
+    }
+}
+priv fn says(mut d: Desk, mut p: player.Player, t: player.Track, state: str, at: f64) needs { std.sys.Fs } {
+    p.list.given = [t.clone()]
+    p.status.player = .Some(.{ state: state.clone(), index: 1, position_s: at, duration_s: 2.0, format: .None })
+    d.l.follow(p, d.t, d.zone)
+    d.t += 0.02
+}

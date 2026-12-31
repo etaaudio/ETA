@@ -1,0 +1,157 @@
+/// The cards of Mix: the listener's own numbers ([[player.insights]]), from the listening log on this Mac.
+namespace app
+
+/// Told apart with any kind of colour blindness (Okabe and Ito's), and on both grounds. The names and numbers say the same.
+const PARTS: [u32; 5] = [0x0072B2, 0xE69F00, 0x009E73, 0xCC79A7, 0x56B4E9]
+
+fn cards(w: Window, i: player.insights.Insights, k: Look, mut v: ui.View<Msg>) {
+    // paper in the light, a pale glass in the dark
+    let paper = if k.dark { ui.Color.over_srgb(k.ground, grey(1.0), 0.09) } else { ui.Color.over_srgb(k.ground, ui.Color.from_rgb(0xfffefa, 1.0), 0.92) }
+    let c = Look { ground: paper, ..k }
+    // always the darker one
+    let deep = Look { dark: true, ground: hsb(ETA, 0.45, 0.2), ink: grey(1.0), ..k }
+    let purple = hsb(ETA, 0.5, 0.86)
+    let room = w.w - 2.0 * SIDE - 48.0
+    v.row("cards", ui.Box { h: .Fixed(CARDS), gap: 12.0 }) { mut v =>
+        card(mut v, "Streak", c, part_of(room, 238.0)) { mut v =>
+            v.row("days", ui.Box { w: .Hug, gap: 6.0, align: .End }) { mut v =>
+                big(mut v, "${i.streak}", 34.0, .Hug, c)
+                v.col("unit", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 5.0 } }) { mut v => words(mut v, "word", if i.streak == 1 { "day in a row" } else { "days in a row" }, .Hug, 12.0, ui.FACE_REGULAR, c.second()) }
+            }
+            small(mut v, "longest", "Longest: ${many(i.longest, "day")}", c)
+            v.space()
+            calendar(mut v, i, c, purple)
+        }
+        v.col("two", ui.Box { w: .Fixed(part_of(room, 178.0)), h: .Fill, gap: 12.0 }) { mut v =>
+            let songs = compared(if i.today.songs == 0 { "None yet today" } else { "${i.today.songs} today" }, i.before.map({ move b => i.span.songs.to_f64() - b.songs.to_f64() })) { n => "${thousands(n.to_u64())} " }
+            number_card(mut v, "Songs", thousands(i.span.songs), songs, c, part_of(room, 178.0))
+            let time = compared("${hours(i.today.seconds)} today", i.before.map({ move b => i.span.seconds - b.seconds })) { n => "${hours(n)} " }
+            number_card(mut v, "Time", hours(i.span.seconds), time, c, part_of(room, 178.0))
+        }
+        card(mut v, "Good picks", deep, part_of(room, 186.0)) { mut v => gauge(mut v, i, deep, purple, part_of(room, 186.0) - 28.0) }
+        card(mut v, "Genres", c, part_of(room, 208.0)) { mut v => genres(mut v, i, c, part_of(room, 208.0) - 28.0) }
+        card(mut v, "Top artists", c, room - part_of(room, 238.0) - part_of(room, 178.0) - part_of(room, 186.0) - part_of(room, 208.0)) { mut v => artists(w, i, c, mut v) }
+    }
+}
+
+/// How wide a card is: `of` 1010.
+priv fn part_of(room: f32, of: f32) -> f32 { std.f32.floor(room * of / 1010.0) }
+
+/// "3 today, 12 more than the 30 days before".
+fn compared(today: str, more: Option<f64>, say: f64 -> str) -> str {
+    let .Some(m) = more else { return today.clone() }
+    if m == 0.0 { "$today, as many as before" } else { "$today, ${say(m.abs())}${if m > 0.0 { "more" } else { "less" }} than the 30 days before" }
+}
+
+priv fn card(mut v: ui.View<Msg>, title: str, c: Look, wide: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(title, ui.Box { w: .Fixed(wide), h: .Fill, gap: 8.0, pad: ui.Insets.all(14.0), style: v.style(ui.Style { radius: 20.0, squircle: true, bg: .Some(c.ground) }) }) { mut v =>
+        words(mut v, "title", title, .Fill, 12.0, ui.FACE_BOLD, c.text())
+        v.describe_heading()
+        body(mut v)
+    }
+    // a click beside the cards leads to the library, one on them doesn't
+    mine(mut v)
+}
+priv fn big(mut v: ui.View<Msg>, text: str, pt: f32, w: ui.Sizing, c: Look, align: ui.TextAlign = .Left) { words(mut v, "big", text, w, pt, ui.FACE_BOLD, c.text(), align) }
+priv fn small(mut v: ui.View<Msg>, key: str, text: str, c: Look) { v.text(key, text, v.style(ui.Style { color: .Some(c.second()), font: ui.Font.sized(10.0, ui.FACE_REGULAR) })) }
+
+priv fn number_card(mut v: ui.View<Msg>, title: str, number: str, below: str, c: Look, wide: f32) {
+    card(mut v, title, c, wide) { mut v =>
+        big(mut v, number, if number.len() > 8 { 22.0 } else { 30.0 }, .Fill, c)
+        v.space()
+        small(mut v, "below", below, c)
+    }
+}
+
+/// The days in a row with music: twelve weeks, a column for each.
+priv fn calendar(mut v: ui.View<Msg>, i: player.insights.Insights, c: Look, purple: ui.Color) {
+    let (all, played) = i.weeks.fold((0u64, 0u64), { n, x => (n.0 + x.played.len(), n.1 + x.played.filter({ d => d }).len()) })
+    v.row("weeks", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+        for n in 0..i.weeks.len() {
+            let x = i.weeks[n]
+            let month = std.time.civil_from_days(x.first).month
+            v.col_ix(n, ui.Box { w: .Fixed(13.0), gap: 3.0 }) { mut v =>
+                // over the first week that begins in a month
+                let new = n > 0 && std.time.civil_from_days(i.weeks[n - 1].first).month != month
+                v.row("over", ui.Box { w: .Fixed(13.0), h: .Fixed(11.0) }) { mut v => if new { words(mut v, "month", std.time.month_short(month), .Hug, 9.0, ui.FACE_REGULAR, c.second()) } }
+                for d in 0..x.played.len() {
+                    let today = n + 1 == i.weeks.len() && d + 1 == x.played.len()
+                    v.rect("day $d", ui.Box { w: .Fixed(13.0), h: .Fixed(13.0), style: v.style(ui.Style { radius: 3.5, bg: .Some(if x.played[d] { purple } else { c.on(0.1) }), border_w: if today { 1.2 } else { 0.0 }, border: .Some(c.text()) }) })
+                }
+            }
+        }
+    }
+    v.describe_label("Music on $played of the last $all days")
+}
+
+/// How many of Mix's songs were heard to the end.
+priv fn gauge(mut v: ui.View<Msg>, i: player.insights.Insights, c: Look, purple: ui.Color, wide: f32) {
+    let g = i.gauge()
+    v.space()
+    v.stack("gauge", ui.Box { h: .Fixed(84.0) }) { mut v =>
+        v.canvas("half", ui.Size { w: wide, h: 84.0 }) { mut p, _t =>
+            let mid = ui.canvas.Pt.new(wide / 2.0, 78.0)
+            let r = std.f32.min((wide - 16.0) / 2.0, 84.0) - 8.0
+            let style = ui.canvas.StrokeStyle { width: 12.0, caps: ui.CAP_ROUND, ink: c.on(0.18) }
+            p.arc(mid, r, std.f32.PI, 2.0 * std.f32.PI, style)
+            if g is .Some(n) && n > 0 { p.arc(mid, r, std.f32.PI, std.f32.PI * (1.0 + n.to_f32() / 100.0), ui.canvas.StrokeStyle { ink: purple, ..style }) }
+        }
+        v.decorative()
+        v.col("number", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            big(mut v, if g is .Some(n) { "$n%" } else { "?" }, 34.0, .Fill, c, .Center)
+            v.describe_label(if g is .Some(n) { "$n percent" } else { "Not known yet" })
+        }
+    }
+    small(mut v, "says", if g.is_none() { "${many(i.missing(), "more song")} from Mix, and you see how well it picks" } else { "${i.heard} of ${i.ended} songs from Mix heard to the end" }, c)
+    v.space()
+}
+
+priv fn genres(mut v: ui.View<Msg>, i: player.insights.Insights, c: Look, wide: f32) {
+    if i.genres.is_empty() {
+        small(mut v, "none", "Play a few songs to see your genres.", c)
+        return
+    }
+    let inks: Vec<ui.Color> = []
+    for n in 0..i.genres.len() { inks.push(match i.genres[n].kind { .Genre => ui.Color.from_rgb(PARTS[n % 5], 1.0), .Other => ui.Color.over_srgb(c.ground, grey(0.56), 0.75), .Untagged => ui.Color.over_srgb(c.ground, grey(0.56), 0.4) }) }
+    v.row("bar", ui.Box { h: .Fixed(14.0), gap: 2.0, style: v.style(ui.Style { corners: .Capsule, clip_children: true }) }) { mut v =>
+        let room = wide - 2.0 * (inks.len() - 1).to_f32()
+        for n in 0..inks.len() { v.rect("part $n", ui.Box { w: .Fixed(std.f32.max(room * i.genres[n].percent.to_f32() / 100.0, 2.0)), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(inks[n]) }) }) }
+        v.decorative()
+    }
+    v.col("names", ui.Box { gap: 7.0, pad: ui.Insets { left: 0.0, right: 0.0, top: 4.0, bottom: 0.0 } }) { mut v =>
+        for n in 0..inks.len() {
+            let s = i.genres[n]
+            v.row_ix(n, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.rect("key", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: v.style(ui.Style { radius: 3.0, bg: .Some(inks[n]) }) })
+                words(mut v, "name", s.name, .Fill, 12.0, ui.FACE_REGULAR, c.text())
+                words(mut v, "percent", "${s.percent}%", .Hug, 12.0, ui.FACE_REGULAR, c.second(), .Right)
+            }
+            v.describe_label("${s.name}, ${s.percent} percent")
+        }
+    }
+}
+
+priv fn artists(w: Window, i: player.insights.Insights, c: Look, mut v: ui.View<Msg>) {
+    v.col("list", ui.Box { gap: 8.0 }) { mut v =>
+        for n in 0..4u64 {
+            v.row_ix(n, ui.Box { h: .Fixed(30.0), gap: 10.0, align: .Center }) { mut v =>
+                if n >= i.artists.len() {
+                    v.rect("empty", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), style: v.style(ui.Style { corners: .Circle, border_w: 1.2, border: .Some(c.on(0.25)) }) })
+                    v.rect("bar", ui.Box { w: .Fixed([104.0f32, 76.0, 92.0, 60.0][n]), h: .Fixed(9.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(c.on(0.1)) }) })
+                    v.decorative()
+                    return
+                }
+                let a = i.artists[n]
+                v.describe_label("${n + 1}, ${a.name}, ${hours(a.seconds)}")
+                if w.art && a.picture is .Some(p) { cover(w, mut v, "picture", p, 30.0, c, ui.Style { corners: .Circle }) } else {
+                    v.row("letter", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.over_srgb(c.ground, hsb(ETA, 0.5, 0.86), 0.35)) }) }) { mut v => words(mut v, "first", initial(a.name), .Fill, 13.0, ui.FACE_SEMIBOLD, c.text(), .Center) }
+                }
+                v.col("words", ui.Box {}) { mut v =>
+                    words(mut v, "name", a.name, .Fill, 12.0, ui.FACE_REGULAR, c.text())
+                    words(mut v, "time", hours(a.seconds), .Fill, 10.0, ui.FACE_REGULAR, c.second())
+                }
+            }
+        }
+    }
+    if i.artists.len() < 4 { small(mut v, "more", "Play a few more songs to see your top artists.", c) }
+}

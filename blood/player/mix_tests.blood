@@ -1,0 +1,186 @@
+/// The cases of 2.8.1's tests/suggest_test.swift; the add-on's process isn't here.
+namespace player
+
+priv fn song(path: str, artist: str = "", album: str = "", genre: str = "", bpm: Option<f64> = .None) -> Song {
+    Song { path: path.clone(), title: path.clone(), artist: artist.clone(), album: album.clone(), genre: genre.clone(), bpm }
+}
+priv fn of(genre: str, bpm: Option<f64>) -> Song { song("/x", "", "", genre, bpm) }
+priv fn near_to(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 1e-9 }
+priv fn by_path(songs: [Song]) -> Map<str, Song> {
+    let m: Map<str, Song> = Map.new()
+    for s in songs { m.insert(s.path.clone(), s.clone()) }
+    m
+}
+
+/// Seconds below 0: heard to its end.
+priv fn weight(heard: [(str, f64)], s: Song) -> f64 {
+    let all = [song("/j", "", "", "Jazz; Fusion", .Some(100.0)), song("/r", "", "", "Rock"), song("/fast", "", "", "", .Some(151.0)), song("/none")]
+    let outcomes = [Outcome { path: h.0.clone(), kind: if h.1 < 0.0 { .Listen } else { .Skip(h.1) } } for h in heard]
+    Taste.new(outcomes, by_path(all)).weight(s)
+}
+
+test "Taste: what skips say" {
+    let rock = of(" ROCK ;Pop", .None)
+    assert weight([], rock) == 1.0
+    for x in [(0.0f64, 1.0f64), (5.0, 1.0), (17.5, 0.55), (30.0, 0.1), (200.0, 0.1)] { assert near_to(weight([("/r", x.0)], rock), 1.0 - 0.25 * x.1) }
+    // the first genre counts, and others don't
+    assert weight([("/j", 0.0)], of("jazz", .None)) == 0.75 && weight([("/j", 0.0)], of("Fusion", .None)) == 1.0
+    assert weight([("/r", 0.0)], of("jazz", .None)) == 1.0 && weight([("/r", 0.0)], of("", .None)) == 1.0
+    // skips in a row, over genres, no more than twice
+    assert near_to(weight([("/r", 17.5), ("/r", 17.5)], rock), 1.0 - 0.1375 * 2.5)
+    assert near_to(weight([("/j", 0.0), ("/r", 0.0)], rock), 1.0 - 0.375) && near_to(weight([("/none", 0.0), ("/gone", 0.0), ("/r", 0.0)], rock), 0.5)
+    assert near_to(weight([("/j", 0.0), ("/j", 0.0), ("/j", 0.0), ("/j", 0.0), ("/r", 0.0)], rock), 0.5)
+    assert near_to(weight([("/r", 0.0) for _ in 0u64..9], rock), 0.4)
+    // a listen takes half back, of the tempo too, and ends the row
+    assert near_to(weight([("/r", 0.0), ("/r", -1.0)], rock), 0.875) && near_to(weight([("/fast", 0.0), ("/fast", -1.0)], of("", .Some(200.0))), 0.875)
+    assert near_to(weight([("/r", 0.0), ("/none", -1.0), ("/r", 0.0)], rock), 0.5)
+    for x in [(89.9f64, 1.0f64), (90.0, 0.75), (120.0, 0.75), (120.1, 1.0)] { assert weight([("/j", 0.0)], of("", .Some(x.0))) == x.1 }
+    assert weight([("/fast", 0.0)], of("", .Some(150.0))) == 1.0 && weight([("/fast", 0.0)], of("", .Some(150.1))) == 0.75
+    // never silent
+    assert weight([("/j", 0.0) for _ in 0u64..9], of("Jazz", .Some(110.0))) == 0.2
+}
+
+/// The songs themselves. No skips.
+priv fn some(mut r: std.rand.Rng, n: u64, songs: [Song], after: Option<Song> = .None, used: [str] = []) -> Vec<Song> {
+    let there: Set<str> = Set.new()
+    for u in used { let _ = there.insert(u.clone()) }
+    [songs[i].clone() for i in pick(n, songs, after, there, Taste.new([], Map.new()), { => r.unit() })]
+}
+priv fn paths(songs: [Song]) -> Vec<str> { [s.path.clone() for s in songs] }
+priv fn different(songs: [Song]) -> u64 { by_path(songs).len() }
+priv fn apart(before: Song, songs: [Song]) -> bool {
+    let last = before.clone()
+    for s in songs {
+        if last.near(s) { return false }
+        last = s.clone()
+    }
+    true
+}
+
+test "pick: the whole library, evenly, and neighbours that differ" {
+    let r = std.rand.seeded(7)
+    let forty = [song("/$i", "${if i % 2 == 0 { "Artist" } else { "ARTIST" }} ${i % 8}", "Album ${i % 20}") for i in 0u64..40]
+    let count = [0u64; 40]
+    for _ in 0u64..4000 { count[pick(1, forty, .None, Set.new(), Taste.new([], Map.new()), { => r.unit() })[0]] += 1 }
+    // 100, -4.1 to +4.6 sigma
+    assert count.all({ n => n >= 60 && n <= 145 })
+    for _ in 0u64..200 {
+        let a = forty[r.below(40)].clone()
+        let next = some(mut r, 25, forty, .Some(a.clone()))
+        assert different(next) == 25 && apart(a, next)
+    }
+    let ultra = [song("/u/$a", a, "Ultramarine") for a in ["Bright Cartography", "Copper Fable", "Velvet Parallax"]]
+    let other = song("/o", "Velvet Parallax", "Atlas of Small Rooms")
+    let with_other = ultra.clone()
+    with_other.push(other.clone())
+    for _ in 0u64..50 {
+        // the album alone counts, and the artist alone
+        assert some(mut r, 1, with_other, .Some(song("/away", "Bright Cartography", "ULTRAMARINE"))) == [other.clone()]
+        assert some(mut r, 1, [ultra[2].clone(), ultra[0].clone()], .Some(other.clone())) == [ultra[0].clone()]
+        // before the same artist, the same album; before the same album, a song again
+        assert some(mut r, 1, [ultra[0].clone(), ultra[1].clone(), song("/1", "Bright Cartography", "X")], .Some(ultra[0].clone())) == [ultra[1].clone()]
+        assert some(mut r, 1, with_other, .Some(ultra[0].clone()), ["/o"]) == [other.clone()]
+    }
+    // without tags none is the same
+    let nameless = [song("/n$i") for i in 0u64..30]
+    assert different(some(mut r, 30, nameless)) == 30
+    let rest = some(mut r, 10, nameless, .None, ["/n$i" for i in 0u64..20])
+    assert different(rest) == 10 && rest.all({ s => s.path.len() == 4 && s.path.starts_with("/n2") })
+    for _ in 0u64..200 { assert !paths(some(mut r, 29, nameless, .Some(nameless[3].clone()))).contains("/n3") }
+}
+
+test "pick: libraries that are too small" {
+    let r = std.rand.seeded(8)
+    let four = [song("/a", "Bright Cartography", "Atlas of Small Rooms"), song("/b", "Copper Fable", "Ultramarine"), song("/c", "Velvet Parallax", "C"), song("/d", "D", "D")]
+    let round = some(mut r, 25, four, .Some(four[0].clone()), ["/a", "/b", "/c", "/d"])
+    assert round.len() == 25 && apart(four[0], round) && different(round.slice(0, 4)) >= 3
+    for f in four {
+        let n = round.filter({ s => s == f }).len()
+        assert n >= 5 && n <= 8
+    }
+    let one = [song("/1/$i", "Bright Cartography", if i < 3 { "Atlas of Small Rooms" } else { "Ultramarine" }) for i in 0u64..6]
+    let by = some(mut r, 25, one, .Some(one[0].clone()))
+    assert by.len() == 25 && different(by.slice(0, 5)) == 5 && by[0] != one[0]
+    for i in 1..25u64 { assert by[i] != by[i - 1] }
+    assert paths(some(mut r, 4, four[..2], .Some(four[0].clone()))) == ["/b", "/a", "/b", "/a"]
+    assert some(mut r, 5, four[..1]).len() == 1 && some(mut r, 5, four[..1], .Some(four[0].clone())).is_empty()
+    assert some(mut r, 5, []).is_empty() && some(mut r, 0, four).is_empty()
+}
+
+test "pick: a skipped genre comes less often, but comes" {
+    let r = std.rand.seeded(9)
+    let mixed = [song("/$i", "", "", if i < 20 { "Jazz" } else { "Rock" }) for i in 0u64..40]
+    let taste = Taste.new([Outcome { path: "/0", kind: .Skip(1.0) } for _ in 0u64..9], by_path(mixed))
+    let jazz: u64 = 0
+    for _ in 0u64..4000 { if pick(1, mixed, .None, Set.new(), taste, { => r.unit() })[0] < 20 { jazz += 1 } }
+    // 0.4 against 1: 1143, +- 4.7 sigma
+    assert jazz >= 1010 && jazz <= 1280
+}
+
+test "names that are the same in another case, with other accents" {
+    assert song("/1", "Études").near(song("/2", "e\u{301}TUDES")) && !song("/1", "Etudes").near(song("/2", "Études")) && !song("/1").near(song("/2"))
+}
+
+test "a song that was left" {
+    assert heard_until(0.0, 200.0) == .Skip(0.0) && heard_until(179.0, 200.0) == .Skip(179.0)
+    assert heard_until(197.0, 200.0) == .Listen && heard_until(181.0, 200.0) == .Listen
+    // a short song, and a length that isn't known
+    assert heard_until(16.5, 20.0) == .Skip(16.5) && heard_until(17.5, 20.0) == .Listen && heard_until(10.0, 0.0) == .Skip(10.0)
+}
+
+test "NoSongs: what is said" {
+    assert [n.said() for n in [NoSongs.Missing, .Unsigned, .Version, .Library, .Nothing, .Failed]] == [
+        "Mix needs ETA's add-on to pick songs that go together", "The suggestions add-on isn't signed by ETA", "The suggestions add-on needs an update"
+        "Your library has no music that can be played now", "No suggestions for this song", "No suggestions right now"
+    ]
+}
+
+priv fn got(text: str) -> Vec<str> { [s.path.clone() for s in suggested(text) ?? []] }
+priv fn why_not(text: str) -> Option<NoSongs> { (try suggested(text)).err() }
+
+test "suggested: the add-on's answer" {
+    assert got(r#"{"version":1,"songs":[{"path":"/m/b.flac","why":1},{"path":"\/m\/\u00e4.flac"}],"more":{}}"#) == ["/m/b.flac", "/m/ä.flac"]
+    let whys = suggested(r#"{"version":1,"songs":[{"path":"/a","why":["same_genre","of_tomorrow","near_tempo"]},{"path":"/b","why":"same_genre"},{"path":"/c","why":[1]},{"path":"/d"}]}"#)?
+    assert whys[0].why == [.Genre, .Tempo] && whys[1..].all({ s => s.why.is_empty() }) && whys.len() == 4
+    assert got(r#"{"version":1,"songs":[{"path":"b"},{"path":"/a"},{"path":""},{"path":"/a"},{"path":3},{},null,{"path":"/c"}]}"#) == ["/a", "/c"]
+    assert [r#"{"version":2,"songs":[{"path":"/a"}]}"#, r#"{"version":"1.1"}"#, r#"{"songs":[]}"#].all({ t => why_not(t) == .Some(.Version) })
+    assert ["", "{", "[]", "Segmentation fault", r#"{"version":1}"#, r#"{"version":1,"songs":"/a"}"#].all({ t => why_not(t) == .Some(.Failed) })
+}
+
+test "Request: the question, and what is taken from an answer" {
+    let r = Request {
+        seed: "/m/\"1\" ä.flac"
+        mood: .Calm
+        count: 3
+        dice: 11
+        played: ["/m/0.flac", "/m/2.flac"]
+        feedback: [.{ path: "/m/0.flac", kind: .Skip(3.0) }, .{ path: "/m/2.flac", kind: .Listen }]
+    }
+    // 2.8.1's coder writes a whole number of seconds without a point; both are the same number
+    assert r.json().replace("3.0}", "3}") == r#"{"version":1,"seed":"/m/\"1\" ä.flac","mood":"calm","count":3,"seed_rng":11,"played":["/m/0.flac","/m/2.flac"],"feedback":[{"path":"/m/0.flac","event":"skip","played_s":3},{"path":"/m/2.flac","event":"listen"}]}"#
+    let answer = r#"{"version":1,"songs":[{"path":"/m/9"},{"path":"/m/2.flac"},{"path":"/m/\"1\" ä.flac"},{"path":"/m/8"},{"path":"/m/9"},{"path":"/m/7"},{"path":"/m/6"}]}"#
+    assert [s.path.clone() for s in r.answer(.Some(0), answer)?] == ["/m/9", "/m/8", "/m/7"]
+    for x in [(2u8, NoSongs.Failed), (3, .Library), (4, .Nothing), (1, .Failed), (127, .Failed)] { assert (try r.answer(.Some(x.0), answer)).err() == .Some(x.1) }
+    assert (try r.answer(.None, answer)).err() == .Some(.Failed)
+    assert (try r.answer(.Some(0), r#"{"version":1,"songs":[{"path":"/m/2.flac"}]}"#)).err() == .Some(.Nothing)
+}
+
+test "shuffled: songs that can't be played are left out, also from what stands next to each other" {
+    let r = std.rand.seeded(3)
+    let songs = [song("/$i", "Artist ${i % 4}", "Album ${i % 8}") for i in 0u64..60]
+    for round in 0u64..200 {
+        let q = Question { number: 1, mood: .Shuffle, fresh: true, instead: false, played: [], after: .None }
+        let s = Search { question: q, dice: 1, seed: .None, after: .Some(Track { path: "/x", artist: "Artist 1" }), heard: [] }
+        // every second one, by another rule each time
+        let rows = shuffled(s, songs, { => r.unit() }, { some =>
+            let m: Map<str, Track> = Map.new()
+            for p in some { if (p.byte(p.len() - 1).to_u64() + round) % 2 == 0 { m.insert(p.clone(), Track { path: p.clone() }) } }
+            m
+        }, { => false })?
+        let all = [songs[std.num.parse_u64(x.track.path[1..])?].clone() for x in rows]
+        assert all.len() == 25 && different(all) == 25 && apart(song("/x", "Artist 1"), all)
+    }
+    let s = Search { question: Question { number: 1, mood: .Shuffle, fresh: true, instead: false, played: [], after: .None }, dice: 1, seed: .None, after: .None, heard: [] }
+    assert (try shuffled(s, songs, { => r.unit() }, { _ => Map.new() }, { => false })).err() == .Some(.Library)
+    assert (try shuffled(s, songs[..1], { => r.unit() }, { _ => Map.new() }, { => false })).err() == .Some(.Nothing)
+}

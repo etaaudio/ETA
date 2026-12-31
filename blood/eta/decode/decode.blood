@@ -65,6 +65,16 @@ pub linear struct Decoder {
     priv gap: Option<u64>
 }
 
+/// Whether [[open]] takes this file, for who has something else to try with it.
+pub fn check(file: [u8]) fails { Refused } {
+    let .Some(kind) = sniff(file) else { fail Refused { why: "not FLAC, WAV, AIFF, DSF or DFF" } }
+    if kind == .Flac {
+        let _ = eta.decode.flac.Flac.open(file)?
+    } else {
+        let _ = parse(kind, file, file.len())?
+    }
+}
+
 /// `file`: all of it.
 pub fn open(move file: Vec<u8>) -> Decoder fails { Refused } {
     let .Some(kind) = sniff(file) else { fail Refused { why: "not FLAC, WAV, AIFF, DSF or DFF" } }

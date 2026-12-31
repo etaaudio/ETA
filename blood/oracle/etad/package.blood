@@ -1,0 +1,22 @@
+Package {
+    name: "oracle.etad"
+    caps: [.Fs, .Stdio, .Random, .Env, .Scheduler]
+    deps: [
+        Dep { name: "eta" }
+        Dep { name: "eta.decode", caps: [.Fs, .Scheduler] }
+        Dep { name: "etad.shm", allow_ffi: true }
+        Dep { name: "etad", caps: [.Fs, .Stdio, .Random, .Env, .Scheduler], allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["c_*"]
+        common: Link {
+            c_sources: [
+                "c/common/eta_proto.c", "c/common/eta_timeline.c", "c/common/eta_clock.c", "c/common/eta_format.c", "c/common/eta_testsignal.c"
+                "c/common/eta_histo.c", "c/common/eta_conf.c", "c/common/eta_update.c", "c/common/monocypher.c", "c/common/monocypher-ed25519.c"
+                "c/common/sha-256.c", "c/sender.c", "c/ahead.c", "c/source_test.c", "c/caps.c", "c/json.c", "c/pairing.c", "c/peers.c", "c/status_sock.c", "c/update.c", "shim.c"
+            ]
+            include_dirs: ["c", "c/stub", "c/common", "c/mac/Shared", "c/mac/Daemon"]
+            c_flags: ["-std=gnu11", "-O1", "-ffp-contract=off", "-D_GNU_SOURCE", "-Wno-unused-function", "-Wno-unused-label"]
+        }
+    }
+}

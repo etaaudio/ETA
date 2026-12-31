@@ -1,0 +1,97 @@
+/// Stands in for `library` until that is here: made-up albums, and a plain search. The pages see only [[Album]] and [[Song]].
+namespace app
+
+@derive(Eq)
+pub struct Song {
+    pub path: str
+    pub title: str
+    pub artist: str
+    pub track: u64
+    pub seconds: f64
+    pub bpm: Option<f64>
+}
+
+@derive(Eq)
+pub struct Album {
+    pub id: u64
+    pub title: str
+    pub artist: str
+    pub genre: str
+    pub year: u64
+    /// "96 kHz / 24-bit", "FLAC" and "96 kHz".
+    pub format: str
+    pub kind: str
+    pub rate: str
+    /// Of its cover; none: black, white or grey.
+    pub hue: Option<f64>
+    pub bpm: Option<f64>
+    /// 0 is C major, 12 C minor.
+    pub key: Option<u64>
+    pub songs: Vec<Song>
+}
+
+pub struct Shelf {
+    pub albums: Vec<Album>
+    pub folders: Vec<str>
+    /// What it is busy with.
+    pub doing: Option<str>
+    /// A song's album, by its path.
+    priv home: Map<str, u64>
+}
+
+pub fn Shelf.new(move albums: Vec<Album>, move folders: Vec<str>) -> Shelf {
+    let home: Map<str, u64> = Map.new()
+    for i in 0..albums.len() { for s in albums[i].songs { home.insert(s.path.clone(), i) } }
+    Shelf { albums, folders, doing: .None, home }
+}
+
+/// The place in `albums` of the one this song is in.
+pub fn Shelf.with(s: Shelf, path: str) -> Option<u64> { s.home.lookup(path) }
+
+const FIRST: [str; 16] = ["Amber", "Broken", "Cobalt", "Distant", "Early", "Folded", "Golden", "Hollow", "Idle", "Jade", "Kinder", "Lunar", "Mellow", "Northern", "Open", "Paper"]
+const SECOND: [str; 14] = ["Bridge", "Café", "Dial", "Engine", "Field", "Garden", "Harbour", "Island", "Lantern", "Mirror", "Orbit", "Signal", "Tide", "Window"]
+const PLAYERS: [str; 11] = ["Test Quartet", "The Sample Rates", "Ana Example", "Placeholder Five", "Mock Orchestra", "Dummy Head", "Low Pass", "Unit Circle", "Björk Nobody", "The Fixtures", "Null Island Trio"]
+const GENRES: [str; 6] = ["Jazz", "Electronic", "Classical", "Hip-Hop", "Folk", "Ambient"]
+const FORMATS: [(str, str, str); 4] = [("96 kHz / 24-bit", "FLAC", "96 kHz"), ("44.1 kHz / 16-bit", "FLAC", "44.1 kHz"), ("192 kHz / 24-bit", "ALAC", "192 kHz"), ("DSD64", "DSF", "DSD64")]
+const SHORT: [str; 4] = ["FLAC 24/96", "FLAC 16/44.1", "ALAC 24/192", "DSD64 (beta)"]
+
+/// `n` albums of ten songs; the same ones each time.
+pub fn made_up(n: u64) -> Vec<Album> {
+    let out: Vec<Album> = []
+    for d in 0..n {
+        let artist = PLAYERS[d % 11].clone()
+        let title = "${FIRST[d * 5 % 16]} ${SECOND[d * 3 % 14]}${if d < 112 { "" } else { " ${d / 112 + 1}" }}"
+        let bpm = 72.0 + (d * 29 % 96).to_f64()
+        let songs: Vec<Song> = []
+        for i in 0..10u64 {
+            let k = d * 10 + i
+            songs.push(.{
+                path: "/Music/$artist/$title/${if i < 9 { "0" } else { "" }}${i + 1}.flac", title: "${FIRST[k * 7 % 16]} ${SECOND[k * 5 % 14]}"
+                artist: if i == 4 && d % 3 == 0 { "$artist, ${PLAYERS[(d + 4) % 11]}" } else { artist.clone() }
+                track: i + 1, seconds: (90 + k * 37 % 400).to_f64(), bpm: .Some(bpm + (i % 3).to_f64())
+            })
+        }
+        let (format, kind, rate) = FORMATS[d % 4]
+        out.push(.{
+            id: d, title, artist, genre: GENRES[d * 7 % 6].clone(), year: 1958 + d * 11 % 66, format: format.clone(), kind: kind.clone(), rate: rate.clone()
+            hue: if d % 9 == 8 { .None } else { .Some((d * 37 % 100).to_f64() / 100.0) }, bpm: .Some(bpm), key: .Some(d * 5 % 24), songs
+        })
+    }
+    out
+}
+
+/// A song as the player's list shows it.
+pub fn Shelf.track(s: Shelf, path: str) -> Option<player.Track> {
+    let .Some(a) = s.with(path) else { return .None }
+    let album = s.albums[a]
+    let .Some(i) = album.songs.find_index({ x => x.path == path }) else { return .None }
+    let x = album.songs[i]
+    .Some(player.Track { path: path.clone(), title: x.title.clone(), artist: x.artist.clone(), album: album.title.clone(), format: SHORT[album.id % 4].clone(), seconds: x.seconds })
+}
+
+/// For choosing.
+pub fn Shelf.songs(s: Shelf) -> Vec<player.Song> {
+    let all: Vec<player.Song> = []
+    for a in s.albums { for x in a.songs { all.push(.{ path: x.path.clone(), title: x.title.clone(), artist: x.artist.clone(), album: a.title.clone(), genre: a.genre.clone(), bpm: x.bpm }) } }
+    all
+}

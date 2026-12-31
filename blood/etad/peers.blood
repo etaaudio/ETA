@@ -1,0 +1,105 @@
+/// Receivers heard in the last minute, for `peers`, `pair <id>` and the switch to another one. Only bookkeeping.
+namespace etad
+
+const PEERS_MAX: u64 = 16
+const PEER_AGE_NS: u64 = 60_000_000_000
+
+/// `Gone`: switched off, not answering [SPEC 11.6].
+@derive(Copy, Eq, Show)
+pub enum Standing { Paired, Available, Refused, Discovered, Gone }
+
+priv fn Standing.name(s: Standing) -> str {
+    match s { .Paired => "paired", .Available => "available", .Refused => "refused", .Discovered => "discovered", .Gone => "not answering" }
+}
+
+@derive(Eq)
+pub struct Peer {
+    /// [[NO_MAC]]: only announced, never heard.
+    pub mac: [u8; 6]
+    pub id: Option<[u8; 16]>
+    pub name: str
+    /// Its DAC's.
+    pub detail: str
+    /// When last heard.
+    pub standing: Standing
+    /// The interface it was heard on.
+    pub on: Option<u64>
+    pub last: u64
+    /// Its last CAPS: only that says who it is (a STATUS has no DEVICE_ID).
+    pub caps_at: u64
+    /// It answers CAPS since then, without a pause ([[LAPSE]]).
+    pub since: u64
+    /// It plays from a sender, and when it last did.
+    pub busy: bool
+    pub busy_at: u64
+}
+
+pub fn Peer.new() -> Peer {
+    Peer { mac: NO_MAC, id: .None, name: "", detail: "", standing: .Available, on: .None, last: 0, caps_at: 0, since: 0, busy: false, busy_at: 0 }
+}
+
+/// What `pair` takes: its DEVICE_ID if it sent one, else its address.
+pub fn Peer.key(p: Peer) -> str { if p.id is .Some(id) { std.enc.hex_str(id) } else { mac_text(p.mac) } }
+
+/// The newest first.
+pub struct Peers {
+    pub list: Vec<Peer>
+}
+
+pub fn Peers.new() -> Peers { Peers { list: [] } }
+
+/// What a message says of a receiver. `.None`: it doesn't say, and what was known stays.
+pub struct Heard {
+    pub mac: [u8; 6]
+    pub id: Option<[u8; 16]>
+    pub standing: Standing
+    pub name: Option<str>
+    pub detail: Option<str>
+    pub on: Option<u64>
+}
+
+/// Puts the receiver in front. It is found by DEVICE_ID, whatever its address, else by address (a NOT_PAIRED carries no ID). Full: the oldest goes.
+pub fn Peers.note(mut l: Peers, h: Heard, now: u64) {
+    let at: Option<u64> = .None
+    if h.id is .Some(_) { at = l.list.find_index { p => p.id == h.id } }
+    if at.is_none() && h.mac != NO_MAC { at = l.list.find_index { p => p.mac == h.mac && !(h.id.is_some() && p.id.is_some()) } }
+    let p = if at is .Some(i) { l.list.remove(i) ?? Peer.new() } else { Peer.new() }
+    if h.mac != NO_MAC { p.mac = h.mac }
+    if h.id.is_some() { p.id = h.id }
+    p.standing = h.standing
+    if h.on.is_some() { p.on = h.on }
+    p.last = now
+    if h.name is .Some(s) { p.name = s.clone() }
+    if h.detail is .Some(s) { p.detail = s.clone() }
+    if l.list.len() == PEERS_MAX { l.list.truncate(l.list.len() - 1) }
+    let _ = try l.list.insert(0, p)
+}
+
+pub fn Peers.age(mut l: Peers, now: u64) {
+    while !l.list.is_empty() && now.wrapping_sub(l.list[l.list.len() - 1].last) > PEER_AGE_NS { l.list.truncate(l.list.len() - 1) }
+}
+
+pub fn Peers.find(l: Peers, key: str) -> Option<u64> { l.list.find_index { p => p.key() == key } }
+
+/// The `peers` reply, without what [[Control.peers_json]] adds.
+pub fn Peers.json(l: Peers, pair: Option<Pair>, pair_name: str, now: u64) -> str {
+    let o = "{\"ok\":true,\"paired\":"
+    if pair is .Some(p) {
+        let m = mac_text(p.mac)
+        o.push("{\"id\":\"${if p.id is .Some(id) { std.enc.hex_str(id) } else { m }}\",\"mac\":\"$m\",\"name\":${quoted(pair_name)}}")
+    } else {
+        o.push("null")
+    }
+    o.push(",\"seen\":[")
+    for i in 0..l.list.len() {
+        let p = l.list[i]
+        let ours = pair is .Some(q) && (if q.id.is_some() && p.id.is_some() { q.id == p.id } else { p.mac != NO_MAC && q.mac == p.mac })
+        // paired is always relative to now
+        let s: Standing = if ours { .Paired } else if p.standing == .Paired { .Available } else { p.standing }
+        o.push("${if i == 0 { "" } else { "," }}{\"id\":\"${p.key()}\",\"mac\":\"${if p.mac == NO_MAC { "" } else { mac_text(p.mac) }}\"")
+        o.push(",\"name\":${quoted(p.name)},\"detail\":${quoted_plain(p.detail)},\"status\":\"${s.name()}\"")
+        o.push(",\"last_seen_s\":${fixed(now.wrapping_sub(p.last).to_f64() / 1e9, 1)}}")
+    }
+    o.push("]}\n")
+    o
+}

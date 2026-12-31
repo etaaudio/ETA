@@ -1,0 +1,205 @@
+namespace app.tests
+
+test "a click on a song plays it, and the list goes on from there" {
+    let s = app.stage.new(30)
+    assert s.w.player.playing() is .None && s.w.coming() >= 20
+    let want = s.w.player.list.rows[2].track.clone()
+    s.click(app.stage.row(3))
+    assert s.w.player.playing() is .Some(t) && t.id == want.id
+    // what was before it doesn't show any more
+    assert s.w.first() == 2
+    let said = s.says(app.stage.row(1))
+    assert said.contains("Playing, ${want.title}, ${want.artist}") && said.contains(want.album) && said.contains(want.format)
+    assert s.says(app.stage.row(2)).contains("Picked by Mix")
+}
+
+test "Space and the button play and pause, Stop is there only while there is something to stop" {
+    let s = app.stage.new(30)
+    let foot = app.stage.foot()
+    assert s.says(foot.child("play")).contains("Play") && !s.there(foot.child("stop"))
+    let before = s.scene.rect_of(foot.child("play"))
+    s.press(.Space)
+    assert s.w.player.plays() && s.says(foot.child("play")).contains("Pause") && s.there(foot.child("stop"))
+    // the other buttons stay where they are as it comes
+    assert s.scene.rect_of(foot.child("play")) == before
+    s.press(.Space)
+    assert s.w.player.paused() && s.says(app.stage.row(1)).contains("Paused")
+    s.click(foot.child("play"))
+    assert s.w.player.plays()
+    let first = s.w.player.playing()
+    s.click(foot.child("next"))
+    assert s.w.player.playing() is .Some(t) && first is .Some(f) && t.id != f.id
+    s.click(foot.child("stop"))
+    assert !s.w.player.busy() && !s.there(foot.child("stop")) && s.w.quality() == "Stopped"
+}
+
+test "the line shows where the song is; a click, a drag and the arrows move in it" {
+    let s = app.stage.new(30)
+    let line = app.stage.foot().child("what").child("line")
+    s.press(.Space)
+    s.passes(65.0)
+    let (at, long) = s.w.where_at()
+    assert at == 65.0 && long > 80.0
+    assert s.says(line).contains("Position") && s.says(line).contains("1:05 of ${app.mmss(long)}")
+    let .Some(r) = s.scene.rect_of(line) else { assert false }
+    s.click_at(r.x + r.w / 2.0, r.y + 7.0)
+    assert (s.w.where_at().0 - long / 2.0).abs() < 1.0
+    // while it is dragged the clock follows the pointer, and the song goes on where it was
+    s.act(.Down { x: r.x + 10.0, y: r.y + 7.0 })
+    s.act(.Move { x: r.x + r.w * 0.25, y: r.y + 40.0 })
+    assert s.w.scrub is .Some(x) && (x - long / 4.0).abs() < 1.0 && s.w.where_at().0 > long / 3.0
+    s.act(.Up { x: r.x + r.w * 0.25, y: r.y + 40.0 })
+    assert (s.w.where_at().0 - long / 4.0).abs() < 1.0
+    s.tell(.Sought(s.w.scrub ?? 0.0))
+    assert s.w.scrub is .None
+    let was = s.w.where_at().0
+    s.act(.Focus { id: line })
+    s.press(.Right)
+    assert (s.w.where_at().0 - was - 10.0).abs() < 0.01
+    s.tell(.Sought(s.w.scrub ?? 0.0))
+    s.press(.Left)
+    s.tell(.Sought(s.w.scrub ?? 0.0))
+    s.press(.Left)
+    assert (s.w.where_at().0 - was + 10.0).abs() < 0.01
+}
+
+test "the end of a song brings the next one, and a stopped one goes on where it was" {
+    let s = app.stage.new(30)
+    s.press(.Space)
+    let .Some(one) = s.w.player.playing() else { assert false }
+    s.passes(one.seconds - 1.0)
+    s.passes(2.0)
+    s.passes(1.0)
+    assert s.w.player.playing() is .Some(t) && t.id != one.id
+    s.passes(40.0)
+    let at = s.w.where_at().0
+    s.click(app.stage.foot().child("stop"))
+    assert s.w.where_at().0 == at && at > 39.0
+    s.press(.Space)
+    assert s.w.where_at().0 == at && s.w.player.plays()
+}
+
+test "Mix, Library, and the radio behind a double-click on Mix" {
+    let s = app.stage.new(30)
+    let pages = app.stage.bar().child("pages")
+    assert s.says(pages.index(0)).contains("selected")
+    s.click(pages.index(1))
+    assert s.w.page == .Library && s.says(pages.index(1)).contains("selected") && !s.says(pages.index(0)).contains("selected")
+    s.click(pages.index(0))
+    assert s.w.page == .Mix
+    s.click(pages.index(0))
+    assert s.w.page == .Radio
+    // a single click later leads back
+    s.click(pages.index(1))
+    s.passes(5.0)
+    s.act(.Activate { id: pages.index(0) })
+    assert s.w.page == .Mix
+    assert s.deck.kept.lookup("showsLibrary") == .Some("false") && s.deck.kept.lookup("showsRadio") == .Some("false")
+}
+
+test "an order leads to the covers; there a second click on Tempo sorts by key, a double-click on Genre by both" {
+    let s = app.stage.new(30)
+    let orders = app.stage.bar().child("orders")
+    s.act(.Activate { id: orders.index(1) })
+    assert s.w.page == .Library && s.w.order == .Tempo
+    s.act(.Activate { id: orders.index(1) })
+    assert s.w.order == .Key && s.says(orders.index(1)).contains("Key") && s.deck.kept.lookup("libraryOrder") == .Some("Key")
+    s.act(.Activate { id: orders.index(4) })
+    s.act(.Activate { id: orders.index(1) })
+    // which half was used last is remembered
+    assert s.w.order == .Key
+    s.click(orders.index(2))
+    assert s.w.order == .Genre
+    s.click(orders.index(2))
+    assert s.w.order == .Both && s.says(orders.index(2)).contains("selected") && s.says(orders.index(3)).contains("selected")
+    s.act(.Activate { id: orders.index(5) })
+    assert s.deck.kept.lookup("libraryOrder") == .Some("Date") && s.says(orders.index(5)).contains("Decade")
+}
+
+test "a double-click on the cover in the player leads to where the song plays from, one click doesn't" {
+    let s = app.stage.new(30)
+    s.press(.Space)
+    s.tell(.Show { page: .Library, twice: false })
+    let cover = app.stage.foot().child("cover")
+    s.click(cover)
+    assert s.w.page == .Library
+    s.click(cover)
+    assert s.w.page == .Mix
+    // the names lead to the album
+    s.click(app.stage.foot().child("what").child("words").child("names"))
+    assert s.w.page == .Library && s.w.player.playing() is .Some(t) && s.w.opened == s.w.shelf.with(t.path)
+}
+
+test "a click beside the head leads to the library, one on its parts does what they are for" {
+    let s = app.stage.new(30)
+    let head = app.stage.row(0).child("head")
+    s.click(head.child("cover"))
+    assert s.w.page == .Mix
+    s.click(head.child("names").child("buttons").child("play"))
+    assert s.w.page == .Mix && s.w.player.plays()
+    s.click(app.stage.row(0).child("moods").index(2))
+    assert s.w.page == .Mix && s.w.player.mood == .Energetic && s.says(app.stage.row(0).child("moods").index(2)).contains("selected")
+    s.click_at(1100.0, 120.0)
+    assert s.w.page == .Library
+}
+
+test "the rings make a new list by a double-click, and by one press without a pointer" {
+    let s = app.stage.new(60)
+    s.press(.Space)
+    let rings = app.stage.row(0).child("moods").child("rings")
+    let old = [r.track.path.clone() for r in s.w.player.list.rows[1..]]
+    s.click(rings)
+    assert [r.track.path.clone() for r in s.w.player.list.rows[1..]] == old && s.w.page == .Mix
+    s.click(rings)
+    let new = [r.track.path.clone() for r in s.w.player.list.rows[1..]]
+    assert new != old
+    s.act(.Activate { id: rings })
+    assert [r.track.path.clone() for r in s.w.player.list.rows[1..]] != new
+}
+
+test "without songs Mix says what to do" {
+    let none = app.stage.new(0, [])
+    let page = app.stage.page().child("none")
+    assert none.says(page.child("title")).contains("Add your music") && none.faults().is_empty()
+    none.act(.Activate { id: page.child("add") })
+    assert none.w.page == .Mix
+    let some = app.stage.new(0)
+    assert some.says(page.child("title")).contains("No songs to choose from")
+}
+
+test "nothing lies on top of something else, wide and small, with a song and without covers" {
+    let s = app.stage.new(30)
+    s.press(.Space)
+    assert s.faults().is_empty()
+    s.act(.Resize { width: 1218.0, height: 560.0 })
+    s.tell(.Sized { w: 1218.0, h: 560.0 })
+    assert s.faults().is_empty()
+    s.tell(.Art)
+    assert s.faults().is_empty() && s.deck.kept.lookup("albumArt") == .Some("false")
+    s.tell(.Leaf(1.0e4))
+    assert s.faults().is_empty()
+}
+
+test "the last song can be scrolled clear of the player" {
+    let s = app.stage.new(30)
+    s.tell(.Leaf(1.0e4))
+    let .Some(r) = s.scene.rect_of(app.stage.row(s.w.coming())) else { assert false }
+    let .Some(p) = s.scene.rect_of(app.stage.foot()) else { assert false }
+    assert r.y + r.h <= p.y
+}
+
+test "words for days, times and numbers" {
+    let zone = time.TimeZone.fixed(3600, "CET")
+    let now = 1_772_582_400.0 + 12.0 * 3600.0   // Mar 4, 2026
+    assert app.last(now - 60.0, now, zone) == "last today" && app.last(now - 86400.0, now, zone) == "last yesterday"
+    assert app.last(now - 3.0 * 86400.0, now, zone) == "last Mar 1" && app.last(now - 90.0 * 86400.0, now, zone) == "last Dec 4, 2025"
+    assert app.mmss(0.0) == "0:00" && app.mmss(187.9) == "3:07" && app.mmss(6000.0) == "100:00" && app.mmss(std.f64.NAN) == "0:00"
+    assert app.many(1, "song") == "1 song" && app.many(12_045, "album") == "12,045 albums" && app.hours(7500.0) == "2 h 5 min" && app.hours(59.0) == "0 min"
+}
+
+test "the settings of 2.8.1 are read" {
+    let make = [("albumArt", "false"), ("libraryOrder", "Genre + Format"), ("showsRadio", "true")]
+    let p = player.Player.new({ _k => .None }, move std.rand.seeded(1))
+    let w = app.Window.new(move p, app.Shelf.new([], []), time.TimeZone.utc(), 0.0, { s => (make.find_index({ m => m.0 == s.key() })).map({ move i => make[i].1.clone() }) })
+    assert !w.art && w.order == .Both && w.page == .Radio && w.cards
+}

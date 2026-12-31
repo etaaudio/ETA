@@ -1,0 +1,101 @@
+/// The suggestions add-on: which one, its version, and a question to it. It runs as `eta-suggest radio` for each question (see mix.blood).
+namespace player.addon
+
+/// For questions, in seconds; its version gets 5.
+pub const LIMIT: f64 = 20.0
+const MOST: u64 = 4 << 20
+
+/// asked: ETA_SUGGEST_BIN, if it is set. Else the one that came with ETA Player, which its updates replace, or the user's own in the add-ons' folder, which
+/// they leave alone: that one only if it is known to be newer, so that an old download never hides a newer one. Any of them only if it is trusted: it runs
+/// with the player's permission to read the music. older: whether the first of two versions is.
+pub fn find(asked: Option<str>, bundled: Option<str>, own: str, trusted: str -> bool, older: (str, str) -> bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { player.NoSongs } {
+    let all: Vec<str> = []
+    if asked is .Some(a) { all.push(a.clone()) } else {
+        if bundled is .Some(b) { all.push(b.clone()) }
+        all.push(own.clone())
+    }
+    let there: u64 = 0
+    let good: Vec<str> = []
+    for a in all {
+        if !can_start(a) { continue }
+        there += 1
+        if trusted(a) { good.push(a.clone()) }
+    }
+    if good.is_empty() { if there == 0 { fail .Missing } else { fail .Unsigned } }
+    if good.len() == 2 && version(good[0]) is .Some(its) && version(good[1]) is .Some(mine) && older(its, mine) { good[1].clone() } else { good[0].clone() }
+}
+priv fn can_start(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(s) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) else { return false }
+    s.kind == .File && s.mode & 0o111 != 0
+}
+
+/// What `eta-suggest version` says: {"version":1,"engine":"0.1.0"}. None: it isn't known, or answers in a way this player doesn't know. Only of one that is
+/// trusted, as it is run.
+pub fn version(exe: str) -> Option<str> needs { std.sys.Process, std.sys.Clock } {
+    let .Ok(r) = try run(exe, "version", [], 5.0) else { return .None }
+    let .Ok(v) = try std.json.Value.parse_bytes(r.1) else { return .None }
+    if r.0 != .Some(0) || !(v.get_view("version") is .Some(n) && n.as_f64() == .Some(1.0)) { return .None }
+    let .Some(engine) = v.get_view("engine") else { return .None }
+    let .Some(s) = engine.as_str() else { return .None }
+    if is_version(s) { .Some(s) } else { .None }
+}
+
+/// "1.2.0", or "1.2.0-beta.3".
+priv fn is_version(s: str) -> bool {
+    let cut = std.bytes.find_byte(s, 0, s.len(), '-')
+    let numbers = s[..cut].clone()
+    for part in numbers.split(".") { if part.is_empty() || !std.bytes.of_str(part).all({ c => c >= '0' && c <= '9' }) { return false } }
+    cut == s.len() || cut + 1 < s.len() && std.bytes.of_str(s[cut + 1..]).all({ c => c == '.' || std.text.is_ascii_alnum(c) })
+}
+
+/// Blocks until it has answered, at most `limit` seconds: never on the window's thread. At least one song.
+pub fn ask(exe: str, r: player.Request, limit: f64) -> Vec<player.Suggested> needs { std.sys.Process, std.sys.Clock } fails { player.NoSongs } {
+    let (code, said) = run(exe, "radio", std.bytes.of_str(r.json()), limit)?
+    r.answer(code, said)?
+}
+
+/// How it ended (none: a signal did it), and what it said. Whatever goes wrong or takes too long, it is over afterwards, with all it started.
+priv fn run(exe: str, order: str, question: [u8], limit: f64) -> (Option<u8>, Vec<u8>) needs { std.sys.Process, std.sys.Clock } fails { player.NoSongs } {
+    let cmd = std.sys.command(exe)
+    cmd.args.push(order.clone())
+    let p = std.sys.spawn_io(cmd, .{ stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }) catch { _ => fail .Failed }
+    let r = try talk(mut p, question, std.sys.Clock.now() + (limit * 1e9).to_u64())
+    p.abort()
+    r?
+}
+priv fn talk(mut p: std.sys.IoChild, question: [u8], end: u64) -> (Option<u8>, Vec<u8>) needs { std.sys.Process, std.sys.Clock } fails { player.NoSongs } {
+    let said = std.bytes.Bytes.new()
+    let sent: u64 = 0
+    let writing = true
+    // both ways in turns, as each side may wait for the other
+    loop {
+        let left = end.saturating_sub(std.sys.Clock.now())
+        if left == 0 { fail .Failed }
+        let full = false
+        if writing {
+            let more = p.write_some(question[sent..]) catch {
+                e => if e.kind == .WouldBlock {
+                    full = true
+                    0
+                } else {
+                    // it may end before it has read everything
+                    question.len() - sent
+                }
+            }
+            sent += more
+            if sent == question.len() {
+                p.close_stdin()
+                writing = false
+            }
+        }
+        let wait: u64 = if !writing { left } else if full { 5_000_000 } else { 0 }
+        let n = p.read_stdout_within(mut said, std.num.min(left, wait)) catch {
+            e => if e.kind == .TimedOut { continue } else { fail .Failed }
+        }
+        if n == 0 { break }
+        if said.len() > MOST { fail .Failed }
+    }
+    let exit = p.wait_within(end.saturating_sub(std.sys.Clock.now())) catch { _ => fail .Failed }
+    let .Some(how) = exit else { fail .Failed }
+    (if how is .Code { code } { .Some(code) } else { .None }, std.bytes.Bytes.into_vec(move said))
+}

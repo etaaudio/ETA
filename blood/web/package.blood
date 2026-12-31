@@ -1,0 +1,6 @@
+/// Questions to web servers, for ETA Player. The only package of the player that asks the internet.
+Package {
+    name: "web"
+    version: "2.8.1"
+    caps: [.Clock, .Process]
+}

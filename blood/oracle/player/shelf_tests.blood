@@ -1,0 +1,379 @@
+/// Albums, orders, search and suggestions of 2.8.1's C and of the Blood code, on the same thousands of made-up songs.
+namespace oracle.player.shelf
+
+extern service Shelf {
+    fn open(songs: [u8], editions: bool) -> () = "c_shelf_open"
+    fn album(all: bool, i: u32, mut out: [u8]) -> i32 = "c_shelf_album"
+    fn home(i: u32) -> i32 = "c_shelf_home"
+    fn row(query: [u8], order: u32, mut out: [u8]) -> i32 = "c_shelf_row"
+    fn hints(query: [u8], mut out: [u8]) -> i32 = "c_shelf_hints"
+    fn boxes(query: [u8]) -> i32 = "c_shelf_boxes"
+    fn json(mut out: [u8]) -> i32 = "c_shelf_json"
+}
+
+/// In the order of 2.8.1's numbers.
+const ORDERS: [library.order.Order; 8] = [.Colour, .Tempo, .Genre, .Format, .Both, .Key, .Artist, .Date]
+const ARTISTS: [str; 12] = ["Odalys Verne", "Copper Fable", "Blöma", "The Beacons", "Beacons", "Trio Marlow Finch", "Finch, Marlow", "Marlow Finch", "Velvet Parallax", "2nd Tide", "", "Salt/Pine"]
+const NAMES: [str; 14] = ["Harbour of Blue", "Ultramarine", "Kaleido", "Green Room", "Undertow", "Citrus Hours", "Red Clay & Radio", "1967: Citrus Weather", "Paper Moonrise", "Hits", "Partners", "Odalys", "Best of 1974", "Émigré"]
+const KINDS: [str; 22] = [
+    "", "", "", "", "", "", " (Deluxe Edition)", " [2009 Remaster]", " [2009 Mono Remaster]", " [2009 Stereo Remaster]", " [MFSL]", " (Live)", " (Mono)", " (2022 Mix)", " (Bonus Disc)", " - RCA", " Volume 1", " Volume 2"
+    " (Disc 1)", " (Disc 2)", " [Disc 2 of 2]", " CD1"
+]
+const WORDS: [str; 24] = [
+    "North", "Window", "Blue", "Shift", "Parallax", "Undertow", "Tíde", "Rope", "Traffic", "Slow", "Painter's", "Holiday", "Lamplighter", "Room", "Intro", "Ash", "Pepper", "Dawn", "Noon", "Dusk", "Red", "Hat", "Symphony", "Nacht"
+]
+const GENRES: [str; 12] = ["Jazz", "jazz", "Hip-Hop", "hip hop", "HipHop", "House; Pop", "House", "Électro", "", "Rock/Pop", "; Folk; Jazz", "Drum & Bass"]
+
+priv fn any(mut r: std.rand.Rng, all: [str]) -> str { all[r.below(all.len())].clone() }
+priv fn often(mut r: std.rand.Rng, percent: u64) -> bool { r.below(100) < percent }
+
+/// The songs of a library of folders as people have them: albums, discs, copies in other formats, editions, loose songs, wrong tags. A line for each as the C
+/// reads it, and the same for Blood.
+priv struct Made {
+    lines: str
+    songs: Vec<player.album.Song>
+    looks: Map<str, player.album.Look>
+}
+priv fn pic(n: u64) -> Vec<u8> { Vec.from_fn(432, { i => ((i * n * 37 + n * 90) % 200).to_u8() }) }
+
+/// `discs`: some folders are called CD 1 and some titles say (Disc 2).
+priv fn made(mut r: std.rand.Rng, folders: u64, discs: bool) -> Made {
+    let paths: Set<str> = Set.new()
+    let m = Made { lines: "", songs: [], looks: Map.new() }
+    let titles: Vec<Vec<str>> = [[any(mut r, WORDS), any(mut r, WORDS), any(mut r, WORDS), any(mut r, WORDS), any(mut r, WORDS), any(mut r, WORDS), any(mut r, WORDS)] for _ in 0..NAMES.len()]
+    for i in 0..folders {
+        let n = r.below(NAMES.len())
+        let by = if often(mut r, 70) { ARTISTS[n % ARTISTS.len()].clone() } else { any(mut r, ARTISTS) }
+        let loose = often(mut r, 12)
+        // in a large library the same names don't come again and again: the C looks at the first 1000 songs of an album only
+        let more = if folders > 100 { "${WORDS[i / 40 % 24]} ${WORDS[i / 960]} " } else { "" }
+        let album = if loose && often(mut r, 60) { "" } else { "$more${NAMES[n]}${if discs { any(mut r, KINDS) } else { any(mut r, KINDS[..KINDS.len() - 4]) }}" }
+        let dir = if loose { "/m/Unsorted/${if often(mut r, 50) { "Loose songs" } else { "Mixes" }}/F$i" } else if often(mut r, 15) { "/m/away/$i" } else if discs && often(mut r, 20) { "/m/Box ${r.below(6)}/CD ${1 + r.below(3)}" } else if often(mut r, 5) { "/m/MFSL/$i" } else { "/m/${by.replace("/", "_")}/$i" }
+        let kind = r.below(8)
+        let (name, rate, bits): (str, u32, u32) = match kind { 0 | 1 | 2 => ("FLAC", 44_100, 16), 3 => ("FLAC", 96_000, 24), 4 => ("DSF", 2_822_400, 1), 5 => ("MP3", 44_100, 0), 6 => ("AAC", 48_000, 0), _ => ("WAV", 192_000, 24) }
+        let look = if folders > 100 { 8 } else { r.below(10) }
+        let cover = if often(mut r, 60) { n + 3 } else { r.below(30) + 3 }
+        let hue = if r.below(4) == 0 { -1.0 } else { r.below(100).to_f64() / 100.0 }
+        let light = r.below(100).to_f64() / 100.0
+        let year = if often(mut r, 80) { 1959 + r.below(60).to_i64() } else { 0 }
+        let day = if year > 0 && often(mut r, 50) { 100 * (1 + r.below(12).to_i64()) + r.below(29).to_i64() } else { 0 }
+        let genre = any(mut r, GENRES)
+        let longer = if often(mut r, 80) { 0.0 } else { r.below(12).to_f64() }
+        let first = if often(mut r, 95) { 1u64 } else { 1400 }
+        let extra = if often(mut r, 85) { "" } else { any(mut r, [" - Remastered 2009", " (Live)", " (Mono)"]) }
+        for t in 0..1 + r.below(7) {
+            let s = player.album.Song {
+                path: "$dir/${if often(mut r, 98) { "$t" } else { "Take $t (320)" }}.x", changed: 5.0, title: "${if often(mut r, 92) { titles[n][t].clone() } else { any(mut r, WORDS) }}${if folders > 100 { " $more" } else { "" }}$extra", artist: if often(mut r, 92) { by.clone() } else { any(mut r, ARTISTS) }
+                album: album.clone(), album_artist: if often(mut r, 10) { by.clone() } else { "" }, genre: if often(mut r, 85) { genre.clone() } else { any(mut r, GENRES) }, composer: if often(mut r, 20) { any(mut r, ARTISTS) } else { "" }
+                year: if year > 0 && often(mut r, 90) { .Some(year) } else { .None }, day: .Some(day), track: .Some(if often(mut r, 95) { (first + t).to_i64() } else { 1 }), seconds: 200.0 + t.to_f64() * 7.0 + longer
+                bpm: if often(mut r, 70) { .Some(70.0 + r.below(900).to_f64() / 10.0) } else { .None }, format: .Some(.{ kind: name.clone(), rate: rate, bits: bits, channels: 2 }), key: if often(mut r, 80) { .Some(r.below(25).to_i64() - 1) } else { .None }
+                kbps: if bits == 0 { .Some([128i64, 256, 320][r.below(3)]) } else { .None }
+            }
+            if s.year.is_none() { s.day = .Some(0) }
+            if !paths.insert(s.path.clone()) { continue }
+            let id = s.album_id()
+            // the first songs of an album bring its look, for both
+            let fresh = !m.looks.contains(id) && look < 9
+            if fresh { m.looks.insert(move id, .{ hue: if hue < 0.0 { .None } else { .Some(hue) }, light: light, small: if look < 8 { .Some(pic(cover)) } else { .None } }) }
+            let key = s.key ?? -2
+            m.lines.push("${s.path}\u{1f}${s.title}\u{1f}${s.artist}\u{1f}${s.album}\u{1f}${s.album_artist}\u{1f}${s.genre}\u{1f}${s.composer}\u{1f}${s.year ?? 0}\u{1f}${s.day ?? -1}\u{1f}${s.track ?? 0}\u{1f}${s.seconds}\u{1f}${s.bpm ?? 0.0}\u{1f}$key\u{1f}${s.kbps ?? 0}\u{1f}$name\u{1f}$rate\u{1f}$bits\u{1f}")
+            if fresh { m.lines.push("$hue\u{1f}$light\u{1f}${if look < 8 { cover } else { 0 }}\n") } else { m.lines.push("-\u{1f}0\u{1f}0\n") }
+            m.songs.push(move s)
+        }
+    }
+    m
+}
+
+priv fn six(x: f64) -> str { std.text.show(std.f64.round(x * 1e4) / 1e4) }
+
+/// As c_shelf_album says it.
+priv fn told(s: player.album.Songs, a: player.album.Album, all: bool) -> str {
+    let day = if a.year.is_some() { a.day } else { 0 }
+    let out = "${a.title}|${a.artist}|${a.genre}|${a.genre_id}|${a.format}|${a.kind}|${a.section}|${if a.look is .Some(l) { l.name() } else { "No cover" }}|${a.year ?? 0}|$day|${if a.is_singles() { "" } else { a.filed }}|${a.key ?? -1}|"
+    out.push(if a.look.is_some() { s.get(a.pictured()).path } else { "" })
+    if !all { out.push(match a.odd(s) { .Not => "|odd 0", .High(_) => "|odd 1", .Same(_, _) => "|odd 2" }) }
+    for v in a.versions {
+        let (from, to) = a.version(v)
+        out.push("|$from-$to ${if a.versions.len() > 1 { a.heading(s, v) } else { "" }}")
+    }
+    for o in ORDERS { out.push("|${player.order.shelf(o, a)}") }
+    for i in a.songs { out.push("\n${s.get(i).path}") }
+    out
+}
+/// The C's without the two numbers it prints its own way: tempo and worth, which are compared as numbers.
+priv fn split(c: str) -> (str, f64, f64) {
+    let line = c.split("|")
+    let (bpm, worth) = (std.num.parse_f64(line[12]) ?? -9.0, std.num.parse_f64(line[13]) ?? -9.0)
+    (std.text.join([line[i].clone() for i in 0..line.len() if i != 12 && i != 13], "|"), bpm, worth)
+}
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() <= 1e-5 * std.num.max(1.0, b.abs()) }
+
+priv fn differs(mine: str, c: str) -> bool {
+    if mine == c { return false }
+    let (a, b) = (mine.split("\n"), c.split("\n"))
+    let i: u64 = 0
+    while i < a.len() && i < b.len() && a[i] == b[i] { i += 1 }
+    dbg("line $i of ${a.len()}, and of ${b.len()}")
+    if i < a.len() { dbg(a[i].clone()) }
+    if i < b.len() { dbg(b[i].clone()) }
+    true
+}
+
+/// Every album as the C says it.
+priv fn listed(all: bool) -> Vec<str> needs { Shelf } {
+    let b = Vec.filled(1 << 20, 0u8)
+    let out: Vec<str> = []
+    loop {
+        let n = Shelf.album(all, out.len().to_u32(), mut b)
+        if n == -2 { return out }
+        out.push(oracle.player.said(n, b))
+    }
+}
+priv fn least(songs: [str]) -> str { sorted(songs)[0].clone() }
+priv fn sorted(songs: [str]) -> Vec<str> {
+    let row = songs.to_vec()
+    row.sort()
+    row
+}
+/// Its title and its songs. The artist and the genre depend on the order: the first of several.
+priv fn sum(fields: [str], songs: [str]) -> str { "${fields[0]}|${std.text.join(sorted(songs), " ")}" }
+
+/// These albums are the C's: how many have several versions, and how many wrong numbers. `loose`: where discs are, the two apps put the songs of an album
+/// made of several in another order; there only which songs, and the title.
+priv fn alike(s: player.album.Songs, mine: [player.album.Album], all: bool, loose: bool) -> (u64, u64) needs { Shelf } {
+    let theirs: Map<str, str> = Map.new()
+    for text in listed(all) {
+        let songs = text.split("\n")
+        if loose { theirs.insert(least(songs[1..]), sum(text.split("|"), songs[1..])) } else { theirs.insert(songs[1].clone(), text.clone()) }
+    }
+    assert mine.len() == theirs.len()
+    let (versions, odd): (u64, u64) = (0, 0)
+    for a in mine {
+        let text = told(s, a, all)
+        let songs = text.split("\n")
+        if loose {
+            assert !differs(sum(text.split("|"), songs[1..]), theirs.lookup(least(songs[1..])) ?? "")
+            continue
+        }
+        let (theirs, bpm, worth) = split(theirs.lookup(songs[1]) ?? "||||||||||||||")
+        assert !differs(text, theirs) && near(a.bpm ?? 0.0, bpm) && near(a.worth, worth)
+        versions += if a.versions.len() > 1 { 1 } else { 0 }
+        odd += if !all && a.odd(s) != .Not { 1 } else { 0 }
+    }
+    (versions, odd)
+}
+
+test "albums: how songs make them, and which are one" {
+    provide { Shelf } {
+        let (albums, joined, versions, odd): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        for seed in 0u64..300 {
+            let r = std.rand.seeded(seed)
+            let discs = seed % 2 == 0
+            let m = made(mut r, if seed == 299 { 3000 } else { 5 + r.below(60) }, discs)
+            let editions = seed % 3 != 0
+            Shelf.open(oracle.player.zero_ended(m.lines), editions)
+            let looks = std.mem.take(mut m.looks)
+            let s = player.album.Songs.of(m.songs)
+            let parts = player.album.gather(s, looks)
+            let shelf = player.together.of(s, parts, editions, { a => s.get(a.songs[0]).path.contains("/away/") })
+            odd += alike(s, parts, false, false).1
+            versions += alike(s, shelf.albums, true, discs).0
+            albums += parts.len()
+            joined += parts.len() - shelf.albums.len()
+            // the album each folder's is in now; the C says its number in the row
+            if discs { continue }
+            let ours: Map<str, u64> = Map.new()
+            for i in 0..parts.len() { ours.insert(s.get(parts[i].songs[0]).path.clone(), i) }
+            let (each, all) = (listed(false), listed(true))
+            for i in 0..each.len() {
+                let mine = shelf.home.lookup(parts[ours.lookup(each[i].split("\n")[1]) ?? 0].id) ?? ""
+                let at = Shelf.home(i.to_u32())
+                assert at >= 0
+                let first = all[at.to_u64()].split("\n")[1].clone()
+                assert shelf.albums.any({ a => a.id == mine && s.get(a.songs[0]).path == first })
+            }
+        }
+        assert albums > 8000 && joined > 1500 && versions > 300 && odd > 50
+    }
+}
+
+const COLOURS: [str; 12] = ["red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "white", "grey", "gray", "black"]
+const VALUES: [str; 40] = [
+    "color:", "color:bl", "colour:", "genre:", "genre:ja", "genre:hip-hop", "genre:\"hip hop\"", "year:", "year:1997", "year:1960-1979", "year:>2000", "year:<1970", "bpm:", "bpm:120", "bpm:90-120", "bpm:>140", "bpm:<100", "tempo:120-126", "bpm:x"
+    "format:", "format:dsd", "format:dsd64", "format:hi-res", "format:cd", "format:flac", "format:44.1", "format:96", "format:4", "format:mp3", "artist:", "artist:mar", "artist:\"=beacons\"", "artist:\"=marlow finch\"", "composer:", "composer:bloma"
+    "album:", "album:undertow", "title:", "title:ash", "\u{201C}green room\u{201D}"
+]
+
+/// Something people type: a word of the library, whole, in part or with a slip; a filter; a colour; or several.
+priv fn typed(mut r: std.rand.Rng) -> str {
+    let out = ""
+    let n = 1 + r.below(3)
+    for i in 0..n {
+        let w = match r.below(6) {
+            0 | 1 => any(mut r, WORDS)
+            2 => any(mut r, NAMES)
+            3 => any(mut r, ARTISTS)
+            4 => any(mut r, VALUES)
+            _ => if often(mut r, 50) { any(mut r, COLOURS) } else { "color:${any(mut r, COLOURS)}" }
+        }
+        let field = w.contains(":")
+        if !field && often(mut r, 40) { w = std.text.ascii_lower_str(w) }
+        if !field && w.len() > 3 && std.text.is_ascii(w) {
+            let at = 1 + r.below(w.len() - 2)
+            match r.below(8) {
+                0 => w = w[..at + 1].clone()
+                1 => w = "${w[..at]}${w[at + 1..]}"
+                2 => w = "${w[..at]}x${w[at..]}"
+                3 => w = "${w[..at]}q${w[at + 1..]}"
+                4 => w = w.replace(" ", "")
+                _ => {}
+            }
+        }
+        // the C takes a space at the start for a part of the artist's name
+        if w.is_empty() { continue }
+        out.push(w)
+        if i + 1 < n || often(mut r, 30) { out.push(" ") }
+    }
+    out
+}
+
+priv struct Asked {
+    seed: u64
+    q: str
+}
+priv fn answer(q: str, all: player.search.Shelf, o: library.order.Order) -> str {
+    let search = player.search.Search.parse(q)
+    let hits = search.matches(all)
+    let row = search.albums(all, o)
+    let out = ""
+    for i in row {
+        let songs = all.albums[i].songs
+        out.push("${all.songs.get(songs[0]).path}:")
+        let .Some(h) = hits.find_index({ h => h.album == i }) else { return "no hit for album $i" }
+        for k in 0..songs.len() { if hits[h].songs.contains(songs[k]) { out.push("$k,") } }
+        out.push("\n")
+    }
+    let bar = player.order.Strip.of(all.albums, row, o)
+    for s in bar.shelves { out.push("${s.0} ") }
+    // the C has one shelf of nothing
+    out
+}
+/// None for what stands in an order of its own.
+priv fn count(line: str) -> u64 {
+    let f = line.split("|")
+    if f.len() < 3 || line.contains("format:") { 0 } else { std.num.parse_u64(f[2]) ?? 0 }
+}
+/// Of several spellings of a genre each app shows the one it comes to first. Values with as many albums stand by their plain names on the Mac, by what is
+/// shown, with its capitals and quotes, in the C: here in any order.
+priv fn one_spelling(s: str) -> str {
+    let lines = std.text.ascii_lower_str(s).replace("-", "").replace("\"", "").replace(" ", "").split("\n")
+    for i in 1..lines.len() {
+        let k = i
+        while k > 0 && count(lines[k]) > 0 && count(lines[k - 1]) == count(lines[k]) && lines[k] < lines[k - 1] {
+            lines.swap(k, k - 1)
+            k -= 1
+        }
+    }
+    std.text.join(lines, "\n")
+}
+/// The C has no filter for what is on a cover.
+priv fn suggested(q: str, all: player.search.Shelf) -> str {
+    let out = ""
+    for h in player.hints.of(q, all) { if !h.query.ends_with("cover:") { out.push("${h.label}|${h.query}|${h.count}|${if h.look is .Some(l) { l.name() } else { "" }}\n") } }
+    out
+}
+
+test "search: what is found, in every order, and what is suggested" {
+    provide { Shelf } {
+        let b = Vec.filled(1 << 20, 0u8)
+        let (found, hints, slips): (u64, u64, u64) = (0, 0, 0)
+        for seed in 0u64..240 {
+            let r = std.rand.seeded(1000 + seed)
+            let m = made(mut r, if seed == 239 { 3000 } else { 5 + r.below(50) }, false)
+            Shelf.open(oracle.player.zero_ended(m.lines), true)
+            let s = player.album.Songs.of(m.songs.clone())
+            let albums = player.together.of(s, player.album.gather(s, m.looks), true, { a => s.get(a.songs[0]).path.contains("/away/") }).albums
+            let words = player.words.Words.of(s, albums)
+            let all = player.search.Shelf { songs: s.clone(), albums: albums.clone() }
+            let fast = player.search.Shelf { songs: move s, albums: move albums, words: .Some(move words) }
+            for i in 0..80 {
+                let q = if i == 0 { "" } else { typed(mut r) }
+                let z = oracle.player.zero_ended(q)
+                let o = r.below(8)
+                let theirs = oracle.player.said(Shelf.row(z, o.to_u32(), mut b), b)
+                let mine = answer(q, all, ORDERS[o])
+                if differs(mine, theirs) {
+                    dbg("$seed '$q' order $o")
+                    assert false
+                }
+                // the word list knows no slip that joins two words, as "HarbourofBlue": nothing is found then, on the Mac too
+                slips += if answer(q, fast, ORDERS[o]) != mine { 1 } else { 0 }
+                found += if theirs.contains(":") { 1 } else { 0 }
+                let theirs = oracle.player.said(Shelf.hints(z, mut b), b)
+                // with nothing typed the Mac has the cover in place of the format
+                if !q.is_empty() && differs(one_spelling(suggested(q, all)), one_spelling(theirs)) {
+                    dbg("$seed hints '$q'")
+                    assert false
+                }
+                hints += if theirs.is_empty() { 0 } else { 1 }
+                let (boxes, _) = player.hints.boxes(q)
+                assert std.text.join(boxes, "").len().to_i32() == Shelf.boxes(z)
+            }
+        }
+        assert found > 8000 && hints > 3000 && slips < 400
+    }
+}
+
+/// The lists of the saved library that the suggestions add-on looks at, which 2.8.1's Windows app writes for it as the Mac has them.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ForAddon {
+    folders: Vec<str>
+    path: Vec<str>
+    title: Vec<str>
+    artist: Vec<str>
+    album: Vec<str>
+    album_artist: Vec<str>
+    genre: Vec<str>
+    seconds: Vec<f64>
+    bpm: Vec<Option<f64>>
+    @std.Json(rename: "lookID") look_id: Vec<str>
+    hue: Vec<Option<f64>>
+    light: Vec<f64>
+    small: Vec<Option<str>>
+}
+/// A line for each song and each look, in the order of their names: each app has them in another one.
+priv fn ForAddon.lines(f: ForAddon) -> Vec<str> {
+    let out = [
+        "${f.path[i]}|${f.title[i]}|${f.artist[i]}|${f.album[i]}|${f.album_artist[i]}|${f.genre[i]}|${f.seconds[i]}|${f.bpm[i] ?? 0.0}" for i in 0..f.path.len()
+    ]
+    // the C knows an album by its name without accents, but writes it with them; the case of its letters is another matter
+    for i in 0..f.look_id.len() { out.push("${player.text.lower(f.look_id[i])}|${f.hue[i] ?? -1.0}|${f.light[i]}|${f.small[i] ?? ""}") }
+    out.sort()
+    out
+}
+
+test "the saved library has the lists the suggestions add-on reads, with the same in them" {
+    provide { Shelf, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let b = Vec.filled(1 << 22, 0u8)
+        for seed in 0u64..60 {
+            let r = std.rand.seeded(5000 + seed)
+            let m = made(mut r, 5 + r.below(60), true)
+            Shelf.open(oracle.player.zero_ended(m.lines), true)
+            let theirs = std.json.decode<ForAddon>(oracle.player.said(Shelf.json(mut b), b))?
+            let x = player.index.Index { folders: ["/m"], looks: m.looks.clone() }
+            for s in m.songs {
+                let song = s.clone()
+                // how many channels a song has isn't kept
+                if s.format is .Some(f) { song.format = .Some(.{ kind: f.kind.clone(), rate: f.rate, bits: f.bits }) }
+                x.songs.insert(s.path.clone(), move song)
+            }
+            let (file, _, _) = player.index.File.open("/lib$seed")
+            file.save(x)?
+            let mine = std.json.decode<ForAddon>(std.sys.Fs.read_text("/lib$seed/library.json")?)?
+            assert !differs(std.text.join(mine.folders, "\n"), std.text.join(theirs.folders, "\n")) && !differs(std.text.join(mine.lines(), "\n"), std.text.join(theirs.lines(), "\n"))
+            let (_, again, saved) = player.index.File.open("/lib$seed")
+            assert saved && again == x
+        }
+    }
+}

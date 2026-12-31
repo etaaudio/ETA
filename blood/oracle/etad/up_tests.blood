@@ -1,0 +1,80 @@
+/// up.blood against 2.8.1's eta_up.h.
+namespace oracle.etad
+
+shareable extern service UpC {
+    fn open(times: u32, dither: i32) -> () = "c_up_open"
+    fn song(from: u32, end: u32) -> () = "c_up_song"
+    fn from(frame: u64) -> u64 = "c_up_from"
+    fn at(frame: u64) -> () = "c_up_at"
+    fn rest() -> u32 = "c_up_rest"
+    fn read(mut out: [u8], n: u32, last: i32) -> u32 = "c_up_read"
+    fn rate(rate: u32, formats: [u8], rates: [u32]) -> u32 = "c_up_rate"
+}
+
+/// The shim's song: its first 40 frames are silent.
+priv struct Song {
+    at: u32
+    end: u32
+}
+
+priv fn Song.more(mut s: Song, mut o: [u8], n: u32) -> u32 {
+    let k = std.num.min(s.end.saturating_sub(s.at), n)
+    for i in 0..2 * k {
+        let v: u32 = if s.at + i / 2 < 40 { 0 } else { (s.at * 2 + i).wrapping_mul(2654435761) }
+        let b = 3 * i.to_u64()
+        o[b] = (v >> 8).to_u8()
+        o[b + 1] = (v >> 16).to_u8()
+        o[b + 2] = (v >> 24).to_u8()
+    }
+    s.at += k
+    k
+}
+
+test "a lossy song at a multiple of its rate: every sample is the C's, over seeks, ends and the next song" {
+    let d = std.rand.seeded(5)
+    let frames: u64 = 0
+    provide { UpC } {
+        let u = etad.up.Up.new()
+        for round in 0..60 {
+            let times: u32 = [2u32, 4, 3][d.below(3)]
+            let dither = d.below(2) == 0
+            u.open(times, dither)
+            UpC.open(times, int(dither))
+            let s = Song { at: 0, end: 500 + d.below(3000).to_u32() }
+            UpC.song(0, s.end)
+            let last = false
+            for _ in 0..12 {
+                if d.below(6) == 0 {
+                    let to = d.below(s.end.to_u64() * times.to_u64() + 50)
+                    assert u.from(to) == UpC.from(to)
+                    s.at = u.from(to).to_u32()
+                    UpC.song(s.at, s.end)
+                    u.at(to, { mut b, n => s.more(mut b, n) })
+                    UpC.at(to)
+                    last = false
+                }
+                let n = d.below(1400).to_u32() + 1
+                let mine: Vec<u8> = Vec.filled(1400 * 6, 0u8)
+                let his: Vec<u8> = Vec.filled(1400 * 6, 0u8)
+                let k = u.read(mut mine, n, last, { mut b, n => s.more(mut b, n) })
+                assert k == UpC.read(mut his, n, int(last))
+                assert mine == his
+                assert u.rest() == UpC.rest().to_u64()
+                frames += k.to_u64()
+                if k < n && !last {
+                    if d.below(2) == 0 {
+                        // the next song goes on where this one ended
+                        s = Song { at: 0, end: 600 }
+                        UpC.song(0, 600)
+                    } else {
+                        last = true
+                    }
+                }
+            }
+        }
+        assert etad.up.rate(44100, [.{ format: .S24, rate: 88200 }]) == UpC.rate(44100, [eta.proto.Format.code(.S24)], [88200])
+        assert etad.up.rate(44100, [.{ format: .S24, rate: 88200 }, .{ format: .S16, rate: 176400 }]) == 88200
+        assert etad.up.rate(48000, []) == 48000
+    }
+    assert frames > 200_000
+}

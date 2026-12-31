@@ -1,0 +1,66 @@
+/// The connection: TLS on the home network, with a line of JSON for each message. The key in the code on the Mac's screen is the TLS key itself (a
+/// pre-shared key), so a phone that never scanned it gets no connection at all.
+namespace remote.link
+
+/// Of the Bonjour service.
+pub const SERVICE: str = "_eta-remote._tcp"
+/// The name that goes with the pre-shared key.
+pub const IDENTITY: str = "eta-remote"
+/// TLS_PSK_WITH_AES_128_GCM_SHA256, a suite of TLS 1.2: a newer version isn't offered. And each connection shows the key anew, without a saved session
+/// or a ticket: on macOS 15 a phone with another key got in with one.
+pub const SUITE: u16 = 0x00a8
+/// TCP asks after 5 seconds of silence, every 2 seconds, 3 times: a phone that left the house. Nothing waits to be sent together.
+pub const IDLE: u64 = 5
+pub const INTERVAL: u64 = 2
+pub const TRIES: u64 = 3
+/// The bell in the Mac's Bluetooth service.
+pub const BELL: str = "6E1D6B0A-52C4-4B0E-9E53-0E7A3C1F2B60"
+
+pub fn new_key() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } {
+    let key: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut key, std.sys.Random.bytes(32)?)
+    key
+}
+
+priv fn mixed(word: str, key: [u8; 32]) -> [u8; 32] {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(word))
+    h.update(key)
+    h.finish()
+}
+
+/// The Bonjour name of the Mac with this key: it tells Macs apart, and gives away neither the Mac's name nor the key.
+pub fn name(key: [u8; 32]) -> str { "ETA ${std.enc.hex_str(mixed("name", key)[..6])}" }
+
+/// The Mac's Bluetooth service, named after the key as well.
+pub fn bell(key: [u8; 32]) -> str {
+    let h = std.text.ascii_upper_str(std.enc.hex_str(mixed("bell", key)[..16]))
+    "${h[..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..]}"
+}
+
+/// What the code on the screen says.
+pub fn code(key: [u8; 32]) -> str { "etaremote://pair?key=${std.enc.hex_str(key)}" }
+
+/// A phone's line may have this many bytes: a longer one ends the connection.
+pub const LINE_MAX: u64 = 1 << 12
+
+/// Bytes from a phone, until they are lines.
+pub struct Lines { priv rest: std.bytes.Bytes }
+pub fn Lines.new() -> Lines { .{ rest: std.bytes.Bytes.new() } }
+
+/// The lines that are whole now, without their ends. None: end the connection.
+pub fn Lines.take(mut l: Lines, bytes: [u8]) -> Option<Vec<Vec<u8>>> {
+    let seen = l.rest.len()
+    l.rest.push_bytes(bytes)
+    let out: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    loop (at: u64 = seen) {
+        let end = std.bytes.find_byte(l.rest, at, l.rest.len(), '\n')
+        if end == l.rest.len() { break }
+        out.push(l.rest.view_of()[from..end].to_vec())
+        from = end + 1
+        continue(end + 1)
+    }
+    l.rest.consume(from)
+    if l.rest.len() > LINE_MAX { .None } else { .Some(out) }
+}

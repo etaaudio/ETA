@@ -1,0 +1,222 @@
+/// `eta-player` shows the window. `eta-player --shot FILE [WORDS]` draws it once without a screen and writes it to FILE as a PNG. WORDS say
+/// what it shows, divided by commas: "light", "empty", "stopped", "noart", "small", "log", "more" ...
+///
+/// Until `etad` and `library` are here it plays made-up songs without a sound ([[app.Deck]]).
+namespace app.main
+
+struct Program {
+    w: app.Window
+    deck: app.Deck
+    /// Time goes by; not for a picture.
+    live: bool
+    /// Covers as they are, as long as `library` has none.
+    covers: Vec<app.Picture>
+    slab: str
+    frame: u64
+}
+
+const W: f32 = 1240.0
+const H: f32 = 760.0
+
+fn shell(p: Program, mut sh: ui.app.Shell<ui.app.Main, app.Msg>) {
+    sh.window_with(ui.app.MAIN, "ETA Player", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: p.w.w, h: p.w.h }, min: .Some(ui.Size { w: 1218.0, h: 560.0 }), toolbar: .Unified {} }
+        theme: if p.w.dark { .Dark } else { .Light }
+        motion: if p.w.still { .Reduced } else { .Full }
+        capacity: 1024
+    })
+    sh.on_change { i => app.Msg.Sized { w: i.w, h: i.h } }
+    if p.live { sh.every("tick", std.time.millis(1000), .Tick(0.0)) }
+    if p.live && p.w.moves() { sh.every("glide", std.time.millis(8), .Browse(.Frame(0.0))) }
+}
+fn paint(_id: ui.app.Main, p: Program, mut v: ui.View<app.Msg>) { app.draw(p.w, mut v) }
+fn now() -> f64 needs { std.sys.Clock } { std.time.wall_ns().to_f64() / 1.0e9 }
+
+/// A made-up cover: two soft bands in the album's colour.
+fn picture(hue: Option<f64>, side: u64, seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(side * side * 4)
+    let (a, b) = if hue is .Some(h) { (app.hsb(h, 0.75, 0.85), app.hsb((h + 0.08) % 1.0, 0.6, 0.35)) } else { (app.grey(0.8), app.grey(0.25)) }
+    for y in 0..side {
+        for x in 0..side {
+            let u = x.to_f32() / side.to_f32() - 0.5
+            let t = y.to_f32() / side.to_f32() - 0.5
+            let ring = std.f32.sin((u * u + t * t) * (20.0 + (seed % 5).to_f32() * 9.0) + u * (seed % 3).to_f32() * 6.0)
+            let c = ui.Color.mix_srgb(a, b, std.f32.clamp(0.5 + ring * 0.4 + t * 0.3, 0.0, 1.0))
+            for z in [c.r, c.g, c.b] { out.push(std.f32.round(std.f32.clamp(if z <= 0.0031308 { z * 12.92 } else { 1.055 * std.f32.pow(z, 1.0 / 2.4) - 0.055 }, 0.0, 1.0) * 255.0).to_u8()) }
+            out.push(255u8)
+        }
+    }
+    out
+}
+
+fn Program.new(words: [str], at: f64) -> Program {
+    let shelf = if has(words, "empty") { app.Shelf.new([], []) } else { app.Shelf.new(app.made_up(60), ["/Music"]) }
+    let p = player.Player.new({ _k => .None }, move std.rand.seeded(7))
+    p.watched = true
+    let w = app.Window.new(move p, move shelf, time.TimeZone.utc(), at, { _s => .None })
+    w.dark = !has(words, "light")
+    w.art = !has(words, "noart")
+    w.w = W
+    w.h = if has(words, "small") { 560.0 } else { H }
+    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0 }
+}
+
+fn stamp(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(t).to_i64() * 1_000_000_000 }) }
+/// Three months of made-up listening, as the log's file has it.
+fn made_up_log(shelf: app.Shelf, at: f64) -> str {
+    let r = std.rand.seeded(21)
+    let out = ""
+    for back in 0..84u64 {
+        let day = at - (83 - back).to_f64() * 86400.0
+        if back < 72 && r.below(5) == 0 { continue }
+        for n in 0..r.below(9) + 2 {
+            let a = shelf.albums[r.below(std.num.min(shelf.albums.len(), 14))]
+            let s = a.songs[r.below(a.songs.len())]
+            let t = stamp(day - 20_000.0 + n.to_f64() * 400.0)
+            out.push("{\"key\":\"${player.log.key(s.path, s.title, s.artist, a.title).replace("\u{1f}", "\\u001f")}\",\"title\":\"${s.title}\",\"artist\":\"${s.artist}\",\"album\":\"${a.title}\",\"start\":\"$t\",\"seconds\":${s.seconds}}\n")
+            if r.below(3) == 0 { out.push("{\"choice\":\"${if r.below(5) == 0 { "skipped" } else { "heard" }}\",\"path\":\"${s.path}\",\"title\":\"${s.title}\",\"artist\":\"${s.artist}\",\"album\":\"${a.title}\",\"mood\":\"balanced\",\"time\":\"$t\"}\n") }
+        }
+    }
+    out
+}
+
+/// The numbers for the cards, when the log has changed.
+fn Program.count(mut p: Program) {
+    p.w.numbers = if p.w.log is .Some(l) && l.speaks() { .Some(player.insights.of(l, p.w.shelf.songs(), p.w.now, p.w.zone, 1)) } else { .None }
+}
+
+const LOG: str = "/listening.jsonl"
+
+fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs } {
+    app.on(mut p.w, move m, mut cmds)
+    p.deck.serve(mut p.w)
+    for d in move std.mem.replace(mut p.deck.asked, move []) {
+        match d {
+            .PauseLog(on) => {
+                let log = std.mem.take(mut p.w.log)
+                if move log is .Some(l) {
+                    l.pause(on)
+                    p.w.log = .Some(l)
+                }
+                p.count()
+            }
+            .ClearLog => {
+                let log = std.mem.take(mut p.w.log)
+                if move log is .Some(l) {
+                    if !l.clear() { p.w.player.message = .Some("The listening log couldn't be deleted.") }
+                    p.w.log = .Some(l)
+                }
+                p.count()
+            }
+            _ => {}
+        }
+    }
+}
+
+fn has(words: [str], one: str) -> bool { words.any({ w => w == one }) }
+
+/// Makes the pictures that the row needs, at most so many of those that stay. True: there are new ones to show.
+fn Program.prepare(mut p: Program, mut sh: ui.Window, most: u64) -> bool needs { ui.WindowHost } {
+    let new = false
+    for b in p.w.bakes(most) {
+        let hue = p.w.shelf.albums[b.album].hue
+        // ponytail: the light is the hue across the wheel; `library` takes it from the cover
+        let light = app.hue_ink(if hue is .Some(h) { .Some((h + 0.45) % 1.0) } else { .Some(0.12) })
+        let x = app.lean(p.covers[b.album], b.lean, if b.lit { .Some(((light.r * 255.0).to_u8(), (light.g * 255.0).to_u8(), (light.b * 255.0).to_u8())) } else { .None }, if b.slot.is_some() { app.GLIDES } else { app.STANDS })
+        let old = p.w.pictures.lookup(b.name()) ?? ui.ImageId.none()
+        p.w.pictures.insert(b.name(), sh.replace_image(old, x.rgba, x.w, x.h))
+        new = true
+    }
+    if p.w.page == .Library && p.w.slab_name() != p.slab {
+        p.slab = p.w.slab_name()
+        let x = p.w.slab()
+        p.w.pictures.insert("slab", sh.replace_image(p.w.pictures.lookup("slab") ?? ui.ImageId.none(), x.rgba, x.w, x.h))
+        new = true
+    }
+    new
+}
+
+/// What the picture is to show, one step after the other.
+fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs } {
+    if has(words, "log") {
+        let _ = try std.sys.Fs.write(LOG, std.bytes.of_str(made_up_log(p.w.shelf, p.w.now)))
+        p.w.log = .Some(player.log.open(LOG, has(words, "nolog")))
+        p.count()
+    }
+    let none = ui.Cmds.new<app.Msg>()
+    if !has(words, "empty") {
+        p.w.player.more()
+        p.on(.Tick(p.w.now), mut none)
+        p.on(.PlayPause, mut none)
+        p.on(.Tick(p.w.now + 71.0), mut none)
+    }
+    for x in words {
+        match x {
+            "stopped" => p.on(.Stop, mut none)
+            "paused" => p.on(.PlayPause, mut none)
+            "scrolled" => p.on(.Scroll(340.0), mut none)
+            "library" => p.on(.Show { page: .Library, twice: false }, mut none)
+            "search" => p.on(.Finder(.Toggle), mut none)
+            "typed" => p.on(.Finder(.Type("orb")), mut none)
+            "found" => p.on(.Finder(.Set("color:blue orbit")), mut none)
+            "wheel" => {
+                p.on(.Finder(.Set("color:")), mut none)
+                p.on(.Finder(.Colour("Blue")), mut none)
+            }
+            "moods" => p.on(.Over(.Moods), mut none)
+            "more" => p.on(.Over(.More), mut none)
+            "genre" => p.on(.Order { order: .Genre, twice: false }, mut none)
+            "colour" => p.on(.Order { order: .Colour, twice: false }, mut none)
+            "format" => p.on(.Order { order: .Format, twice: false }, mut none)
+            "between" => p.w.flow.jump(p.w.flow.at + 0.4)
+            "open" => p.on(.Browse(.Open), mut none)
+            "origin" => p.on(.Playing, mut none)
+            "covers" => p.on(.Browse(.Back), mut none)
+            "choose" => p.w.mark = .Some((0.3, 0.55))
+            "pick" => p.on(.Browse(.Step(1)), mut none)
+            _ => {}
+        }
+        p.w.ground = p.w.colour()
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let shot = args.len() >= 2 && args[0] == "--shot"
+    let words = if shot && args.len() > 2 { args[2].split(",") } else { [] }
+    let p = Program.new(words, if shot { 1_800_000_000.0 } else { now() })
+    provide { ui.WindowHost, std.sys.MemFs } {
+        let r = if shot { ui.app.Runner.open_headless<ui.app.Main, app.Msg>() } else { ui.app.Runner.open<ui.app.Main, app.Msg>() }
+        defer r.close()
+        p.stage(words)
+        if !r.next(mut p, shell, paint, { mut p, move m, mut c => p.on(move m, mut c) }) { return 2 }
+        for i in 0..p.w.shelf.albums.len() { p.covers.push(.{ w: 264, h: 264, rgba: picture(p.w.shelf.albums[i].hue, 264, i) }) }
+        let _ = r.with_window(ui.app.MAIN) { mut w =>
+            for i in 0..p.covers.len() { p.w.pictures.insert("album $i", w.upload_image(p.covers[i].rgba, 264, 264)) }
+        }
+        let wheel = app.disc(472)
+        let _ = r.with_window(ui.app.MAIN) { mut w => p.w.pictures.insert("wheel", w.upload_image(wheel.rgba, wheel.w, wheel.h)) }
+        if shot {
+            for _ in 0..3u64 {
+                let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = p.prepare(mut w, 100) } }
+                r.invalidate_all()
+                if !r.next(mut p, shell, paint, { mut p, move m, mut c => p.on(move m, mut c) }) { return 2 }
+            }
+            let done = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(args[1]) }
+            return if done { 0 } else { 1 }
+        }
+        p.live = true
+        while r.next(mut p, shell, paint, { mut p, move m, mut c =>
+            let t = std.sys.Clock.now()
+            let m = if m is .Tick(_) { app.Msg.Tick(now()) } else if m is .Browse(.Frame(_)) { app.Msg.Browse(.Frame(if p.frame == 0 { 0.008 } else { (t - p.frame).to_f64() / 1.0e9 })) } else { move m }
+            p.on(move m, mut c)
+            p.frame = if !p.w.moves() { 0 } else { t }
+        }) {
+            let new = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => new = p.prepare(mut w, 3) }
+            if new { r.invalidate_all() }
+        }
+        if r.open_error_count() > 0 { 2 } else { 0 }
+    }
+}

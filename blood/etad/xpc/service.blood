@@ -1,0 +1,101 @@
+/// The Mac's XPC: messages between programs that can hand over open files and share memory. This package knows XPC and nothing of what the
+/// messages say. [[Mac]] is the real one; [[Pretend]] is another side made up by a test.
+namespace etad.xpc
+
+/// Names and what they stand for.
+@derive(Eq, Show)
+pub struct Message {
+    pub fields: Vec<(str, Value)>
+}
+
+@derive(Eq, Show)
+pub enum Value {
+    Text(str)
+    Number(u64)
+    Real(f64)
+    Flag(bool)
+    /// An open file's descriptor. The other side gets one of its own; this one stays the sender's.
+    File(i32)
+    Memory(Memory)
+    List(Vec<Message>)
+}
+
+/// Whole pages, mapped as shared. Both sides have them from then on.
+@derive(Copy, Eq, Show)
+pub struct Memory {
+    pub at: u64
+    pub size: u64
+}
+
+/// A message from the other side.
+pub linear struct Received { priv raw: u64 }
+
+/// Why there is no answer.
+@derive(Copy, Eq, Show)
+pub enum Gone {
+    /// No such service: it isn't installed, or we may not see it.
+    NoService
+    /// It ended, or it refused us.
+    Interrupted
+}
+
+/// A service that was asked, for as long as we want to know whether it is there.
+pub linear struct Connection { priv raw: u64, priv inbox: i32 }
+
+pub linear enum Heard {
+    Answer(Received)
+    /// Nothing more comes: [[Xpc.hang_up]], and ask again if you like.
+    Gone(Gone)
+}
+
+pub struct Listener { priv raw: u64, priv inbox: i32, priv outbox: i32 }
+
+/// Nobody can reach the listener. `why`: in XPC's words, for the log.
+@derive(Eq, Show)
+pub struct Unheard { pub why: str }
+
+/// Who sent a message, as the kernel has it.
+@derive(Copy, Eq, Show)
+pub struct Caller {
+    pub user: u32
+    pub process: i32
+}
+
+pub shareable service Xpc {
+    // ---- asking ----
+
+    /// Asks `service` and waits for the answer, however long it takes.
+    fn ask(service: str, m: Message) -> Received fails { Gone }
+    /// Asks without waiting: [[Xpc.heard]] has the answer, and later that the service is gone.
+    fn call(service: str, m: Message) -> Connection fails { std.os.Errno }
+    /// What came since the last time. Never waits.
+    fn heard(c: Connection) -> Option<Heard>
+    fn hang_up(move c: Connection)
+
+    // ---- being asked ----
+
+    /// Listens as `service`, which launchd has to know as this program's.
+    fn listen(service: str) -> Listener fails { std.os.Errno }
+    /// Waits for the next message, from anyone. For one thread at a time.
+    fn next(l: Listener) -> Received fails { Unheard }
+    fn caller(r: Received) -> Caller
+    /// Whether `user` is in `group`, also by way of other groups.
+    fn is_member(user: u32, group: u32) -> bool
+    fn answer(move r: Received, m: Message)
+    /// Hangs up on the caller.
+    fn refuse(move r: Received)
+
+    // ---- what is in a message: nothing, 0 or false if the name isn't there or stands for something else ----
+
+    fn text(r: Received, name: str) -> Option<str>
+    fn number(r: Received, name: str) -> u64
+    fn real(r: Received, name: str) -> f64
+    fn flag(r: Received, name: str) -> bool
+    /// Each time one more descriptor, for the caller to close.
+    fn file(r: Received, name: str) -> Option<std.os.Fd>
+    /// Mapped anew each time, for the caller to unmap.
+    fn memory(r: Received, name: str) -> Option<Memory>
+    /// Number `i` of a list, from 0.
+    fn item(r: Received, name: str, i: u64) -> Option<Received>
+    fn free(move r: Received)
+}

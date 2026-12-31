@@ -1,0 +1,160 @@
+/// Names as the Mac app compares them: without case, and an accent counts the same whether it is part of its letter or behind it.
+namespace player.text
+
+/// Lower case in every script.
+pub fn lower(s: str) -> str { std.text.lower(s.replace("\u{130}", "i\u{307}")) }
+
+/// Accents and other marks behind their letters, in Unicode's order.
+pub fn apart(s: str) -> str {
+    let all: Vec<std.text.Char> = []
+    for c in s.chars() {
+        // a letter can have several marks: its first part may come apart again
+        let marks: Vec<std.text.Char> = []
+        let first = c
+        while std.text.decompose(first) is .Some(d) {
+            match d {
+                .Single(a) => { first = a }
+                .Pair(a, b) => {
+                    first = a
+                    marks.push(b)
+                }
+            }
+        }
+        all.push(first)
+        marks.reverse()
+        all.append_copy(marks)
+    }
+    for i in 1..all.len() {
+        let class = std.text.combining_class(all[i])
+        let at = i
+        while class > 0 && at > 0 && std.text.combining_class(all[at - 1]) > class {
+            all.swap(at, at - 1)
+            at -= 1
+        }
+    }
+    let out = ""
+    for c in all { out.push_char(c) }
+    out
+}
+
+/// The same for two names that count as one. Only to compare: it isn't shown.
+pub fn same(s: str) -> str { exact(lower(s)) }
+
+/// The same, but case counts.
+pub fn exact(s: str) -> str { if std.bytes.of_str(s).all({ b => b < 0x80 }) { s.clone() } else { apart(s) } }
+
+/// Without spaces and line ends around it, of any script. (`str.trim` knows only ASCII's.)
+pub fn trim(s: str) -> str {
+    let from = s.len()
+    let to: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let c = std.text.decode_char(s, at)
+        if !std.text.is_whitespace(c.c) {
+            from = std.num.min(from, at)
+            to = at + c.len
+        }
+        at += c.len
+    }
+    if to == 0 { "" } else { s[from..to].clone() }
+}
+
+/// Its words with one space between them.
+pub fn spaced(s: str) -> str {
+    let out = ""
+    let gap = false
+    for c in s.chars() {
+        if std.text.is_whitespace(c) { gap = true } else {
+            if gap && !out.is_empty() { out.push(" ") }
+            gap = false
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+/// Each letter with its accents in one, where Unicode has one for it.
+pub fn together(s: str) -> str {
+    if std.text.is_ascii(s) { return s.clone() }
+    let all: Vec<std.text.Char> = []
+    // where the last letter is that isn't a mark, and the class of the mark before
+    let start: Option<u64> = .None
+    let before: u8 = 0
+    for c in apart(s).chars() {
+        let class = std.text.combining_class(c)
+        if start is .Some(i) && (before < class || before == 0 && i + 1 == all.len()) && std.text.compose(all[i], c) is .Some(one) {
+            all[i] = one
+            continue
+        }
+        if class == 0 { start = .Some(all.len()) }
+        before = class
+        all.push(c)
+    }
+    let out = ""
+    for c in all { out.push_char(c) }
+    out
+}
+
+/// As one types it in a search: small letters without accents, wide ones as narrow ones. Letters of Japanese, Korean, Hindi and so on keep their marks.
+pub fn plain(s: str) -> str {
+    if library.search.fold(s) is .Some(t) { return std.text.from_utf8_lossy(t) }
+    let out = ""
+    // does the letter before lose its marks? Latin, Greek and Cyrillic ones do
+    let bare = false
+    for w in s.chars() {
+        for c in apart(std.text.from_scalar(narrow(w))).chars() {
+            let mark = std.text.combining_class(c) > 0 || std.text.mark_kind(c).is_some()
+            if !mark { bare = c < 0x510 }
+            if mark && bare { continue }
+            match std.text.from_scalar(c) {
+                "ß" | "ẞ" => { out.push("ss") }
+                _ => { out.push_char(std.text.fold_char(c)) }
+            }
+        }
+    }
+    together(out)
+}
+/// ponytail: narrow Korean letters stay as they are, nobody types those.
+priv fn narrow(c: std.text.Char) -> u32 {
+    if c >= 0xFF01 && c <= 0xFF5E { return c - 0xFEE0 }
+    if c >= 0xFF61 && c <= 0xFF9F { return KATAKANA[c - 0xFF61] }
+    c
+}
+priv const KATAKANA: [u32; 63] = [
+    0x3002, 0x300C, 0x300D, 0x3001, 0x30FB, 0x30F2, 0x30A1, 0x30A3, 0x30A5, 0x30A7, 0x30A9, 0x30E3, 0x30E5, 0x30E7, 0x30C3, 0x30FC, 0x30A2, 0x30A4, 0x30A6
+    0x30A8, 0x30AA, 0x30AB, 0x30AD, 0x30AF, 0x30B1, 0x30B3, 0x30B5, 0x30B7, 0x30B9, 0x30BB, 0x30BD, 0x30BF, 0x30C1, 0x30C4, 0x30C6, 0x30C8, 0x30CA, 0x30CB
+    0x30CC, 0x30CD, 0x30CE, 0x30CF, 0x30D2, 0x30D5, 0x30D8, 0x30DB, 0x30DE, 0x30DF, 0x30E0, 0x30E1, 0x30E2, 0x30E4, 0x30E6, 0x30E8, 0x30E9, 0x30EA, 0x30EB
+    0x30EC, 0x30ED, 0x30EF, 0x30F3, 0x3099, 0x309A
+]
+
+/// Which comes first, letter by letter as Unicode counts them.
+pub fn order(a: str, b: str) -> Ordering { if std.text.is_ascii(a) && std.text.is_ascii(b) { a.cmp(b) } else { together(a).cmp(together(b)) } }
+
+/// As the Finder sorts names: "2" before "10", and capitals and accents count only where nothing else differs.
+/// ponytail: signs, digits, then letters by their number; macOS sorts some scripts by their own rules.
+pub fn natural(a: str, b: str) -> Ordering {
+    let x: [u8] = plain(a).clone()
+    let y: [u8] = plain(b).clone()
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < x.len() && j < y.len() {
+        if std.text.is_ascii_digit(x[i]) && std.text.is_ascii_digit(y[j]) {
+            while i < x.len() && x[i] == '0' { i += 1 }
+            while j < y.len() && y[j] == '0' { j += 1 }
+            let n = library.text.digits(x[i..])
+            let m = library.text.digits(y[j..])
+            let c = n.cmp(m).then(x[i..i + n].cmp(y[j..j + m]))
+            if c != .Equal { return c }
+            i += n
+            j += m
+            continue
+        }
+        let c = place(x[i]).cmp(place(y[j]))
+        if c != .Equal { return c }
+        i += 1
+        j += 1
+    }
+    (i < x.len()).cmp(j < y.len()).then(order(a, b))
+}
+priv const SIGNS: str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$"
+priv fn place(c: u8) -> u64 { if std.text.is_ascii_alnum(c) || c >= 0x80 { 256 + c.to_u64() } else { std.bytes.find_byte(SIGNS, 0, SIGNS.len(), c) } }

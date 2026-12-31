@@ -1,0 +1,6 @@
+Package {
+    name: "etad.shm"
+    version: "2.8.1"
+    deps: [Dep { name: "eta" }]
+    ffi: Ffi { symbols: ["mmap", "munmap", "memcpy", "__atomic_*"], linux: Link { libs: ["atomic"] } }
+}

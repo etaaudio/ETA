@@ -1,0 +1,174 @@
+/// Gives the receiver a new system from a file that the user picks or drops [SPEC 7.5]. etad does the sending; this shows it. Nothing here looks for
+/// newer versions.
+namespace updates
+
+/// βETA OS keeps an update of this size in memory.
+const ALONE_MAX: u64 = 16 << 20
+
+/// A βETA OS update that brings another system to put beside it: its data starts with "ETA-WITH-OTHER-1" (beta-os kernel/other.h), or it is larger
+/// than what βETA OS keeps in memory.
+pub fn brings_other(path: str) -> bool needs { std.sys.Fs } { brings(path) catch { std.sys.IoError { .. } => false } }
+
+priv fn brings(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let b = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, eta.update.HEADER, 16, mut b)?
+    b.view_of().eq(b"ETA-WITH-OTHER-1") || std.sys.Fs.size(fd)? > eta.update.HEADER + ALONE_MAX
+}
+
+/// What takes a while; its end is a [[FileDone]].
+@derive(Eq, Show)
+pub enum FileJob {
+    /// What is in this file? `beta`: the receiver runs βETA OS.
+    Look { path: str, beta: bool }
+    Start(str)
+}
+
+pub enum FileDone {
+    Looked { path: str, version: Result<str, Wrong>, ode: bool }
+    Started { error: Option<str>, now: Receiver }
+}
+
+pub fn run_file(job: FileJob) -> FileDone needs { std.sys.Fs, Etad } {
+    match job {
+        .Look { path, beta } => .Looked { path: path.clone(), version: try Etad.update(path, true), ode: beta && brings_other(path) }
+        .Start(path) => {
+            let error = (try Etad.update(path, false)).err()
+            .Started { error: if error is .Some(e) { .Some(e.why.clone()) } else { .None }, now: Receiver.parse(Etad.ask("status")) }
+        }
+    }
+}
+
+/// The window, from when it opens until it closes.
+pub struct FileWindow {
+    pub file: Option<str>
+    /// ODE's earlier trial start failed: the user has read what that means.
+    pub understood: bool = false
+    /// What the file would install, once etad has read it.
+    priv version: Option<str>
+    pub error: Option<str>
+    /// From here: how an older update ended isn't shown.
+    priv started: bool = false
+    priv asked: bool = false
+    /// The file puts ODE beside βETA OS.
+    priv ode: bool = false
+}
+
+pub fn FileWindow.new() -> FileWindow { .{ file: .None, version: .None, error: .None } }
+
+/// The update that shows in place of the choice.
+priv fn FileWindow.update(w: FileWindow, r: Receiver) -> Option<Step> { if w.started || runs(r.update) { r.update.clone() } else { .None } }
+
+/// Another file, or the first. etad says what it is, or why it isn't one for this receiver.
+pub fn FileWindow.pick(mut w: FileWindow, r: Receiver, file: str) -> Option<FileJob> {
+    w.file = .Some(file.clone())
+    w.version = .None
+    w.error = .None
+    w.understood = false
+    if runs(w.update(r)) { .None } else { .Some(.Look { path: file.clone(), beta: r.rx_system == "beta-os" }) }
+}
+
+/// The button was pressed: the music stops.
+pub fn FileWindow.start(mut w: FileWindow, r: Receiver) -> Option<FileJob> {
+    let .Some(f) = w.file.clone() else { return .None }
+    if !w.buttons(r).ready { return .None }
+    w.asked = true
+    .Some(.Start(f))
+}
+
+/// `r`: it knows at once of an update that began.
+pub fn FileWindow.done(mut w: FileWindow, mut r: Receiver, move d: FileDone) {
+    match move d {
+        .Looked { path, version, ode } => {
+            // another file by now
+            if w.file != .Some(path) { return }
+            w.ode = ode
+            match version { .Ok(v) => w.version = .Some(v.clone()), .Err(e) => w.error = .Some(e.why.clone()) }
+        }
+        .Started { error, now } => {
+            w.asked = false
+            if error is .Some(e) {
+                w.version = .None
+                w.error = .Some(e.clone())
+            } else {
+                r.update = now.update.clone()
+                w.started = true
+            }
+        }
+    }
+}
+
+/// What the window says above its buttons.
+@derive(Eq, Show)
+pub enum Panel {
+    /// Why nothing can be updated.
+    Not(str)
+    /// "Kitchen", "βETA OS 1.2.0"; what the file does, and what that means. `warning`: ODE didn't start before; `understood` says that it was read.
+    Choose { name: str, runs: str, does: Option<str>, means: str, warning: bool }
+    /// Under way; percent: if that is known.
+    Runs { text: str, percent: Option<u64> }
+    Done(str)
+    Failed(str)
+}
+
+pub const WARNING: str = "ODE's earlier trial start on this Pi failed. If ODE doesn't start, going back to βETA OS means writing the card again on your computer."
+pub const UNDERSTOOD: str = "I understand: if ODE doesn't start, going back means writing the card again."
+pub const KEEP_ON: str = "Keep the receiver switched on."
+
+pub fn FileWindow.panel(w: FileWindow, r: Receiver) -> Panel {
+    let name = r.receiver.clone() ?? ""
+    if w.update(r) is .Some(s) {
+        return match s.state {
+            "done" => .Done(if w.ode { "Done. The Pi now starts ODE. If ODE doesn't show up in a few minutes, switch the Pi off and on: βETA OS comes back." } else {
+                "Done. The receiver runs version ${s.version}."
+            })
+            "failed" => .Failed(s.error.clone() ?? "The update failed.")
+            "sending" => .Runs { text: "Sending version ${s.version}", percent: .Some(s.percent) }
+            "writing" => .Runs { text: "The receiver is saving the update", percent: .None }
+            "restarting" => .Runs { text: "The receiver is restarting", percent: .None }
+            "keeping" => .Runs { text: "The new version works. Finishing the update", percent: .None }
+            _ => .Runs { text: "Checking the receiver", percent: .None }
+        }
+    }
+    if r.rx_system.is_empty() {
+        if !r.paired { return .Not("No receiver is connected.") }
+        return .Not("${if name.is_empty() { "This receiver" } else { name }} can't be updated from here yet. First, write a newer version to its card on your computer.")
+    }
+    let now = "${system_name(r.rx_system)} ${r.rx_version}"
+    let shown = if name.is_empty() { "Receiver" } else { name }
+    let .Some(v) = w.version.clone() else { return .Choose { name: shown, runs: now, does: .None, means: "", warning: false } }
+    if w.ode {
+        return .Choose {
+            name: shown, runs: now, does: .Some("Install ODE beside βETA OS, and switch to it?"), warning: r.rx_no_way_back
+            means: "ODE goes into the empty space on the same card. βETA OS stays. The card needs about 1 GB. Sending the file takes a few minutes; then the Pi starts ODE once. If ODE doesn't come up, switch the Pi off and on: βETA OS is back."
+        }
+    }
+    .Choose {
+        name: shown, runs: now.clone(), does: .Some("$now becomes $v"), warning: false
+        means: "The music stops and the receiver restarts. This takes about a minute. If the new version doesn't work, the receiver goes back to the old one."
+    }
+}
+
+@derive(Eq, Show)
+pub struct Buttons {
+    /// Opens the file chooser, for files that end in ".update".
+    pub pick: str
+    pub close: str
+    /// Starts.
+    pub go: Option<str>
+    /// It can be pressed: nothing is left to read, and it wasn't pressed yet.
+    pub ready: bool
+}
+
+pub fn FileWindow.buttons(w: FileWindow, r: Receiver) -> Buttons {
+    let offers = w.update(r).is_none() && w.version.is_some()
+    let b = Buttons {
+        pick: if w.file.is_none() { "Choose an update file…" } else { "Choose another file…" }
+        close: if offers { "Cancel" } else { "Close" }, go: .None, ready: false
+    }
+    if !offers { return b }
+    b.go = .Some(if !w.ode { "Stop music and update" } else if r.rx_no_way_back { "Install ODE anyway" } else { "Install ODE and switch" })
+    b.ready = !w.asked && !(w.ode && r.rx_no_way_back && !w.understood)
+    b
+}

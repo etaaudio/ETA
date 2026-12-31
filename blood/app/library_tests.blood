@@ -1,0 +1,273 @@
+namespace app.tests
+
+priv fn library() -> app.stage.Stage {
+    let s = app.stage.new(60)
+    s.tell(.Show { page: .Library, twice: false })
+    s
+}
+/// Until nothing moves.
+priv fn glide(mut s: app.stage.Stage) { for _ in 0..300u64 { if s.w.moves() { s.tell(.Browse(.Frame(0.016))) } } }
+priv fn lib() -> ui.Id { app.stage.page().child("library") }
+priv fn cover(i: u64) -> ui.Id { lib().child("covers").child("room").child("row").index(i).child("cover").child("hit") }
+
+/// At its outer edge: the rest of it may lie under its neighbour.
+priv fn click_cover(mut s: app.stage.Stage, i: u64) {
+    let .Some(r) = s.scene.rect_of(cover(i)) else { assert false }
+    s.click_at(r.x + r.w - 6.0, r.y + r.h / 2.0)
+}
+
+test "the arrows, Home and End go through the covers, which glide there and come to rest" {
+    let s = library()
+    glide(mut s)
+    let last = s.w.shown.len() - 1
+    s.press(.Right)
+    assert !s.w.flow.rests() && s.w.flow.to == 1.0
+    // the next press counts from where it goes, not from where it is
+    s.press(.Right)
+    glide(mut s)
+    assert s.w.flow.at == 2.0 && s.w.middle() == 2
+    s.press(.End)
+    glide(mut s)
+    assert s.w.middle() == last
+    s.press(.Right)
+    glide(mut s)
+    assert s.w.middle() == last
+    s.press(.Home)
+    glide(mut s)
+    s.press(.Left)
+    glide(mut s)
+    assert s.w.flow.at == 0.0
+    let a = s.w.shelf.albums[s.w.shown[0]].clone()
+    assert s.says(lib().child("covers")).contains("Albums") && s.says(lib().child("covers")).contains(app.stage.spoken("${a.title}, ${a.artist}")) && s.says(lib().child("covers")).contains("1 of 60")
+}
+
+test "a click brings a cover to the middle, one on the middle opens it, a double-click plays it" {
+    let s = library()
+    glide(mut s)
+    click_cover(mut s, 3)
+    assert s.w.flow.to == 3.0 && s.w.opened is .None
+    s.tell(.Browse(.Later(1)))
+    glide(mut s)
+    let a = s.w.front() ?? 999
+    click_cover(mut s, 3)
+    assert s.w.opened == .Some(a) && !s.w.player.busy()
+    // later than a double-click: this one is for the album's page
+    s.tell(.Browse(.Later(2)))
+    assert s.w.again is .None
+    s.press(.Escape)
+    assert s.w.opened is .None && s.w.middle() == 3
+    click_cover(mut s, 3)
+    s.click_at(900.0, 300.0)
+    assert s.w.player.playing() is .Some(t) && t.path == s.w.shelf.albums[a].songs[0].path && s.w.opened == .Some(a)
+}
+
+test "an open album: its songs, a click picks one, two play from there, Escape leads back" {
+    let s = library()
+    glide(mut s)
+    s.press(.Enter)
+    let .Some(a) = s.w.opened else { assert false }
+    let album = s.w.shelf.albums[a].clone()
+    let songs = app.stage.page().child("songs")
+    assert s.says(songs.index(0).child("names").child("title")).contains(album.title)
+    let third = s.says(songs.index(3))
+    assert third.contains("3, ${album.songs[2].title}") && third.contains(app.mmss(album.songs[2].seconds))
+    s.click(songs.index(3))
+    assert s.w.pick == .Some(2) && s.says(songs.index(3)).contains("selected") && !s.w.player.busy()
+    s.press(.Down)
+    s.press(.Down)
+    assert s.w.pick == .Some(4)
+    s.press(.Enter)
+    assert s.w.player.playing() is .Some(t) && t.path == album.songs[4].path
+    assert s.says(songs.index(5)).contains("Playing")
+    s.click(songs.index(2))
+    s.click(songs.index(2))
+    assert s.w.player.playing() is .Some(t) && t.path == album.songs[1].path
+    // the whole album is on, and Mix goes on after it
+    assert s.w.player.list.given.len() == 10
+    s.press(.Escape)
+    assert s.w.opened is .None && s.w.front() == .Some(a)
+    assert s.faults().is_empty()
+}
+
+test "a click beside an album's head leads back, one on its parts doesn't" {
+    let s = library()
+    glide(mut s)
+    s.press(.Enter)
+    let head = app.stage.page().child("songs").index(0)
+    s.click(head.child("cover"))
+    assert s.w.opened is .Some(_)
+    s.click(head.child("names").child("play"))
+    assert s.w.opened is .Some(_) && s.w.player.plays()
+    s.click_at(1150.0, 90.0)
+    assert s.w.opened is .None
+}
+
+test "another order keeps the album in the middle, and the sections stand in their order" {
+    let s = library()
+    glide(mut s)
+    s.press(.Right)
+    glide(mut s)
+    let a = s.w.front()
+    for o in [app.Order.Genre, .Format, .Artist, .Date, .Colour, .Both] {
+        s.tell(.Order { order: o, twice: false })
+        assert s.w.front() == a
+        assert s.faults().is_empty()
+        if o == .Colour { continue }
+        // each section once, and together they are the row
+        let end: u64 = 0
+        let names: Vec<str> = []
+        for p in s.w.parts {
+            assert p.from == end && p.end > p.from && !names.contains(p.name)
+            names.push(p.name.clone())
+            end = p.end
+        }
+        assert end == s.w.found.len()
+    }
+}
+
+test "a name below the bar leads to its first album" {
+    let s = library()
+    s.tell(.Order { order: .Genre, twice: false })
+    glide(mut s)
+    let p = s.w.parts[2].clone()
+    let id = lib().child("names").index(2)
+    assert s.says(id).contains(p.name) && s.says(id).contains("${p.end - p.from} albums")
+    s.click(id)
+    glide(mut s)
+    assert s.w.middle() == p.from && s.says(id).contains("selected")
+    assert s.says(lib().child("section").child("name")).contains(p.name)
+}
+
+priv fn along(r: ui.Rect, part: f32) -> f32 { r.x + app.END + (r.w - 2.0 * app.END) * part }
+
+test "on the bar a click goes there, the bubble takes the covers along, a drag beside it chooses a stretch" {
+    let s = library()
+    s.tell(.Order { order: .Colour, twice: false })
+    glide(mut s)
+    let bar = lib().child("strip").child("bar")
+    let .Some(r) = s.scene.rect_of(bar) else { assert false }
+    let y = r.y + 14.0
+    s.click_at(along(r, 0.5), y)
+    glide(mut s)
+    assert s.w.middle() == 30 || s.w.middle() == 29
+    // the bubble
+    s.act(.Down { x: along(r, 0.5), y })
+    s.act(.Move { x: along(r, 0.75), y })
+    assert s.w.held is .Some(_) && s.w.middle() >= 44 && s.w.middle() <= 45
+    s.act(.Up { x: along(r, 0.75), y })
+    assert s.w.held is .None && s.w.chosen.is_empty()
+    // beside it
+    s.act(.Down { x: along(r, 0.1), y })
+    s.act(.Move { x: along(r, 0.2), y })
+    s.act(.Move { x: along(r, 0.3), y })
+    assert s.w.mark is .Some(_)
+    s.act(.Up { x: along(r, 0.3), y })
+    assert s.w.shown.len() >= 12 && s.w.shown.len() <= 14 && s.w.found.len() == 60
+    glide(mut s)
+    let chosen = lib().child("about").child("chosen").child("some")
+    assert s.says(chosen.child("count")).contains("${s.w.shown.len()} of 60 albums") && s.faults().is_empty()
+    s.act(.Activate { id: chosen.child("clear") })
+    assert s.w.shown.len() == 60
+}
+
+test "two fingers move the row and it comes to rest on a cover, a wheel goes one by one" {
+    let s = library()
+    glide(mut s)
+    let (x, y) = (620.0f32, 250.0f32)
+    s.act(.Wheel { x, y, dy: 100.0, precise: true })
+    assert (s.w.flow.at - 100.0 / 70.0).abs() < 0.001
+    let n: u64 = 1
+    while s.w.flow.at != std.f64.round(s.w.flow.at) || !s.w.flow.rests() {
+        s.tell(.Browse(.Later(n)))
+        glide(mut s)
+        n += 1
+        assert n < 9
+    }
+    assert s.w.middle() == 1
+    s.act(.Wheel { x, y, dy: 3.0 })
+    s.act(.Wheel { x, y, dy: 3.0 })
+    glide(mut s)
+    assert s.w.middle() == 3
+    s.act(.Wheel { x, y, dy: -3.0 })
+    glide(mut s)
+    assert s.w.middle() == 2
+}
+
+test "with less motion the covers are there at once" {
+    let s = library()
+    s.tell(.Mac { dark: true, still: true, plain: false })
+    s.press(.Right)
+    assert s.w.flow.rests() && s.w.middle() == 1
+}
+
+test "the window takes the colour of the cover it stops at, in 0.8 seconds" {
+    let s = library()
+    glide(mut s)
+    let was = s.w.ground
+    s.press(.Right)
+    while !s.w.flow.rests() { s.tell(.Browse(.Frame(0.016))) }
+    assert s.w.colour() != was
+    s.tell(.Browse(.Frame(0.4)))
+    assert s.w.ground != was && s.w.ground != s.w.colour()
+    s.tell(.Browse(.Frame(0.5)))
+    assert s.w.ground == s.w.colour() && !s.w.moves()
+}
+
+test "a search that finds nothing says so, and Escape leaves it" {
+    let s = library()
+    s.w.query = "no such song"
+    s.tell(.Order { order: .Artist, twice: false })
+    assert s.w.shown.is_empty() && s.says(app.stage.page().child("none").child("title")).contains(app.stage.spoken("No Results for “no such song”"))
+    s.press(.Escape)
+    assert s.w.query == "" && s.w.shown.len() == 60
+}
+
+test "names along the bar never touch, and the one you are in always shows" {
+    let r = std.rand.seeded(11)
+    for _ in 0..300u64 {
+        let parts: Vec<app.Part> = []
+        let widths: Vec<f64> = []
+        let at: u64 = 0
+        for i in 0..r.below(30) + 1 {
+            let n = r.below(20) + 1
+            parts.push(.{ name: "$i", from: at, end: at + n })
+            widths.push(r.range_f64(10.0, 260.0))
+            at += n
+        }
+        let here = r.below(parts.len())
+        let all = app.labels(parts, widths, at, 1100.0, .Some(here))
+        all.sort_by({ a, b => if a.x < b.x { .Less } else { .Greater } })
+        assert all.any({ l => l.part == here && l.wide == widths[here] })
+        for i in 0..all.len() {
+            assert all[i].x >= 0.0 && all[i].x + all[i].wide <= 1100.001 && all[i].wide >= std.f64.min(60.0, widths[all[i].part])
+            if i > 0 { assert all[i - 1].x + all[i - 1].wide + 13.99 <= all[i].x }
+        }
+    }
+}
+
+test "keys as DJs number them, and colours by name" {
+    assert app.key_name(0) == "8B" && app.key_name(21) == "8A" && app.key_name(12) == "5A" && app.key_name(11) == "1B"
+    assert app.colour(0.0) == "Red" && app.colour(0.98) == "Red" && app.colour(0.6) == "Blue" && app.colour(0.33) == "Green"
+}
+
+/// So many points of this column are the cover's.
+priv fn solid(p: app.Picture, x: u64) -> u64 { [y for y in 0..p.h if p.rgba[(y * p.w + x) * 4 + 3] > 250].len() }
+
+test "a leaning cover is as wide and high as said, solid inside and clear at its corners" {
+    let from = app.Picture { w: 8, h: 8, rgba: Vec.filled(256, 200u8) }
+    for c in [-1.0f64, -0.5, 0.0, 0.3, 1.0] {
+        let p = app.lean(from, c, .None, 300)
+        assert p.rgba.len() == p.w * p.h * 4
+        assert (p.w.to_f64() - app.width(c) * 300.0).abs() <= 1.0 && (p.h.to_f64() - app.height(c) * 300.0).abs() <= 1.0
+        let mid = (p.h / 2 * p.w + p.w / 2) * 4
+        assert p.rgba[mid + 3] == 255 && p.rgba[3] <= 1
+        // darker, the more it leans
+        assert (p.rgba[mid].to_f64() - 200.0 * (1.0 - 0.35 * c.abs())).abs() < 2.0
+    }
+    // the outer edge is the nearer, higher one
+    let p = app.lean(from, 1.0, .None, 300)
+    assert solid(p, p.w - 45) > solid(p, 45) + 30
+    // the one that plays has its light and its full colour
+    let lit = app.lean(from, 1.0, .Some((10u8, 250u8, 20u8)), 300)
+    assert lit.rgba[(lit.h / 2 * lit.w + lit.w / 2) * 4] == 200 && lit.rgba[(lit.h / 2 * lit.w + lit.w - 20) * 4 + 1] > 200
+}

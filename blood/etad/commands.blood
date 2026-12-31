@@ -1,0 +1,599 @@
+/// The service's start and stop, and what the user asks for: pairing, the group, the paths and the settings. A command answers `.None`, or why it
+/// couldn't.
+namespace etad
+
+/// What the program knows before the state machine starts.
+pub struct Start {
+    /// The state's directory, for the log.
+    pub dir: str
+    pub ports: Vec<Port>
+    /// The config's; the user's later choice counts more.
+    pub interface: str
+    pub id: [u8; 16]
+    /// The id couldn't be saved.
+    pub id_lost: bool
+    pub host: Option<[u8; 16]>
+    /// Random.
+    pub epoch: u16
+    pub gen: u16
+}
+
+priv fn Control.new(s: Start) -> Control {
+    Control {
+        dir: s.dir.clone(), ports: s.ports.clone(), epoch: s.epoch, next_gen: s.gen, id: s.id, host: s.host, m: [Member.new("")], sp: Stream.new(), out: false
+        opened: 0, stream_start: 0, last_sound: 0, sound_pos: 0, sound_since: 0, want_at: 0, noted: false, block: 0, block_auto: false, block_most: 0
+        outputs: [], waiting: [], report: Report { played: 0, delay: 0, ring: 0, arrival: [0; 4], write: [0; 4] }, reported: false, system: "", version: ""
+        no_way_back: false, other: "", cycle: eta.proto.CYCLE_US, clock: eta.clock.Clock.new(1, 0, 0.0), saved_ppb: 0, saved_integral: 0.0, dry: 0, dropped: 0
+        only: .None, seen: Peers.new(), failover: false, dsd: .Auto, dither: .Auto, feed: "off", elsewhere: 0, looked: 0, lost: 0, lost_at: 0
+        known: etad.switch.Known.new(), taken: etad.switch.Known.new(), failed: etad.switch.Known.new(), cant: etad.switch.Known.new(), cant_rate: 0, any: false
+        switched_from: "", switched_at: 0, gone: etad.switch.GoneList.new(), next_gone: 0, next_ask: 0, trial: .Off, path: .Unknown, ahead: false, ahead_bytes: 0
+        songs: false, songs_format: 0, songs_wait: 0, notice: "", notice_at: 0, seen_on: [.None for _ in 0..s.ports.len()], no_switch: false
+        update: etad.update.Run.new(), update_was: .None, switching: etad.update.Other.new(), switching_was: .None, mode: .Normal, leader: .None, first_ok: 0
+        next_sync: 0, group_hello: 0, level: 0, grown_at: 0, hold_ns: 0, beat: 0, beat_at: 0, played_at: 0, levels: [0; 5], leveled: 0, dead: "", next_scan: 0
+        shown: 0, port_gone: [false for _ in 0..s.ports.len()], pending: "", wired_new: false, next_look: 0, feed_at: 0, quit: .None
+    }
+}
+
+/// A setting's file, up to a 0.
+priv fn setting(name: str, most: u64) -> str needs { World } { name_of(World.load(name), most) }
+
+/// The number that a text begins with, as C's strtoul reads it; 0: none, or too large for any setting.
+pub fn number(s: str) -> u32 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(s.trim()) {
+        if b < '0' || b > '9' { break }
+        n = std.num.min(n * 10 + (b - '0').to_u64(), std.u32.MAX.to_u64())
+    }
+    n.to_u32()
+}
+
+pub fn Pace.name(p: Pace) -> str { match p { .Priority => "priority", .Normal => "normal", .Standby => "standby" } }
+/// As [[Board]]'s `pace` has it.
+pub fn Pace.code(p: Pace) -> u8 { match p { .Priority => 0, .Normal => 1, .Standby => 2 } }
+priv fn pace_of(s: str) -> Option<Pace> {
+    match s { "priority" => .Some(.Priority), "normal" => .Some(.Normal), "standby" => .Some(.Standby), _ => .None }
+}
+
+priv fn dsd_name(d: eta.format.Dsd) -> str { match d { .Auto => "auto", .Native => "native", .Dop => "dop", .Pcm => "pcm" } }
+/// `s` begins with it: a file has a newline after it.
+priv fn dsd_of(s: str) -> Option<eta.format.Dsd> {
+    let all: [eta.format.Dsd; 4] = [.Auto, .Native, .Dop, .Pcm]
+    for d in all { if s.starts_with(dsd_name(d)) { return .Some(d) } }
+    .None
+}
+
+priv fn dither_name(d: eta.feed.DitherMode) -> str { match d { .Auto => "auto", .On => "on", .Off => "off" } }
+priv fn dither_of(s: str) -> Option<eta.feed.DitherMode> { match s { "auto" => .Some(.Auto), "on" => .Some(.On), "off" => .Some(.Off), _ => .None } }
+priv fn Control.set_shape(mut c: Control, w: Board, d: eta.feed.DitherMode) {
+    c.dither = d
+    w.dither.store(match d { .Auto => 0u8, .On => 1, .Off => 2 }, .Relaxed)
+}
+
+/// False: that is no crossfeed.
+priv fn Control.use_feed(mut c: Control, w: Board, how: str) -> bool {
+    let .Ok(f) = try eta.feed.parse(how) else { return false }
+    c.feed = if f is .Some(x) { "${short(x.db)} ${short(x.hz)} ${short(x.us)}" } else { "off" }
+    w.feed.store(if f is .Some(x) {
+        1 << 48 | (x.db * 100.0 + 0.5).to_u64() << 32 | (x.hz + 0.5).to_u64() << 16 | (x.us + 0.5).to_u64()
+    } else {
+        0
+    }, .Relaxed)
+    true
+}
+
+/// Plain interface names only: en14, nothing that needs escaping.
+priv fn plain_name(n: str) -> bool {
+    !n.is_empty() && n.len() < 16 && std.bytes.of_str(n).all { b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') }
+}
+
+const AUTO: str = "auto (wired first, then Wi-Fi)"
+
+/// The state as it was last time. Each file says one thing; a broken one is as good as none.
+pub fn start(w: Board, s: Start, now: u64) -> Control needs { Mac } {
+    let c = Control.new(s)
+    if s.id_lost { World.say("etad: could not save ${c.dir}/device_id; using a temporary DEVICE_ID") }
+    World.say("etad: device id ${std.enc.hex_str(c.id)}")
+    let b = World.load("peer")
+    if Pair.parse(b) is .Some(p) {
+        c.m[0].paired = true
+        c.m[0].who = p.clone()
+        let id = if p.id is .Some(x) { std.enc.hex_str(x) } else { "(no DEVICE_ID yet)" }
+        World.say("etad: paired with ${mac_text(p.mac)} $id${if p.interface.is_empty() { "" } else { " on ${p.interface}" }} (saved)")
+    } else if !b.is_empty() {
+        World.say("etad: ${c.dir}/peer unreadable; unpaired")
+    }
+    let cycle = number(setting("cycle_us", 15))
+    if eta.proto.cycle_ok(cycle) { c.cycle = cycle }
+    World.say("etad: send cycle ${c.cycle} us")
+    let wifi = World.load("on_wifi")
+    if !wifi.is_empty() { c.path = if wifi[0] == '1' { .Wifi } else { .Cable } }
+    c.mode = pace_of(setting("sender_mode", 15)) ?? .Normal
+    w.pace.store(c.mode.code(), .Relaxed)
+    World.say("etad: sender ${c.mode.name()}")
+    c.no_switch = setting("auto_switch", 7).starts_with("off")
+    c.failover = setting("failover", 7).starts_with("on")
+    World.say("etad: failover ${on_off(c.failover)}")
+    w.play.queue.store(!setting("album_queue", 7).starts_with("off"), .Relaxed)
+    c.ahead = setting("ahead", 7).starts_with("on")
+    c.dsd = dsd_of(setting("dsd", 15)) ?? .Auto
+    World.say("etad: dsd ${dsd_name(c.dsd)}")
+    c.set_shape(w, dither_of(setting("dither", 7)) ?? .Auto)
+    let _ = c.use_feed(w, setting("crossfeed", 39))
+    let path = first_line(setting("interface", 31))
+    if path.is_empty() && World.load("interface").is_empty() { path = s.interface.clone() }
+    if path != "auto" && plain_name(path) { c.only = .Some(path) }
+    World.say("etad: path: ${c.only ?? AUTO}")
+    c.load_caps(w)
+    c.known = etad.switch.Known.parse(World.load("known"))
+    c.taken = etad.switch.Known.parse(World.load("taken_out"))
+    let list = setting("group", 527)
+    if !list.is_empty() {
+        if parse_group(first_line(list)) is .Some(sel) {
+            c.apply_group(w, sel, now)
+        } else {
+            World.say("etad: ignoring the saved group in ${c.dir}/group")
+        }
+    }
+    c.go(w, 0, .Discovering)
+    c
+}
+
+priv fn on_off(b: bool) -> str { if b { "on" } else { "off" } }
+
+priv fn first_line(s: str) -> str {
+    for i in 0..s.len() { if s.byte(i) is '\r' | '\n' { return s[..i].clone() } }
+    s.clone()
+}
+
+/// The service ends: whoever plays hears it. Nothing more to disk: a settled stream saved itself when it stopped, and an unsettled one must not.
+pub fn Control.stop(mut c: Control, w: Board, now: u64) needs { Mac } {
+    for i in 1..c.m.len() { if c.m[i].state is .Streaming | .Opening { c.send_close(i, now) } }
+    if c.m[0].state is .Streaming | .Opening {
+        c.stop_stream(w, false, now)
+        c.send_close(0, now)
+    }
+    World.say("etad: stopped")
+    c.quit = .Some(0)
+}
+
+// ---- what the receiver could do last time ----
+
+const CAPS_AT: u64 = 132
+
+pub fn Control.save_caps(c: Control) needs { World } {
+    let b: Vec<u8> = Vec.filled(CAPS_AT, 0)
+    let _ = std.slice.copy_bytes(mut b[..c.m[0].dac.len()], std.bytes.of_str(c.m[0].dac))
+    let _ = std.slice.copy_bytes(mut b[64..64 + c.m[0].name.len()], std.bytes.of_str(c.m[0].name))
+    std.bytes.store_u32_le_slice(mut b, 128, c.m[0].caps.len().to_u32())
+    for k in c.m[0].caps {
+        b.push(k.format.code())
+        b.push_u32_le(k.rate)
+    }
+    let _ = World.save("caps", b)
+}
+
+/// The device appears before the receiver answers.
+priv fn Control.load_caps(mut c: Control, w: Board) needs { Mac } {
+    let b = World.load("caps")
+    if b.len() < CAPS_AT { return }
+    c.m[0].dac = name_of(b[..64], 63)
+    c.m[0].name = name_of(b[64..128], 63)
+    let n = std.bytes.load_u32_le(b, 128).to_u64()
+    if n > CAPS_MAX || CAPS_AT + 5 * n > b.len() { return }
+    for i in 0..n {
+        let at = CAPS_AT + 5 * i
+        if eta.proto.Format.from_code(b[at]) is .Some(format) { c.m[0].caps.push(.{ format, rate: std.bytes.load_u32_le(b, at + 1) }) }
+    }
+    c.show_caps(w)
+    c.clock_load(w)
+}
+
+// ---- pairing ----
+
+/// What was agreed with the first receiver, and what it said, is worth nothing any more.
+priv fn Control.forget(mut c: Control) {
+    c.m[0].size = 0
+    c.m[0].epoch = .None
+    c.m[0].armed = false
+    c.m[0].error = ""
+}
+
+/// It hears that we go: else songs it has stored play on.
+priv fn Control.part_ways(mut c: Control, w: Board, now: u64) needs { Mac } {
+    if !(c.m[0].state is .Streaming | .Opening | .Closing) { return }
+    c.drop_first(w, now)
+    if c.m[0].paired { c.send_close(0, now) }
+}
+
+pub fn Control.unpair(mut c: Control, w: Board, now: u64) -> bool needs { Mac } {
+    let ok = World.remove("peer")
+    c.part_ways(w, now)
+    w.songs.with { mut s => s.finish(LAST) }
+    c.m[0].paired = false
+    c.m[0].who = Pair { id: .None, mac: NO_MAC, interface: "", udp: false }
+    for s in mut c.seen_on { s = .None }
+    c.forget()
+    c.m[0].only_500 = false
+    c.switched_from = ""
+    c.lost = 0
+    c.lost_at = 0
+    if c.m[0].on is .Some(on) { World.hear(on, .None) }
+    // looked for anew on the chosen path
+    c.pin(w, .None)
+    c.m[0].next_hello = 0
+    c.go(w, 0, .Discovering)
+    World.say("etad: pairing cleared")
+    ok
+}
+
+/// `unpair`: the group's others are looked for anew too.
+pub fn Control.unpair_all(mut c: Control, w: Board, now: u64) -> bool needs { Mac } {
+    // the user made no group: back to one receiver
+    if c.any { c.apply_group(w, [], now) }
+    for i in 1..c.m.len() { if c.m[i].state is .Streaming | .Opening | .Closing { c.send_close(i, now) } }
+    c.stop_stream(w, false, now)
+    let ok = c.unpair(w, now)
+    c.failed.n = 0
+    for i in 1..c.m.len() {
+        c.m[i].paired = false
+        c.m[i].who.id = .None
+        c.go(w, i, .Discovering)
+    }
+    ok
+}
+
+/// With a receiver heard, from `peers` or `group`, or in place of one that is gone.
+pub fn Control.pair_with(mut c: Control, w: Board, p: Peer, key: str, now: u64) needs { Mac } {
+    let on = p.on ?? 0
+    if !c.group() && !c.m[0].sel.is_empty() && !chosen(c.m[0].sel, p.name, p.id) {
+        // the saved choice too, else a restart goes back to the old one
+        c.m[0].sel = key.clone()
+        let _ = save_group(key)
+    }
+    c.part_ways(w, now)
+    w.songs.with { mut s => s.finish(LAST) }
+    if c.m[0].on is .Some(old) { World.hear(old, .None) }
+    for s in mut c.seen_on { s = .None }
+    c.m[0].paired = true
+    c.m[0].who = Pair { id: p.id, mac: p.mac, interface: c.ports[on].name.clone(), udp: is_udp(p.mac) }
+    c.save_pair()
+    c.pin(w, .Some(on))
+    World.hear(on, c.hears())
+    c.forget()
+    c.m[0].only_500 = false
+    c.reported = false
+    c.switched_from = ""
+    c.lost = 0
+    c.lost_at = 0
+    c.trial.anew(!c.group(), mut c.cycle)
+    if c.path == .Wifi { c.path = .Unknown }
+    if p.id is .Some(id) { c.gone.drop(id) }
+    c.go(w, 0, .Discovering)
+    c.say_hello(0)
+    c.m[0].next_hello = now + SECOND
+    World.say("etad: paired with $key on ${c.ports[on].name} (from peers)")
+}
+
+/// `pair <id>`: one from `peers`.
+pub fn Control.pair(mut c: Control, w: Board, key: str, now: u64) -> Option<str> needs { Mac } {
+    c.seen.age(now)
+    let at = c.seen.find(key)
+    if at.is_none() && World.announced().any({ a => std.enc.hex_str(a.id) == key }) {
+        return .Some("only announced (DNS-SD), not heard yet: pairing needs its CAPS (SPEC 11); try interface auto")
+    }
+    let .Some(i) = at else { return .Some("unknown device") }
+    let p = c.seen.list[i].clone()
+    if !(p.on is .Some(on) && c.ports[on].open) { return .Some("unknown device") }
+    if c.group() {
+        // in the first one's place, as `group` does it. One wanted in two places would be answered in neither
+        let sel: Vec<str> = [key.clone()]
+        for k in 0..c.m.len() {
+            if c.m[k].off { continue }
+            // it plays in the group
+            if chosen(c.m[k].sel, p.name, p.id) { return .None }
+            if k != 0 { sel.push(c.m[k].sel.clone()) }
+        }
+        return if c.set_group(w, sel, now) { .None } else { .Some("could not save the group") }
+    }
+    // this one instead [SPEC 11.8]
+    if c.m[0].who.id is .Some(had) && c.m[0].state.answers() && p.id.is_some() && p.id != .Some(had) && c.taken.touch(had, true) {
+        save_known("taken_out", c.taken)
+    }
+    c.pair_with(w, p, key, now)
+    .None
+}
+
+/// "a, b,c": the receivers to play to. None: one, as before. `.None`: too many, or one that is no name.
+pub fn parse_group(list: str) -> Option<Vec<str>> {
+    let o: Vec<str> = []
+    for part in list.split(",") {
+        // only spaces: any other sign is part of a name
+        let b = std.bytes.of_str(part)
+        let from: u64 = 0
+        let to = b.len()
+        while from < to && b[from] == ' ' { from += 1 }
+        while to > from && b[to - 1] == ' ' { to -= 1 }
+        if from == to { continue }
+        if o.len() == MEMBERS || to - from >= 65 || b[from..to].any({ x => x < 0x20 || x == '"' || x == '\\' }) { return .None }
+        o.push(part[from..to].clone())
+    }
+    .Some(o)
+}
+
+/// `group <list>`.
+pub fn Control.choose_group(mut c: Control, w: Board, list: str, now: u64) -> Option<str> needs { Mac } {
+    let .Some(sel) = parse_group(list) else { return .Some("group: at most 8 receivers, each a NAME or DEVICE_ID under 65 bytes") }
+    if c.set_group(w, sel, now) { .None } else { .Some("could not save the group") }
+}
+
+// ---- the receiver ----
+
+priv fn Control.connected(c: Control) -> bool { c.m[0].paired && c.m[0].on.is_some() }
+
+const NONE_CONNECTED: str = "no receiver connected"
+
+/// Why the receiver can't be updated or switched now.
+priv fn Control.not_alone(c: Control) -> Option<str> {
+    if !c.connected() || !c.m[0].state.answers() { return .Some("No receiver is connected.") }
+    if c.group() { .Some("Choose one receiver first: a group can't be updated at once.") } else { .None }
+}
+
+/// Before an update or a switch. When the stream may close: the fade, and the receiver's buffer, play out.
+priv fn Control.music_ends(c: Control, w: Board, now: u64) -> u64 {
+    // its music would start again by itself afterwards
+    w.play.stop()
+    if c.m[0].state == .Streaming { now + 200 * MS + c.asked().to_u64() * 1000 } else { 0 }
+}
+
+/// Is this file one for the receiver?
+pub fn Control.check_file(c: Control, file: [u8]) -> Result<eta.update.Update, str> {
+    let no: Option<str> = if c.switching.active() { .Some(etad.update.OTHER_BUSY) } else { c.not_alone() }
+    if no is .Some(why) { return .Err(why) }
+    etad.update.check(file, c.system, c.version)
+}
+
+pub fn Control.update_with(mut c: Control, w: Board, move file: Vec<u8>, now: u64) -> Option<str> needs { Mac } {
+    if c.switching.active() { return .Some(etad.update.OTHER_BUSY) }
+    let no = c.not_alone()
+    if no.is_some() { return no }
+    let mtu = if c.m[0].on is .Some(on) { c.ports[on].mtu } else { 0 }
+    let room = std.num.min(c.m[0].size_most, mtu).saturating_sub(if is_udp(c.m[0].who.mac) { 48 } else { 0 })
+    let e = c.update.start(move file, c.system, c.version, !c.m[0].caps.is_empty(), c.m[0].epoch ?? 0, room, now)
+    if e.is_some() { return e }
+    // how the last one ended is old news
+    c.switching.phase = .None
+    c.update.rest = c.music_ends(w, now)
+    c.update_pump(now)
+    .None
+}
+
+/// `rx switch <system>`: the receiver starts the other system on its card.
+pub fn Control.switch_to(mut c: Control, w: Board, system: str, now: u64) -> Option<str> needs { Mac } {
+    if c.update.active() { return .Some("An update is already running.") }
+    let no = c.not_alone()
+    if no.is_some() { return no }
+    let e = c.switching.start(system, c.other, c.m[0].epoch ?? 0, now)
+    if e.is_some() { return e }
+    c.update.stage = .None
+    c.switching.rest = c.music_ends(w, now)
+    c.next_look = now
+    c.switch_tick(now)
+    .None
+}
+
+/// `rx buffer` (us) and `rx output`: up to 4 ids with spaces between them, the first one leads (revision 1.10). The reply is a CAPS with the new
+/// settings, or ERROR BAD_SETTING.
+pub fn Control.rx_set(mut c: Control, us: Option<u32>, outputs: Option<str>) -> Option<str> needs { Mac } {
+    if !c.connected() { return .Some(NONE_CONNECTED) }
+    if us is .Some(n) && n < c.m[0].least { return .Some("smaller than this receiver can do (buffer_min_ms)") }
+    if us is .Some(n) && n < 2 * c.cycle { return .Some("that buffer needs a send cycle of half its size or less") }
+    let ids: Vec<str> = []
+    if outputs is .Some(s) {
+        for id in s.split(" ") {
+            if id.is_empty() { continue }
+            if ids.len() == 4 || id.len() > 64 { return .Some("rx output: 1 to 4 ids of up to 64 bytes") }
+            ids.push(id.clone())
+        }
+        if ids.is_empty() { return .Some("bad output id") }
+    }
+    let l = Letter.new(eta.msg.SET, c.epoch, 512)
+    if us is .Some(n) {
+        let tried = c.cycle
+        let _ = try eta.proto.add_buffer(mut l.b, n)
+        // the user's own choice from here, so their cycle too
+        c.trial.anew(false, mut c.cycle)
+        if n < 2 * c.cycle {
+            // but only the one being tried fits this buffer
+            c.cycle = tried
+            let _ = c.save_cycle()
+        }
+    }
+    for id in ids { l.bytes(eta.tag.OUTPUT_ID, std.bytes.of_str(id)) }
+    c.send(0, l.sent())
+    let what = if us.is_some() { " a new buffer level" } else { "" }
+    let more = if ids.is_empty() { "" } else if ids.len() > 1 { " several outputs" } else { " another output" }
+    World.say("etad: asked the receiver for$what${if us.is_some() && !ids.is_empty() { " and" } else { "" }}$more")
+    .None
+}
+
+/// For tests (revision 1.13): the receiver's USB block, us; 0: automatic.
+pub fn Control.rx_block(c: Control, us: u32) -> Option<str> needs { Mac } {
+    if !c.connected() { return .Some(NONE_CONNECTED) }
+    if c.block == 0 { return .Some("this receiver can't change its USB blocks") }
+    if us > c.block_most { return .Some("this receiver takes USB blocks of 2 ms at most") }
+    if 2 * us > c.m[0].buffer { return .Some("a USB block can be half the buffer at most") }
+    let l = Letter.new(eta.msg.SET, c.epoch, 64)
+    l.word(eta.tag.BLOCK_US, us)
+    c.send(0, l.sent())
+    World.say("etad: asked the receiver for USB blocks of $us us (0 = automatic)")
+    .None
+}
+
+/// Lets a waiting sender pair with our receiver (revision 1.8).
+pub fn Control.rx_pair(c: Control, hex: str) -> Option<str> needs { Mac } {
+    let .Some(id) = id_parse(hex) else { return .Some("bad sender id") }
+    if !c.connected() { return .Some(NONE_CONNECTED) }
+    let l = Letter.new(eta.msg.SET, c.epoch, 64)
+    l.bytes(eta.tag.PAIR_ID, id)
+    c.send(0, l.sent())
+    World.say("etad: asked the receiver to pair sender $hex")
+    .None
+}
+
+// ---- settings ----
+
+const NOT_SAVED: str = "could not save the setting"
+
+priv fn saved(name: str, v: str, failed: str) -> Option<str> needs { World } { if World.save(name, std.bytes.of_str(v)) { .None } else { .Some(failed.clone()) } }
+
+/// `sender priority|normal|standby`.
+pub fn Control.set_mode(mut c: Control, w: Board, name: str) -> Option<str> needs { Mac } {
+    let .Some(m) = pace_of(name) else { return .Some("sender takes priority, normal or standby") }
+    let was = c.mode
+    if m == was { return .None }
+    c.mode = m
+    w.pace.store(m.code(), .Relaxed)
+    World.say("etad: sender $name")
+    // nothing is sent any more: the player shows it, and the next press plays
+    if m == .Standby { w.play.pause() }
+    if (was == .Standby || m == .Standby) && (!c.m[0].caps.is_empty() || c.group()) { c.show_caps(w) }
+    saved("sender_mode", name, "could not save the sender mode")
+}
+
+/// Someone pressed play, which ends standby: else a song would show as playing while nothing is sent.
+pub fn Control.play(mut c: Control, w: Board) needs { Mac } { if c.mode == .Standby { let _ = c.set_mode(w, "normal") } }
+
+/// `autoswitch off`: stay with the chosen receiver, also when it is gone.
+pub fn Control.set_switching(mut c: Control, how: str) -> Option<str> needs { Mac } {
+    if !(how is "on" | "off") { return .Some("autoswitch takes on or off") }
+    c.no_switch = how == "off"
+    c.hear_again()
+    let e = saved("auto_switch", how, NOT_SAVED)
+    World.say("etad: switching to another receiver by itself: $how")
+    e
+}
+
+/// `cycle <us>`.
+pub fn Control.set_cycle(mut c: Control, w: Board, us: u32, now: u64) -> Option<str> needs { Mac } {
+    if !eta.proto.cycle_ok(us) { return .Some("cycle must be 125 us, or 250..4000 in steps of 250") }
+    if us * 2 > c.group_buffer() { return .Some("the buffer is too small for that cycle: it needs two at least") }
+    // the user's own choice from here
+    c.trial = .Off
+    let changed = us != c.cycle || c.next_cycle() != c.cycle
+    c.cycle = us
+    let ok = c.save_cycle()
+    for m in mut c.m { m.only_500 = false }
+    World.say("etad: send cycle $us us")
+    // fixed for a stream [SPEC 8.2]: it opens again. A group may play, or wait to start, without the first receiver
+    if changed && (c.m[0].state is .Streaming | .Opening || c.sp.live || c.first_ok != 0) { c.stop_stream(w, true, now) }
+    if ok { .None } else { .Some("could not save the cycle setting") }
+}
+
+/// `play album-queue on|off`: a song's whole folder into memory.
+pub fn Control.set_queue(c: Control, w: Board, on: bool) -> Option<str> needs { World } {
+    w.play.queue.store(on, .Relaxed)
+    World.say("etad: album queue ${on_off(on)}")
+    saved("album_queue", "${on_off(on)}\n", NOT_SAVED)
+}
+
+pub fn Control.set_ahead(mut c: Control, w: Board, on: bool) -> Option<str> needs { World } {
+    let e = saved("ahead", "${on_off(on)}\n", NOT_SAVED)
+    if on == c.ahead { return e }
+    c.ahead = on
+    World.say("etad: songs ahead ${on_off(on)}")
+    // what plays goes on the new way
+    w.play.play_again()
+    e
+}
+
+pub fn Control.set_dsd(mut c: Control, how: str) -> Option<str> needs { World } {
+    let .Some(d) = dsd_of(how) else { return .Some("dsd takes auto, native, dop or pcm") }
+    if how != dsd_name(d) { return .Some("dsd takes auto, native, dop or pcm") }
+    c.dsd = d
+    let e = saved("dsd", "$how\n", "could not save the dsd setting")
+    if e.is_some() { World.say("etad: could not save the dsd setting") }
+    World.say("etad: dsd $how (from the next track)")
+    e
+}
+
+/// `play feed off`, or its dB, Hz and us. Live it glides there.
+pub fn Control.set_feed(mut c: Control, w: Board, how: str, now: u64) -> Option<str> needs { World } {
+    if !c.use_feed(w, how) { return .Some("crossfeed: off, or dB, Hz and microseconds") }
+    c.feed_at = now + 300 * MS
+    saved("crossfeed", how, NOT_SAVED)
+}
+
+pub fn Control.set_dither(mut c: Control, w: Board, how: str) -> Option<str> needs { World } {
+    let .Some(d) = dither_of(how) else { return .Some("dither takes auto, on or off") }
+    c.set_shape(w, d)
+    let e = saved("dither", how, NOT_SAVED)
+    World.say("etad: dither $how")
+    e
+}
+
+pub fn Control.set_failover(mut c: Control, on: bool) -> Option<str> needs { World } {
+    c.failover = on
+    c.elsewhere = 0
+    let e = saved("failover", "${on_off(on)}\n", "could not save the failover setting")
+    if e.is_some() { World.say("etad: could not save the failover setting") }
+    World.say("etad: failover ${on_off(on)}${if on && c.only.is_some() { " (no effect while an interface is pinned)" } else { "" }}")
+    e
+}
+
+/// `interface auto|<name>`.
+pub fn Control.set_interface(mut c: Control, w: Board, name: str, now: u64) -> Option<str> needs { Mac } {
+    let auto = name == "auto"
+    let found = c.ports.find_index { p => p.open && p.name == name }
+    if !auto && (found.is_none() || !plain_name(name)) { return .Some("no such interface (see: interfaces)") }
+    if c.m[0].on is .Some(on) {
+        c.part_ways(w, now)
+        World.hear(on, .None)
+    }
+    c.pin(w, .None)
+    c.only = if auto { .None } else { .Some(name.clone()) }
+    // a new link
+    c.forget()
+    c.reported = false
+    if !auto {
+        // a group: the others are on this interface too, or not at all
+        for i in 1..c.m.len() {
+            if !c.m[i].paired || c.m[i].on == found { continue }
+            if c.m[i].state is .Streaming | .Opening | .Closing { c.send_close(i, now) }
+            c.leave(w, i, .Discovering, now)
+            c.m[i].size = 0
+        }
+    }
+    if !World.save("interface", std.bytes.of_str(if auto { "auto\n" } else { name })) { World.say("etad: could not save the path choice") }
+    c.go(w, 0, .Discovering)
+    c.say_hello(0)
+    c.m[0].next_hello = now + SECOND
+    World.say("etad: path: ${if auto { AUTO } else { name }}")
+    if found is .Some(k) && c.ports[k].wifi && !auto { World.say("etad: Wi-Fi chosen: experimental (v1 is designed for a cable)") }
+    .None
+}
+
+// ---- for the player ----
+
+/// What can be opened now. Empty: not known, or it may be an older DAC's.
+priv fn Control.now_taken(c: Control) -> Vec<eta.format.Cap> { if c.m[0].state.answers() { c.open_caps() } else { [] } }
+
+/// How a DSD file goes out: as asked for and as the DAC can. Nothing known yet, or no way at all: natively, and [[Control.can_play]] says no.
+pub fn Control.dsd_way(c: Control, word_rate: u32) -> eta.format.DsdWay {
+    eta.format.dsd_way(c.dsd, word_rate, c.now_taken()) ?? .{ way: .Native, phys: .Dsd32, rate: word_rate }
+}
+
+/// The rate a lossy song is sent at.
+pub fn Control.up_rate(c: Control, rate: u32) -> u32 { etad.up.rate(rate, c.now_taken()) }
+
+pub fn Control.dithers(c: Control) -> bool { c.dither != .Off }
+
+pub fn Control.can_play(c: Control, phys: eta.format.Phys, rate: u32) -> bool {
+    let k = c.now_taken()
+    k.is_empty() || eta.format.choose(phys, rate, k).is_some()
+}
+
+/// A song was left out.
+pub fn Control.skipped(mut c: Control, rate: u32, dsd: u32, now: u64) needs { World } {
+    let what = if dsd != 0 { "DSD${dsd / (if dsd % 48_000 != 0 { 44_100 } else { 48_000 })}" } else { "${short(rate.to_f64() / 1000.0)} kHz" }
+    c.tell("Skipped a song: the DAC can't play $what", now)
+}

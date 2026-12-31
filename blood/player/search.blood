@@ -1,0 +1,164 @@
+/// The search of the album row. "odalys blue": albums with a song that has every word somewhere in its tags or file name.
+/// Also artist:"odalys verne", title:, album:, genre:, composer:, year:1959 or 1950-1960, bpm:120, 118-126, >140, color:blue, format:dsd or format:44.1,
+/// and cover:hat for what is on the cover. A colour, with color: or without, is that of the cover or a word like any other: "blue" finds blue covers
+/// first, then "Harbour of Blue".
+/// ponytail: one thread; with the word list 100,000 songs take a few milliseconds
+namespace player.search
+
+/// What is searched. The words are only used if they are of as many albums.
+pub struct Shelf {
+    pub songs: player.album.Songs
+    pub albums: Vec<player.album.Album>
+    pub words: Option<player.words.Words> = .None
+}
+
+/// An album, by its number, and which of its songs fit.
+@derive(Eq)
+pub struct Hit {
+    pub album: u64
+    pub songs: Vec<u32>
+}
+
+pub struct Search { pub terms: Vec<library.search.Term> }
+pub fn Search.parse(q: str) -> Search { Search { terms: library.search.terms(player.text.plain(q)) } }
+
+/// The albums with something that fits, each with those songs. Only when nothing fits, the same with a letter wrong, then two: a search without a typo
+/// never finds more than it says.
+pub fn Search.matches(q: Search, all: Shelf) -> Vec<Hit> {
+    if q.terms.is_empty() { return Vec.from_fn(all.albums.len(), { i => Hit { album: i, songs: all.albums[i].songs.clone() } }) }
+    let words = if all.words is .Some(w) && w.albums == all.albums.len() { true } else { false }
+    // how far each song is from having the word of each term
+    let away: Vec<Option<Vec<u8>>> = []
+    for t in q.terms { away.push(if words && all.words is .Some(w) && word(t) is .Some(x) { w.away(x) } else { .None }) }
+    for typos in 0u64..3 {
+        let out: Vec<Hit> = []
+        for i in 0..all.albums.len() {
+            let a = all.albums[i]
+            let first = if words && all.words is .Some(w) { w.first[i] } else { 0 }
+            let songs: Vec<u32> = []
+            for k in 0..a.songs.len() {
+                if fits(q, all, away, One { album: i, song: a.songs[k], number: first + k, typos: typos }) { songs.push(a.songs[k]) }
+            }
+            if !songs.is_empty() { out.push(Hit { album: i, songs: move songs }) }
+        }
+        if !out.is_empty() { return out }
+    }
+    []
+}
+
+priv fn word(t: library.search.Term) -> Option<str> {
+    match t {
+        .Word(w) => .Some(w.clone())
+        .Colour(_, w) => if w.is_empty() { .None } else { .Some(w.clone()) }
+        _ => .None
+    }
+}
+
+/// The song that is looked at.
+@derive(Copy)
+priv struct One {
+    album: u64
+    song: u32
+    /// In the word list.
+    number: u64
+    typos: u64
+}
+
+/// How many letters of a word may be wrong: one from 5 letters, two from 8. With fewer letters it would fit almost any song.
+priv fn may(typos: u64, letters: u64) -> u64 { std.num.min(typos, if letters < 5 { 0 } else if letters < 8 { 1 } else { 2 }) }
+
+/// Is this word in this text? Both plain.
+priv fn has(text: str, word: str, typos: u64) -> bool {
+    let k = may(typos, word.len())
+    library.search.find(text, word) || k > 0 && library.search.near(text, word, k)
+}
+/// The same for a text as it is in the tag.
+priv fn has_plain(text: str, word: str, typos: u64) -> bool {
+    if typos == 0 && library.search.find_folded(text, word) is .Some(yes) { return yes }
+    has(player.text.plain(text), word, typos)
+}
+
+priv fn fits(q: Search, all: Shelf, away: [Option<Vec<u8>>], me: One) -> bool {
+    let s = all.songs.get(me.song)
+    let a = all.albums[me.album]
+    for i in 0..q.terms.len() {
+        let ok = match q.terms[i] {
+            .Word(w) => in_song(all, away[i], me, w)
+            .Colour(c, w) => is_colour(a, c) || !w.is_empty() && in_song(all, away[i], me, w)
+            .Thing(v) => a.look is .Some(l) && l.things is .Some(t) && t.any({ x => " $x".contains(" $v") })
+            .Sound(v) => s.format is .Some(f) && f.fits(v)
+            .Title(v) => has_plain(s.title, v, me.typos)
+            .Album(v) => has_plain(s.album, v, me.typos)
+            .Genre(v) => has_plain(s.genre, v, me.typos)
+            .Composer(v) => has_plain(s.composer, v, me.typos)
+            // the whole name: "Arlo" isn't Marlow Finch Trio
+            .Artist(v) => if v.starts_with("=") { is_named(s.artist, v) || is_named(s.album_artist, v) || is_named(a.artist, v) } else { has_plain(s.artist, v, me.typos) || has_plain(s.album_artist, v, me.typos) }
+            .Bpm(from, to) => if s.bpm is .Some(b) { b >= from && b <= to } else { a.bpm is .Some(b) && b >= from && b <= to }
+            .Year(from, to) => s.year is .Some(y) && y.to_f64() >= from && y.to_f64() <= to
+        }
+        if !ok { return false }
+    }
+    true
+}
+priv fn in_song(all: Shelf, away: Option<Vec<u8>>, me: One, w: str) -> bool {
+    if away is .Some(near) { return near[me.number].to_u64() <= may(me.typos, w.len()) }
+    has(all.songs.text(me.song), w, me.typos)
+}
+/// `v`: "=" and the name. Of "A; B" each counts.
+priv fn is_named(name: str, v: str) -> bool {
+    let p = player.text.plain(name)
+    p == v[1..] || p.split(";").any({ x => player.text.trim(x) == v[1..] })
+}
+priv fn is_colour(a: player.album.Album, c: str) -> bool { a.look is .Some(l) && std.text.ascii_lower_str(l.name()).starts_with(c) }
+
+/// The colours asked for.
+pub fn Search.colours(q: Search) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in q.terms { if t is .Colour(c, _) && !out.contains(c) { out.push(c.clone()) } }
+    out
+}
+
+/// Those with something that fits, in this order; with a colour, those whose cover has it come first.
+pub fn Search.albums(q: Search, all: Shelf, o: library.order.Order) -> Vec<u64> { [h.album for h in q.sorted(all, o)] }
+
+priv fn Search.sorted(q: Search, all: Shelf, o: library.order.Order) -> Vec<Hit> {
+    let hits = q.matches(all)
+    let place = if all.words is .Some(w) && w.albums == all.albums.len() { w.places(o).to_vec() } else {
+        let place = Vec.filled(all.albums.len(), 0u64)
+        let row = player.order.sort(o, all.albums)
+        for i in 0..row.len() { place[row[i]] = i }
+        place
+    }
+    let colours = q.colours()
+    for h in hits { if !colours.is_empty() && !has_colours(all.albums[h.album], colours) { place[h.album] += all.albums.len() } }
+    hits.sort_by({ a, b => place[a.album].cmp(place[b.album]) })
+    hits
+}
+priv fn has_colours(a: player.album.Album, colours: [str]) -> bool { !colours.is_empty() && colours.all({ c => is_colour(a, c) }) }
+
+/// What the bubble lists. An album is one line, however many of its songs fit; only a song that fits alone stands by itself.
+pub struct Found {
+    /// "Blue covers".
+    pub colour: str = ""
+    pub covers: Vec<Hit> = []
+    pub albums: Vec<Hit> = []
+    pub songs: Vec<Hit> = []
+}
+pub fn Found.is_empty(f: Found) -> bool { f.covers.is_empty() && f.albums.is_empty() && f.songs.is_empty() }
+
+pub fn Search.found(q: Search, all: Shelf) -> Found {
+    let f = Found {}
+    if q.terms.is_empty() { return f }
+    let colours = q.colours()
+    if !colours.is_empty() { f.colour = "${std.text.join([capital(c) for c in colours], ", ")} covers" }
+    for h in q.sorted(all, .Genre) {
+        let a = all.albums[h.album]
+        if has_colours(a, colours) { f.covers.push(h.clone()) } else if h.songs.len() > 1 || a.songs.len() == 1 { f.albums.push(h.clone()) } else { f.songs.push(h.clone()) }
+    }
+    f
+}
+pub fn capital(s: str) -> str {
+    if s.is_empty() { return "" }
+    let n = std.text.decode_char(s, 0).len
+    "${std.text.upper(s[..n])}${s[n..]}"
+}

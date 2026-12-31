@@ -10,6 +10,7 @@ test "every order has one first, one second and one third" {
             worth: r.below(3).to_f64(), place: if r.below(4) == 0 { std.f64.INFINITY } else { r.below(5).to_f64() / 5.0 },
             key: if r.below(4) == 0 { .None } else { .Some(r.below(24).to_u32()) }, year: [0u32, 1959, 1960][r.below(3)], day: r.below(2).to_u32() * 817,
         } for i in 0u64..3]
+        for i in 0..3 { x[i].filed = filed(x[i].artist).to_owned() }
         for o in [Order.Colour, .Tempo, .Genre, .Format, .Both, .Key, .Artist, .Date] {
             let (ab, bc, ca) = (compare(o, x[0], x[1]), compare(o, x[1], x[2]), compare(o, x[2], x[0]))
             assert ab != .Equal && compare(o, x[1], x[0]) != ab && compare(o, x[0], x[0]) == .Equal && !(ab == bc && bc == ca)
@@ -18,8 +19,8 @@ test "every order has one first, one second and one third" {
 }
 
 test "what comes first in each" {
-    let x = Sortable { artist: "the beacons", title: "tide", id: "1", genre: "jazz", bpm: 100.0, worth: 2.0, place: 0.2, key: .Some(0), year: 1960 }
-    let y = Sortable { artist: "carver", title: "tide", id: "2", genre: "pop", bpm: 90.0, worth: 3.0, place: 0.3, key: .Some(9), year: 1959, day: 817 }
+    let x = Sortable { artist: "The Beacons", filed: "beacons", title: "tide", id: "1", genre: "jazz", bpm: 100.0, worth: 2.0, place: 0.2, key: .Some(0), year: 1960 }
+    let y = Sortable { artist: "Carver", filed: "carver", title: "tide", id: "2", genre: "pop", bpm: 90.0, worth: 3.0, place: 0.3, key: .Some(9), year: 1959, day: 817 }
     assert compare(.Colour, x, y) == .Less && compare(.Tempo, x, y) == .Greater && compare(.Genre, x, y) == .Less && compare(.Format, x, y) == .Greater
     assert compare(.Both, x, y) == .Less && compare(.Key, x, y) == .Less && compare(.Artist, x, y) == .Less && compare(.Date, x, y) == .Greater
     // what isn't known is last

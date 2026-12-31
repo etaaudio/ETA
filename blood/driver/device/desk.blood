@@ -1,0 +1,128 @@
+/// What the device offers and plays. Any thread of the host's may ask or change it, so the driver keeps it behind a lock; here it is only a value.
+namespace driver.device
+
+pub const FORMATS: u64 = etad.shm.FORMATS
+pub const NAME_BYTES: u64 = 64
+
+/// What etad offers: the formats of the receiver's DAC, and its name with C's NUL at the end.
+@repr(C)
+@derive(Copy)
+pub struct Offer {
+    pub formats: [u64; 64]
+    pub name: [u8; 64]
+    pub count: u32
+    pub spare: u32
+}
+
+/// C's strcmp.
+priv fn same_name(a: [u8; 64], b: [u8; 64]) -> bool {
+    for i in 0..NAME_BYTES {
+        if a[i] != b[i] { return false }
+        if a[i] == 0 { break }
+    }
+    true
+}
+
+pub fn Offer.lists(o: Offer, phys: u32, rate: u32) -> bool {
+    for i in 0..o.len() { if o.at(i).phys() == phys && o.at(i).rate() == rate { return true } }
+    false
+}
+
+pub fn Offer.len(o: Offer) -> u64 { std.num.min(o.count.to_u64(), FORMATS) }
+pub fn Offer.at(o: Offer, i: u64) -> Format { .{ raw: o.formats[i & (FORMATS - 1)] } }
+
+/// The best for a rate and a code: just that, or float at that rate, or anything at that rate, or float at 44.1 kHz, or the first.
+pub fn Offer.best(o: Offer, rate: u32, phys: u32) -> Option<Format> {
+    if o.count == 0 { return .None }
+    let wanted: [(Option<u32>, u32); 4] = [(.Some(phys), rate), (.Some(F32), rate), (.None, rate), (.Some(F32), 44100)]
+    for (code, at) in wanted {
+        for i in 0..o.len() {
+            let f = o.at(i)
+            if f.rate() == at && (code is .None || code == .Some(f.phys())) { return .Some(f) }
+        }
+    }
+    .Some(o.at(0))
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Desk {
+    pub now: Offer
+    /// Formats that wait until the host has stopped the sound. Its name counts at once.
+    pub next: Offer
+    pub phys: u32
+    /// 0: no format yet.
+    pub rate: u32
+    /// 1: the host was told of the device.
+    pub published: u32
+    pub active: u32
+}
+
+/// What the host must hear about a new offer.
+@derive(Copy, Eq, Show)
+pub struct News {
+    pub first: bool = false
+    pub renamed: bool = false
+    pub formats: bool = false
+}
+
+priv fn Desk.play(mut d: Desk, f: Format) {
+    d.phys = f.phys()
+    d.rate = f.rate()
+}
+
+/// A new name counts at once. New formats wait for the host, except for the very first, which make the device.
+pub fn Desk.offer(mut d: Desk, o: Offer) -> News {
+    let news = News {}
+    if o.name[0] != 0 && !same_name(o.name, d.now.name) {
+        d.now.name = o.name
+        news.renamed = d.published != 0
+    }
+    let new = o.count != d.now.count || (for i in 0..o.len() { if o.at(i) != d.now.at(i) { break true } } else { false })
+    if o.count == 0 || !new { return news }
+    if d.published != 0 {
+        d.next = o
+        news.formats = true
+        return news
+    }
+    d.now.formats = o.formats
+    d.now.count = o.count
+    if d.now.best(44100, F32) is .Some(f) { d.play(f) }
+    d.published = 1
+    news.first = true
+    news
+}
+
+/// What the host is asked to stop the sound for, as the number that it hands back.
+@derive(Copy, Eq, Show)
+pub enum Change { Formats, Play { phys: u32, rate: u32 } }
+
+pub fn Change.code(c: Change) -> u64 {
+    match c {
+        .Formats => std.u64.MAX
+        .Play { phys, rate } => phys.to_u64() << 32 | rate.to_u64()
+    }
+}
+
+pub fn Change.of(code: u64) -> Change {
+    if code == std.u64.MAX { .Formats } else { .Play { phys: (code >> 32).to_u32(), rate: (code & 0xFFFF_FFFF).to_u32() } }
+}
+
+/// The host has stopped the sound. Whether it plays another format now.
+pub fn Desk.change(mut d: Desk, c: Change) -> bool {
+    match c {
+        .Formats => {
+            d.now.formats = d.next.formats
+            d.now.count = d.next.count
+            if d.now.lists(d.phys, d.rate) { return false }
+            let .Some(f) = d.now.best(d.rate, d.phys) else { return false }
+            d.play(f)
+        }
+        .Play { phys, rate } => {
+            if !d.now.lists(phys, rate) { return false }
+            d.phys = phys
+            d.rate = rate
+        }
+    }
+    true
+}

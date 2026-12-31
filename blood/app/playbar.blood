@@ -1,0 +1,95 @@
+/// The player: its buttons, what plays, and where it is.
+namespace app
+
+fn Window.wide(w: Window) -> f32 { std.f32.min(w.w - 2.0 * SIDE, if w.player.busy() { 894.0 } else { 860.0 }) }
+
+/// Where the song is, and how long it is.
+pub fn Window.where_at(w: Window) -> (f64, f64) {
+    if w.player.status.player is .Some(p) { return (p.position_s, p.duration_s) }
+    if w.player.shown() is .Some(t) { (w.player.starts_at(t), t.seconds) } else { (0.0, 0.0) }
+}
+
+fn player_bar(w: Window, k: Look, mut v: ui.View<Msg>) {
+    let t = w.player.shown()
+    let busy = w.player.busy()
+    let plays = w.player.plays()
+    let style = v.style(ui.Style { bg: .Some(k.glass), corners: .Capsule, border_w: 1.0, border: .Some(k.rim), shadow_blur: 16.0, shadow_dy: 6.0, shadow_alpha: if k.dark { 0.4 } else { 0.2 } })
+    // it grows to the right by the Stop button: the others stay where they are
+    v.row("room", ui.Box { max_w: 894.0 }) { mut v =>
+        v.row("player", ui.Box { w: .Fixed(w.wide()), h: .Fixed(66.0), gap: 18.0, align: .Center, pad: ui.Insets { left: 26.0, right: 30.0, top: 0.0, bottom: 0.0 }, style }) { mut v =>
+            symbol_button(mut v, "previous", "backward.fill", "Previous", 24.0, 40.0, 18.0, k.text(), .Previous)
+            symbol_button(mut v, "play", if plays { "pause.fill" } else { "play.fill" }, if plays { "Pause" } else { "Play" }, 26.0, 40.0, 24.0, k.text(), .PlayPause)
+            symbol_button(mut v, "next", "forward.fill", "Next", 24.0, 40.0, 18.0, k.text(), .Next)
+            if busy { symbol_button(mut v, "stop", "stop.fill", "Stop", 20.0, 40.0, 18.0, k.text(), .Stop) }
+            if w.art {
+                v.row("cover", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) }) { mut v => cover(w, mut v, "picture", if t is .Some(x) { x.path } else { "" }, 40.0, k, ui.Style {}) }
+                if t.is_some() {
+                    v.on_click(.Origin)
+                    v.describe_label("Cover")
+                    // with the pointer it takes a double-click
+                    v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Left, clicks } { if clicks == 2 { .Send(Msg.Origin) } else { .Take } } else { .Pass } }
+                }
+            }
+            v.col("what", ui.Box { gap: 1.0 }) { mut v =>
+                v.row("words", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    names(w, t, k, mut v)
+                    place(w, t, k, mut v)
+                }
+                let left = 26.0 + 30.0 + 24.0 + 26.0 + 24.0 + 18.0 * 3.0 + (if busy { 38.0f32 } else { 0.0 }) + (if w.art { 58.0f32 } else { 0.0 })
+                line_of(w, k, w.wide() - left, mut v)
+            }
+        }
+    }
+}
+
+priv fn names(w: Window, t: Option<player.Track>, k: Look, mut v: ui.View<Msg>) {
+    let title = if t is .Some(x) { x.title.clone() } else if w.player.status.player is .Some(p) { p.track.clone() } else { "Not Playing" }
+    let more = if t is .Some(x) { std.text.join([s.clone() for s in [x.artist.clone(), x.album.clone()] if !s.is_empty()], " — ") } else { "" }
+    let known = t is .Some(x) && w.shelf.with(x.path).is_some()
+    v.col("names", ui.Box {}) { mut v =>
+        words(mut v, "title", title, .Fill, 13.0, ui.FACE_SEMIBOLD, k.text())
+        words(mut v, "more", more, .Fill, 12.0, ui.FACE_REGULAR, k.text())
+    }
+    // to its album, if the library has it
+    if known { v.on_click(.Playing) }
+    v.describe_label(if more.is_empty() { title } else { "$title, $more" })
+}
+
+/// What stands below the time: the quality, or why there is no sound.
+pub fn Window.quality(w: Window) -> str {
+    let p = w.player
+    if p.status.player is .Some(x) && x.state == "pausing" { return "Pausing…" }
+    if p.quality() is .Some(q) { return q }
+    if !p.busy() && p.shown().is_some() { if p.away { "Disk not connected" } else { "Stopped" } } else { "" }
+}
+
+priv fn place(w: Window, t: Option<player.Track>, k: Look, mut v: ui.View<Msg>) {
+    let (at, long) = w.where_at()
+    let live = t is .Some(x) && x.station.is_some()
+    v.col("place", ui.Box { w: .Hug, align: .End }) { mut v =>
+        words(mut v, "time", if live { "Live" } else { "${mmss(w.scrub ?? at)} / ${mmss(long)}" }, .Hug, 10.0, ui.FACE_REGULAR, k.second(), .Right)
+        words(mut v, "quality", w.quality(), .Hug, 10.0, ui.FACE_REGULAR, k.second(), .Right)
+    }
+}
+
+/// Where the song is: a thin line, thicker under the pointer. A click or a drag moves in the song.
+priv fn line_of(w: Window, k: Look, wide: f32, mut v: ui.View<Msg>) {
+    let (now, long) = w.where_at()
+    let at = w.scrub ?? now
+    let can = w.player.status.player.is_some() && long > 0.0
+    let part = if long > 0.0 { std.f64.clamp(at / long, 0.0, 1.0) } else { 0.0 }
+    let over = can && v.hover_within(v.scope_id().child("line"))
+    v.stack("line", ui.Box { w: .Fixed(wide), h: .Fixed(14.0) }) { mut v =>
+        let thick = if over { 6.0 } else { 3.0 }
+        let pad = ui.Insets { left: 0.0, right: 0.0, top: (14.0 - thick) / 2.0, bottom: 0.0 }
+        v.col("all", ui.Box { pad }) { mut v => v.rect("rest", ui.Box { h: .Fixed(thick), style: v.style(ui.Style { corners: .Capsule, bg: .Some(k.on(0.2)) }) }) }
+        v.col("done", ui.Box { pad }) { mut v => if part > 0.0 { v.rect("part", ui.Box { w: .Fixed(wide * part.to_f32()), h: .Fixed(thick), style: v.style(ui.Style { corners: .Capsule, bg: .Some(k.on(0.75)) }) }) } }
+    }
+    v.describe_label("Position")
+    v.describe(if can { 0 } else { ui.DISABLED }, "${mmss(at)} of ${mmss(long)}")
+    if !can { return }
+    v.describe_range(at.to_f32(), 0.0, long.to_f32(), true, true)
+    v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(Msg.Seek { at: e.ratio_x().to_f64() * long, done: e.kind is .End }) } }
+    v.on_key(.Right, ui.Mods {}, .Seek { at: std.f64.min(at + 10.0, long), done: true })
+    v.on_key(.Left, ui.Mods {}, .Seek { at: std.f64.max(at - 10.0, 0.0), done: true })
+}

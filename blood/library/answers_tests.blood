@@ -13,7 +13,7 @@ priv fn album(title: str, artist: str, genre: str, bpm: f64, key: Option<u32>, d
     let (hue, light) = look ?? (0.0, 0.0)
     Album {
         of: library.order.Sortable {
-            artist: artist.clone(), title: title.clone(), id: title.clone(), genre: genre.clone(), bpm, worth: sound.worth(), place: if look.is_some() { library.order.place(hue, light) } else { std.f64.INFINITY }, key, year: date.0,
+            artist: artist.clone(), filed: library.order.filed(artist).to_owned(), title: title.clone(), id: title.clone(), genre: genre.clone(), bpm, worth: sound.worth(), place: if look.is_some() { library.order.place(hue, light) } else { std.f64.INFINITY }, key, year: date.0,
             day: date.1,
         }, sound: sound.clone(), hue, light,
     }

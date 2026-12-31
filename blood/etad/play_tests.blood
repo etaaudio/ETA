@@ -1,0 +1,610 @@
+/// The play thread with a pretend Mac whose time only passes while it naps: the sender's cycles, the part of control that opens and closes streams,
+/// a receiver that stores songs, and what the user presses, each at its millisecond.
+namespace etad
+
+const RATE: u64 = 44_100
+
+@derive(Copy)
+enum Press { Pause, Resume, Toggle, Skip(i32), Seek(f64), Stop, Again, Refuse, Look }
+
+struct Room {
+    now: u64
+    /// ms and what happens then, in order.
+    script: Vec<(u64, Press)>
+    said: Vec<str>
+    looks: Vec<Playing>
+    /// The left channel as it left, S32.
+    heard: Vec<i32>
+    /// Where each stream ended in it.
+    ends: Vec<u64>
+    woken: u64
+    /// So many times: another DAC now.
+    refuse: u32
+    /// What the DAC takes of a lossy song's rate.
+    times: u32
+    // control: how long it is still busy, and the format of the open stream
+    busy: u64
+    format: u64
+    epoch: u32
+    /// Songs go ahead. The receiver's store: frames from 0 on, what the DAC has played of them, and since when it runs.
+    stores: bool
+    store: Vec<i32>
+    /// Afterwards it is in `heard`.
+    played: u64
+    runs: bool
+}
+
+fn Room.new(script: [(u64, Press)]) -> Room {
+    Room {
+        now: 1000 * MS, script: script.to_vec(), said: [], looks: [], heard: [], ends: [], woken: 0, refuse: 0, times: 1, busy: 0, format: 0, epoch: 0, stores: false
+        store: [], played: 0, runs: false
+    }
+}
+
+layer Pretend(r: view Mutex<Room>, s: view Mutex<Sender>, w: view Board): Stage, World needs { etad.shm.Region } {
+    fn nap(us: u64) {
+        let to = r.with { mut x => x.now + us * 1000 }
+        while true {
+            let now = r.with { mut x =>
+                x.now = std.num.min(x.now / MS * MS + MS, to)
+                x.now
+            }
+            if now % MS == 0 { provide { Ear(r) } { moment(r, s, w, now) } }
+            if r.with({ mut x => x.now >= to }) { break }
+        }
+    }
+    fn dsd_way(word_rate: u32) -> eta.format.DsdWay { .{ way: .Native, phys: .Dsd32, rate: word_rate } }
+    fn up_rate(rate: u32) -> u32 { rate * r.with { mut x => x.times } }
+    fn dithers() -> bool { false }
+    fn takes(phys: eta.format.Phys, rate: u32) -> bool {
+        r.with { mut x =>
+            if x.refuse == 0 { return true }
+            x.refuse -= 1
+            false
+        }
+    }
+    fn skipped(rate: u32, dsd: u32) { r.with { mut x => x.said.push("skipped $rate $dsd") } }
+    fn wake() { r.with { mut x => x.woken += 1 } }
+    fn hurry() {}
+    fn clock() -> u64 { r.with { mut x => x.now } }
+    fn say(line: str) { r.with { mut x => x.said.push(line.clone()) } }
+    fn hear(on: u64, only: Option<[u8; 6]>) {}
+    fn link(name: str) -> Link { .{ up: true, mtu: 1500 } }
+    fn cards() -> Vec<Card> { [] }
+    fn announced() -> Vec<Announced> { [] }
+    fn computer() -> str { "" }
+    fn why(errno: i32) -> str { "" }
+    fn load(name: str) -> Vec<u8> { [] }
+    fn save(name: str, b: [u8]) -> bool { true }
+    fn remove(name: str) -> bool { true }
+}
+
+layer Ear(r: view Mutex<Room>): Wire {
+    fn send(on: u64, to: [u8; 6], b: [u8]) -> i32 {
+        r.with { mut x =>
+            for i in 0..(b.len() - eta.proto.AUDIO_HEADER) / 8 {
+                let v = std.bytes.load_u32_le(b, eta.proto.AUDIO_HEADER + 8 * i).to_i32()
+                if x.runs { x.store.push(v) } else { x.heard.push(v) }
+            }
+        }
+        0
+    }
+}
+
+/// In place of the Mac's own decoder: "LOSSY.", then a song's 24 bits.
+layer Apple: Codec {
+    fn open(move file: Vec<u8>) -> Result<Coded, str> {
+        if !file.view_of().starts_with("LOSSY.") { return .Err("not an audio file macOS can read") }
+        let frames = file.len() / 6 - 1
+        match std.hot.try_box_new_shared(Tape { b: move file, at: 1 }) {
+            .Ok(handle) => .Ok(.{ handle, phys: .S24Packed, rate: RATE.to_u32(), frames, exact: false, lossy: true })
+            .Err(_) => .Err("no memory")
+        }
+    }
+    fn read(handle: u64, mut out: [u8], frames: u32) -> u32 {
+        let b = std.hot.try_with_box_mut<Tape, Vec<u8>>(handle, { mut t =>
+            let n = std.num.min(frames.to_u64(), t.b.len() / 6 - t.at)
+            t.at += n
+            t.b[6 * (t.at - n)..6 * t.at].to_vec()
+        }) ?? []
+        let _ = std.slice.copy_bytes(mut out[..b.len()], b)
+        (b.len() / 6).to_u32()
+    }
+    fn seek(handle: u64, frame: u64) -> bool {
+        std.hot.try_with_box_mut<Tape, bool>(handle, { mut t =>
+            t.at = std.num.min(frame + 1, t.b.len() / 6)
+            true
+        }) ?? false
+    }
+    fn close(handle: u64) { let _ = std.hot.try_box_drop<Tape>(handle) }
+    fn room() -> u64 { 1 << 40 }
+}
+
+struct Tape {
+    b: Vec<u8>
+    at: u64
+}
+
+/// One millisecond of the rest of the Mac.
+fn moment(r: Mutex<Room>, s: Mutex<Sender>, w: Board, now: u64) needs { etad.shm.Region, Wire } {
+    let press: Vec<Press> = r.with { mut x =>
+        let l: Vec<Press> = []
+        while !x.script.is_empty() && x.script[0].0 * MS + 1000 * MS <= now { if (try x.script.remove(0)) is .Ok(p) { l.push(p.1) } }
+        l
+    }
+    for i in 0..press.len() { w.press(press[i], r, now) }
+    control(r, w, now)
+    s.with { mut s => s.cycle(w, now) }
+}
+
+fn Board.press(w: Board, p: Press, r: Mutex<Room>, now: u64) needs { etad.shm.Region } {
+        match p {
+            .Pause => w.play.pause()
+            .Resume => w.play.resume()
+            .Toggle => { let _ = w.play.toggle() }
+            .Skip(n) => w.play.skip_by(n)
+            .Seek(t) => w.play.seek_to(t)
+            .Stop => w.play.stop()
+            .Again => w.play.play_again()
+            .Look => {
+                let p = w.playing(now)
+                r.with { mut x => x.looks.push(p.clone()) }
+            }
+            .Refuse => r.with { mut x => x.refuse = 1 }
+        }
+}
+
+/// control.blood's part, with a receiver that takes 20 ms to close and to open.
+fn control(r: Mutex<Room>, w: Board, now: u64) needs { etad.shm.Region } {
+    let want = w.play.is_active() && w.play.ready() && !w.play.is_paused()
+    let open = w.shm.get(.LinkState) == 2
+    let epoch = w.shm.get(.FormatEpoch)
+    r.with { mut x =>
+        if x.busy != 0 {
+            x.busy -= 1
+            if x.busy == 0 && want {
+                x.format = epoch
+                x.epoch += 1
+                let rate = w.shm.get(.Rate).to_u32()
+                let p = Stream.new()
+                p.live = true
+                p.epoch = x.epoch
+                p.rate = rate
+                p.phys = phys_from(w.shm.get(.Phys).to_u32()) ?? .S16
+                p.wire = .S32
+                p.cycle_us = 4000
+                let cap = ((1500 - eta.proto.AUDIO_HEADER) / 8).to_u32()
+                p.part[0] = .{ live: true, on: 0, peer: [2, 0, 0, 0, 0, 1], gen: 7, packets: eta.timeline.packets_per_cycle(rate, 8, 1500 - eta.proto.AUDIO_HEADER, 4000).to_u32(), cap }
+                if x.stores && w.play.whole() {
+                    x.store.clear()
+                    x.played = 0
+                    x.runs = true
+                    p.live = false
+                    w.songs.with { mut q => q.open(p, 40 * RATE, now) }
+                } else {
+                    w.songs.with { mut q => q.none() }
+                }
+                w.publish(p)
+                w.open_format.store(epoch.to_u32(), .Release)
+                w.shm.set(.LinkState, 2)
+            }
+            return
+        }
+        if open && (!want || x.format != epoch) {
+            let p = Stream.new()
+            p.epoch = x.epoch
+            w.publish(p)
+            w.shm.set(.LinkState, 1)
+            x.busy = 20
+            // the receiver says where its DAC stopped
+            let at = x.played
+            w.songs.with { mut q => q.finish(at) }
+            if x.runs { for i in 0..at { x.heard.push(x.store[i]) } }
+            x.ends.push(x.heard.len())
+            x.runs = false
+        } else if !open && want {
+            x.busy = 20
+        }
+        if x.runs {
+            x.played = std.num.min(x.played + RATE / 1000, x.store.len())
+            let (played, arrived) = (x.played, x.store.len())
+            if now / MS % 100 == 0 { w.songs.with { mut q => q.status(played, arrived, true, now) } }
+        }
+    }
+}
+
+/// 200 Hz, both sides the same.
+fn sine(i: u64) -> i16 { (16000.0 * std.f64.sin(6.283185307179586 * 200.0 * i.to_f64() / RATE.to_f64())).to_i64().to_i16() }
+
+fn wav(bits: u32, data: [u8]) -> Vec<u8> {
+    let frame = bits / 4
+    let b = std.bytes.Bytes.new()
+    b.push_str("RIFF")
+    b.push_u32_le(36 + data.len().to_u32())
+    b.push_str("WAVEfmt ")
+    for x in [16u32, 2 << 16 | 1, RATE.to_u32(), RATE.to_u32() * frame, bits << 16 | frame] { b.push_u32_le(x) }
+    b.push_str("data")
+    b.push_u32_le(data.len().to_u32())
+    b.push_bytes(data)
+    b.into_vec()
+}
+
+fn sines(from: u64, n: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(n * 4)
+    for i in from..from + n { for _ in 0..2 { b.push_u16_le(sine(i).to_u16()) } }
+    wav(16, b.view_of())
+}
+
+/// The files, open.
+fn tracks(files: [Vec<u8>]) -> Vec<Track> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("play")?
+    let l: Vec<Track> = []
+    for i in 0..files.len() {
+        let path = "${dir.path()}/$i"
+        let fd = try { 
+            std.sys.Fs.write(path, files[i].clone())?
+            std.sys.Fs.open(path, .Read)?
+        }
+        l.push(.{ name: "song ${i + 1}", file: fd.ok().map({ move f => std.os.into_raw(move f) }) })
+    }
+    dir.close_quiet()
+    l
+}
+
+/// Plays it to the end, with these presses.
+fn play(ask: Ask, move room: Room) -> Room needs { std.sys.Fs, std.sys.Threads, etad.shm.Region, std.os.Libc } fails { std.os.Errno } {
+    provide { Apple } {
+        let shm = etad.shm.Shm.new()?
+        let w = Board.new(shm, .{ numer: 1, denom: 1 })
+        let r = Mutex.new(move room)
+        let s = Mutex.new(Sender.new())
+        provide { Pretend(r, s, w), Ear(r) } {
+            match ready(w, ask) {
+                .Ok(plan) => play_all(w, plan)
+                .Err(why) => {
+                    if ask is .Songs { tracks, .. } { close_files(tracks) }
+                    World.say(why)
+                }
+            }
+            // what is left of the last stream
+            Stage.nap(50_000)
+        }
+        let _ = Mutex.into_inner(move s)
+        w.close()
+        shm.free()
+        Mutex.into_inner(move r)
+    }
+}
+
+fn songs(files: [Vec<u8>], start: u64) -> Ask needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } { .Songs { tracks: tracks(files)?, start, seconds: 0.0 } }
+
+fn i32_of(v: i16) -> i32 { v.to_i32() << 16 }
+
+/// The frame that is shown.
+fn Playing.frame(p: Playing) -> u64 { (p.position_s * p.rate.to_f64() + 0.5).to_u64() }
+
+test "a pause fades out, and the song goes on right after the fade" {
+    provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {
+        // four pauses, at different points of the wave
+        let script: Vec<(u64, Press)> = []
+        for k in 0u64..4 {
+            script.push((400 + 507 * k, .Pause))
+            script.push((500 + 507 * k, .Look))
+            script.push((600 + 507 * k, .Resume))
+        }
+        let r = play(songs([sines(0, 3 * RATE)], 0)?, Room.new(script))?
+        assert r.said == ["etad: play 1/1: song 1 (format 0, 44100 Hz, 3.0 s)", "etad: play finished"]
+        assert r.ends.len() == 5 && r.looks.len() == 4
+        let from: u64 = 0
+        let begin: u64 = 0
+        for k in 0u64..5 {
+            let h = r.heard[begin..r.ends[k]]
+            let quiet: u64 = 0
+            while h[h.len() - 1 - quiet] == 0 { quiet += 1 }
+            for i in 0u64..1000 { assert h[i] == i32_of(sine(from + i)) }
+            // the wave's own steps are 0.014; a dead stop is one of up to 0.49
+            for i in 1..h.len() { assert (h[i].to_i64() - h[i - 1].to_i64()).unsigned_abs() < 43_000_000 }
+            if k == 4 {
+                assert from + h.len() - 3 * RATE < 1
+                break
+            }
+            let p = r.looks[k]
+            assert p.paused && p.active && p.frame() >= from + h.len() - quiet && p.frame() <= from + h.len()
+            from = p.frame()
+            begin = r.ends[k]
+        }
+    }
+}
+
+test "pause and play pressed quickly, or while it fades: the last press counts" {
+    provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {
+        let script: Vec<(u64, Press)> = []
+        let on: Vec<bool> = []
+        let t: u64 = 300
+        for gap in [0u64, 5, 12, 60] {
+            for word in ["pr", "tt", "ttt", "tttt", "prp", "prpr", "ppr", "prrp", "rpr", "rtt"] {
+                let plays = true
+                for i in 0..word.len() {
+                    let key: Press = match word.byte(i) { 'p' => .Pause, 'r' => .Resume, _ => .Toggle }
+                    plays = match key { .Pause => false, .Resume => true, _ => !plays }
+                    script.push((t, key))
+                    t += gap
+                }
+                t += 120
+                script.push((t, .Look))
+                t += 50
+                script.push((t, .Look))
+                on.push(plays)
+                if !plays {
+                    script.push((t, .Resume))
+                    t += 120
+                }
+            }
+        }
+        script.push((t, .Stop))
+        let r = play(songs([sines(0, 30 * RATE)], 0)?, Room.new(script))?
+        assert r.looks.len() == 80
+        for i in 0..40 {
+            let a = r.looks[2 * i]
+            let b = r.looks[2 * i + 1]
+            assert a.active && b.active && a.paused != on[i] && b.paused != on[i]
+            assert (b.frame() - a.frame() > RATE / 50) == on[i]
+        }
+        // every stream ended faded
+        for e in r.ends { assert r.heard[e - 1].to_i64().unsigned_abs() < 11_000_000 }
+    }
+}
+
+fn open_still(f: Option<i32>) -> bool needs { std.os.Libc } { if f is .Some(n) { (try std.os.Libc.fcntl(n, 1, 0)).is_ok() } else { false } }
+
+test "the song that was chosen plays, Stop is at once, and no file stays open" {
+    provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {
+        let b = sines(0, RATE)
+        let files = tracks([b.clone(), b.clone(), b.clone()])?
+        std.sys.close_quiet(std.os.from_raw(files[0].file ?? -1))
+        files[0].file = .None
+        let ask: Ask = .Songs { tracks: files.clone(), start: 2, seconds: 0.0 }
+        let r = play(ask, Room.new([(0, .Look), (100, .Look), (300, .Stop), (300, .Look)]))?
+        assert r.looks[0].active && r.looks[0].index == 2 && r.looks[0].name == "song 3" && r.looks[0].count == 3
+        assert r.looks[1].index == 2 && !r.looks[2].active
+        assert !open_still(files[1].file) && !open_still(files[2].file)
+
+        // the chosen one can't be opened: no other in its place
+        files = tracks([b.clone(), b.clone()])?
+        files.push(.{ name: "gone", file: .None })
+        r = play(.Songs { tracks: files.clone(), start: 2, seconds: 0.0 }, Room.new([]))?
+        assert r.said == ["can't open this song"] && !open_still(files[0].file) && !open_still(files[1].file)
+        r = play(.Songs { tracks: [], start: 0, seconds: 0.0 }, Room.new([]))?
+        assert r.said == ["no files"]
+        r = play(.Signal { seed: 1, phys: .Some(.Dsd32), rate: 44100, seconds: 1.0 }, Room.new([]))?
+        assert r.said == ["testsignal needs format S16|S24|S32 and a rate"]
+        // files that nobody can play are skipped, with a word
+        r = play(songs([[], std.bytes.of_str("noise noise noise"), b.clone()], 0)?, Room.new([]))?
+        assert r.said[0] == "etad: play: skipping song 1: can't read the file into memory"
+        assert r.said[1] == "etad: play: skipping song 2: not an audio file macOS can read"
+        assert r.said[2].starts_with("etad: play 3/3: song 3") && r.heard.len() == RATE
+
+        // loading ends with a stop
+        let list = tracks([b.clone()])?
+        let fd = std.os.from_raw(list[0].file ?? -1)
+        assert read_all(fd, { => true }).is_none() && read_all(fd, { => false }) == .Some(b)
+        std.sys.close_quiet(move fd)
+    }
+}
+
+test "a player that doesn't stop isn't waited for longer than 2 s" {
+    provide { etad.shm.Region, Apple, std.sys.Host, std.sys.Threads.Live, std.os.Libc } {
+        let shm = etad.shm.Shm.new()?
+        let w = Board.new(shm, .{ numer: 1, denom: 1 })
+        let r = Mutex.new(Room.new([]))
+        let s = Mutex.new(Sender.new())
+        w.play.begin(Shown.new())
+        provide { Pretend(r, s, w), Ear(r) } {
+            assert ready(w, .Songs { tracks: [.{ name: "", file: .Some(-1) }], start: 0, seconds: 0.0 }).err() == .Some("previous play did not stop")
+            assert Stage.clock() == 3000 * MS
+        }
+        let _ = Mutex.into_inner(move s)
+        let _ = Mutex.into_inner(move r)
+        w.close()
+        shm.free()
+    }
+}
+
+test "Next and Previous pressed several times: as many songs on or back" {
+    provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {
+        let b = sines(0, 5 * RATE)
+        let five = [b.clone() for _ in 0..5]
+        let r = play(songs(five, 0)?, Room.new([
+            (0, .Skip(1)), (0, .Skip(1)), (1, .Skip(1)), (300, .Look), (300, .Skip(-1)), (301, .Skip(-1)), (600, .Look)
+            // more than 3 s of it: this one again
+            (4000, .Skip(-1)), (4300, .Look), (4300, .Skip(-1)), (4600, .Look), (4600, .Skip(-5)), (4900, .Look), (4900, .Skip(9))
+        ]))?
+        assert [p.index for p in r.looks] == [3, 1, 1, 0, 0]
+        assert r.looks[2].position_s < 0.5
+        assert r.said[r.said.len() - 1] == "etad: play finished" && r.now < 7000 * MS
+    }
+}
+
+test "the place shown stays when a song is opened again" {
+    provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {
+        // paused around the end of the first of two songs, when the second is read already; then on with another DAC, which opens the song anew
+        let two = tracks([sines(0, RATE), sines(RATE, RATE)])?
+        let turn: u64 = 0
+        while turn < 12 {
+            let at = 930 + 11 * turn
+            let script: Vec<(u64, Press)> = [(at, .Look), (at, .Pause)]
+            for i in 1u64..100 { script.push((at + i, .Look)) }
+            script.push((at + 100, .Resume))
+            if turn % 2 == 0 { script.push((at + 100, .Refuse)) }
+            for i in 100u64..300 { script.push((at + i, .Look)) }
+            let copies: Vec<Track> = [.{ name: t.name.clone(), file: copy_of(t.file ?? -1).map({ move f => std.os.into_raw(move f) }) } for t in two]
+            let room = Room.new(script)
+            let r = play(.Songs { tracks: copies, start: 0, seconds: 0.0 }, move room)?
+            let was: u64 = 0
+            for p in r.looks {
+                let place = p.index * RATE + p.frame()
+                // the second is shown once it is read, 50 ms before it is heard
+                assert was == 0 || place + 3000 >= was && place < was + 3000
+                was = place
+            }
+            // nothing twice, nothing left out but the fade
+            let end = r.ends[0]
+            assert r.heard[r.heard.len() - 1] == i32_of(sine(2 * RATE - 1))
+            let begin = 2 * RATE - (r.heard.len() - end)
+            assert r.heard[end] == i32_of(sine(begin)) && end + 1 >= begin && end - begin < RATE / 100
+            turn += 1
+        }
+        close_files(two)
+    }
+}
+
+/// `n` frames of noise at 24 bits, not too loud.
+fn noise(mut r: std.rand.Rng, n: u64) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for _ in 0..2 * n {
+        let v = (r.below(1 << 22).to_i64() - (1 << 21)).to_u64()
+        for k in [0u64, 8, 16] { b.push((v >> k & 0xFF).to_u8()) }
+    }
+    b
+}
+
+fn left24(b: [u8], i: u64) -> i32 { (b[6 * i].to_u32() << 8 | b[6 * i + 1].to_u32() << 16 | b[6 * i + 2].to_u32() << 24).to_i32() }
+
+test "lossy songs at four times their rate: one after the other without a gap, also after a jump" {
+    provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {
+        let dice = std.rand.seeded(7)
+        let (n, cut): (u64, u64) = (30_000, 14_000)
+        let all = noise(mut dice, n)
+        // as if it were one song
+        let up = etad.up.Up.new()
+        up.open(4, false)
+        let want = Vec.filled(4 * n * 6 + 6, 0u8)
+        let at: u64 = 0
+        let done = up.read(mut want, (4 * n + 1).to_u32(), true, { mut out, k =>
+            let m = std.num.min(k.to_u64(), n - at)
+            let _ = std.slice.copy_bytes(mut out[..6 * m], all[6 * at..6 * (at + m)])
+            at += m
+            m.to_u32()
+        }).to_u64()
+        assert done == 4 * n
+        let one = std.bytes.of_str("LOSSY.")
+        let two = one.clone()
+        one.push_bytes(all[..6 * cut])
+        two.push_bytes(all[6 * cut..])
+        let room = Room.new([(100, .Look), (400, .Look)])
+        room.times = 4
+        let r = play(songs([one.clone(), two.clone()], 0)?, move room)?
+        assert r.said == ["etad: play 1/2: song 1 (format 1, 176400 Hz, 0.3 s)", "etad: play 2/2: song 2 (format 1, 176400 Hz, 0.4 s)", "etad: play finished"]
+        assert r.heard.len() == 4 * n && r.ends.len() == 1
+        for i in 0..4 * n { assert r.heard[i] == left24(want, i) }
+        assert !r.looks[0].exact && r.looks[0].index == 0 && r.looks[1].index == 1
+        // the first frame of the second is where it is heard
+        let a = r.looks[0].frame()
+        let b = r.looks[1].frame() + 4 * cut
+        assert b > a && b - a > 52_120 && b - a < 53_720
+
+        // into the second song: the same sound from there on
+        room = Room.new([(0, .Skip(1)), (100, .Seek(0.1))])
+        room.times = 4
+        r = play(songs([one.clone(), two.clone()], 0)?, move room)?
+        let from = 4 * cut + 17_640
+        assert r.heard.len() - r.ends[0] == 4 * n - from
+        for i in from..4 * n { assert r.heard[r.ends[0] + i - from] == left24(want, i) }
+    }
+}
+
+test "songs of other formats get a stream of their own, and a DAC that takes this one no more the next" {
+    provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {
+        let dice = std.rand.seeded(9)
+        let deep = noise(mut dice, 20_000)
+        let r = play(songs([sines(0, 20_000), wav(24, deep), sines(0, 10_000)], 0)?, Room.new([]))?
+        assert r.ends == [20_000, 40_000, 50_000] && r.heard.len() == 50_000
+        for i in 0u64..20_000 { assert r.heard[i] == i32_of(sine(i)) && r.heard[20_000 + i] == left24(deep, i) }
+        // refused when it is opened: skipped
+        let room = Room.new([])
+        room.refuse = 1
+        r = play(songs([sines(0, 1000), sines(500, 1000)], 0)?, move room)?
+        assert r.said[0] == "skipped 44100 0" && r.heard.len() == 1000 && r.heard[0] == i32_of(sine(500))
+        // no longer than asked for
+        r = play(.Songs { tracks: tracks([sines(0, RATE)])?, start: 0, seconds: 0.25 }, Room.new([]))?
+        assert r.heard.len() == RATE / 4
+        // a song of no frames is over at once
+        r = play(songs([wav(16, []), sines(0, 1000)], 0)?, Room.new([]))?
+        assert r.heard.len() == 1000 && r.now < 3000 * MS
+    }
+}
+
+test "the test signal" {
+    provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {
+        let r = play(.Signal { seed: 77, phys: .Some(.S24), rate: 44100, seconds: 0.5 }, Room.new([(200, .Look)]))?
+        assert r.heard.len() == RATE / 2 && r.looks[0].name == "test signal, seed 77" && r.looks[0].count == 1 && r.looks[0].duration_s == 0.5
+        let b = Vec.filled(RATE / 2 * 8, 0u8)
+        eta.testsignal.Signal.fill(.{ seed: 77, start: 0, bits: 24 }, .S32, 0, RATE / 2, mut b)?
+        for i in 0..RATE / 2 { assert r.heard[i] == std.bytes.load_u32_le(b, 8 * i).to_i32() }
+    }
+}
+
+test "live sound from a pipe" {
+    provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {
+        let ends: std.sys.PipePair = .{ read: -1, write: -1 }
+        provide { std.sys.ProcSys } { let _ = std.sys.ProcSys.pipe(mut ends)? }
+        let to = std.os.from_raw(ends.write)
+        let b = std.bytes.Bytes.new()
+        b.push_str("ETALIVE1")
+        b.push_u32_le(44100)
+        b.push_bytes([16, 1, 0, 0])
+        for i in 0u64..15_000 { for _ in 0..2 { b.push_u16_le(sine(i).to_u16()) } }
+        assert (try std.sys.Fs.write_all(to, b.view_of())).is_ok()
+        std.sys.close_quiet(move to)
+        let r = play(.Songs { tracks: [.{ name: "radio", file: .Some(ends.read) }], start: 0, seconds: 0.0 }, Room.new([(200, .Look)]))?
+        assert r.heard.len() == 15_000 && r.looks[0].exact && r.looks[0].duration_s == 0.0
+        for i in 0u64..15_000 { assert r.heard[i] == i32_of(sine(i)) }
+    }
+}
+
+test "whole songs sent ahead: every frame once, wherever it is paused, lost or opened anew" {
+    provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {
+        let dice = std.rand.seeded(3)
+        let (a, b): (Vec<u8>, Vec<u8>) = (noise(mut dice, 3 * RATE), noise(mut dice, 2 * RATE))
+        let list = [wav(24, a), wav(24, b), sines(0, RATE)]
+        let room = Room.new([
+            (1000, .Look), (1300, .Pause), (1500, .Look), (1700, .Resume), (2200, .Again), (2900, .Pause), (2901, .Resume), (3500, .Look), (4000, .Pause), (4100, .Look), (4200, .Resume)
+            (5900, .Look)
+        ])
+        room.stores = true
+        let r = play(songs(list, 0)?, move room)?
+        // ends: three pauses, a stream opened anew, then the other format's
+        assert r.ends.len() == 6 && r.heard.len() == 6 * RATE
+        for i in 0..3 * RATE { assert r.heard[i] == left24(a, i) }
+        for i in 0..2 * RATE { assert r.heard[3 * RATE + i] == left24(b, i) }
+        for i in 0..RATE { assert r.heard[5 * RATE + i] == i32_of(sine(i)) }
+        // what is heard is shown, not what is sent
+        assert r.looks[0].index == 0 && r.looks[0].position_s > 0.8 && r.looks[0].position_s < 1.0
+        assert r.looks[1].paused && !r.looks[1].pausing && r.looks[1].frame() == r.ends[0]
+        assert r.looks[4].duration_s == 2.0 || r.looks[4].index == 0
+        for p in r.looks { assert p.active && p.name == "song ${p.index + 1}" }
+    }
+}
+
+test "skips and jumps in songs sent ahead count from what is heard" {
+    provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {
+        let dice = std.rand.seeded(4)
+        let data = [noise(mut dice, 5 * RATE) for _ in 0..4]
+        let list = [wav(24, d) for d in data]
+        let room = Room.new([
+            // everything is there long before it is heard
+            (3000, .Skip(1)), (3500, .Look), (4000, .Seek(4.5)), (4400, .Look), (4900, .Skip(-1)), (5500, .Look), (5600, .Skip(-1)), (6000, .Look), (6500, .Stop)
+        ])
+        room.stores = true
+        let r = play(songs(list, 0)?, move room)?
+        assert [p.index for p in r.looks] == [1, 1, 1, 0]
+        assert r.looks[0].position_s < 0.5 && r.looks[1].position_s > 4.5 && r.looks[2].position_s < 0.7 && r.looks[3].position_s < 0.5
+        let begins = [0u64, 0, 4 * RATE + RATE / 2]
+        let from: u64 = 0
+        for k in 0u64..3 {
+            let song = [0u64, 1, 1][k]
+            for i in from..std.num.min(r.ends[k], from + 5000) { assert r.heard[i] == left24(data[song], begins[k] + i - from) }
+            from = r.ends[k]
+        }
+    }
+}

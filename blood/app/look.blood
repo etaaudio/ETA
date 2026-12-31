@@ -1,0 +1,97 @@
+/// Colours, letters and small parts that every page shares. The colours are 2.8.1's, as it looks without Liquid Glass.
+namespace app
+
+/// ETA's purple, for a window without a cover.
+pub const ETA: f64 = 0.72
+
+@derive(Copy)
+pub struct Look {
+    pub dark: bool
+    pub ground: ui.Color
+    pub ink: ui.Color
+    /// What floats: the player, the chosen part of a switch.
+    pub glass: ui.Color
+    pub knob: ui.Color
+    pub rim: ui.Color
+    pub tint: ui.Color
+}
+
+pub fn hsb(hue: f64, saturation: f64, brightness: f64) -> ui.Color {
+    let six = hue * 6.0
+    let i = std.f64.floor(six)
+    let f = six - i
+    let p = brightness * (1.0 - saturation)
+    let q = brightness * (1.0 - saturation * f)
+    let t = brightness * (1.0 - saturation * (1.0 - f))
+    let (r, g, b) = match i.to_i64() % 6 {
+        0 => (brightness, t, p)
+        1 => (q, brightness, p)
+        2 => (p, brightness, t)
+        3 => (p, q, brightness)
+        4 => (t, p, brightness)
+        _ => (brightness, p, q)
+    }
+    ui.Color.srgb(byte(r), byte(g), byte(b), 1.0)
+}
+priv fn byte(x: f64) -> u8 { std.f64.round(std.f64.clamp(x, 0.0, 1.0) * 255.0).to_u8() }
+pub fn grey(white: f64) -> ui.Color { ui.Color.srgb(byte(white), byte(white), byte(white), 1.0) }
+
+/// The words and signs on a window of this colour.
+pub fn look(ground: ui.Color, dark: bool) -> Look {
+    Look {
+        dark, ground
+        ink: grey(if dark { 1.0 } else { 0.0 })
+        glass: grey(if dark { 0.2 } else { 1.0 })
+        knob: grey(if dark { 0.4 } else { 1.0 })
+        rim: grey(if dark { 0.36 } else { 0.95 })
+        tint: ui.Color.from_rgb(if dark { 0x0a84ff } else { 0x007aff }, 1.0)
+    }
+}
+
+/// The ink this strong on the window, mixed as the Mac mixes it. (`ui` would mix a clear colour in linear light, which is much paler.)
+pub fn Look.on(k: Look, part: f32) -> ui.Color { ui.Color.over_srgb(k.ground, k.ink, part) }
+pub fn Look.on_glass(k: Look, part: f32) -> ui.Color { ui.Color.over_srgb(k.glass, k.ink, part) }
+/// The same words on something that floats.
+pub fn Look.floating(k: Look) -> Look { Look { ground: k.glass, ..k } }
+
+pub fn Look.text(k: Look) -> ui.Color { k.on(0.88) }
+pub fn Look.second(k: Look) -> ui.Color { k.on(0.58) }
+pub fn Look.third(k: Look) -> ui.Color { k.on(0.3) }
+
+/// Words of one line, `pt` high.
+pub fn words(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, pt: f32, face: u8, color: ui.Color, align: ui.TextAlign = .Left) {
+    v.text_box(key, text, w, .Fixed(line(pt)), v.style(ui.Style { color: .Some(color), font: ui.Font { tabular_digits: true, ..ui.Font.aligned(pt, face, align) } }))
+}
+/// How high a line of letters of this size is.
+pub fn line(pt: f32) -> f32 { std.f32.ceil(pt * 1.23) }
+
+/// An SF Symbol; it says nothing to VoiceOver.
+pub fn symbol(mut v: ui.View<Msg>, key: str, name: str, box: f32, pt: f32, color: ui.Color, weight: u8 = 0) {
+    v.system_symbol(key, name, box, pt, weight, .Color { color })
+    v.decorative()
+}
+
+/// A button that is only its symbol. `says` is what VoiceOver says.
+pub fn symbol_button(mut v: ui.View<Msg>, key: str, name: str, says: str, w: f32, h: f32, pt: f32, color: ui.Color, move msg: Msg) {
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(says)
+        symbol(mut v, "symbol", name, std.f32.min(w, h), pt, color)
+    }
+}
+
+/// "3:07".
+pub fn mmss(s: f64) -> str {
+    if !std.f64.is_finite(s) || s <= 0.0 { return "0:00" }
+    let n = std.f64.min(s, 1.0e9).to_u64()
+    "${n / 60}:${if n % 60 < 10 { "0" } else { "" }}${n % 60}"
+}
+/// "3 songs", "1 song".
+pub fn many(n: u64, one: str) -> str { if n == 1 { "1 $one" } else { "${thousands(n)} ${one}s" } }
+/// "12,345".
+pub fn thousands(n: u64) -> str { if n < 1000 { "$n" } else { let r = n % 1000; "${thousands(n / 1000)},${if r < 10 { "00" } else if r < 100 { "0" } else { "" }}$r" } }
+/// "2 h 5 min".
+pub fn hours(s: f64) -> str {
+    let m = std.f64.clamp(s / 60.0, 0.0, 1.0e12).to_u64()
+    if m < 60 { "$m min" } else { "${m / 60} h ${m % 60} min" }
+}
