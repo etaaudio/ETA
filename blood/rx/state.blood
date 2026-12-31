@@ -1,0 +1,248 @@
+/// What the two threads share, and who may touch what, when. This is 2.8.1's protocol (spec/ReceiverLifecycle.tla), nothing added.
+///
+/// The poll thread has the packet ring, the receive ring, the song and the followers' state for itself ([[Poll]]), and plays the DACs. The
+/// helper thread has the state machine, the pairing table and every send for itself ([[Helper]]), and opens and closes the DACs.
+///
+/// cfg      Helper to poll. Only the helper writes it, and each change gets a new `seq`. The poll thread takes it over at a cycle's start.
+/// news     Poll to helper. Only the poll thread writes it, at a cycle's end; `cfg_seq` says which cfg it had then.
+/// queue    Poll to helper: control packets. A slot is the poll thread's until `head` has passed it, then the helper's until `tail` has.
+/// dac[d]   The poll thread uses it while cfg is open and has bit d (the leader, 0: whenever it is open), and until it has let go of it.
+///          The helper may open or close it only after that: when cfg says it is closed, or has no bit d, and news's `cfg_seq` is cfg's `seq`,
+///          and no song's last 5 ms still play. So frames of one size never go to a DAC that is open for another.
+/// usb      A DAC that ETA drives itself is dac[0] too. While no stream has it open the helper looks after it, with its lock. `usb` is what the
+///          other thread knows of it, written by whoever holds that lock.
+/// atomics  Each has one writer: the helper, but for `gone`, `usb` and the histograms.
+///
+/// The poll thread only ever tries a lock and goes on without it, so it never waits for the helper. The helper may wait for the poll
+/// thread: at most the few microseconds of one copy, or of one call to a DAC.
+namespace rx
+
+/// The stream's settings.
+@derive(Copy)
+pub struct Cfg {
+    pub seq: u32
+    /// A stream exists: it plays, or plays out.
+    pub open: bool
+    /// False after CLOSE: play what is queued, take no more.
+    pub accepting: bool
+    pub gen: u16
+    pub format: eta.proto.Format
+    pub rate: u32
+    /// The active sender, if any is paired: the only one whose sound counts.
+    pub peer: Option<Addr>
+    /// Revision 1.9: a group follower holds the leader's lag, ns [SPEC 10.3].
+    pub target: Option<i32>
+    /// Revision 1.19: a song sent ahead, this many frames at most; 0: an ordinary stream.
+    pub ahead: u32
+    /// Revision 1.10: the DACs open for this stream, bit d for DAC d. The leader's bit, 0, is always there.
+    pub dacs: u8
+}
+
+pub fn Cfg.new() -> Cfg {
+    Cfg { seq: 0, open: false, accepting: false, gen: 0, format: .S16, rate: 0, peer: .None, target: .None, ahead: 0, dacs: 0 }
+}
+
+pub fn Cfg.has_dac(c: Cfg, d: u64) -> bool { c.dacs >> d.to_u8() & 1 != 0 }
+
+/// STATUS's COUNTERS, in its order.
+@derive(Copy)
+pub struct Counters {
+    pub gaps: u32
+    pub late: u32
+    pub far: u32
+    pub underruns: u32
+    pub software_stamps: u32
+    pub wrong_gen: u32
+}
+
+/// Sound dropped before the ring, by reason.
+@derive(Copy)
+pub struct Drops {
+    pub stranger: u32
+    pub closed: u32
+    pub header: u32
+    pub short: u32
+}
+
+/// Which place on the wire (with a fraction) a simulated DAC plays at a CLOCK_MONOTONIC_RAW time: the tests' sync check.
+@derive(Copy)
+pub struct Playing {
+    pub raw_ns: u64
+    pub pos: f64
+}
+
+/// Revision 1.10: one DAC. The leader's lag is Snap's.
+@derive(Copy)
+pub struct DacSnap {
+    pub running: bool
+    /// A follower: how late it plays against the leader, latencies included, ns.
+    pub error_ns: Option<i32>
+    pub slips: u32
+    pub underruns: u32
+    pub restarts: u32
+    pub drops: u32
+    pub repeats: u32
+    /// The follower's clock against the leader's; above 0 it plays slower.
+    pub drift_ppm: f64
+    pub playing: Playing
+}
+
+@derive(Copy)
+pub struct Snap {
+    /// The Cfg this reflects.
+    pub cfg_seq: u32
+    /// Just past the last frame given to the leader DAC.
+    pub committed: u64
+    /// Frames.
+    pub delay: i64
+    pub ring_level: i64
+    pub running: bool
+    pub counters: Counters
+    pub missing_cycles: u32
+    pub drops: Drops
+    pub packets: u64
+    pub bytes: u64
+    /// When sound last came or, with a song sent ahead, last played.
+    pub last_audio: u64
+    /// When the newest AUDIO came.
+    pub arrived: u64
+    /// Revision 1.9, the leader DAC's latency included [SPEC 10.3].
+    pub lag_ns: Option<i32>
+    pub slips: u32
+    /// The leader's lag has no room for this DAC's latency: it plays on at its own.
+    pub cant_follow: bool
+    pub dac: [DacSnap; 4]
+    pub verify: Verify
+    /// Revision 1.19: after CLOSE, the DAC has played the end.
+    pub ended: bool
+    /// Of a song sent ahead [SPEC 10.4].
+    pub arrived_to: u64
+    pub song_base: u64
+}
+
+pub fn Snap.new() -> Snap {
+    let dac = DacSnap { running: false, error_ns: .None, slips: 0, underruns: 0, restarts: 0, drops: 0, repeats: 0, drift_ppm: 0.0, playing: .{ raw_ns: 0, pos: 0.0 } }
+    Snap {
+        cfg_seq: 0, committed: 0, delay: 0, ring_level: 0, running: false, counters: .{ gaps: 0, late: 0, far: 0, underruns: 0, software_stamps: 0, wrong_gen: 0 }
+        missing_cycles: 0, drops: .{ stranger: 0, closed: 0, header: 0, short: 0 }, packets: 0, bytes: 0, last_audio: 0, arrived: 0, lag_ns: .None, slips: 0
+        cant_follow: false, dac: [dac, dac, dac, dac], verify: Verify.new(), ended: false, arrived_to: 0, song_base: 0
+    }
+}
+
+/// What the poll thread says each cycle.
+pub struct News {
+    pub snap: Snap
+    /// What is missing of a song sent ahead: at most NACK_MAX.
+    pub holes: Vec<eta.ahead.Range>
+}
+
+pub fn News.new() -> News { News { snap: Snap.new(), holes: Vec.with_capacity(eta.ahead.NACK_MAX) } }
+
+/// Control packets on their way to the helper.
+const SLOTS: u32 = 64
+
+priv struct Slot {
+    data: Vec<u8>
+    len: u64
+    from: Addr
+}
+
+/// One thread puts, one takes. A slot has its own lock only because Blood can't lend it out otherwise: nobody ever waits for one.
+pub struct Queue {
+    priv head: Atomic<u32>
+    priv tail: Atomic<u32>
+    priv slot: Vec<Mutex<Slot>>
+}
+
+pub fn Queue.new() -> Queue {
+    let slot = Vec.new_linear<Mutex<Slot>>()
+    for _ in 0..SLOTS { slot.push_linear(Mutex.new(Slot { data: Vec.filled(eta.proto.MAX_PACKET, 0), len: 0, from: .Mac([0; 6]) })) }
+    Queue { head: Atomic.new(0), tail: Atomic.new(0), slot }
+}
+
+/// False: it is full, or the packet is too long.
+pub fn Queue.put(q: Queue, b: [u8], from: Addr) -> bool {
+    let head = q.head.load(.Relaxed)
+    if head.wrapping_sub(q.tail.load(.Acquire)) >= SLOTS || b.len() > eta.proto.MAX_PACKET { return false }
+    let _ = q.slot[(head % SLOTS).to_u64()].try_with { mut s =>
+        s.len = std.slice.copy_bytes(mut s.data, b)
+        s.from = from
+    }
+    q.head.store(head.wrapping_add(1), .Release)
+    true
+}
+
+/// The oldest packet into `out`, which holds any: its length, and who sent it.
+pub fn Queue.take(q: Queue, mut out: Vec<u8>) -> Option<(u64, Addr)> {
+    let tail = q.tail.load(.Relaxed)
+    if tail == q.head.load(.Acquire) { return .None }
+    let len: u64 = 0
+    let from = q.slot[(tail % SLOTS).to_u64()].with { mut s =>
+        len = std.slice.copy_bytes(mut out, s.data[..s.len])
+        s.from
+    }
+    q.tail.store(tail.wrapping_add(1), .Release)
+    .Some((len, from))
+}
+
+pub fn Queue.close(move q: Queue) {
+    let Queue { slot, .. } = move q
+    slot.drain_with { move s => let _ = Mutex.into_inner(move s) }
+}
+
+/// What plays: ALSA, a USB DAC that ETA drives itself, or simulated DACs (--no-alsa).
+@derive(Copy, Eq, Show)
+pub enum Sink { Sim, Alsa, Usb }
+
+pub struct Rx {
+    pub cfg: Mutex<Cfg>
+    pub news: Mutex<News>
+    pub queue: Queue
+    pub dac: Vec<Mutex<Dac>>
+    /// The DAC was unplugged while it was open.
+    pub gone: Vec<Atomic<bool>>
+    /// Of a DAC that ETA drives itself.
+    pub usb: UsbNews
+    /// DACs in use.
+    pub dacs: Atomic<u64>
+    /// Each DAC's own latency past the driver, ns: group sync uses the leader's, a follower DAC its own.
+    pub latency: Vec<Atomic<i32>>
+    /// The buffer level [SPEC 1.4, 1.12], and the stream's send cycle.
+    pub buffer_us: Atomic<u32>
+    pub cycle_us: Atomic<u32>
+    /// Between packets that start a cycle, and between writes to the DAC.
+    pub arrival: eta.histo.Histo
+    pub write: eta.histo.Histo
+    pub store: Store
+    pub quit: Atomic<bool>
+    // From here on nothing changes once the threads run.
+    pub sink: Sink
+    pub busy: bool
+    pub verify: bool
+    /// Config dac_quiet_start: followers start on silence, then join aligned.
+    pub quiet_start: bool
+}
+
+pub fn Rx.new(sink: Sink, move store: Store) -> Rx {
+    let dac = Vec.new_linear<Mutex<Dac>>()
+    let gone: Vec<Atomic<bool>> = []
+    let latency: Vec<Atomic<i32>> = []
+    for _ in 0..MAX_DACS {
+        dac.push_linear(Mutex.new(Dac.new(sink)))
+        gone.push(Atomic.new(false))
+        latency.push(Atomic.new(0))
+    }
+    Rx {
+        cfg: Mutex.new(Cfg.new()), news: Mutex.new(News.new()), queue: Queue.new(), dac, gone, usb: UsbNews.new(), dacs: Atomic.new(1), latency
+        buffer_us: Atomic.new(eta.tuning.TARGET_MS * 1000), cycle_us: Atomic.new(eta.proto.CYCLE_US), arrival: eta.histo.Histo.new(), write: eta.histo.Histo.new()
+        store, quit: Atomic.new(false), sink, busy: false, verify: false, quiet_start: true
+    }
+}
+
+pub fn Rx.close(move rx: Rx) {
+    let Rx { cfg, news, queue, dac, .. } = move rx
+    let _ = Mutex.into_inner(move cfg)
+    let _ = Mutex.into_inner(move news)
+    queue.close()
+    dac.drain_with { move d => let _ = Mutex.into_inner(move d) }
+}

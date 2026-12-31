@@ -1,0 +1,298 @@
+/// A new version for the system this runs on, from a paired sender [SPEC 7.5]: checks the header, stores the pieces in a file and lets the
+/// system's own command install it. That command trusts nothing from here: it checks the file itself. The helper thread only.
+namespace rx
+
+const SECOND: u64 = 1000 * MS
+/// Memory left for the rest of the system: the file may be in memory.
+const SPARE: u64 = 100 << 20
+const SIGTERM: i32 = 15
+const SIGKILL: i32 = 9
+
+@derive(Copy, Eq, Show)
+pub enum Stage { Nothing, Receiving, Writing, Written }
+
+/// What an UPDATE is answered with: UPDATE_RESULT, why if it is REFUSED (else 0), and how much is there.
+@derive(Copy, Eq, Show)
+pub struct Answer {
+    pub result: u8
+    pub why: u8
+    pub place: u32
+}
+
+/// A header that is refused for good: asked again, the same answer.
+priv struct Refused {
+    header: Vec<u8>
+    why: eta.update.Refusal
+}
+
+pub struct Updater {
+    /// For CAPS: "ode-os 2.5.0", or "": this system takes no updates.
+    pub says: str
+    priv system: str
+    priv board: str
+    priv version: str
+    priv key: [u8; 32]
+    priv path: str
+    priv command: str
+    pub stage: Stage
+    priv header: Vec<u8>
+    priv owner: [u8; 16]
+    priv refused: Option<Refused>
+    /// Why the header's file wasn't installed: a Refusal's code.
+    priv failed: Option<u8>
+    priv length: u32
+    priv got: u32
+    /// The first begin; the newest piece, or the stage's start; the last signature checked.
+    priv began: u64
+    priv last: u64
+    priv looked: Option<u64>
+    /// The file, while its pieces come.
+    priv fd: Option<i32>
+    /// The command, until it is reaped; its process group, until all of it is gone.
+    priv pid: Option<i32>
+    priv group: Option<i32>
+    /// It took too long: told to end.
+    priv ending: bool
+}
+
+pub fn Updater.none() -> Updater {
+    Updater {
+        says: "", system: "", board: "", version: "", key: [0; 32], path: "", command: "", stage: .Nothing, header: [], owner: [0; 16], refused: .None
+        failed: .None, length: 0, got: 0, began: 0, last: 0, looked: .None, fd: .None, pid: .None, group: .None, ending: false
+    }
+}
+
+/// `system`: "ode-os rpi4 2.5.0", or "": no updates.
+pub fn Updater.new(system: str, key: str, path: str, command: str) -> Updater needs { std.sys.Fs, std.sys.Stdio } {
+    let u = Updater.none()
+    if system.is_empty() { return u }
+    let w = std.text.split_whitespace(system)
+    let ok = w.len() == 3 && w[1].len() <= 15 && key.len() == 64 && (try std.enc.hex_decode(key, mut u.key)).is_ok() && key == std.text.ascii_lower_str(key) && !path.is_empty() && !command.is_empty()
+    let is: Option<eta.update.System> = if ok { eta.update.System.parse("${w[0]} ${w[2]}") } else { .None }
+    let .Some(s) = is else {
+        log("no updates over the network: update_system, update_key, update_file or update_command isn't right")
+        return u
+    }
+    u.says = "${s.name} ${s.version}"
+    u.system = s.name.clone()
+    u.version = s.version.clone()
+    u.board = w[1].clone()
+    u.path = path.clone()
+    u.command = command.clone()
+    // what an earlier run left
+    let _ = remove(path)
+    u
+}
+
+/// More than `s` seconds from `since` to `now`? Signed: `now` was read before a piece was handled, which may stamp a later time.
+priv fn over(now: u64, since: u64, s: u64) -> bool { now.wrapping_sub(since).to_i64() > (s * SECOND).to_i64() }
+
+/// The running version is itself on trial.
+priv fn Updater.trial(u: Updater) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("${u.path}.trial") ?? false }
+
+priv fn Updater.drop(mut u: Updater) needs { Linux, std.sys.Fs } {
+    if u.fd is .Some(fd) { let _ = try Linux.close(fd) }
+    u.fd = .None
+    u.stage = .Nothing
+    u.got = 0
+    let _ = remove(u.path)
+}
+
+/// Nothing of an earlier command is left that may still write.
+priv fn Updater.gone(mut u: Updater) -> bool needs { Linux } {
+    if u.pid is .Some(p) && Linux.ended(p) != -1 { u.pid = .None }
+    if u.pid.is_none() && u.group is .Some(g) && Linux.group_left(g) == 0 { u.group = .None }
+    u.group.is_none()
+}
+
+priv fn Updater.signal(u: Updater, n: i32) needs { Linux } { if u.group is .Some(g) { let _ = Linux.kill(-g, n) } }
+
+/// Gives up what stopped coming, and sees whether the command is done. True: an update is under way, so no music.
+pub fn Updater.busy(mut u: Updater, now: u64) -> bool needs { Linux, std.sys.Fs, std.sys.Stdio } {
+    if u.stage == .Receiving && (over(now, u.last, 10) || over(now, u.began, 600)) {
+        log("the update stopped coming: given up")
+        u.drop()
+    }
+    if u.stage == .Writing {
+        let status = if u.pid is .Some(p) { Linux.ended(p) } else { -1 }
+        if status != -1 {
+            u.pid = .None
+            u.installed(status, now)
+        } else if over(now, u.last, 900) {
+            u.too_long(now)
+        }
+    }
+    // it didn't restart after all
+    if u.stage == .Written && over(now, u.last, 120) { u.drop() }
+    u.stage != .Nothing
+}
+
+/// The command has ended: its exit status, or -2.
+priv fn Updater.installed(mut u: Updater, status: i32, now: u64) needs { Linux, std.sys.Fs, std.sys.Stdio } {
+    let write = eta.update.Refusal.Write.code()
+    if status == 0 {
+        log("the update is installed; the system restarts")
+        u.stage = .Written
+        u.last = now
+        u.group = .None
+        return
+    }
+    let code = if status == -2 { write.to_i32() } else { status }
+    log("the update was not installed ($code)")
+    u.drop()
+    // 1 is any program's plain "failed"
+    u.failed = .Some(if code > eta.update.Refusal.Header.code().to_i32() && code <= write.to_i32() { code.to_u8() } else { write })
+    // what it started and left behind
+    if u.ending { u.signal(SIGKILL) } else { u.group = .None }
+}
+
+priv fn Updater.too_long(mut u: Updater, now: u64) needs { Linux, std.sys.Fs, std.sys.Stdio } {
+    if !u.ending {
+        // SIGTERM first: sudo passes that on, SIGKILL would end only sudo
+        log("the update isn't installed after 15 minutes: ending it")
+        u.ending = true
+        u.signal(SIGTERM)
+    } else if over(now, u.last, 910) {
+        log("the update was not installed: given up")
+        u.signal(SIGKILL)
+        u.drop()
+        u.failed = .Some(eta.update.Refusal.Write.code())
+    }
+}
+
+/// `free`: memory, bytes.
+priv fn Updater.begin(mut u: Updater, h: [u8], who: [u8; 16], playing: bool, free: u64, now: u64)
+    needs { Linux, std.sys.Fs, std.sys.Stdio } fails { eta.update.Refusal } {
+    if u.trial() { fail .Trial }
+    if playing || u.stage == .Writing || u.stage == .Written || (u.stage == .Receiving && u.owner != who) || !u.gone() { fail .Busy }
+    if u.stage == .Receiving && u.header == h {
+        // goes on where it is
+        u.last = now
+        return
+    }
+    if u.refused is .Some(r) && r.header == h { fail r.why }
+    let _ = eta.update.Update.parse(h)?
+    // one signature a second
+    if u.looked is .Some(t) && now.wrapping_sub(t) < SECOND { fail .Busy }
+    u.looked = .Some(now)
+    let w = u.allowed(h) catch { e => {
+        u.refused = .Some(Refused { header: h.to_vec(), why: e })
+        fail e
+    } }
+    u.drop()
+    let room = w.length.to_u64() + SPARE
+    if free < room {
+        // for now only: other programs may let go of some
+        log("no memory for the update: ${free >> 20} MB free, ${room >> 20} MB needed")
+        fail .Size
+    }
+    let fd = Linux.create(zero_ended(u.path))
+    if fd >= 0 { u.fd = .Some(fd) }
+    let e = if fd < 0 { -fd } else { u.store(h) }
+    if e != 0 {
+        log("${u.path}: ${std.os.Errno.message(.{ code: e })}")
+        u.drop()
+        fail .Write
+    }
+    u.header = h.to_vec()
+    u.owner = who
+    u.length = w.length
+    u.failed = .None
+    u.began = now
+    u.last = now
+    u.stage = .Receiving
+    log("receiving ${w.system} ${w.version}, ${w.length} bytes")
+}
+
+/// Signed, for this system, and newer.
+priv fn Updater.allowed(u: Updater, h: [u8]) -> eta.update.Update fails { eta.update.Refusal } {
+    let w = eta.update.Update.verify(h, [u.key])?
+    w.allowed(u.system, .Some(u.board.clone()), u.version, .None)?
+    w
+}
+
+/// Into the file: 0 or an errno.
+priv fn Updater.store(u: Updater, b: [u8]) -> i32 needs { Linux } {
+    let .Some(fd) = u.fd else { return std.os.EBADF }
+    let n = Linux.write(fd, b) catch { std.os.Errno { code } => { return code } }
+    // written in part: the disk is full
+    if n.to_u64() == b.len() { 0 } else { std.os.ENOSPC }
+}
+
+priv fn Updater.install(mut u: Updater, now: u64) needs { Linux, std.sys.Fs, std.sys.Stdio } {
+    let e: i32 = 0
+    if u.fd is .Some(fd) && (try Linux.close(fd)) is .Err(failed) { e = failed.code }
+    u.fd = .None
+    let pid: i32 = 0
+    if e == 0 { e = Linux.start(zero_ended(u.command), mut pid) }
+    if e != 0 {
+        log("can't install the update: ${std.os.Errno.message(.{ code: e })}")
+        u.drop()
+        u.failed = .Some(eta.update.Refusal.Write.code())
+        return
+    }
+    u.pid = .Some(pid)
+    u.group = .Some(pid)
+    u.ending = false
+    u.last = now
+    u.stage = .Writing
+}
+
+/// One UPDATE, `b`, from the paired sender `who`. `.None`: no answer.
+pub fn Updater.message(mut u: Updater, who: [u8; 16], playing: bool, free: u64, t: eta.proto.Tlvs, b: [u8], now: u64) -> Option<Answer>
+    needs { Linux, std.sys.Fs, std.sys.Stdio } {
+    let step = t.get(b, eta.tag.UPDATE_STEP)
+    if u.says.is_empty() || step.len() != 1 { return .None }
+    let _ = u.busy(now)
+    let h = t.get(b, eta.tag.UPDATE_HEADER)
+    let has = h.len() == eta.update.HEADER
+    let same = has && u.header == h
+    let mine = u.stage != .Nothing && u.owner == who
+    let why: Option<u8> = .None
+    match step[0] {
+        eta.step.KEEP => {
+            // the system decides that itself, once it is up: said here when it has
+            if t.get(b, eta.tag.SYSTEM) != std.bytes.of_str(u.says) { return .Some(.{ result: eta.result.REFUSED, why: eta.update.Refusal.NotBegun.code(), place: 0 }) }
+            return .Some(.{ result: if u.trial() { eta.result.WRITING } else { eta.result.KEPT }, why: 0, place: 0 })
+        }
+        eta.step.BEGIN => {
+            if !has { return .None }
+            if !(same && (u.stage == .Writing || u.stage == .Written)) && (try u.begin(h, who, playing, free, now)) is .Err(e) { why = .Some(e.code()) }
+        }
+        eta.step.PIECE => {
+            let at = t.get(b, eta.tag.UPDATE_PLACE)
+            // [0, 1275]: five of the longest
+            let d: [u8; 1275] = [0; 1275]
+            let k: Option<u64> = try eta.proto.join(b, eta.tag.UPDATE_DATA, mut d)
+            if at.len() != 4 || k == .Some(0) { return .None }
+            if !mine || u.stage != .Receiving {
+                why = .Some(eta.update.Refusal.NotBegun.code())
+            } else if k is .Some(n) && std.bytes.load_u32_le(at, 0) == u.got && n <= (u.length - u.got).to_u64() {
+                // else only say what is wanted
+                let e = u.store(d[..n])
+                if e != 0 {
+                    log("${u.path}: ${std.os.Errno.message(.{ code: e })}")
+                    u.drop()
+                    why = .Some(eta.update.Refusal.Write.code())
+                } else {
+                    u.got += n.to_u32()
+                    u.last = now
+                }
+            }
+        }
+        eta.step.END => {
+            if !has { return .None }
+            if same && u.stage == .Nothing && u.failed.is_some() {
+                why = u.failed
+            } else if !same || !mine {
+                why = .Some(eta.update.Refusal.NotBegun.code())
+            } else if u.stage == .Receiving && u.got == u.length {
+                u.install(now)
+                why = u.failed
+            }
+        }
+        _ => return .None
+    }
+    let result = match u.stage { .Nothing => 0, .Receiving => eta.result.RECEIVING, .Writing => eta.result.WRITING, .Written => eta.result.WRITTEN }
+    .Some(.{ result: if why.is_some() { eta.result.REFUSED } else { result }, why: why ?? 0, place: u.got })
+}

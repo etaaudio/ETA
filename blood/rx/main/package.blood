@@ -1,0 +1,7 @@
+Package {
+    name: "rx.main"
+    version: "2.8.1"
+    entry: "rx.main.main"
+    caps: [.Fs, .Stdio, .Random, .Net, .Process, .Env, .Scheduler]
+    deps: [Dep { name: "rx", caps: [.Fs, .Stdio, .Random, .Net, .Process, .Env, .Scheduler], allow_ffi: true }]
+}

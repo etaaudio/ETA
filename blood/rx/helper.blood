@@ -1,0 +1,1331 @@
+/// The helper thread: the receiver's state machine [SPEC 12.2], pairing, every packet that is sent, and the opening of DACs. It runs at normal
+/// priority and may wait for a moment; the poll thread never waits for it. Who may touch what: state.blood.
+namespace rx
+
+/// How long the helper sleeps between looks at the control queue. Every time it wakes costs the CPUs beside the poll thread's a timer
+/// interrupt and more, so it looks seldom unless a sender talks to us: nothing else it does is due more often than every 100 ms.
+/// This one is for a second after a control packet: OPEN, PROBE and CLOSE come in a row.
+const NAP_BUSY_NS: u64 = 2 * MS
+const NAP_NS: u64 = 10 * MS
+/// No music plays then.
+const NAP_UPDATE_NS: u64 = MS / 10
+/// No sound for so long: a sender heard at another address has moved.
+const PATH_QUIET_NS: i64 = 500_000_000
+/// Longer than the gap between tracks, short enough to switch players.
+const DAC_RELEASE_NS: i64 = 5_000_000_000
+/// Senders heard, for `peers` and CAPS.
+const SEEN_MAX: u64 = 16
+const HEARD_NS: u64 = 60_000 * MS
+/// Cut to so many bytes in CAPS.
+const SHORT_NAME: u64 = 40
+/// The largest OPEN that can wait for the DAC.
+const HOLD_MAX: u64 = 256
+
+/// What the helper needs: the clocks, the network, and the machine's files and log.
+pub bundle Works = { Time.Live, Wire.Live, Linux, Alsa, Avahi, Usb, std.sys.SystemFs, std.sys.SystemStdio }
+
+priv fn log(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("eta-rx: $s") }
+
+@derive(Copy, Eq, Show)
+pub enum State { Unpaired, Idle, Streaming, NoDac }
+
+/// As STATUS and CAPS have it.
+priv fn State.code(s: State) -> u8 {
+    match s { .Unpaired => eta.state.UNPAIRED, .Idle => eta.state.IDLE, .Streaming => eta.state.STREAMING, .NoDac => eta.state.NO_DAC }
+}
+
+pub fn State.name(s: State) -> str {
+    match s { .Unpaired => "UNPAIRED", .Idle => "IDLE", .Streaming => "STREAMING", .NoDac => "NO_DAC" }
+}
+
+/// From the configuration and the command line.
+pub struct Setup {
+    pub name: str
+    pub interface: str
+    pub state_dir: str
+    /// Stop after so many; 0: never.
+    pub seconds: f64
+    /// "sleep", "busy" or "auto", and why busy mode doesn't run, if it was wanted.
+    pub mode: str
+    pub busy_reason: str
+    pub hog: bool
+    pub pair_all: bool
+    pub remote_control: bool
+    pub dnssd: bool
+    /// The DACs, the leader first. An `output` command's saved choice wins.
+    pub dacs: Vec<str>
+    /// The configuration's first.
+    pub configured: str
+    /// The leader's name for people while it is the one configured, instead of its own.
+    pub dac_label: str
+    /// A DAC's latency past the driver, unless `latency` set it.
+    pub dac_latency_ns: i32
+}
+
+/// A sender that said HELLO, paired or not.
+pub struct Seen {
+    pub addr: Addr
+    pub id: Option<[u8; 16]>
+    pub host: Option<[u8; 16]>
+    pub name: str
+    pub last: u64
+}
+
+/// One `latency` command's choice.
+pub struct Latency {
+    pub id: str
+    pub us: i32
+}
+
+/// What the DACs were opened for.
+@derive(Copy)
+priv struct OpenFor {
+    who: Addr
+    format: eta.proto.Format
+    rate: u32
+    buffer_us: u32
+}
+
+/// The playing sender's other address, and when it last asked there [SPEC 11.8].
+@derive(Copy)
+priv struct Second {
+    from: Addr
+    id: [u8; 16]
+    at: u64
+}
+
+/// An OPEN that waits until the DAC has played the end of the song before.
+priv struct Held {
+    packet: Vec<u8>
+    from: Addr
+}
+
+/// The stream's send parameters, for the status.
+@derive(Copy)
+pub struct Sending {
+    pub max_packet: u16
+    pub packets: u8
+    pub cycle_us: u16
+}
+
+pub struct Helper {
+    pub setup: Setup
+    pub state: State
+    priv epoch: u16
+    /// This device's [SPEC 11.1].
+    priv id: [u8; 16]
+    /// Every paired sender.
+    pub peers: Peers
+    /// The active one: it streams now, or was the last to open. Without a paired sender it means nothing.
+    pub peer: Addr
+    pub peer_name: str
+    /// The last ones unpaired one by one [SPEC 11.3]: they stay out until someone lets them in, every sender is unpaired, or a restart.
+    pub out: [[u8; 16]; 8]
+    pub next_out: u64
+    /// The newest first.
+    pub seen: Vec<Seen>
+    /// When a sender that isn't paired last got an ERROR. They share one: any number of them may ask.
+    priv told: u64
+    pub caps: Vec<eta.format.Cap>
+    /// The leader's, "" if it has none.
+    pub dac_name: str
+    /// The DACs in use, the leader first.
+    pub dacs: Vec<str>
+    pub latencies: Vec<Latency>
+    pub sending: Sending
+    pub start: u64
+    priv next_status: u64
+    priv next_dac_try: u64
+    priv next_outputs: u64
+    priv next_port: u64
+    priv next_mind: u64
+    /// --verify: when to say how it went.
+    priv verify_done: Option<u64>
+    /// A DAC is held: from OPEN until DAC_RELEASE_NS after the stream.
+    priv dac_open: bool
+    /// Follower DACs that were unplugged, or in use elsewhere: bits as in Cfg.dacs.
+    pub away: u8
+    /// Until a CLOSE or a timeout.
+    priv open_for: Option<OpenFor>
+    /// When the last stream ended.
+    priv idle_at: u64
+    /// Revision 1.9: when the last SYNC came. A follower without one for 2 s stops slipping.
+    priv target_at: u64
+    /// The log has it for this stream that this DAC can't follow.
+    priv said_cant: bool
+    /// The devices CAPS OUTPUTS listed last: a DAC plugged in or out changes them.
+    priv listed: Option<Vec<str>>
+    priv update: Updater
+    priv announcer: Announcer
+    /// The DAC that ETA drives itself, if `Rx.usb` says so.
+    held_usb: Output
+    /// Of the sender of a song sent ahead (revision 1.19), and when the song was ended.
+    priv song_epoch: u16
+    priv song_end: u64
+    pub held: Option<Held>
+    priv second: Option<Second>
+    /// The network's rate over the last second.
+    pub packets_per_s: f64
+    pub bytes_per_s: f64
+    priv rate_at: u64
+    priv rate_packets: u64
+    priv rate_bytes: u64
+    /// When the last control packet came.
+    priv heard: u64
+    /// What is missing of a song sent ahead.
+    priv nack: eta.ahead.Ahead
+    /// The packet that is being made, and the one that came.
+    priv packet: Vec<u8>
+    priv inbox: Vec<u8>
+}
+
+// ---- names and TLVs ----
+
+/// A name from the network or a device: at most 63 bytes, `?` for what isn't text.
+pub fn readable(b: [u8]) -> str {
+    let s = ""
+    let end = std.bytes.find_byte(b, 0, std.num.min(b.len(), 63), 0)
+    let at: u64 = 0
+    while at < end {
+        let n = if b[at] < 0x80 { 1 } else { eta.proto.utf8_len(b[..end], at) }
+        let text = if n != 0 && b[at] >= 0x20 && b[at] != 0x7F { std.bytes.to_str(b[at..at + n]) ?? "?" } else { "?" }
+        s.push(text)
+        at += std.num.max(n, 1)
+    }
+    s
+}
+
+/// At most so many bytes of it, never cut inside a character.
+priv fn cut(s: str, most: u64) -> str { if s.len() <= most { s.clone() } else { s[..s.floor_char_boundary(most)].clone() } }
+
+/// A value that must have so many bytes.
+priv fn u8_in(t: eta.proto.Tlvs, b: [u8], tag: u8) -> Option<u8> {
+    let v = t.get(b, tag)
+    if v.len() == 1 { .Some(v[0]) } else { .None }
+}
+
+priv fn u16_in(t: eta.proto.Tlvs, b: [u8], tag: u8) -> Option<u16> {
+    let v = t.get(b, tag)
+    if v.len() == 2 { .Some(std.bytes.load_u16_le(v, 0)) } else { .None }
+}
+
+priv fn u32_in(t: eta.proto.Tlvs, b: [u8], tag: u8) -> Option<u32> {
+    let v = t.get(b, tag)
+    if v.len() == 4 { .Some(std.bytes.load_u32_le(v, 0)) } else { .None }
+}
+
+/// A DEVICE_ID or HOST_ID.
+priv fn id_in(t: eta.proto.Tlvs, b: [u8], tag: u8) -> Option<[u8; 16]> {
+    let v = t.get(b, tag)
+    let id: [u8; 16] = [0; 16]
+    if v.len() != 16 { return .None }
+    let _ = std.slice.copy_bytes(mut id, v)
+    .Some(id)
+}
+
+/// An OPEN [SPEC 7.3].
+@derive(Copy)
+priv struct Open {
+    gen: u16
+    code: u8
+    rate: u32
+    max_packet: u16
+    packets: u8
+    cycle_us: u16
+}
+
+/// `.None`: a TLV that must be there isn't.
+priv fn Open.read(t: eta.proto.Tlvs, b: [u8]) -> Option<Open> {
+    .Some(.{
+        gen: u16_in(t, b, eta.tag.GENERATION)?, code: u8_in(t, b, eta.tag.FORMAT)?, rate: u32_in(t, b, eta.tag.RATE)?
+        max_packet: u16_in(t, b, eta.tag.MAX_PACKET)?, packets: u8_in(t, b, eta.tag.PACKETS_PER_CYCLE)?, cycle_us: u16_in(t, b, eta.tag.CYCLE_US)?
+    })
+}
+
+/// An ERROR to send, and why.
+priv struct Wrong {
+    code: u16
+    why: str
+}
+
+// ---- packets ----
+
+priv fn Helper.begin(mut h: Helper, kind: u8) { let _ = try eta.proto.begin(mut h.packet, kind, h.epoch) }
+
+/// What doesn't fit is left out.
+priv fn Helper.add(mut h: Helper, tag: u8, v: [u8]) { let _ = try eta.proto.add(mut h.packet, tag, v) }
+priv fn Helper.add_u8(mut h: Helper, tag: u8, v: u8) { let _ = try eta.proto.add_u8(mut h.packet, tag, v) }
+priv fn Helper.add_u16(mut h: Helper, tag: u8, v: u16) { let _ = try eta.proto.add_u16(mut h.packet, tag, v) }
+priv fn Helper.add_u32(mut h: Helper, tag: u8, v: u32) { let _ = try eta.proto.add_u32(mut h.packet, tag, v) }
+priv fn Helper.add_u64(mut h: Helper, tag: u8, v: u64) { let _ = try eta.proto.add_u64(mut h.packet, tag, v) }
+
+priv fn Helper.send(h: Helper, to: Addr) needs { Works } {
+    let e = Wire.send(to, h.packet[..eta.proto.packet_len(h.packet)])
+    if e != 0 { log("send failed: ${std.os.Errno.message(.{ code: e })}") }
+}
+
+/// The smallest level offered (revision 1.12): 1 ms played clean through ALSA in busy mode on a Pi 4, 0.75 ran dry. Direct USB output queues
+/// 4 ms at least, so not there. Simulated DACs offer every size, for tests.
+pub fn smallest_us(rx: Rx) -> u32 {
+    match rx.sink {
+        .Sim => 350
+        .Alsa if rx.busy => 1000
+        _ => eta.tuning.BUFFER_MIN_MS * 1000
+    }
+}
+
+pub fn Helper.send_caps(mut h: Helper, rx: Rx, to: Addr) needs { Works } {
+    let formats = std.bytes.Bytes.new()
+    for c in h.caps {
+        formats.push_byte(c.format.code())
+        formats.push_u32_le(c.rate)
+    }
+    h.begin(eta.msg.CAPS)
+    h.add_u8(eta.tag.VERSIONS, eta.proto.VERSION)
+    h.add(eta.tag.NAME, h.setup.name.clone())
+    // 51 of them fit one TLV; an empty list is allowed
+    let at: u64 = 0
+    while at < formats.len() || at == 0 {
+        let end = std.num.min(at + 51 * 5, formats.len())
+        h.add(eta.tag.FORMATS, formats.view_of()[at..end])
+        at += 51 * 5
+    }
+    // SPEC 2.5: 48 bytes less on UDP
+    h.add_u16(eta.tag.MAX_PACKET, max_packet(to).to_u16())
+    h.add_u8(eta.tag.STATE, h.state.code())
+    if !h.dac_name.is_empty() { h.add(eta.tag.DAC_NAME, h.dac_name.clone()) }
+    // SPEC 11.1: in every CAPS
+    h.add(eta.tag.DEVICE_ID, h.id)
+    // revision 1.17
+    if !h.update.says.is_empty() { h.add(eta.tag.SYSTEM, h.update.says.clone()) }
+    let us = rx.buffer_us.load(.Relaxed)
+    // SPEC 1.4: the level senders aim for. An older sender holds 10 ms, the least it knows
+    h.add_u16(eta.tag.BUFFER_MS, (if us < 10_000 { 10 } else { us / 1000 }).to_u16())
+    // revision 1.12
+    h.add_u64(eta.tag.BUFFER_US, us.to_u64() | smallest_us(rx).to_u64() << 32)
+    // revision 1.19. ponytail: one DAC only; several would each need their place in the song
+    let room = if h.dacs.len() == 1 { rx.store.room() } else { 0 }
+    if room != 0 { h.add_u64(eta.tag.AHEAD_BYTES, room) }
+    if rx.sink != .Sim {
+        for o in h.outputs(rx, 8) { h.add_output(o) }
+    }
+    h.add_waiting()
+    h.send(to)
+}
+
+/// SPEC 1.5: a device a sender may switch to with SET.
+priv fn Helper.add_output(mut h: Helper, o: Output) {
+    let d = h.dac_of(o)
+    let name = cut(o.name, SHORT_NAME)
+    // bit 0: in use; bit 1 (revision 1.10): the leader DAC
+    let e: Vec<u8> = [if d == .Some(0) { 3 } else if d.is_some() { 1 } else { 0 }, o.id.len().to_u8()]
+    for b in std.bytes.of_str(o.id) { e.push(b) }
+    e.push(name.len().to_u8())
+    for b in std.bytes.of_str(name) { e.push(b) }
+    h.add(eta.tag.OUTPUTS, e)
+}
+
+/// Revision 1.8: senders heard in the last minute that aren't paired, 4 at most, so that a paired sender can let one in (SET PAIR_ID).
+priv fn Helper.add_waiting(mut h: Helper) needs { Time } {
+    let now = Time.mono()
+    let some: Vec<Vec<u8>> = []
+    for s in h.seen {
+        let .Some(id) = s.id else { continue }
+        if some.len() == 4 || now.wrapping_sub(s.last) > HEARD_NS || h.peers.by_hello(s.addr, s.id).is_some() { continue }
+        let name = cut(s.name, SHORT_NAME)
+        let e = id.to_vec()
+        e.push(name.len().to_u8())
+        for b in std.bytes.of_str(name) { e.push(b) }
+        some.push(e)
+    }
+    for e in some { h.add(eta.tag.WAITING, e) }
+}
+
+priv fn Helper.caps_to_all(mut h: Helper, rx: Rx) needs { Works } { for i in 0..h.peers.list.len() { h.send_caps(rx, h.peers.list[i].addr) } }
+
+/// At most one a second to each [SPEC 7.3].
+priv fn Helper.send_error(mut h: Helper, to: Addr, code: u16, text: str) needs { Works } {
+    let now = Time.mono()
+    let who = h.peers.by_addr(to)
+    let last = if who is .Some(i) { h.peers.list[i].told } else { h.told }
+    if last != 0 && now.wrapping_sub(last) < 1000 * MS { return }
+    if who is .Some(i) { h.peers.list[i].told = now } else { h.told = now }
+    h.begin(eta.msg.ERROR)
+    h.add_u16(eta.tag.ERROR_CODE, code)
+    if code == eta.err.UNSUPPORTED_VERSION { h.add_u8(eta.tag.VERSIONS, eta.proto.VERSION) }
+    h.add(eta.tag.ERROR_TEXT, text)
+    h.send(to)
+    log("sent ERROR 0x${hex4(code)}: $text")
+}
+
+priv fn hex4(v: u16) -> str { std.enc.hex_str([(v >> 8).to_u8(), v.to_u8()]) }
+
+priv fn summary_bytes(g: eta.histo.Histo) -> u64 {
+    let s = g.snapshot().summary()
+    s.p50.to_u64() | s.p99.to_u64() << 16 | s.p999.to_u64() << 32 | s.max.to_u64() << 48
+}
+
+/// STATUS, and of a song sent ahead what is missing. To every paired sender: those who wait learn when we go IDLE.
+priv fn Helper.send_status(mut h: Helper, rx: Rx, s: Snap) needs { Works } {
+    let c = get_cfg(rx)
+    h.begin(eta.msg.STATUS)
+    h.add_u8(eta.tag.STATE, h.state.code())
+    h.add_u8(eta.tag.OUTPUT_RUNNING, if s.running { 1 } else { 0 })
+    if h.state == .Streaming {
+        h.add_u16(eta.tag.GENERATION, c.gen)
+        h.add_u64(eta.tag.PLAYED_POS, s.committed.wrapping_sub(s.delay.to_u64()))
+        h.add_u32(eta.tag.OUTPUT_DELAY, s.delay.to_u32())
+        h.add_u32(eta.tag.RING_LEVEL, std.num.max(s.ring_level, 0).to_u32())
+        let k = s.counters
+        let counters = std.bytes.Bytes.new()
+        for v in [k.gaps, k.late, k.far, k.underruns, k.software_stamps, k.wrong_gen] { counters.push_u32_le(v) }
+        h.add(eta.tag.COUNTERS, counters)
+        h.add_u64(eta.tag.ARRIVAL_SUMMARY, summary_bytes(rx.arrival))
+        h.add_u64(eta.tag.WRITE_SUMMARY, summary_bytes(rx.write))
+        // revision 1.9: the group leader's lag is what its followers hold
+        if s.lag_ns is .Some(ns) { h.add_u64(eta.tag.SYNC_LAG, ns.to_u32().to_u64() | s.slips.to_u64() << 32) }
+    }
+    let song = c.ahead != 0 && c.open && s.cfg_seq == c.seq
+    if song && h.state == .Streaming {
+        h.add_u64(eta.tag.ARRIVED_TO, s.arrived_to)
+    } else if song && s.ended {
+        // where it ended: the sender goes on from there
+        h.add_u16(eta.tag.GENERATION, c.gen)
+        h.add_u64(eta.tag.PLAYED_POS, s.song_base)
+    }
+    for p in h.peers.list { h.send(p.addr) }
+    if !song || h.state != .Streaming || h.nack.holes.is_empty() { return }
+    h.begin(eta.msg.NACK)
+    h.add_u16(eta.tag.GENERATION, c.gen)
+    let most = max_packet(h.peer).to_u64()
+    if (try h.nack.nack(mut h.packet.slice_mut(0, most))).is_ok() { h.send(h.peer) }
+}
+
+// ---- the stream's settings, and what the poll thread makes of them ----
+
+priv fn get_cfg(rx: Rx) -> Cfg { rx.cfg.with { mut c => c } }
+priv fn get_snap(rx: Rx) -> Snap { rx.news.with { mut n => n.snap } }
+
+/// Every change goes through here.
+priv fn change(rx: Rx, c: Cfg) {
+    rx.cfg.with { mut was => was = Cfg { seq: was.seq.wrapping_add(1), ..c } }
+}
+
+pub fn Helper.go(mut h: Helper, to: State) needs { Works } {
+    if to != h.state { log("${h.state.name()} -> ${to.name()}") }
+    if h.state == .Streaming && to != .Streaming { h.idle_at = Time.mono() }
+    h.state = to
+}
+
+/// The stream `c`, open and accepting or not, for the active sender.
+pub fn Helper.set_cfg(mut h: Helper, rx: Rx, c: Cfg, open: bool, accepting: bool) needs { Works } {
+    let was = get_cfg(rx)
+    if was.accepting && !accepting { h.song_end = Time.mono() }
+    // a SYNC target is per stream
+    let target: Option<i32> = if !open || !accepting || c.gen != was.gen { .None } else { was.target }
+    let peer: Option<Addr> = if h.peers.list.is_empty() { .None } else { .Some(h.peer) }
+    change(rx, .{ open, accepting, target, peer, ..c })
+}
+
+/// A song sent ahead plays, or its last 5 ms still do [SPEC 10.4].
+priv fn Helper.song_on(h: Helper, rx: Rx) -> bool needs { Time } {
+    let c = get_cfg(rx)
+    if c.ahead == 0 { return false }
+    if c.accepting { return true }
+    let s = get_snap(rx)
+    !(s.cfg_seq == c.seq && s.ended) && Time.mono().wrapping_sub(h.song_end) < 1000 * MS
+}
+
+/// The poll thread has the latest settings.
+priv fn applied(rx: Rx) -> bool { get_snap(rx).cfg_seq == get_cfg(rx).seq }
+
+/// And no song's last 5 ms still play.
+priv fn Helper.settled(h: Helper, rx: Rx) -> bool needs { Time } { applied(rx) && !h.song_on(rx) }
+
+/// Waits until it is so: for a cycle as a rule, 100 ms at most.
+priv fn wait_applied(rx: Rx) -> bool needs { Time } {
+    for _ in 0u64..100 {
+        if applied(rx) { return true }
+        Time.sleep(MS)
+    }
+    applied(rx)
+}
+
+priv fn Helper.wait_settled(h: Helper, rx: Rx) -> bool needs { Time } {
+    for _ in 0u64..100 {
+        if h.settled(rx) { return true }
+        Time.sleep(MS)
+    }
+    h.settled(rx)
+}
+
+/// SPEC 12.3 T_IDLE: the stream ends, the receiver is IDLE. A song sent ahead fades out.
+priv fn Helper.end_stream(mut h: Helper, rx: Rx) needs { Works } {
+    let c = get_cfg(rx)
+    h.set_cfg(rx, c, c.open && c.ahead != 0, false)
+    h.go(.Idle)
+}
+
+pub fn Helper.stop_stream(mut h: Helper, rx: Rx) needs { Works } {
+    let c = get_cfg(rx)
+    if c.open { h.set_cfg(rx, c, false, false) }
+}
+
+/// Ends the stream. True once the poll thread is out of it: it writes frames of the stream's size to the DACs, so only then may they open in
+/// another format.
+priv fn Helper.let_go(mut h: Helper, rx: Rx) -> bool needs { Works } {
+    if !h.song_on(rx) { h.stop_stream(rx) } else if h.state == .Streaming { h.end_stream(rx) }
+    if h.state == .Streaming { h.go(.Idle) }
+    h.wait_settled(rx)
+}
+
+/// The DAC is gone, or another program on this machine (AirPlay, Roon...) has it [SPEC 12.2: DAC lost]. It is looked for every second, and
+/// CAPS goes out when it is back: senders wait for that.
+priv fn Helper.dac_lost(mut h: Helper, rx: Rx) needs { Works } {
+    if h.state == .Streaming { h.go(.Idle) }
+    h.stop_stream(rx)
+    h.open_for = .None
+    h.caps.clear()
+    h.next_dac_try = Time.mono().wrapping_add(1000 * MS)
+    h.go(.NoDac)
+    h.caps_to_all(rx)
+}
+
+/// What the leader DAC plays, and its name: nothing, it is away or in use. With direct USB output, ETA takes it if it can.
+priv fn Helper.leader(mut h: Helper, rx: Rx) -> (Vec<eta.format.Cap>, str) needs { Works } {
+    if rx.sink != .Usb { return alsa_caps(h.dacs[0]) }
+    let id = h.dacs[0].clone()
+    let alone = h.dacs.len() == 1
+    let found = rx.dac[0].with { mut o =>
+        let found = if o.usb.still() { (o.usb.caps.clone(), o.usb.output.name.clone()) } else { alsa_caps(id) }
+        if !o.usb.direct && !found.0.is_empty() && !o.usb.take(found.0, found.1, mut id, rx.busy, alone) { found.0.clear() }
+        h.held_usb = o.usb.output.clone()
+        rx.usb.tell(o.usb)
+        found
+    }
+    // dac_label goes by it
+    if h.setup.configured == h.dacs[0] { h.setup.configured = id.clone() }
+    h.dacs[0] = id
+    found
+}
+
+/// The playback devices, with the one that ETA holds: ALSA doesn't list it meanwhile.
+pub fn Helper.outputs(h: Helper, rx: Rx, most: u64) -> Vec<Output> needs { Alsa, Linux } {
+    let found = outputs(most)
+    if rx.usb.direct.load(.Relaxed) && found.len() < most { found.push(h.held_usb.clone()) }
+    found
+}
+
+/// The leader DAC that ETA drives itself takes no more sound.
+priv fn usb_lost(rx: Rx) -> bool needs { Works } {
+    if rx.sink != .Usb { return false }
+    let direct = rx.usb.direct.load(.Relaxed)
+    // while it plays, the poll thread says it
+    if !rx.usb.odd.load(.Relaxed) && (!direct || rx.usb.live.load(.Relaxed)) { return direct && rx.usb.dead.load(.Relaxed) }
+    rx.dac[0].with { mut o =>
+        let lost = o.usb.lost()
+        rx.usb.tell(o.usb)
+        lost
+    }
+}
+
+/// What the leader DAC plays, and its name.
+priv fn Helper.look_for_dac(mut h: Helper, rx: Rx) needs { Works } {
+    if rx.sink == .Sim {
+        h.caps = Sim.caps()
+        return
+    }
+    let (caps, name) = h.leader(rx)
+    h.caps = move caps
+    // dac_label names what Linux can't see, such as the DAC on an S/PDIF HAT's output; it belongs to the configured device, so a DAC picked
+    // in eta-tui shows its own name
+    let labelled = !name.is_empty() && !h.setup.dac_label.is_empty() && h.dacs[0] == h.setup.configured
+    h.dac_name = if labelled { readable(h.setup.dac_label) } else { name }
+    h.held_usb.name = h.dac_name.clone()
+}
+
+/// The DACs that were unplugged.
+priv fn Helper.mind_unplugged(mut h: Helper, rx: Rx) needs { Works } {
+    for d in 1..h.dacs.len() {
+        if !rx.gone[d].load(.Relaxed) { continue }
+        // the music goes on without it, until it is listed again
+        log("${h.dacs[d]} was unplugged")
+        let c = get_cfg(rx)
+        let bit = 1u8 << d.to_u8()
+        change(rx, .{ dacs: c.dacs & ~bit, ..c })
+        wait_applied(rx)
+        close_dac(rx, d)
+        h.away = h.away | bit
+    }
+    let gone = rx.gone[0].load(.Relaxed)
+    if h.caps.is_empty() || (!usb_lost(rx) && !gone) { return }
+    log("the DAC stopped")
+    if h.peers.list.is_empty() { h.caps.clear() } else { h.dac_lost(rx) }
+    // one that ETA drives itself is let go of when the DAC is looked for again
+    if gone { h.release_dacs(rx) }
+}
+
+/// SPEC 1.5: a device came or went: the paired senders' DAC lists follow. `playing`: the poll thread still plays, or may.
+priv fn Helper.mind_outputs(mut h: Helper, rx: Rx, playing: bool) needs { Works } {
+    if !playing {
+        // a DAC we hold: the poll thread only sees it go while it plays
+        let q = rx.dac[0].with { mut o => rx.hear(mut o, 0) }
+        if q.gone { rx.gone[0].store(true, .Relaxed) }
+    }
+    let found = h.outputs(rx, 8)
+    let ids = [o.id.clone() for o in found]
+    if h.listed is .Some(before) && before != ids {
+        log("playback devices changed (${ids.len()} now)")
+        if !h.caps.is_empty() && !h.dac_open {
+            // one we don't hold may be the one that went, or another has its place
+            h.look_for_dac(rx)
+            h.apply_latencies(rx)
+        }
+        // a DAC beside the leader may be one that is back
+        h.open_for = .None
+        // SPEC 12.2: IDLE + DAC lost -> NO_DAC
+        if h.caps.is_empty() && h.state == .Idle { h.dac_lost(rx) } else { h.caps_to_all(rx) }
+    }
+    h.listed = .Some(move ids)
+    if h.state != .Streaming { return }
+    for o in found {
+        // a follower DAC that was away joins the stream
+        let .Some(d) = h.dac_of(o) else { continue }
+        let bit = 1u8 << d.to_u8()
+        let c = get_cfg(rx)
+        if d != 0 && h.away & bit != 0 && h.join_dac(rx, d, c.format, c.rate) { change(rx, .{ dacs: c.dacs | bit, ..get_cfg(rx) }) }
+    }
+}
+
+/// Each DAC's latency: its own from `latency`, else config dac_latency_us.
+pub fn Helper.apply_latencies(h: Helper, rx: Rx) {
+    for d in 0..MAX_DACS {
+        let ns = h.setup.dac_latency_ns
+        for l in h.latencies { if d < h.dacs.len() && l.id == h.dacs[d] { ns = l.us.wrapping_mul(1000) } }
+        rx.latency[d].store(ns, .Relaxed)
+    }
+}
+
+priv fn close_dac(rx: Rx, d: u64) needs { Play } {
+    rx.dac[d].with { mut o =>
+        o.close()
+        if d == 0 { rx.usb.tell(o.usb) }
+    }
+    rx.gone[d].store(false, .Relaxed)
+}
+
+priv fn Helper.open_dac(h: Helper, rx: Rx, d: u64, f: eta.proto.Format, rate: u32) -> Option<u16> needs { Works } {
+    let level = rx.buffer_us.load(.Relaxed)
+    let failed = rx.dac[d].with { mut o =>
+        let failed = o.open(h.dacs[d], f, rate, level)
+        if d == 0 { rx.usb.tell(o.usb) }
+        failed
+    }
+    rx.gone[d].store(false, .Relaxed)
+    failed
+}
+
+priv fn Helper.release_dacs(mut h: Helper, rx: Rx) needs { Play } {
+    for d in 0..MAX_DACS { close_dac(rx, d) }
+    h.dac_open = false
+    h.open_for = .None
+}
+
+// ---- pairing ----
+
+pub fn Helper.path(h: Helper, file: str) -> str { "${h.setup.state_dir}/$file" }
+
+/// False: it couldn't.
+pub fn Helper.save_peers(h: Helper) -> bool needs { Works } {
+    let path = h.path("peer")
+    if h.peers.list.is_empty() { return remove(path) }
+    (try eta.disk.save(path, h.peers.format())).is_ok()
+}
+
+/// True also when there was no such file.
+pub fn remove(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.remove(path) { .Ok(_) => true, .Err(e) => e.kind == .NotFound }
+}
+
+/// The poll thread takes sound only from the active sender.
+pub fn Helper.set_active(mut h: Helper, rx: Rx, i: u64) needs { Works } {
+    h.peer = h.peers.list[i].addr
+    h.peer_name = h.peers.list[i].name.clone()
+    let c = get_cfg(rx)
+    h.set_cfg(rx, c, c.open, c.accepting)
+}
+
+/// Learns which computer a peer runs on. True: that is new.
+priv fn Peers.runs_on(mut t: Peers, i: u64, host: Option<[u8; 16]>) -> bool {
+    if host.is_none() || t.list[i].host == host { return false }
+    t.list[i].host = host
+    true
+}
+
+/// Which it is now; `.None`: the list is full.
+pub fn Helper.pair(mut h: Helper, rx: Rx, from: Addr, id: Option<[u8; 16]>, host: Option<[u8; 16]>, name: str) -> Option<u64> needs { Works } {
+    let first = h.peers.list.is_empty()
+    let known = h.peers.by_hello(from, id)
+    let i = if known is .Some(k) { k } else { h.peers.add(from, id)? }
+    if known.is_none() {
+        let saved = h.save_peers()
+        log("paired with ${peer_name(from, id)} (${h.peers.list.len()} paired)${if saved { "" } else { " (could not save pairing)" }}")
+    }
+    if id is .Some(x) { for k in 0..h.out.len() { if h.out[k] == x { h.out[k] = [0; 16] } } }
+    if !name.is_empty() { h.peers.list[i].name = name.clone() }
+    if h.peers.runs_on(i, host) && !h.save_peers() { log("could not save pairing") }
+    if first { h.set_active(rx, i) }
+    .Some(i)
+}
+
+/// A valid HELLO from paired sender `i` [SPEC 11.1]: takes its address and binding. One known by its DEVICE_ID that says it from somewhere
+/// new has moved: it is answered there from now on, and a stream to it on the old path ends as if T_IDLE had expired.
+priv fn Helper.heard_hello(mut h: Helper, rx: Rx, i: u64, from: Addr, id: Option<[u8; 16]>, host: Option<[u8; 16]>, name: str) needs { Works } {
+    let old = h.peers.list[i].addr
+    let active = old.same(h.peer)
+    let r = h.peers.heard(i, from, id)
+    let learned = h.peers.runs_on(i, host)
+    if !name.is_empty() { h.peers.list[i].name = name.clone() }
+    if (r.save || learned) && !h.save_peers() { log("could not save pairing") }
+    if r.moved { log("sender ${peer_name(from, id)} moved from ${old.id()} to ${from.id()}") }
+    if !active { return }
+    // the poll thread follows it to the new address
+    h.set_active(rx, i)
+    if r.moved && h.state == .Streaming {
+        log("ending the stream on the old path")
+        h.end_stream(rx)
+    }
+}
+
+/// The sound of paired sender `i` still comes from its saved address.
+priv fn Helper.plays_there(h: Helper, rx: Rx, i: u64) -> bool needs { Time } {
+    h.state == .Streaming && h.peers.list[i].addr.same(h.peer) && Time.mono().wrapping_sub(get_snap(rx).arrived).to_i64() < PATH_QUIET_NS
+}
+
+/// It has moved to the other address after all.
+priv fn Helper.second_takes_over(mut h: Helper, rx: Rx, i: u64, s: Second) needs { Works } {
+    h.second = .None
+    h.heard_hello(rx, i, s.from, .Some(s.id), .None, "")
+}
+
+priv fn Helper.kept_out(h: Helper, id: Option<[u8; 16]>) -> bool { id is .Some(x) && (h.out.find_index { o => o == x }).is_some() }
+
+/// Remembers a sender that said HELLO, by its DEVICE_ID if it sent one, else by its address. True when it is new, or wasn't heard in the last
+/// minute.
+priv fn Helper.saw(mut h: Helper, from: Addr, id: Option<[u8; 16]>, host: Option<[u8; 16]>, name: Option<str>) -> bool needs { Time } {
+    let now = Time.mono()
+    let at = h.seen.find_index { s => s.id == id && (id.is_some() || s.addr.same(from)) }
+    let was: Option<Seen> = if at is .Some(i) { (try h.seen.remove(i)).ok() } else { .None }
+    // the oldest makes room
+    if h.seen.len() == SEEN_MAX { h.seen.truncate(SEEN_MAX - 1) }
+    let fresh = if was is .Some(w) { now.wrapping_sub(w.last) > HEARD_NS } else { true }
+    // one that says no name keeps the one it said before
+    let called = if name is .Some(n) { n.clone() } else if was is .Some(w) { w.name.clone() } else { "" }
+    let _ = try h.seen.insert(0, .{ addr: from, id, host, name: called, last: now })
+    fresh
+}
+
+/// Revision 1.8 SET PAIR_ID: the paired sender `by` lets in one heard lately, by its DEVICE_ID. `.None`, or why not.
+priv fn Helper.apply_pair(mut h: Helper, rx: Rx, id: [u8; 16], by: u64) -> Option<str> needs { Works } {
+    let at = h.seen.find_index { s => s.id is .Some(x) && x == id }
+    let .Some(i) = at else { return .Some("unknown sender") }
+    let s = h.seen[i].clone()
+    if h.pair(rx, s.addr, s.id, s.host, s.name).is_none() { return .Some(FULL) }
+    log("paired ${or(s.name, "a sender")}, allowed by ${or(h.peers.list[by].name, "a paired sender")}")
+    .None
+}
+
+const FULL: str = "already 8 senders paired: unpair one first"
+
+/// A name, or what to say without one.
+priv fn or(name: str, else_say: str) -> str { if name.is_empty() { else_say.clone() } else { name.clone() } }
+
+// ---- what comes in ----
+
+/// What is wrong with an OPEN; `.None`: it can play.
+priv fn Helper.open_wrong(h: Helper, o: Open, from: Addr) -> Option<Wrong> needs { Wire } {
+    if h.state == .NoDac { return .Some(.{ code: eta.err.NO_DAC, why: "no DAC" }) }
+    let listed = (h.caps.find_index { c => c.format.code() == o.code && c.rate == o.rate }).is_some()
+    let format: Option<eta.proto.Format> = if listed { eta.proto.Format.from_code(o.code) } else { .None }
+    let .Some(f) = format else { return .Some(.{ code: eta.err.UNSUPPORTED_FORMAT, why: "format/rate not in CAPS" }) }
+    let bytes = o.max_packet.to_u64()
+    // SPEC 1.6: the sender's cycle, 125..4000 us
+    let fits = bytes <= max_packet(from).to_u64() && bytes > eta.proto.AUDIO_HEADER + f.frame_bytes() && eta.proto.cycle_ok(o.cycle_us.to_u32())
+    if !fits || o.packets.to_u64() != eta.timeline.packets_per_cycle(o.rate, f.frame_bytes(), bytes - eta.proto.AUDIO_HEADER, o.cycle_us.to_u32()) {
+        return .Some(.{ code: eta.err.BAD_PACKET_SIZE, why: "max_packet, packets_per_cycle or cycle" })
+    }
+    .None
+}
+
+/// Revision 1.10: opens a follower DAC. False: it sits this stream out, and the others play.
+priv fn Helper.join_dac(mut h: Helper, rx: Rx, d: u64, f: eta.proto.Format, rate: u32) -> bool needs { Works } {
+    let e = h.open_dac(rx, d, f, rate)
+    let bit = 1u8 << d.to_u8()
+    let was = h.away & bit != 0
+    h.away = h.away & ~bit
+    let .Some(code) = e else { return true }
+    close_dac(rx, d)
+    if code == eta.err.NO_DAC {
+        h.away = h.away | bit
+        if !was { log("${h.dacs[d]} is unplugged or in use: the leader DAC plays alone") }
+    } else {
+        log("${h.dacs[d]} can't play format 0x${std.enc.hex_str([f.code()])} at $rate Hz: the leader DAC plays alone")
+    }
+    false
+}
+
+/// False: once more when the stream before has ended.
+priv fn Helper.on_open(mut h: Helper, rx: Rx, t: eta.proto.Tlvs, b: [u8], from: Addr, epoch: u16) -> bool needs { Works } {
+    let .Some(o) = Open.read(t, b) else { return true }
+    let wrong = h.open_wrong(o, from)
+    let c = get_cfg(rx)
+    if h.state == .Streaming && c.open && c.gen == o.gen {
+        // a repeat: answer again, change nothing
+        h.open_ok(rx, from)
+        return true
+    }
+    if wrong is .Some(w) {
+        h.send_error(from, w.code, w.why)
+        return true
+    }
+    if h.song_on(rx) {
+        if c.accepting { h.end_stream(rx) }
+        return false
+    }
+    if !h.let_go(rx) { return false }
+    let .Some(f) = eta.proto.Format.from_code(o.code) else { return true }
+    // SPEC 12.2: opened afresh if the format changed. Without a CLOSE they stay open for the same sender's next stream: it may ask again only
+    // because they took so long to open, and would never play if they did so each time.
+    let buffer_us = rx.buffer_us.load(.Relaxed)
+    let same = h.open_for is .Some(w) && w.rate == o.rate && w.format == f && w.buffer_us == buffer_us && w.who.same(from)
+    h.open_for = .None
+    let failed: Option<u16> = if same { .None } else { h.open_dac(rx, 0, f, o.rate) }
+    if failed is .Some(code) {
+        // the DACs beside it may still be open: released with the rest
+        h.send_error(from, code, if code == eta.err.NO_DAC { "DAC unavailable" } else { "DAC refused format" })
+        if code == eta.err.NO_DAC { h.dac_lost(rx) }
+        return true
+    }
+    h.dac_open = true
+    // revision 1.10: the follower DACs that take this format too; the others sit this stream out
+    let dacs: u8 = 1
+    for d in 1..h.dacs.len() { if (same && c.has_dac(d)) || h.join_dac(rx, d, f, o.rate) { dacs = dacs | 1u8 << d.to_u8() } }
+    // revision 1.19: as much as there is memory for now; even, for DSD inside PCM
+    let ahead: u64 = 0
+    if u32_in(t, b, eta.tag.AHEAD_FRAMES) is .Some(asked) && h.dacs.len() == 1 {
+        ahead = std.num.min(asked.to_u64(), rx.store.room() / f.frame_bytes()) & ~1
+        if ahead < 2 * o.rate.to_u64() { ahead = 0 }
+    }
+    h.open_for = .Some(.{ who: from, format: f, rate: o.rate, buffer_us })
+    h.song_epoch = epoch
+    h.said_cant = false
+    h.sending = Sending { max_packet: o.max_packet, packets: o.packets, cycle_us: o.cycle_us }
+    rx.cycle_us.store(o.cycle_us.to_u32(), .Relaxed)
+    h.set_cfg(rx, .{ gen: o.gen, format: f, rate: o.rate, ahead: ahead.to_u32(), dacs, ..get_cfg(rx) }, true, true)
+    log("stream ${o.gen}: format 0x${std.enc.hex_str([o.code])} at ${o.rate} Hz, max_packet ${o.max_packet}, ${o.packets} packets per ${o.cycle_us} us cycle")
+    h.go(.Streaming)
+    h.open_ok(rx, from)
+    true
+}
+
+/// SPEC 7.3: once its sound is accepted. Else the sender asks again.
+priv fn Helper.open_ok(mut h: Helper, rx: Rx, to: Addr) needs { Works } {
+    if !wait_applied(rx) { return }
+    let c = get_cfg(rx)
+    h.begin(eta.msg.OPEN_OK)
+    h.add_u16(eta.tag.GENERATION, c.gen)
+    if c.ahead != 0 { h.add_u32(eta.tag.AHEAD_FRAMES, c.ahead) }
+    h.send(to)
+}
+
+/// One control packet, `b`.
+priv fn Helper.on_control(mut h: Helper, rx: Rx, b: [u8], from: Addr) needs { Works } {
+    let .Ok(k) = try eta.proto.Control.read(b) else { return }
+    let .Ok(t) = try eta.proto.Tlvs.read(b) else { return }
+    let hello = k.kind == eta.msg.HELLO
+    let id: Option<[u8; 16]> = if hello { id_in(t, b, eta.tag.DEVICE_ID) } else { .None }
+    let host: Option<[u8; 16]> = if hello { id_in(t, b, eta.tag.HOST_ID) } else { .None }
+    let name = if hello { readable(t.get(b, eta.tag.NAME)) } else { "" }
+    let who = if hello { h.peers.by_hello(from, id) } else { h.peers.by_addr(from) }
+    if who is .Some(i) && h.peers.list[i].addr.same(from) {
+        // answer the port it last used
+        h.peers.list[i].addr = from
+        if from.same(h.peer) { h.peer = from }
+    }
+    // A HELLO there was answered, so the sender goes on with PROBE and OPEN. NOT_PAIRED would make it give up [SPEC 9.1]: while the sound still
+    // comes the old way its OPEN isn't answered, and it asks again.
+    if who.is_none() && (k.kind == eta.msg.PROBE || k.kind == eta.msg.OPEN) && h.second is .Some(s) && from.same(s.from) {
+        who = h.peers.by_hello(from, .Some(s.id))
+        if who is .Some(i) {
+            let now = Second { from, id: s.id, at: Time.mono() }
+            h.second = .Some(now)
+            if k.kind == eta.msg.OPEN {
+                if h.plays_there(rx, i) { return }
+                h.second_takes_over(rx, i, now)
+            }
+        }
+    }
+    let asks = hello || k.kind == eta.msg.PROBE || k.kind == eta.msg.OPEN
+    let fresh = hello && h.saw(from, id, host, if t.has(eta.tag.NAME) { .Some(name.clone()) } else { .None })
+    let paired = !h.peers.list.is_empty()
+    let out = h.kept_out(id)
+    let beside: Option<u64> = if paired && who.is_none() && id.is_some() && !out { h.peers.by_host(host) } else { .None }
+    if h.setup.pair_all && hello && paired && who.is_none() && beside.is_none() && !out {
+        // revision 1.12
+        who = h.pair(rx, from, id, host, name)
+        if who.is_some() { h.caps_to_all(rx) }
+    }
+    if beside is .Some(i) {
+        // revision 1.8: a new sender on a computer that is already paired pairs by itself [SPEC 11.3]
+        let was = h.peers.list[i].name.clone()
+        who = h.pair(rx, from, id, host, name)
+        if who.is_some() {
+            log("paired ${or(name, "a sender")}: same computer as ${or(was, "a paired sender")}")
+            // it leaves the others' waiting lists
+            h.caps_to_all(rx)
+        }
+    } else if fresh && paired && who.is_none() {
+        // revision 1.8: tell the paired senders that someone waits (CAPS WAITING)
+        h.caps_to_all(rx)
+    }
+    if who.is_none() && (paired || out) {
+        if asks { h.send_error(from, eta.err.NOT_PAIRED, "not paired with this sender") }
+        return
+    }
+    let active = paired && from.same(h.peer)
+    // it started again and doesn't know this stream
+    if active && h.state == .Streaming && get_cfg(rx).ahead != 0 && k.epoch != h.song_epoch { h.end_stream(rx) }
+    match k.kind {
+        eta.msg.HELLO => h.on_hello(rx, b, from, who, id, host, name)
+        eta.msg.UPDATE => {
+            // revision 1.17, SPEC 7.5
+            let .Some(i) = who else { return }
+            let .Some(id) = h.peers.list[i].id else { return }
+            let playing = h.state == .Streaming || h.held.is_some() || h.song_on(rx)
+            let .Some(a) = h.update.message(id, playing, rx.store.free(), t, b, Time.mono()) else { return }
+            h.begin(eta.msg.UPDATE_STATE)
+            h.add(eta.tag.UPDATE_RESULT, [a.result, a.why])
+            if a.result == eta.result.RECEIVING { h.add_u32(eta.tag.UPDATE_PLACE, a.place) }
+            h.send(from)
+        }
+        eta.msg.PROBE => {
+            if u16_in(t, b, eta.tag.PROBE_SIZE) is .Some(size) {
+                h.begin(eta.msg.PROBE_OK)
+                h.add_u16(eta.tag.PROBE_SIZE, size)
+                h.send(from)
+            }
+        }
+        eta.msg.OPEN => h.on_any_open(rx, t, b, from, who, active, k.epoch)
+        eta.msg.CLOSE => {
+            let c = get_cfg(rx)
+            if active && h.state == .Streaming && u16_in(t, b, eta.tag.GENERATION) is .Some(gen) && gen == c.gen {
+                // accept no more; the poll thread plays out some 20 ms
+                h.set_cfg(rx, c, true, false)
+                h.open_for = .None
+                h.go(.Idle)
+                if rx.verify { h.verify_done = .Some(Time.mono().wrapping_add(100 * MS)) }
+            }
+        }
+        eta.msg.SET => { if who is .Some(i) && h.setup.remote_control { h.on_set(rx, t, b, from, i) } }
+        eta.msg.SYNC => {
+            // revision 1.9: we are a group follower; hold the leader's lag [SPEC 10.3]
+            let c = get_cfg(rx)
+            if active && c.ahead == 0 && h.state == .Streaming && u16_in(t, b, eta.tag.GENERATION) is .Some(gen) && gen == c.gen {
+                if u32_in(t, b, eta.tag.TARGET_LAG) is .Some(lag) { h.follow(rx, c, lag.to_i32()) }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Revision 1.9: from a SYNC.
+priv fn Helper.follow(mut h: Helper, rx: Rx, c: Cfg, ns: i32) needs { Works } {
+    // not a lag that any receiver could hold
+    if ns <= 0 || ns > 1_000_000_000 { return }
+    if c.target.is_none() { log("following the group leader's lag, ${ms3(ns)} ms") }
+    if c.target != .Some(ns) { change(rx, .{ target: .Some(ns), ..c }) }
+    h.target_at = Time.mono()
+}
+
+/// Nanoseconds as milliseconds with three decimals.
+priv fn ms3(ns: i32) -> str {
+    let s = ""
+    std.text.push_f64_ties_even(mut s, ns.to_f64() * 1e-6, 3)
+    s
+}
+
+priv fn Helper.on_hello(
+    mut h: Helper, rx: Rx, b: [u8], from: Addr, who: Option<u64>, id: Option<[u8; 16]>, host: Option<[u8; 16]>, name: str
+) needs { Works } {
+    let versions: [u8; 256] = [0; 256]
+    let .Ok(n) = try eta.proto.join(b, eta.tag.VERSIONS, mut versions) else { return }
+    if n == 0 { return }
+    if std.bytes.find_byte(versions, 0, n, eta.proto.VERSION) == n {
+        h.send_error(from, eta.err.UNSUPPORTED_VERSION, "no common version")
+        return
+    }
+    if who is .Some(i) && !h.peers.list.is_empty() {
+        if id is .Some(x) && !from.same(h.peers.list[i].addr) && h.plays_there(rx, i) {
+            // a cable and Wi-Fi at once [SPEC 11.8]: the music goes on
+            h.second = .Some(.{ from, id: x, at: Time.mono() })
+        } else {
+            // its address, binding and name; it may have moved
+            h.heard_hello(rx, i, from, id, host, name)
+        }
+        if from.same(h.peer) { h.peer_name = name.clone() }
+    } else {
+        // the first sender to say HELLO pairs
+        let _ = h.pair(rx, from, id, host, name)
+        h.peer_name = name.clone()
+        h.go(if h.caps.is_empty() { .NoDac } else { .Idle })
+    }
+    h.send_caps(rx, from)
+}
+
+/// An OPEN from anyone paired, or from anyone at all while no one is.
+priv fn Helper.on_any_open(mut h: Helper, rx: Rx, t: eta.proto.Tlvs, b: [u8], from: Addr, who: Option<u64>, active: bool, epoch: u16) needs { Works } {
+    if h.update.busy(Time.mono()) {
+        h.send_error(from, eta.err.BUSY, "the receiver is being updated")
+        return
+    }
+    // one stream at a time; the OPEN that waits is the active sender's next one
+    if (h.state == .Streaming || h.held.is_some()) && !active {
+        let winner: Option<u64> = if t.has(eta.tag.TAKEOVER) { who } else { .None }
+        let .Some(i) = winner else {
+            // the first sender to play keeps the DAC
+            h.send_error(from, eta.err.BUSY, "playing from another sender")
+            return
+        }
+        // it can't play here: no reason to end the other's stream
+        let .Some(o) = Open.read(t, b) else { return }
+        if h.open_wrong(o, from) is .Some(w) {
+            h.send_error(from, w.code, w.why)
+            return
+        }
+        // SPEC 1.7: the newest sound wins. The stream ends as if its sender had sent CLOSE, and it hears why.
+        let c = get_cfg(rx)
+        h.set_cfg(rx, c, c.open, false)
+        h.go(.Idle)
+        let old = h.peer
+        // not left out for being the second in a second: it would go on sending
+        if h.peers.by_addr(old) is .Some(k) { h.peers.list[k].told = 0 } else { h.told = 0 }
+        h.send_error(old, eta.err.TAKEN_OVER, "another sender started playing")
+        log("${or(h.peers.list[i].name, "a sender")} took over from ${or(h.peer_name, "the other sender")}")
+    }
+    if !active && who is .Some(i) { h.set_active(rx, i) }
+    h.held = .None
+    if h.state != .Unpaired && !h.on_open(rx, t, b, from, epoch) && b.len() <= HOLD_MAX { h.held = .Some(.{ packet: b.to_vec(), from }) }
+}
+
+/// SPEC 7.4: paired sender `i` changes our buffer level or device, or lets a sender in.
+priv fn Helper.on_set(mut h: Helper, rx: Rx, t: eta.proto.Tlvs, b: [u8], from: Addr, i: u64) needs { Works } {
+    let wrong: Option<str> = .None
+    // revision 1.12; before it, whole milliseconds
+    if u32_in(t, b, eta.tag.BUFFER_US) is .Some(us) {
+        wrong = h.apply_buffer(rx, us)
+    } else if u16_in(t, b, eta.tag.BUFFER_MS) is .Some(ms) {
+        wrong = h.apply_buffer(rx, ms.to_u32() * 1000)
+    }
+    // revision 1.10: up to 4, in order; the first leads
+    if wrong.is_none() && t.has(eta.tag.OUTPUT_ID) { wrong = h.set_outputs(rx, b) }
+    let let_in = false
+    // revision 1.8
+    if wrong.is_none() && id_in(t, b, eta.tag.PAIR_ID) is .Some(id) {
+        wrong = h.apply_pair(rx, id, i)
+        let_in = wrong.is_none()
+    }
+    if wrong is .Some(why) {
+        h.send_error(from, eta.err.BAD_SETTING, why)
+    } else if let_in {
+        // the new sender learns at once; the reply is among them
+        h.caps_to_all(rx)
+    } else {
+        // the reply, even when nothing changed
+        h.send_caps(rx, from)
+    }
+}
+
+/// The OUTPUT_IDs of a SET.
+priv fn Helper.set_outputs(mut h: Helper, rx: Rx, b: [u8]) -> Option<str> needs { Works } {
+    let ids: Vec<str> = []
+    let at = eta.proto.CONTROL_HEADER
+    while (try eta.proto.next_tlv(b, mut at)) is .Ok(.Some(v)) {
+        if v.tag != eta.tag.OUTPUT_ID { continue }
+        if v.len == 0 || v.len >= 64 || ids.len() == MAX_DACS { return .Some("at most 4 outputs, ids under 64 bytes") }
+        ids.push(readable(b[v.at..v.at + v.len]))
+    }
+    h.apply_output(rx, ids)
+}
+
+/// Switches DACs: stops the stream, releases the old devices, looks at the new leader, and tells the senders its formats [SPEC 7.3]. From
+/// the status socket (`output <id> ...`) or a sender's SET. Up to 4, the first leads. `.None`, or why not.
+pub fn Helper.apply_output(mut h: Helper, rx: Rx, ids: Vec<str>) -> Option<str> needs { Works } {
+    if ids.is_empty() || ids.len() > MAX_DACS { return .Some("1 to 4 outputs") }
+    let known = h.outputs(rx, 16)
+    for i in 0..ids.len() {
+        if (known.find_index { o => o.id == ids[i] }).is_none() { return .Some("unknown output (see outputs)") }
+        if (ids.find_index { x => x == ids[i] }) != .Some(i) { return .Some("an output is listed twice") }
+    }
+    let _ = h.let_go(rx)
+    h.release_dacs(rx)
+    h.dacs = ids.clone()
+    rx.dacs.store(ids.len(), .Relaxed)
+    h.apply_latencies(rx)
+    let line = std.text.join(ids, " ")
+    if (try eta.disk.save(h.path("output"), line)).is_err() { log("could not save the output choice") }
+    h.look_for_dac(rx)
+    log("output $line: ${or(h.dac_name, "(no DAC)")}, ${h.caps.len()} formats")
+    if !h.peers.list.is_empty() {
+        h.go(if h.caps.is_empty() { .NoDac } else { .Idle })
+        h.caps_to_all(rx)
+    }
+    if h.caps.is_empty() { log("${ids[0]} is busy or offers no usable format (retrying every second)") }
+    .None
+}
+
+/// SPEC 1.4: a new buffer level. It is saved and senders hear it in CAPS. A running stream ends, as with T_IDLE, so that the next one starts at
+/// the new level instead of drifting there slowly. `.None`, or why not.
+pub fn Helper.apply_buffer(mut h: Helper, rx: Rx, us: u32) -> Option<str> needs { Works } {
+    let least = smallest_us(rx)
+    if us < least {
+        return .Some(if least < 10_000 { "this receiver's smallest buffer is 1 ms" } else { "this receiver's smallest buffer is 10 ms: less needs busy mode" })
+    }
+    if us > eta.tuning.BUFFER_MAX_MS * 1000 { return .Some("buffer must be at most 500 ms") }
+    if us == rx.buffer_us.load(.Relaxed) { return .None }
+    rx.buffer_us.store(us, .Relaxed)
+    if (try eta.disk.save(h.path("buffer_ms"), ms_text(us))).is_err() { log("could not save the buffer level") }
+    log("buffer level ${ms_text(us)} ms")
+    if h.state == .Streaming { h.end_stream(rx) }
+    h.caps_to_all(rx)
+    .None
+}
+
+/// Microseconds as milliseconds, with no more decimals than it needs.
+pub fn ms_text(us: u32) -> str {
+    let s = ""
+    std.text.push_f64_trimmed(mut s, us.to_f64() / 1000.0, 3)
+    s
+}
+
+// ---- its life ----
+
+/// Reads the saved state and says who we are.
+pub fn Helper.new(rx: Rx, setup: Setup, update: Updater) -> Helper needs { Works, std.sys.Random } {
+    let now = Time.mono()
+    let r = (try std.sys.Random.bytes(2)).ok() ?? []
+    let epoch = if r.len() == 2 { std.bytes.load_u16_le(r, 0) } else { now.to_u16() }
+    let h = Helper {
+        dacs: setup.dacs.clone(), setup: setup.clone(), state: .Unpaired, epoch, id: [0; 16], peers: Peers.new(), peer: .Mac([0; 6]), peer_name: "", out: [[0; 16]; 8]
+        next_out: 0, seen: [], told: 0, caps: [], dac_name: "", latencies: [], sending: .{ max_packet: 0, packets: 0, cycle_us: 0 }, start: now, next_status: 0
+        next_dac_try: 0, next_outputs: 0, next_port: 0, next_mind: 0, verify_done: .None, dac_open: false, away: 0, open_for: .None, idle_at: 0, target_at: 0
+        said_cant: false, listed: .None, update: update.clone(), announcer: Announcer.new(), held_usb: .{ id: "", name: "", card: -1 }, song_epoch: 0, song_end: 0, held: .None, second: .None, packets_per_s: 0.0, bytes_per_s: 0.0, rate_at: now
+        rate_packets: 0, rate_bytes: 0, heard: 0, nack: eta.ahead.Ahead.new(eta.ahead.NACK_MAX), packet: Vec.filled(eta.proto.MAX_PACKET, 0)
+        inbox: Vec.filled(eta.proto.MAX_PACKET, 0)
+    }
+    // a level chosen with `buffer` wins over the config file
+    let text = h.saved("buffer_ms")
+    if eta.proto.buffer_parse(first_line(text)) is .Some(us) { rx.buffer_us.store(us, .Relaxed) }
+    let least = smallest_us(rx)
+    let level = rx.buffer_us.load(.Relaxed)
+    if level < least {
+        // chosen in busy mode, say, which isn't running now
+        log("a ${ms_text(level)} ms buffer needs busy mode; using ${ms_text(least)}")
+        rx.buffer_us.store(least, .Relaxed)
+    }
+    // DACs chosen with `output` win over the config file
+    if rx.sink != .Sim && device_ids(h.saved("output")) is .Some(ids) && !ids.is_empty() { h.dacs = ids.clone() }
+    rx.dacs.store(h.dacs.len(), .Relaxed)
+    h.load_latencies()
+    h.apply_latencies(rx)
+    let path = h.path("device_id")
+    let made: Option<eta.disk.DeviceId> = try eta.disk.device_id(path)
+    if made is .Some(d) { h.id = d.id }
+    // it still counts, but only until the program ends
+    let saved = made is .Some(d) && d.unsaved.is_none()
+    log("device id ${std.enc.hex_str(h.id)}${if saved { "" } else { ": could not save it in $path" }}")
+    h.peers = Peers.parse((try eta.disk.load(h.path("peer"))).ok() ?? [])
+    if !h.peers.list.is_empty() {
+        h.peer = h.peers.list[0].addr
+        h.set_cfg(rx, Cfg.new(), false, false)
+    }
+    h.look_for_dac(rx)
+    // again: direct USB output names "hw:0" by its id
+    h.apply_latencies(rx)
+    h.state = if h.peers.list.is_empty() { .Unpaired } else if h.caps.is_empty() { .NoDac } else { .Idle }
+    let dac = if h.dac_name.is_empty() { "" } else { " ${h.dac_name}" }
+    let sink = if rx.sink == .Sim { "simulated" } else { "alsa" }
+    log("${h.setup.name} on ${h.setup.interface}, mtu ${Wire.mtu()}, output $sink$dac, ${h.caps.len()} formats; ${h.state.name()}")
+    h
+}
+
+/// Paired from a previous run: our formats are new to the senders, after a DAC swap and restart for example [SPEC 7.3]. They hear it now, not
+/// only after a HELLO. A UDP peer's port is learned from its next packet.
+pub fn Helper.greet(mut h: Helper, rx: Rx) needs { Works } { h.caps_to_all(rx) }
+
+priv fn Helper.saved(h: Helper, file: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy((try eta.disk.load(h.path(file))).ok() ?? []) }
+
+priv fn first_line(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    s[..std.num.min(std.bytes.find_byte(b, 0, b.len(), '\n'), std.bytes.find_byte(b, 0, b.len(), '\r'))].clone()
+}
+
+/// Device ids with spaces between them; `.None`: more than 4, or one too long.
+pub fn device_ids(s: str) -> Option<Vec<str>> {
+    let ids: Vec<str> = []
+    for w in s.replace("\t", " ").split(" ") {
+        if w.is_empty() { continue }
+        if ids.len() == MAX_DACS || w.len() >= 64 { return .None }
+        ids.push(w.clone())
+    }
+    .Some(ids)
+}
+
+/// Most of them kept.
+const LATENCIES: u64 = 16
+
+/// One "id us" a line.
+priv fn Helper.load_latencies(mut h: Helper) needs { std.sys.Fs } {
+    for line in h.saved("latency").split("\n") {
+        let sp = line.find(" ") catch { NotFound { .. } => { continue } }
+        if sp == 0 || sp >= 64 || h.latencies.len() == LATENCIES { continue }
+        h.latencies.push(.{ id: line[..sp].clone(), us: whole(line[sp + 1..]).0.to_i32() })
+    }
+}
+
+/// C's strtol: the number that `s` begins with, and where it ends. 0 at 0: there is none.
+pub fn whole(s: str) -> (i64, u64) {
+    let b = std.bytes.of_str(s)
+    let at: u64 = 0
+    while at < b.len() && (b[at] == ' ' || (b[at] >= 9 && b[at] <= 13)) { at += 1 }
+    let minus = at < b.len() && b[at] == '-'
+    if minus || (at < b.len() && b[at] == '+') { at += 1 }
+    let from = at
+    let v: i64 = 0
+    while at < b.len() && b[at] >= '0' && b[at] <= '9' {
+        v = v.saturating_mul(10).saturating_add((b[at] - '0').to_i64())
+        at += 1
+    }
+    if at == from { (0, 0) } else { (if minus { -v } else { v }, at) }
+}
+
+/// What to do after a step.
+@derive(Copy, Eq, Show)
+pub enum Next {
+    /// At once.
+    Again
+    /// Sleep so many ns first.
+    Nap(u64)
+    Stop
+}
+
+/// One look at everything that may be due.
+pub fn Helper.step(mut h: Helper, rx: Rx) -> Next needs { Works } {
+    let now = Time.mono()
+    let inbox = std.mem.replace(mut h.inbox, [])
+    while rx.queue.take(mut inbox) is .Some((len, from)) {
+        h.on_control(rx, inbox[..len], from)
+        h.heard = now
+    }
+    h.inbox = move inbox
+    let holes = std.mem.replace(mut h.nack.holes, [])
+    let s = rx.news.with { mut n =>
+        holes.clear()
+        for x in n.holes { holes.push(x) }
+        n.snap
+    }
+    h.nack.holes = move holes
+    if now.wrapping_sub(h.rate_at) >= 1000 * MS {
+        let dt = now.wrapping_sub(h.rate_at).to_f64() * 1e-9
+        h.packets_per_s = s.packets.wrapping_sub(h.rate_packets).to_f64() / dt
+        h.bytes_per_s = s.bytes.wrapping_sub(h.rate_bytes).to_f64() / dt
+        h.rate_packets = s.packets
+        h.rate_bytes = s.bytes
+        h.rate_at = now
+    }
+    let c = get_cfg(rx)
+    // the poll thread has applied the latest settings
+    let fresh = s.cfg_seq == c.seq
+    // Signed, here and below: what is compared may have been stamped after `now` was read. Unsigned, that wrapped to a huge gap and ended
+    // fresh streams at random ("no audio for 2 s").
+    if h.state == .Streaming && fresh && now.wrapping_sub(s.last_audio).to_i64() > eta.tuning.RX_IDLE_TIMEOUT_NS.to_i64() {
+        // SPEC 12.3 T_IDLE
+        log("no audio for 2 s")
+        h.end_stream(rx)
+        h.open_for = .None
+    }
+    if h.second is .Some(x) && h.state == .Streaming && fresh && s.arrived <= x.at && now.wrapping_sub(s.arrived).to_i64() >= PATH_QUIET_NS {
+        // no sound since the sender asked at its other address: it has moved there
+        let i = h.peers.by_hello(x.from, .Some(x.id))
+        if i is .Some(k) && h.peers.list[k].addr.same(h.peer) { h.second_takes_over(rx, k, x) } else { h.second = .None }
+    }
+    // other players on this machine may use the DAC between streams
+    if !h.setup.hog && h.dac_open && h.state != .Streaming && now.wrapping_sub(h.idle_at).to_i64() > DAC_RELEASE_NS {
+        h.release_dacs(rx)
+        log("idle: DAC released")
+    }
+    if c.target.is_some() && now.wrapping_sub(h.target_at).to_i64() > 2_000_000_000 {
+        // the sender stopped sending SYNC: we lead, or play alone
+        log("no SYNC for 2 s; no longer following a group leader")
+        change(rx, .{ target: .None, ..get_cfg(rx) })
+    }
+    if s.cant_follow && fresh && c.target is .Some(ns) && h.state == .Streaming && !h.said_cant {
+        h.said_cant = true
+        log("can't follow: this DAC's latency of ${ms3(rx.latency[0].load(.Relaxed))} ms leaves too little of the leader's ${ms3(ns)} ms; it plays on at its own lag")
+    }
+    if h.held.is_some() && h.settled(rx) {
+        // the stream before has ended: now the next
+        if std.mem.replace(mut h.held, .None) is .Some(x) { h.on_control(rx, x.packet, x.from) }
+        return .Again
+    }
+    if now >= h.next_mind {
+        let on = h.song_on(rx)
+        rx.store.mind(on)
+        h.next_mind = now + (if on { 100 } else { 5 }) * MS
+    }
+    if !h.peers.list.is_empty() && now >= h.next_status && (fresh || h.state != .Streaming) {
+        h.send_status(rx, s)
+        h.next_status = now + 100 * MS
+    }
+    h.mind_unplugged(rx)
+    if h.caps.is_empty() && now >= h.next_dac_try {
+        // no DAC (absent or busy): again every second [SPEC 12.3]
+        h.next_dac_try = now + 1000 * MS
+        h.look_for_dac(rx)
+        if !h.caps.is_empty() {
+            // its name may have changed, as at the start
+            h.apply_latencies(rx)
+            log("DAC found: ${h.dac_name}, ${h.caps.len()} formats")
+            if h.state == .NoDac {
+                // SPEC 12.2: NO_DAC + DAC found -> send CAPS
+                h.go(.Idle)
+                h.caps_to_all(rx)
+            }
+        }
+    }
+    if rx.sink != .Sim && now >= h.next_outputs {
+        h.next_outputs = now + 2000 * MS
+        h.mind_outputs(rx, h.state == .Streaming || !fresh || s.running)
+    }
+    if now >= h.next_port {
+        // a USB network adapter that is back is a new port, and the sockets are the old one's
+        h.next_port = now + 1000 * MS
+        let port = interface_index(h.setup.interface)
+        // songs sent ahead play to their end first
+        if port != 0 && port != Wire.index() && h.state != .Streaming {
+            // the service does that, with eta-tune
+            log("${h.setup.interface} is a new port: starting again")
+            return .Stop
+        }
+    }
+    if h.setup.dnssd { h.announcer.step(h.setup.name, h.setup.interface, h.id, Wire.udp()) }
+    if h.verify_done is .Some(at) && now >= at { return .Stop }
+    if h.setup.seconds > 0.0 && now.wrapping_sub(h.start).to_f64() >= h.setup.seconds * 1e9 { return .Stop }
+    // an update comes one piece at a time, each after the last one's answer
+    let updating = h.update.busy(now)
+    .Nap(if now.wrapping_sub(h.heard) >= 1000 * MS { NAP_NS } else if updating { NAP_UPDATE_NS } else { NAP_BUSY_NS })
+}
+
+/// 0: there is no such interface.
+pub fn interface_index(name: str) -> u32 needs { Linux } {
+    Linux.if_nametoindex(zero_ended(name))
+}

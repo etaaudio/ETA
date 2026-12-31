@@ -1,13 +1,21 @@
 Package {
     name: "oracle"
-    caps: [.Fs, .Scheduler]
-    deps: [Dep { name: "eta" }, Dep { name: "eta.decode", caps: [.Fs, .Scheduler] }]
+    caps: [.Fs, .Stdio, .Random, .Net, .Process, .Env, .Scheduler]
+    deps: [
+        Dep { name: "eta" }
+        Dep { name: "eta.decode", caps: [.Fs, .Scheduler] }
+        Dep { name: "rx", caps: [.Fs, .Stdio, .Random, .Net, .Process, .Env, .Scheduler], allow_ffi: true }
+    ]
     ffi: Ffi {
         symbols: ["eta_*", "c_*"]
         common: Link {
             c_sources: ["c/eta_proto.c", "c/eta_timeline.c", "c/eta_sync.c", "c/eta_clock.c", "c/eta_format.c", "c/eta_testsignal.c", "c/eta_histo.c", "c/eta_conf.c", "c/eta_update.c", "c/monocypher.c", "c/monocypher-ed25519.c", "c/sha-256.c", "c/eta_flac.c", "c/eta_decode.c", "shim.c", "shim_decode.c"]
             include_dirs: ["c"]
-            c_flags: ["-std=gnu11", "-O2", "-ffp-contract=off"]
+            c_flags: ["-std=gnu11", "-O2", "-ffp-contract=off", "-D_GNU_SOURCE"]
+        }
+        // the receiver is Linux's
+        linux: Link {
+            c_sources: ["c/rx_ring.c", "c/rx_peers.c", "c/rx_ahead.c", "c/rx_verify.c", "c/rx_alsa_out.c", "c/rx_update.c", "c/rx_pretend_alsa.c", "c/rx_usb.c", "c/rx_usb_mine.c", "shim_rx.c"]
         }
     }
 }

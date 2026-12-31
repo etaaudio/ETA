@@ -1,0 +1,14 @@
+Package {
+    name: "rx"
+    version: "2.8.1"
+    caps: [.Fs, .Stdio, .Random, .Net, .Process, .Env, .Scheduler]
+    deps: [Dep { name: "eta" }, Dep { name: "eta.disk", caps: [.Fs, .Random] }]
+    ffi: Ffi {
+        symbols: ["clock_gettime", "nanosleep", "if_indextoname", "if_nametoindex", "sysconf", "mmap", "munmap", "mprotect", "madvise", "mlock2", "munlock", "memcpy", "strnlen", "free", "write", "close", "kill", "signal", "etarx_*", "snd_*"]
+        linux: Link {
+            c_sources: ["linux.c", "dnssd.c", "usb.c"]
+            libs: ["asound"]
+            c_flags: ["-std=gnu11", "-O2", "-D_GNU_SOURCE"]
+        }
+    }
+}
