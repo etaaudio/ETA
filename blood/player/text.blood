@@ -1,0 +1,74 @@
+/// Names as the Mac app compares them: without case, and an accent counts the same whether it is part of its letter or behind it.
+namespace player.text
+
+/// Lower case in every script.
+pub fn lower(s: str) -> str { std.text.lower(s.replace("\u{130}", "i\u{307}")) }
+
+/// Accents and other marks behind their letters, in Unicode's order.
+pub fn apart(s: str) -> str {
+    let all: Vec<std.text.Char> = []
+    for c in s.chars() {
+        // a letter can have several marks: its first part may come apart again
+        let marks: Vec<std.text.Char> = []
+        let first = c
+        while std.text.decompose(first) is .Some(d) {
+            match d {
+                .Single(a) => { first = a }
+                .Pair(a, b) => {
+                    first = a
+                    marks.push(b)
+                }
+            }
+        }
+        all.push(first)
+        marks.reverse()
+        all.append_copy(marks)
+    }
+    for i in 1..all.len() {
+        let class = std.text.combining_class(all[i])
+        let at = i
+        while class > 0 && at > 0 && std.text.combining_class(all[at - 1]) > class {
+            all.swap(at, at - 1)
+            at -= 1
+        }
+    }
+    let out = ""
+    for c in all { out.push_char(c) }
+    out
+}
+
+/// The same for two names that count as one. Only to compare: it isn't shown.
+pub fn same(s: str) -> str { exact(lower(s)) }
+
+/// The same, but case counts.
+pub fn exact(s: str) -> str { if std.bytes.of_str(s).all({ b => b < 0x80 }) { s.clone() } else { apart(s) } }
+
+/// Without spaces and line ends around it, of any script. (`str.trim` knows only ASCII's.)
+pub fn trim(s: str) -> str {
+    let from = s.len()
+    let to: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let c = std.text.decode_char(s, at)
+        if !std.text.is_whitespace(c.c) {
+            from = std.num.min(from, at)
+            to = at + c.len
+        }
+        at += c.len
+    }
+    if to == 0 { "" } else { s[from..to].clone() }
+}
+
+/// Its words with one space between them.
+pub fn spaced(s: str) -> str {
+    let out = ""
+    let gap = false
+    for c in s.chars() {
+        if std.text.is_whitespace(c) { gap = true } else {
+            if gap && !out.is_empty() { out.push(" ") }
+            gap = false
+            out.push_char(c)
+        }
+    }
+    out
+}

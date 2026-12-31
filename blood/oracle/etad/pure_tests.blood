@@ -1,0 +1,153 @@
+/// What needs no machine, against 2.8.1's C on many inputs: every answer must be the same, to the last byte. c/ is that C. It is the spec: never
+/// change it.
+namespace oracle.etad
+
+shareable extern service C {
+    fn json_str(s: [u8], utf8: i32, mut out: [u8]) -> i32 = "c_json_str"
+    fn peers_new() -> () = "c_peers_new"
+    fn peers_note(@ptr mac: [u8], @ptr id: Option<[u8]>, standing: u32, @ptr name: Option<[u8]>, @ptr detail: Option<[u8]>, on: i32, now: u64) -> () = "c_peers_note"
+    fn peers_age(now: u64) -> () = "c_peers_age"
+    fn peers_json(@ptr pair: Option<[u8]>, @ptr name: [u8], now: u64, mut out: [u8]) -> i32 = "c_peers_json"
+    fn pair_again(b: [u8], mut out: [u8]) -> i32 = "c_pair_again"
+    fn pair_match(b: [u8], @ptr mac: [u8], @ptr interface: [u8], @ptr id: Option<[u8]>) -> i32 = "c_pair_match"
+    fn paths(all: [u8], now: i32, only: i32, mut out: [u8]) -> i32 = "c_paths"
+    fn failover(n: i32, now: i32, round: u32) -> i32 = "c_failover"
+    fn offers(formats: [u8], rates: [u32], mut out: [u32]) -> i32 = "c_offers"
+}
+
+/// With C's NUL.
+priv fn z(b: [u8]) -> Vec<u8> {
+    let v = b.to_vec()
+    v.push(0)
+    v
+}
+
+priv fn some_of(mut d: std.rand.Rng, n: u64, of: [u8]) -> Vec<u8> { [of[d.below(of.len())] for _ in 0..n] }
+
+const LETTERS: [u8; 20] = b"aB3 -\"\\/\t\x7f\xc3\xa9\xe2\x82\xac\xf0\xff\xed\xa0\x80"
+
+test "names in JSON are the C's" {
+    provide { C } {
+        let d = std.rand.seeded(1)
+        for _ in 0..3000 {
+            let n = d.below(24)
+            let raw = some_of(mut d, n, LETTERS)
+            let out: Vec<u8> = Vec.filled(400, 0u8)
+            for plain in [false, true] {
+                let k = C.json_str(z(raw), if plain { 0 } else { 1 }, mut out)
+                assert k > 0
+                assert std.bytes.of_str(if plain { etad.quoted_plain(etad.name_of(raw, 100)) } else { etad.quoted(etad.name_of(raw, 100)) }) == out[..k.to_u64()].to_vec()
+            }
+        }
+    }
+}
+
+test "receivers heard: the list and its JSON are the C's" {
+    provide { C } {
+        for seed in 0..60 {
+            let d = std.rand.seeded(seed)
+            let l = etad.Peers.new()
+            C.peers_new()
+            let now: u64 = 5_000_000_000
+            for _ in 0..60 {
+                now += d.below(9_000_000_000)
+                let mac: [u8; 6] = [2, 0, 0, 0, 0, d.below(9).to_u8()]
+                if mac[5] == 0 { mac[0] = 0 }
+                let id: [u8; 16] = [d.below(20).to_u8() + 1; 16]
+                let has_id = d.below(3) != 0
+                let name = some_of(mut d, d.below(20), b"Kitchen Beta-OS\xc3\xa9")
+                let has_name = d.below(3) != 0
+                let s = d.below(5)
+                let on = d.below(3)
+                let standing: etad.Standing = match s { 0 => .Paired, 1 => .Available, 2 => .Refused, 3 => .Discovered, _ => .Gone }
+                l.note(.{
+                    mac, id: if has_id { .Some(id) } else { .None }, standing, name: if has_name { .Some(etad.name_of(name, 63)) } else { .None }
+                    detail: if has_name { .Some(etad.name_of(name, 63)) } else { .None }, on: if on == 0 { .None } else { .Some(on - 1) }
+                }, now)
+                let cn = z(name)
+                C.peers_note(mac, if has_id { .Some(id) } else { .None }, s.to_u32(), if has_name { .Some(cn) } else { .None }, if has_name { .Some(cn) } else { .None }, on.to_i32() - 1, now)
+                now += d.below(3_000_000_000)
+                l.age(now)
+                C.peers_age(now)
+                let pair = etad.Pair { id: if d.below(2) == 0 { .Some([d.below(20).to_u8() + 1; 16]) } else { .None }, mac: [2, 0, 0, 0, 0, d.below(9).to_u8()], interface: "en3", udp: false }
+                let paired = d.below(3) != 0
+                let file = pair.bytes()
+                let out: Vec<u8> = Vec.filled(20_000, 0u8)
+                let k = C.peers_json(if paired { .Some(file) } else { .None }, z(b"Beta-OS"), now, mut out)
+                assert k > 0
+                assert l.json(if paired { .Some(pair) } else { .None }, "Beta-OS", now) == std.text.from_utf8_lossy(out[..k.to_u64()].to_vec())
+            }
+        }
+    }
+}
+
+test "the pairing: its file, who sent a CAPS, the paths and which to try are the C's" {
+    provide { C } {
+        let d = std.rand.seeded(7)
+        for _ in 0..4000 {
+            let file: Vec<u8> = Vec.filled(match d.below(6) { 0 => 6, 1 => d.below(60), _ => 41 }, 0u8)
+            for i in 0..file.len() { file[i] = d.below(3).to_u8() }
+            if file.len() > 26 {
+                file[8] &= 1
+                file[6] = if d.below(8) == 0 { 3 } else { 2 }
+                for i in 25..file.len() { file[i] = b"en0\0"[d.below(4)] }
+            }
+            let out: [u8; 41] = [0xEE; 41]
+            let k = C.pair_again(file, mut out)
+            let p = etad.Pair.parse(file)
+            assert p.is_some() == (k == 41)
+            let .Some(pair) = p else { continue }
+            // a file without the flag may have an ID in it: C keeps those bytes, which nothing reads
+            if pair.id.is_none() { for i in 9..25 { out[i] = 0 } }
+            assert pair.bytes() == out
+            let mac: [u8; 6] = [0; 6]
+            for i in 0..6 { mac[i] = if d.below(9) == 0 { 9 } else { file[i] } }
+            let id: [u8; 16] = pair.id ?? [0; 16]
+            if d.below(3) == 0 { id[3] ^= 1 }
+            let has = d.below(3) != 0
+            let on = if d.below(2) == 0 { pair.interface } else { "en7" }
+            let who = C.pair_match(file, mac, z(std.bytes.of_str(on)), if has { .Some(id) } else { .None })
+            assert pair.who(mac, on, if has { .Some(id) } else { .None }) == (match who { 1 => .Ours, 2 => .Moved, _ => .Stranger })
+        }
+        for _ in 0..4000 {
+            let n = d.below(6)
+            let raw: Vec<u8> = [if d.below(3) == 0 { 0 } else { 1 } for _ in 0..n * 4]
+            let all: Vec<etad.PathIn> = [.{ usable: raw[4 * i] != 0, wifi: raw[4 * i + 1] != 0, link: raw[4 * i + 2] != 0, known: raw[4 * i + 3] != 0 } for i in 0..n]
+            let now: Option<u64> = if n != 0 && d.below(2) == 0 { .Some(d.below(n)) } else { .None }
+            let only: Option<u64> = if n != 0 && d.below(5) == 0 { .Some(d.below(n)) } else { .None }
+            let out: [u8; 8] = [0; 8]
+            let k = C.paths(raw, if now is .Some(i) { i.to_i32() } else { -1 }, if only is .Some(i) { i.to_i32() } else { -1 }, mut out)
+            let p = etad.paths_order(all, now, only)
+            assert [i.to_u8() for i in p] == out[..k.to_u64()].to_vec()
+            let round = d.below(9).to_u32()
+            let at: Option<u64> = if now is .Some(x) { p.find_index { i => i == x } } else { .None }
+            let c = C.failover(k, if at is .Some(i) { i.to_i32() } else { -1 }, round)
+            assert etad.failover_pick(p, now, round) == (if c < 0 { .None } else { .Some(p[c.to_u64()]) })
+        }
+    }
+}
+
+test "what the sound device offers is the C's" {
+    provide { C } {
+        let d = std.rand.seeded(3)
+        let rates: [u32; 6] = [48000, 44100, 96000, 192000, 88200, 384000]
+        for _ in 0..3000 {
+            let n = d.below(40)
+            let codes: Vec<u8> = []
+            let caps: Vec<eta.format.Cap> = []
+            let hz: Vec<u32> = []
+            for _ in 0..n {
+                let f = eta.proto.Format.from_code(d.below(7).to_u8())
+                if f is .Some(format) {
+                    let rate = rates[d.below(6)]
+                    codes.push(format.code())
+                    hz.push(rate)
+                    caps.push(.{ format, rate })
+                }
+            }
+            let out: [u32; 64] = [0; 64]
+            let k = C.offers(codes, hz, mut out)
+            assert [etad.phys_code(o.phys) << 24 | o.rate for o in etad.offers(caps)] == out[..k.to_u64()].to_vec()
+        }
+    }
+}

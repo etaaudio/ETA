@@ -1,0 +1,109 @@
+/// As list_tests.blood: the shuffle, what skips say, and the add-on's answers.
+namespace oracle.player
+
+extern service Mix {
+    fn songs(lines: [u8]) -> () = "c_songs"
+    fn pick(n: u32, after: i32, used: [u32], heard: [u32], played: [f64], chances: [f64], mut weights: [f64], mut out: [u32]) -> i32 = "c_pick"
+    fn skips(at: f64, long: f64) -> bool = "c_skips"
+    fn answer(json: [u8], code: i32, mut out: [u8]) -> i32 = "c_answer"
+}
+
+const ARTISTS: [str; 6] = ["Bright Cartography", "bright CARTOGRAPHY", "Copper Fable", "Velvet Parallax", "", "Odalys"]
+const GENRES: [str; 7] = ["Jazz; Fusion", " JAZZ ;Pop", "Rock", "", ";", "; ;ambient", "Fusion"]
+
+test "the shuffle: the same songs by the same dice, with skips that count the same" {
+    let r = std.rand.seeded(31)
+    let less: u64 = 0
+    provide { Mix } {
+        for round in 0u64..500 {
+            let n = if round % 25 == 0 { 1500 } else { 1 + r.below(40) }
+            let songs: Vec<player.Song> = []
+            let lines = ""
+            for i in 0..n {
+                let bpm = [0.0f64, 89.9, 90.0, 120.0, 120.1, 150.0, 151.0][r.below(7)]
+                let s = player.Song {
+                    path: "/$i"
+                    artist: ARTISTS[r.below(6)].clone()
+                    album: if r.below(6) == 0 { "" } else { "Album ${r.below(1 + n / 3)}" }
+                    genre: GENRES[r.below(7)].clone()
+                    bpm: if bpm > 0.0 { .Some(bpm) } else { .None }
+                }
+                lines.push("${s.artist}\t${s.album}\t${s.genre}\t$bpm\n")
+                songs.push(s)
+            }
+            lines.push("\0")
+            Mix.songs(std.bytes.of_str(lines))
+
+            let known: Map<str, player.Song> = Map.new()
+            for s in songs { known.insert(s.path.clone(), s.clone()) }
+            let heard = Vec.from_fn(r.below(12), { _ => r.below(n + 2).to_u32() })
+            let played = Vec.from_fn(heard.len(), { _ => if r.below(4) == 0 { -1.0 } else { r.range_f64(0.0, 40.0) } })
+            let outcomes: Vec<player.Outcome> = []
+            for i in 0..heard.len() { outcomes.push(.{ path: "/${heard[i]}", kind: if played[i] < 0.0 { .Listen } else { .Skip(played[i]) } }) }
+            let used = Vec.from_fn(r.below(n), { _ => r.below(n).to_u32() })
+            let there: Set<str> = Set.new()
+            for u in used { let _ = there.insert("/$u") }
+            let after = if r.below(4) == 0 { -1 } else { r.below(n).to_i32() }
+            let chances = Vec.from_fn(64, { _ => r.unit() })
+
+            let taste = player.Taste.new(outcomes, known)
+            let weights = Vec.filled(n, 0.0f64)
+            let theirs = Vec.filled(64, 0u32)
+            let got = Mix.pick(50, after, used, heard, played, chances, mut weights, mut theirs)
+            let at: u64 = 0
+            let mine = player.pick(50, songs, if after < 0 { .None } else { .Some(songs[after.to_u64()].clone()) }, there, taste, { =>
+                at += 1
+                chances[at - 1]
+            })
+            assert [taste.weight(s) for s in songs] == weights
+            assert mine.map({ i => i.to_u32() }) == theirs.slice(0, got.to_u64())
+            if weights.any({ w => w < 1.0 }) { less += 1 }
+        }
+    }
+    assert less > 200
+}
+
+test "a song that was left: skipped, or heard to its end" {
+    let r = std.rand.seeded(32)
+    provide { Mix } {
+        for _ in 0u64..100_000 {
+            let long = if r.below(8) == 0 { 0.0 } else { r.range_f64(0.0, 400.0) }
+            let at = if r.below(2) == 0 { r.range_f64(0.0, 400.0) } else { std.f64.max(0.0, long - r.range_f64(0.0, 6.0)) }
+            assert Mix.skips(at, long) == (player.heard_until(at, long) is .Skip(_))
+        }
+    }
+}
+
+test "the add-on's answers" {
+    let b = Vec.filled(4096, 0u8)
+    let r = player.Request { seed: "/m/1.flac", mood: .Calm, count: 5, dice: 1, played: ["/m/0.flac", "/m/2.flac"], feedback: [] }
+    let all = [
+        r#"{"version":1,"songs":[{"path":"/m/b.flac","why":["near_tempo"]},{"path":"\/m\/\u00e4.flac"}],"more":{}}"#
+        r#"{"version":1,"songs":[{"path":"/m/0.flac"},{"path":"/m/1.flac"},{"path":"/m/2.flac"}]}"#
+        r#"{"version":1,"songs":[{"path":"b"},{"path":"/a"},{"path":""},{"path":"/a"},{},{"path":"/c","why":["same_genre","of_tomorrow","mood_tempo"]}]}"#
+        r#"{"version":1,"songs":[{"path":"/1"},{"path":"/2"},{"path":"/3"},{"path":"/4"},{"path":"/5"},{"path":"/6"}]}"#
+        r#"{"version":1,"songs":[]}"#
+        r#"{"version":2,"songs":[{"path":"/a"}]}"#
+        r#"{"songs":[]}"#
+        r#"{"version":1}"#
+        r#"{"version":1,"songs":"/a"}"#
+        r#"{"version":1,"songs":[{"path":"/a"}"#
+        "Segmentation fault"
+        ""
+        "{"
+        "[]"
+    ]
+    provide { Mix } {
+        for code in [0u8, 1, 2, 3, 4, 127] {
+            for text in all {
+                let theirs = said(Mix.answer(zero_ended(text), code.to_i32(), mut b), b)
+                match (try r.answer(.Some(code), text)) {
+                    .Err(e) => { assert theirs == "!${e.said()}" }
+                    .Ok(songs) => { assert theirs == std.text.join([line(s) for s in songs], "") }
+                }
+            }
+        }
+    }
+}
+
+priv fn line(s: player.Suggested) -> str { "${s.path} ${why_bits(s.why)}\n" }

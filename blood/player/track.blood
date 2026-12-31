@@ -1,0 +1,39 @@
+namespace player
+
+/// Radio, not a file. As 2.8.1 saves it.
+@derive(Eq, Show, std.Json)
+pub struct Station {
+    /// The directory's.
+    pub id: str
+    pub name: str
+    pub url: str
+    pub place: str = ""
+    pub codec: str = ""
+    pub kbits: i64 = 0
+    /// The same programme in other formats; this one is the chosen.
+    @std.Json(omit_empty: true) pub others: Option<Vec<Station>>
+}
+
+/// A song as the player shows it.
+@derive(Eq, Show)
+pub struct Track {
+    /// Its number in the list: the same song can be there twice. 0: it isn't in one.
+    pub id: u64 = 0
+    pub path: str
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    /// "FLAC 16/44.1", or why it can't be played.
+    pub format: str = ""
+    pub seconds: f64 = 0.0
+    pub playable: bool = true
+    pub station: Option<Station> = .None
+}
+
+/// A station has no file, no cover and no album: its path leads nowhere.
+pub fn Track.of_station(s: Station) -> Track {
+    Track { path: "/dev/null/${s.name.replace("/", "-")}", title: s.name.clone(), artist: s.place.clone(), format: s.codec.clone(), station: .Some(s.clone()) }
+}
+
+/// The file's name.
+pub fn Track.file(t: Track) -> str { t.path[(if std.bytes.rfind_byte(t.path, '/') is .Some(i) { i + 1 } else { 0 })..].clone() }

@@ -1,0 +1,171 @@
+/// As list_tests.blood: the converter, to the last bit.
+namespace oracle.player
+
+extern service Sound {
+    fn sin(x: f64) -> f64 = "c_sin"
+    fn open(p: i32, from: u32, deep: bool, to: u32) -> bool = "c_conv_open"
+    fn need(n: u32) -> u32 = "c_conv_need"
+    fn places(mut to: [f64]) -> u32 = "c_conv_places"
+    fn cross(on: bool, db: f64, hz: f64, us: f64) -> () = "c_conv_cross"
+    fn off() -> () = "c_conv_off"
+    fn run(song: [u8], mut out: [u8], gain: f64) -> () = "c_conv_run"
+    fn gain(percent: i32) -> f64 = "c_conv_gain"
+    fn ask(only: u32, song: u32, lossy: bool, i: i32) -> i32 = "c_conv_try"
+    fn dsd(rate: u32, pcm: bool) -> u32 = "c_conv_dsd"
+    fn before_dop(b: [u8]) -> u32 = "c_conv_before_dop"
+    fn quiet(p: i32, mut b: [u8], have: u32, mark: u8) -> u8 = "c_quiet"
+    fn widen(mut b: [u8]) -> () = "c_widen"
+    fn is_lossy(b: [u8]) -> bool = "c_is_lossy"
+}
+
+const ALL: [u32; 16] = [8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 44101]
+/// In C's order.
+const PHYS: [eta.format.Phys; 6] = [.S16, .S24Packed, .S24, .S32, .F32, .Dsd32]
+
+test "what to ask an output for" {
+    provide { Sound } {
+        for song in ALL {
+            for only in [0u32, 64, 128, 256, 44100, 96000] {
+                for lossy in [false, true] {
+                    let mine = [(a.rate * 4 + (if a.format == .S24Packed { 2u32 } else { 0 }) + (if a.dsd { 1u32 } else { 0 })).to_i32() for a in player.convert.asks(song, lossy, only)]
+                    let theirs: Vec<i32> = []
+                    let i: i32 = 0
+                    while Sound.ask(only, song, lossy, i) >= 0 {
+                        theirs.push(Sound.ask(only, song, lossy, i))
+                        i += 1
+                    }
+                    assert mine == theirs && mine.len() >= 22
+                }
+            }
+            assert (player.convert.dsd_pcm(song) ?? 0) == Sound.dsd(song, true) && player.convert.dsd_name(song) == Sound.dsd(song, false)
+        }
+        for i in -3i32..104 { assert player.convert.loudness(i.to_i64()).to_bits() == Sound.gain(i).to_bits() }
+    }
+}
+
+test "the low-pass at every pair of rates" {
+    let theirs = Vec.filled(4_000_000, 0.0f64)
+    let all: u64 = 0
+    provide { Sound } {
+        for from in ALL {
+            for to in ALL {
+                let mine = player.convert.open(.S16, from, .S24Packed, to, { x => Sound.sin(x) })
+                assert Sound.open(0, from, true, to) == mine.is_some()
+                let .Some(c) = mine else { continue }
+                let h = c.places()
+                assert Sound.places(mut theirs).to_u64() == h.len()
+                for i in 0..h.len() { assert h[i].to_bits() == theirs[i].to_bits() }
+                all += h.len()
+            }
+        }
+    }
+    assert all > 17_000_000
+}
+
+/// Both make this song, in pieces of any size. The number of samples.
+priv fn both(mut r: std.rand.Rng, p: u64, from: u32, deep: bool, to: u32, pieces: u64) -> u64 needs { Sound } {
+    let .Some(c) = player.convert.open(PHYS[p], from, if deep { .S24Packed } else { .S16 }, to, { x => Sound.sin(x) }) else { return 0 }
+    assert Sound.open(p.to_i32(), from, deep, to)
+    let song = Vec.filled(c.most() * PHYS[p].frame_bytes(), 0u8)
+    let size: u64 = if deep { 6 } else { 4 }
+    let mine = Vec.filled(player.convert.PIECE * size, 0u8)
+    let theirs = mine.clone()
+    let gain: f64 = 1.0
+    let kind: u64 = 0
+    let made: u64 = 0
+    let phase: f64 = 0.0
+    for _ in 0..pieces {
+        match r.below(12) {
+            0 => gain = player.convert.loudness(r.below(101).to_i64())
+            1 => gain = 1.0
+            2 | 3 => kind = r.below(4)
+            4 => {
+                let f = eta.feed.Feed { db: r.below(20).to_f64(), hz: if r.below(4) == 0 { 0.0 } else { 700.0 }, us: r.below(700).to_f64() }
+                let on = r.below(3) > 0
+                c.cross.feed = if on { .Some(f) } else { .None }
+                // the C keeps what it was set to while it fades out
+                if on { Sound.cross(true, f.db, f.hz, f.us) } else { Sound.off() }
+            }
+            _ => {}
+        }
+        let n = 1 + r.below(player.convert.PIECE)
+        let need = c.need(n)
+        assert need == Sound.need(n.to_u32()).to_u64() && need <= c.most()
+        let bytes = need * PHYS[p].frame_bytes()
+        match kind {
+            0 => for i in 0..bytes { song[i] = r.below(256).to_u8() }
+            1 => for i in 0..bytes { song[i] = 0 }
+            // loud, and past full scale on the way up
+            2 => for i in 0..bytes { song[i] = if i / 64 % 2 == 0 { 0xFF } else { 0x7F } }
+            // very soft
+            _ => for i in 0..bytes { song[i] = if i % (PHYS[p].frame_bytes() / 2) == 0 { r.below(4).to_u8() } else { 0 } }
+        }
+        c.run(song[..bytes], mut mine[..n * size], gain)
+        Sound.run(song[..bytes], mut theirs[..n * size], gain)
+        assert mine[..n * size] == theirs[..n * size]
+        made += 2 * n
+    }
+    made
+}
+
+test "sound at every pair of rates" {
+    let r = std.rand.seeded(61)
+    let made: u64 = 0
+    provide { Sound } {
+        for from in ALL { for to in ALL { for p in 0u64..4 { made += both(mut r, p, from, r.below(2) == 0, to, 6) } } }
+        // and long ones at the usual pairs
+        for x in [(44100u32, 44100u32), (44100, 48000), (48000, 44100), (96000, 48000), (44100, 176400), (192000, 192000)] { for p in 0u64..4 { for deep in [true, false] { made += both(mut r, p, x.0, deep, x.1, 200) } } }
+        // what isn't for it
+        for p in 4u64..6 { assert !Sound.open(p.to_i32(), 44100, true, 48000) && player.convert.open(PHYS[p], 44100, .S24Packed, 48000, { x => x }).is_none() }
+        assert player.convert.open(.S16, 0, .S16, 48000, { x => x }).is_none() && player.convert.open(.S16, 48000, .S32, 48000, { x => x }).is_none()
+    }
+    assert made > 2_500_000
+}
+
+test "DoP, silence behind it, and lossy songs" {
+    let r = std.rand.seeded(62)
+    provide { Sound } {
+        for _ in 0u64..20_000 {
+            let n = r.below(12)
+            let mark: u8 = 0x05
+            let b: Vec<u8> = []
+            for _ in 0..n {
+                if r.below(5) > 0 { mark = ~mark }
+                for _ in 0u64..2 {
+                    b.push(r.below(256).to_u8())
+                    b.push(r.below(256).to_u8())
+                    b.push(if r.below(20) == 0 { 7 } else { mark })
+                }
+            }
+            assert player.convert.before_dop(b) == Sound.before_dop(b).to_u64()
+            let have = r.below(n + 1)
+            for p in [0u64, 1, 2, 3, 5] {
+                let mine = b.clone()
+                mine.truncate(n * 6 / PHYS[p].frame_bytes() * PHYS[p].frame_bytes())
+                let theirs = mine.clone()
+                let m: u8 = [0u8, 0x05, 0xFA][r.below(3)]
+                let some = std.num.min(have, mine.len() / PHYS[p].frame_bytes())
+                let after = Sound.quiet(p.to_i32(), mut theirs, some.to_u32(), m)
+                player.convert.quiet(PHYS[p], mut mine, some, mut m)
+                assert mine == theirs && (p != 1 || m == after)
+            }
+            let wide = Vec.filled(8 * n, 0u8)
+            for i in 0..wide.len() { wide[i] = r.below(256).to_u8() }
+            let theirs = wide.clone()
+            player.convert.widen(mut wide, n)
+            Sound.widen(mut theirs)
+            assert wide == theirs
+        }
+        for n in [40u64, 44, 45, 60] {
+            for mark in ["lssy\0\0\0\0", "lssy\0\0\0\u{1}", "lssx\0\0\0\0"] {
+                for head in ["RIFF", "RIFX"] {
+                    let w = std.bytes.of_str(head)
+                    w.append_cloned(Vec.filled(n - 4, 1u8))
+                    w.append_cloned(std.bytes.of_str(mark))
+                    assert player.convert.is_lossy(w) == Sound.is_lossy(w) && player.convert.is_lossy(w) == (n > 44 && head == "RIFF" && mark == player.convert.LOSSY_MARK)
+                }
+            }
+        }
+        assert !player.convert.is_lossy([])
+    }
+}

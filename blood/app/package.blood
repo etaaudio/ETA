@@ -1,0 +1,13 @@
+/// ETA Player's windows, drawn by Blood's own `ui`. Nothing may depend on this package: it is the
+/// one that provides `ui.WindowHost`.
+Package {
+    name: "app"
+    version: "2.8.1"
+    entry: "app.main"
+    caps: [.Env]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

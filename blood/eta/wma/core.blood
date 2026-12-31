@@ -1,0 +1,684 @@
+/// Standard Windows Media Audio, versions 1 and 2, packet by packet: what [[eta.wma]] takes out of a file.
+///
+/// A packet holds frames of up to 2048 samples, a frame blocks of 128 and more. A block is a spectrum: its loudness band by band, then its
+/// coefficients as runs of zeros and a level; at low bitrates what was left out above some frequency is noise as loud as it was. Written from what
+/// is known of the format; its tables were measured ([[eta.wma.tables]]).
+namespace eta.wma.core
+
+/// The packet can't be played.
+pub struct Damaged {}
+
+// ---- numbers ----
+
+// Our own, so that every computer makes the same ones to the last bit: the systems' own differ there.
+
+/// `x`: 0 to pi.
+priv fn sine(x: f64) -> f64 {
+    let y = if x > std.f64.PI / 2.0 { std.f64.PI - x } else { x }
+    let s = y
+    let t = y
+    for k in 1u64..12 {
+        t = -t * y * y / (2 * k * (2 * k + 1)).to_f64()
+        s += t
+    }
+    s
+}
+
+priv fn cosine(x: f64) -> f64 { if x > std.f64.PI / 2.0 { -sine(x - std.f64.PI / 2.0) } else { sine(std.f64.PI / 2.0 - x) } }
+
+/// `x`: -300 or more. Infinity for what is too large.
+priv fn ten_to(x: f64) -> f64 {
+    let v = x * 3.32192809488736234787
+    let n = v.floor()
+    let y = (v - n) * 0.69314718055994530942
+    let s: f64 = 1.0
+    let t: f64 = 1.0
+    for k in 1u64..22 {
+        t = t * y / k.to_f64()
+        s += t
+    }
+    s * std.f64.from_bits((std.num.min(n.to_i64(), 1024) + 1023).to_u64() << 52)
+}
+
+// ---- bits ----
+
+/// A place among the bits of some bytes. Past the end come zeros, and `at` says so.
+@derive(Copy)
+priv struct Bits {
+    at: u64
+    end: u64
+}
+
+/// The next 32.
+@inline(always)
+@overflow(wrap)
+priv fn Bits.peek(b: Bits, p: [u8]) -> u64 {
+    let i = b.at >> 3
+    let w = if p.len() >= 8 && i <= p.len() - 8 { std.bytes.load_u64_be(p, i) } else { tail(p, i) }
+    w << (b.at & 7) >> 32
+}
+
+@cold
+priv fn tail(p: [u8], i: u64) -> u64 {
+    let w = 0u64
+    for k in i..i + 8 { w = w << 8 | (if k < p.len() { p[k].to_u64() } else { 0 }) }
+    w
+}
+
+/// `n`: 1 to 32.
+@inline
+@overflow(wrap)
+priv fn Bits.take(mut b: Bits, p: [u8], n: u64) -> u64 {
+    let v = b.peek(p) >> (32 - n)
+    b.at += n
+    v
+}
+
+@inline
+priv fn Bits.flag(mut b: Bits, p: [u8]) -> bool { b.take(p, 1) != 0 }
+
+/// A code table, ready to search.
+priv struct Book {
+    codes: Vec<(u8, i16, i16)>
+    /// Each code's bits at the top of 32.
+    first: Vec<u32>
+    /// Where the search starts, by the first ten bits.
+    from: Vec<u16>
+}
+
+priv fn book(codes: [(u8, i16, i16)]) -> Book {
+    let first: Vec<u32> = Vec.with_capacity(codes.len())
+    let at: u64 = 0
+    for c in codes {
+        first.push(at.to_u32())
+        at += 1 << (32 - c.0.to_u64())
+    }
+    let from: Vec<u16> = Vec.with_capacity(1025)
+    let i: u64 = 0
+    for k in 0u64..1025 {
+        while i + 1 < codes.len() && first[i + 1] <= k << 22 { i += 1 }
+        from.push(i.to_u16())
+    }
+    Book { codes: codes.to_vec(), first, from }
+}
+
+/// The next code: how many zeros, and the number behind them.
+@inline
+@overflow(wrap)
+priv fn Bits.next(mut b: Bits, p: [u8], k: Book) -> (i16, i16) {
+    let v = b.peek(p)
+    let low = k.from[v >> 22].to_u64()
+    let high = k.from[(v >> 22) + 1].to_u64()
+    while low < high {
+        let m = (low + high + 1) / 2
+        if k.first[m] <= v { low = m } else { high = m - 1 }
+    }
+    let c = k.codes[low]
+    b.at += c.0.to_u64()
+    (c.1, c.2)
+}
+
+// ---- the decoder ----
+
+/// The longest frame.
+const MOST: u64 = 2048
+/// The most bands of a block.
+const BANDS: u64 = 25
+/// Bytes of a frame that goes on in the next packet.
+const CARRY: u64 = 65536
+const NOISE: u64 = 8192
+/// So loud is the noise in the file's own.
+const NOISE_GAIN: f32 = 0.02
+
+/// What blocks of one size have in common.
+priv struct Size {
+    len: u64
+    /// Coefficients are below it.
+    end: u64
+    /// Noise can begin here.
+    high: u64
+    /// How wide each band of the loudness is, and each of the noise.
+    bands: Vec<u64>
+    highs: Vec<u64>
+    window: Vec<f32>
+    /// The sines of the way back to sound.
+    turn: Vec<f32>
+    spin: Vec<f32>
+}
+
+priv struct Channel {
+    /// The loudness as it was last sent, its largest, and the size of the block it came with.
+    shape: Vec<f32>
+    peak: f32 = 0.0
+    shape_size: u64 = 0
+    /// This block has something new.
+    coded: bool = false
+    /// Its coefficients: how many places they have, and what they are.
+    left: u64 = 0
+    levels: Vec<i32>
+    /// The bands with only noise, and how loud it is.
+    noisy: [Option<i64>; 25] = [.None; 25]
+    spectrum: Vec<f32>
+    /// The sound that isn't finished yet: the next block adds to it.
+    over: Vec<f32>
+}
+
+pub struct Core {
+    /// A packet's bytes.
+    pub align: u64
+    /// Frames go on from one packet to the next.
+    pub reservoir: bool
+    /// Samples of a frame.
+    pub len: u64
+    /// What [[Core.put]] made: frame by frame, interleaved, -1 to 1 and a little over.
+    pub out: Vec<f32>
+    priv old: bool
+    priv long_bits: u64
+    priv offset_bits: u64
+    /// Blocks of several sizes.
+    priv variable: bool
+    /// The first coefficients of version 1 are left out.
+    priv start: u64
+    priv sizes: Vec<Size>
+    priv coefs: Book
+    priv side: Book
+    priv loud: Book
+    priv gain: Book
+    /// Empty: no noise at this bitrate.
+    priv noise: Vec<f32>
+    priv noise_at: u64
+    /// All three sizes come again.
+    priv fresh: bool
+    /// Sizes of blocks. 0: a whole frame.
+    priv before: u64
+    priv now: u64
+    priv after: u64
+    priv channels: Vec<Channel>
+    priv re: Vec<f32>
+    priv im: Vec<f32>
+    priv dct: Vec<f32>
+    priv block: Vec<f32>
+    /// The start of a frame that goes on in the next packet: `carried` bits from `carry_at` on. 0: none.
+    priv carry: Vec<u8>
+    priv carried: u64
+    priv carry_at: u64
+}
+
+/// Hz, Zwicker's.
+const CRITICAL: [u64; 25] = [100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150, 3700, 4400, 5300, 6400, 7700, 9500, 12000, 15500, 24500]
+
+/// Version 2's short blocks have bands of their own, measured as the codes were. Empty: this one doesn't.
+priv fn own_bands(rate: u64, len: u64) -> Vec<u64> {
+    match (if rate >= 44100 { 44u64 } else if rate >= 32000 { 32 } else if rate >= 22050 { 22 } else { 0u64 }, len) {
+        (44, 128) => [4, 4, 4, 4, 4, 8, 8, 8, 12, 16, 20, 36]
+        (44, 256) => [4, 8, 4, 8, 8, 4, 8, 8, 12, 12, 12, 24, 28, 40, 76]
+        (44, 512) => [4, 8, 8, 4, 12, 12, 8, 8, 24, 16, 20, 24, 32, 40, 60, 80, 152]
+        (32, 128) => [4, 4, 8, 4, 4, 12, 16, 24, 20, 28, 4]
+        (32, 256) => [4, 8, 4, 4, 8, 8, 16, 20, 12, 20, 20, 28, 40, 56, 8]
+        (32, 512) => [8, 4, 8, 8, 12, 16, 20, 24, 40, 32, 32, 44, 56, 80, 112, 16]
+        (22, 128) => [4, 8, 4, 8, 8, 12, 20, 24, 24, 16]
+        (22, 256) => [4, 8, 8, 4, 12, 12, 16, 24, 16, 20, 24, 32, 40, 36]
+        (22, 512) => [4, 4, 4, 8, 4, 4, 8, 8, 8, 8, 8, 12, 12, 16, 16, 24, 24, 32, 44, 48, 60, 84, 72]
+        _ => []
+    }
+}
+
+priv fn bands(old: bool, rate: u64, len: u64) -> Vec<u64> {
+    let own = if old { [] } else { own_bands(rate, len) }
+    if !own.is_empty() { return own }
+    let at: u64 = 0
+    for hz in CRITICAL {
+        if at == len { break }
+        let to = std.num.min(if old { (len * 2 * hz + rate / 2) / rate } else { (len * 2 * hz + rate * 2) / (4 * rate) * 4 }, len)
+        if old || to > at { own.push(to - at) }
+        at = to
+    }
+    own
+}
+
+/// `k`: this size is a whole frame halved so many times.
+priv fn size(old: bool, rate: u64, whole: u64, k: u64, high_hz: f64) -> Size {
+    let len = whole >> k
+    let end = (whole - whole * 9 / 100) >> k
+    let high = ((len * 2).to_f64() * high_hz / rate.to_f64() + 0.5).to_u64()
+    let bands = bands(old, rate, len)
+    let highs: Vec<u64> = []
+    let at: u64 = 0
+    for width in bands {
+        let from = std.num.max(at, high)
+        at += width
+        let to = std.num.min(at, end)
+        if to > from { highs.push(to - from) }
+    }
+    let turn: Vec<f32> = Vec.with_capacity(len)
+    let spin: Vec<f32> = Vec.with_capacity(len)
+    for i in 0..len / 2 {
+        let a = std.f64.PI * (8 * i + 1).to_f64() / (8 * len).to_f64()
+        turn.push(cosine(a).to_f32())
+        turn.push(sine(a).to_f32())
+        let b = std.f64.PI * i.to_f64() / (len / 2).to_f64()
+        spin.push(cosine(b).to_f32())
+        spin.push((-sine(b)).to_f32())
+    }
+    let window = [sine(std.f64.PI * (i.to_f64() + 0.5) / (2 * len).to_f64()).to_f32() for i in 0..len]
+    Size { len, end, high, bands, highs, window, turn, spin }
+}
+
+/// From which frequency on there is noise in place of coefficients. None: nowhere. By sample rate and bits per sample; `b1`: with what
+/// stereo saves.
+priv fn noise_from(old: bool, rate: u64, b: f64, b1: f64) -> Option<f64> {
+    let near = rate
+    if !old { for r in [44100u64, 22050, 16000, 11025, 8000] { if rate >= r {
+        near = r
+        break
+    } } }
+    let part = match near {
+        44100 => if b1 >= 0.61 { return .None } else { 0.4 }
+        22050 => if b1 >= 1.16 { return .None } else if b1 >= 0.72 { 0.7 } else { 0.6 }
+        16000 => if b > 0.5 { 0.5 } else { 0.3 }
+        11025 => 0.7
+        8000 => if b <= 0.625 { 0.5 } else if b > 0.75 { return .None } else { 0.65 }
+        _ => if b >= 0.8 { 0.75 } else if b >= 0.6 { 0.6 } else { 0.5 }
+    }
+    .Some(rate.to_f64() * 0.5 * part)
+}
+
+/// None: no file has these. `flags`: as the file has them.
+@overflow(wrap)
+pub fn open(version: u64, rate: u64, channels: u64, bitrate: u64, align: u64, flags: u64) -> Option<Core> {
+    if version != 1 && version != 2 || rate < 8000 || rate > 48000 || channels != 1 && channels != 2 || bitrate == 0 { return .None }
+    if align == 0 || align > CARRY / 2 { return .None }
+    let old = version == 1
+    let long_bits: u64 = if rate <= 16000 { 9 } else if rate <= 22050 || rate <= 32000 && old { 10 } else { 11 }
+    let len = 1 << long_bits
+    // version 2 files with 13 have whole frames all the same
+    let variable = flags & 4 != 0 && (old || flags != 13)
+    // no block is shorter than 128
+    let halvings = if variable { std.num.min((flags >> 3 & 3) + (if bitrate / channels >= 32000 { 3 } else { 1 }), long_bits - 7) } else { 0 }
+    let b = (bitrate.to_f32() / (channels * rate).to_f32()).to_f64()
+    let b1 = if channels == 2 { b * 1.6 } else { b }
+    let high = noise_from(old, rate, b, b1)
+    let offset_bits: u64 = 2
+    let v = (b * len.to_f64() / 8.0 + 0.5).to_u64()
+    while v > 1 {
+        offset_bits += 1
+        v >>= 1
+    }
+    let noise: Vec<f32> = []
+    if high.is_some() {
+        let seed: u32 = 1
+        for _ in 0..NOISE {
+            seed = seed * 314159 + 1
+            noise.push((seed.to_i32().to_f64() / 2147483648.0 * std.f64.sqrt(3.0) * NOISE_GAIN.to_f64()).to_f32())
+        }
+    }
+    let (coefs, side) = if rate < 32000 || b1 >= 1.16 {
+        (book(eta.wma.tables.COEF4), book(eta.wma.tables.COEF5))
+    } else if b1 < 0.72 {
+        (book(eta.wma.tables.COEF0), book(eta.wma.tables.COEF1))
+    } else {
+        (book(eta.wma.tables.COEF2), book(eta.wma.tables.COEF3))
+    }
+    .Some(Core {
+        align, reservoir: flags & 2 != 0, len, out: Vec.filled(15 * len * channels, 0.0), old, long_bits, offset_bits, variable, start: if old { 3 } else { 0 }
+        sizes: [size(old, rate, len, k, high ?? rate.to_f64() * 0.5) for k in 0..halvings + 1], coefs, side, loud: book(eta.wma.tables.LOUD)
+        gain: book(eta.wma.tables.GAIN), noise, noise_at: 0, fresh: true, before: 0, now: 0, after: 0, channels: [channel() for _ in 0..channels]
+        re: Vec.filled(MOST / 2, 0.0), im: Vec.filled(MOST / 2, 0.0), dct: Vec.filled(MOST, 0.0), block: Vec.filled(2 * MOST, 0.0)
+        carry: Vec.filled(CARRY, 0), carried: 0, carry_at: 0
+    })
+}
+
+priv fn channel() -> Channel {
+    Channel { shape: Vec.filled(MOST, 0.0), levels: Vec.filled(MOST, 0), spectrum: Vec.filled(MOST, 0.0), over: Vec.filled(2 * MOST, 0.0) }
+}
+
+/// The next packet comes from another place.
+pub fn Core.reset(mut c: Core) {
+    c.fresh = true
+    c.carried = 0
+    for ch in mut c.channels { std.slice.fill(mut ch.over, 0.0) }
+}
+
+/// The next packet: how many frames of sound are in [[Core.out]] now.
+pub fn Core.put(mut c: Core, p: [u8]) -> u64 fails { Damaged } {
+    c.unpack(p) catch { Damaged {} => {
+        c.fresh = true
+        c.carried = 0
+        fail Damaged {}
+    } }
+}
+
+priv fn Core.unpack(mut c: Core, p: [u8]) -> u64 fails { Damaged } {
+    let b = Bits { at: 0, end: p.len() * 8 }
+    if !c.reservoir {
+        c.frame(mut b, p, 0)?
+        return c.len
+    }
+    // the packet's number
+    let _ = b.take(p, 4)
+    let n = b.take(p, 4)
+    // a frame longer than a packet goes on: no more of a head
+    let rest = if n > 0 { b.take(p, c.offset_bits + 3) } else if c.carried > 0 { b.end - b.at } else { fail Damaged {} }
+    if b.at > b.end || rest > b.end - b.at { fail Damaged {} }
+    let done = 0u64
+    if c.carried > 0 {
+        // the rest of the frame that began before
+        if c.carried + rest > CARRY * 8 - 8 { fail Damaged {} }
+        while rest > 0 {
+            let m = std.num.min(rest, 8)
+            let v = b.take(p, m) << (8 - m)
+            let at = c.carried & 7
+            let i = c.carried >> 3
+            c.carry[i] = (c.carry[i].to_u64() & 0xFF00 >> at | v >> at).to_u8()
+            c.carry[i + 1] = (v << (8 - at)).to_u8()
+            c.carried += m
+            rest -= m
+        }
+        if n == 0 { return 0 }
+        let whole = std.mem.take(mut c.carry)
+        let r = Bits { at: c.carry_at, end: c.carried }
+        let good = (try c.frame(mut r, whole.view_of()[..(c.carried + 7) / 8], 0)).is_ok()
+        c.carry = move whole
+        if !good { fail Damaged {} }
+        done = 1
+    } else {
+        b.at += rest
+    }
+    c.fresh = true
+    for _ in 1..n {
+        c.frame(mut b, p, done)?
+        done += 1
+    }
+    let from = b.at / 8
+    c.carry_at = b.at & 7
+    c.carried = (p.len() - from) * 8
+    let _ = std.slice.copy_bytes(mut c.carry, p[from..])
+    if c.carried <= c.carry_at { c.carried = 0 }
+    done * c.len
+}
+
+/// One frame, to the place of number `i` in `out`.
+priv fn Core.frame(mut c: Core, mut b: Bits, p: [u8], i: u64) fails { Damaged } {
+    let wide = 64 - (c.sizes.len() - 1).leading_zeros()
+    let at = 0u64
+    while at < c.len {
+        if c.variable {
+            if c.fresh {
+                c.fresh = false
+                c.now = b.take(p, wide)
+                c.after = b.take(p, wide)
+            }
+            let next = b.take(p, wide)
+            if std.num.max(next, std.num.max(c.now, c.after)) >= c.sizes.len() { fail Damaged {} }
+            c.before = c.now
+            c.now = c.after
+            c.after = next
+        }
+        let len = c.sizes[c.now].len
+        if at + len > c.len { fail Damaged {} }
+        c.block(mut b, p, at)?
+        at += len
+    }
+    let count = c.channels.len()
+    let out = c.out.slice_mut(i * c.len * count, (i + 1) * c.len * count)
+    for k in 0..count { c.channels[k].finish(mut out, k, count, c.len) }
+}
+
+/// One block, `at` samples into the frame.
+priv fn Core.block(mut c: Core, mut b: Bits, p: [u8], at: u64) fails { Damaged } {
+    let s = c.sizes[c.now]
+    let n = s.len
+    // the middle and the side in place of left and right
+    let both = c.channels.len() == 2 && b.flag(p)
+    let any = false
+    for ch in mut c.channels {
+        ch.coded = b.flag(p)
+        ch.left = s.end - 2 * c.start
+        any = any || ch.coded
+    }
+    let total = 1u64
+    if any {
+        loop {
+            if b.at > b.end { fail Damaged {} }
+            let more = b.take(p, 7)
+            total += more
+            if more != 127 { break }
+        }
+        if !c.noise.is_empty() { c.read_noisy(mut b, p) }
+        if n == c.len || b.flag(p) { for ch in mut c.channels { if ch.coded { ch.read_shape(mut b, p, s, c.now, c.loud, c.old)? } } }
+        // how many bits a number has that comes as it is
+        let wide: u64 = if total < 15 { 13 } else if total < 32 { 12 } else if total < 40 { 11 } else if total < 45 { 10 } else { 9 }
+        for i in 0..c.channels.len() {
+            if c.channels[i].coded { c.channels[i].read_levels(mut b, p, if i == 1 && both { c.side } else { c.coefs }, n, wide, c.long_bits, c.old)? }
+            if c.old && c.channels.len() == 2 { b.at = b.at + 7 & ~7 }
+        }
+    }
+    if b.at > b.end { fail Damaged {} }
+    let norm = 2.0 / n.to_f64() * (if c.old { (n.to_f64() / 2.0).sqrt() } else { 1.0 })
+    for ch in mut c.channels {
+        if !ch.coded { continue }
+        if !(ch.peak > 0.0) { fail Damaged {} }
+        let gain = (ten_to(total.to_f64() * 0.05) / ch.peak.to_f64() * norm).to_f32()
+        if c.noise.is_empty() { ch.scale(c.start, n, c.now, gain) } else { ch.scale_noisy(s, c.start, c.now, gain, norm, c.noise, mut c.noise_at) }
+    }
+    if both && c.channels[1].coded {
+        if !c.channels[0].coded { std.slice.fill(mut c.channels[0].spectrum[..n], 0.0) }
+        c.channels[0].coded = true
+        for i in 0..n {
+            let middle = c.channels[0].spectrum[i]
+            let side = c.channels[1].spectrum[i]
+            c.channels[0].spectrum[i] = middle + side
+            c.channels[1].spectrum[i] = middle - side
+        }
+    }
+    // it overlaps as far as the shorter one goes
+    let l = if c.sizes[c.before].len > n { c.now } else { c.before }
+    let r = if c.sizes[c.after].len > n { c.now } else { c.after }
+    for i in 0..c.channels.len() {
+        // only a middle: the same on both sides
+        if c.channels[i].coded {
+            turn_back(s, c.channels[i].spectrum, mut c.re, mut c.im, mut c.dct, mut c.block)
+        } else if !(both && i == 1) {
+            std.slice.fill(mut c.block[..2 * n], 0.0)
+        }
+        c.channels[i].join(c.block, c.len / 2 + at - n / 2, n, c.sizes[l].window, c.sizes[r].window)
+    }
+}
+
+/// Which bands have only noise, and how loud it is.
+priv fn Core.read_noisy(mut c: Core, mut b: Bits, p: [u8]) {
+    let highs = c.sizes[c.now].highs
+    for ch in mut c.channels {
+        if !ch.coded { continue }
+        for i in 0..highs.len() {
+            let only = b.flag(p)
+            ch.noisy[i] = if only { .Some(0) } else { .None }
+            if only { ch.left -= highs[i] }
+        }
+    }
+    for ch in mut c.channels {
+        if !ch.coded { continue }
+        let before: Option<i64> = .None
+        for i in 0..highs.len() {
+            if ch.noisy[i].is_none() { continue }
+            before = .Some(if before is .Some(v) { v + b.next(p, c.gain).1.to_i64() } else { b.take(p, 7).to_i64() - 19 })
+            ch.noisy[i] = before
+        }
+    }
+}
+
+/// The loudness, band by band.
+priv fn Channel.read_shape(mut ch: Channel, mut b: Bits, p: [u8], s: Size, now: u64, loud: Book, old: bool) fails { Damaged } {
+    let last: i64 = if old { b.take(p, 5).to_i64() + 10 } else { 36 }
+    let peak: f32 = 0.0
+    let at: u64 = 0
+    for i in 0..s.bands.len() {
+        if i > 0 || !old { last += b.next(p, loud).1.to_i64() }
+        if last < -60 || last > 95 { fail Damaged {} }
+        let v = ten_to(last.to_f64() / 16.0).to_f32()
+        peak = std.f32.max(peak, v)
+        std.slice.fill(mut ch.shape[at..at + s.bands[i]], v)
+        at += s.bands[i]
+    }
+    ch.peak = peak
+    ch.shape_size = now
+}
+
+/// The coefficients, as whole numbers. `n`: a block's samples.
+priv fn Channel.read_levels(mut ch: Channel, mut b: Bits, p: [u8], k: Book, n: u64, wide: u64, long_bits: u64, old: bool) fails { Damaged } {
+    std.slice.fill(mut ch.levels[..n], 0)
+    let i: u64 = 0
+    while i < ch.left {
+        let (zeros, number) = b.next(p, k)
+        if number == eta.wma.tables.END { break }
+        let v = number.to_i32()
+        if number == eta.wma.tables.ESCAPE {
+            v = b.take(p, wide).to_i32()
+            i += b.take(p, long_bits)
+        } else {
+            i += zeros.to_u64()
+        }
+        let up = b.flag(p)
+        if b.at > b.end + 64 { fail Damaged {} }
+        if i >= ch.left {
+            // FFmpeg's encoder sends up to three more, which Windows doesn't play
+            if old { break }
+            fail Damaged {}
+        }
+        ch.levels[i] = if up { v } else { -v }
+        i += 1
+    }
+}
+
+/// The spectrum: each coefficient as loud as its band. `from`: the block's size.
+priv fn Channel.scale(mut ch: Channel, start: u64, n: u64, from: u64, gain: f32) {
+    let was = ch.shape_size
+    let o = ch.spectrum.slice_mut(0, n)
+    std.slice.fill(mut o[..start], 0.0)
+    for k in 0..ch.left { o[start + k] = ch.levels[k].to_f32() * ch.shape[k << from >> was] * gain }
+    std.slice.fill(mut o[start + ch.left..], 0.0)
+}
+
+/// As [[Channel.scale]], with noise between the coefficients and in place of some.
+priv fn Channel.scale_noisy(mut ch: Channel, s: Size, start: u64, from: u64, gain: f32, norm: f64, noise: [f32], mut noise_at: u64) {
+    let was = ch.shape_size
+    let count = s.highs.len()
+    for i in 0..start { ch.spectrum[i] = next_noise(noise, mut noise_at) * ch.shape[i << from >> was] * gain }
+    let power: [f32; 25] = [0.0; 25]
+    let last: f32 = 1.0
+    let at = s.high << from >> was
+    for j in 0..count {
+        if ch.noisy[j].is_some() {
+            let sum: f32 = 0.0
+            for m in 0..s.highs[j] {
+                let v = ch.shape[at + (m << from >> was)]
+                sum += v * v
+            }
+            last = sum / s.highs[j].to_f32()
+            power[j] = last
+        }
+        at += s.highs[j] << from >> was
+    }
+    // the place in the loudness is rounded down after every band, which shows when it came from a shorter block
+    at = 0
+    let i = start
+    let read: u64 = 0
+    for j in 0..count + 1 {
+        let skip = if j == 0 { start } else { 0 }
+        let width = if j == 0 { s.high } else { s.highs[j - 1] }
+        let only: Option<i64> = if j == 0 { .None } else { ch.noisy[j - 1] }
+        if only is .Some(loud) {
+            let g = ((power[j - 1] / last).to_f64().sqrt() * ten_to(loud.to_f64() * 0.05) / (ch.peak * NOISE_GAIN).to_f64() * norm).to_f32()
+            for x in 0..width { ch.spectrum[i + x] = next_noise(noise, mut noise_at) * ch.shape[at + (x << from >> was)] * g }
+            i += width
+        } else {
+            for x in skip..width {
+                ch.spectrum[i] = (ch.levels[read].to_f32() + next_noise(noise, mut noise_at)) * ch.shape[at + (x << from >> was)] * gain
+                i += 1
+                read += 1
+            }
+        }
+        at += width << from >> was
+    }
+    let g = gain * ch.shape[at - ((1 << from) + (1 << was) - 1 >> was)]
+    for k in i..s.len { ch.spectrum[k] = next_noise(noise, mut noise_at) * g }
+}
+
+@inline
+priv fn next_noise(noise: [f32], mut at: u64) -> f32 {
+    let v = noise[at]
+    at = at + 1 & NOISE - 1
+    v
+}
+
+/// n numbers in `x` to 2n samples in `o`: the sum of x[k] cosine(pi/n (i + 1/2 + n/2)(k + 1/2)), by an FFT of n/2.
+@overflow(wrap)
+priv fn turn_back(s: Size, x: [f32], mut re: [f32], mut im: [f32], mut d: [f32], mut o: [f32]) {
+    let n = s.len
+    let h = n / 2
+    // in the FFT's own order
+    let j: u64 = 0
+    for i in 0..h {
+        let a = x[2 * i]
+        let b = x[n - 1 - 2 * i]
+        let cs = s.turn[2 * i]
+        let sn = s.turn[2 * i + 1]
+        re[j] = a * cs + b * sn
+        im[j] = b * cs - a * sn
+        let bit = h >> 1
+        while bit != 0 && j & bit != 0 {
+            j ^= bit
+            bit >>= 1
+        }
+        j |= bit
+    }
+    let m: u64 = 1
+    while m < h {
+        for k in 0..m {
+            let cs = s.spin[2 * k * (h / m)]
+            let sn = s.spin[2 * k * (h / m) + 1]
+            let i = k
+            while i < h {
+                let tr = re[i + m] * cs - im[i + m] * sn
+                let ti = re[i + m] * sn + im[i + m] * cs
+                re[i + m] = re[i] - tr
+                im[i + m] = im[i] - ti
+                re[i] += tr
+                im[i] += ti
+                i += 2 * m
+            }
+        }
+        m *= 2
+    }
+    for i in 0..h {
+        let cs = s.turn[2 * i]
+        let sn = s.turn[2 * i + 1]
+        d[2 * i] = re[i] * cs + im[i] * sn
+        d[n - 1 - 2 * i] = -(im[i] * cs - re[i] * sn)
+    }
+    // a DCT-IV now; unfolded: its second half, that backwards and below 0, its first half backwards and below 0
+    for i in 0..h {
+        o[i] = d[h + i]
+        o[n - 1 - i] = -d[h + i]
+        o[n + i] = -d[h - 1 - i]
+        o[2 * n - 1 - i] = -d[h - 1 - i]
+    }
+}
+
+/// Adds a block's 2n samples to what is there from `at` on, over the windows of the blocks before and after it.
+priv fn Channel.join(mut ch: Channel, block: [f32], at: u64, n: u64, left: [f32], right: [f32]) {
+    let o = ch.over.slice_mut(at, at + 2 * n)
+    let skip = (n - left.len()) / 2
+    for i in 0..left.len() { o[skip + i] += block[skip + i] * left[i] }
+    let _ = std.slice.copy_from(mut o[skip + left.len()..n], block[skip + left.len()..n])
+    skip = (n - right.len()) / 2
+    let _ = std.slice.copy_from(mut o[n..n + skip], block[n..n + skip])
+    for i in 0..right.len() { o[n + skip + i] = block[n + skip + i] * right[right.len() - 1 - i] }
+    std.slice.fill(mut o[n + skip + right.len()..], 0.0)
+}
+
+/// The frame's sound goes out, as channel `k` of `count`.
+priv fn Channel.finish(mut ch: Channel, mut out: [f32], k: u64, count: u64, len: u64) {
+    for i in 0..len { out[i * count + k] = -ch.over[i] / 32768.0 }
+    ch.over.copy_within(0, len, len)
+}

@@ -1,0 +1,105 @@
+/// 2.8.1's WMA decoder and ours on the same files, whole, damaged and cut, read in pieces of any size and from anywhere: the same sound to the
+/// last bit, and the same words for what is refused.
+namespace oracle.wma
+
+extern service C {
+    fn open(file: [u8], mut out: [u64], mut err: [u8]) -> u64 = "c_wma_open"
+    fn read(w: u64, mut out: [f32], frames: u32) -> u32 = "c_wma_read"
+    fn seek(w: u64, frame: u64) -> i32 = "c_wma_seek"
+    fn close(w: u64) -> () = "c_wma_close"
+}
+
+priv fn same(a: [f32], b: [f32]) -> bool {
+    for i in 0..a.len() { if a[i].to_bits() != b[i].to_bits() && !(a[i].is_nan() && b[i].is_nan()) { return false } }
+    true
+}
+
+/// Plays `file` with both, with `jumps` from one place to another. The frames that came out.
+priv fn assert_same(mut r: std.rand.Rng, file: [u8], jumps: u64) -> u64 needs { C } {
+    let out: [u64; 4] = [0; 4]
+    let err: [u8; 64] = [0; 64]
+    let theirs = C.open(file, mut out, mut err)
+    match move (try eta.wma.open(file.to_vec())) {
+        .Err(e) => {
+            assert theirs == 0
+            assert e.why.eq(std.text.from_utf8_slice(err[..std.bytes.find_byte(err, 0, 64, 0)]) ?? "")
+            0
+        }
+        .Ok(w) => {
+            assert theirs != 0
+            // C reads and writes past its end then
+            if out[3] != 0 {
+                C.close(theirs)
+                return 0
+            }
+            assert (w.rate.to_u64(), w.channels.to_u64(), w.frames) == (out[0], out[1], out[2])
+            let ch = out[1]
+            let played: u64 = 0
+            for i in 0..=jumps {
+                loop {
+                    let n = if r.below(3) == 0 { r.below(4) } else { r.below(6000) }
+                    let a = Vec.filled(n * ch, 9.0f32)
+                    let b = Vec.filled(n * ch, 9.0f32)
+                    let got = w.read(mut a, n.to_u32())
+                    assert got == C.read(theirs, mut b, n.to_u32())
+                    assert same(a, b)
+                    played += got.to_u64()
+                    if got.to_u64() < n || i > 0 && r.below(3) == 0 { break }
+                }
+                let to = if r.below(12) == 0 { w.frames.saturating_add(r.below(3000)) } else { r.below(w.frames + 2) }
+                assert w.seek(to) == (C.seek(theirs, to) != 0)
+            }
+            C.close(theirs)
+            played
+        }
+    }
+}
+
+const NAMES: [str; 7] = ["v1-noise", "v1-stereo", "v2-noise", "v2-short-blocks", "v2-short-noise", "v2-stereo", "tagged"]
+
+test "real files" {
+    let r = std.rand.seeded(1)
+    provide { C, std.sys.Host } {
+        for name in NAMES {
+            let file = std.sys.Fs.read("oracle/wma/files/$name.wma")?
+            assert assert_same(mut r, file, 20) > 10_000
+        }
+    }
+}
+
+/// `file` whole, then `times` damaged or cut or both, the most in its first `head` bytes. How many frames.
+priv fn assert_same_damaged(mut r: std.rand.Rng, file: Vec<u8>, head: u64, times: u64) -> u64 needs { C } {
+    let played = assert_same(mut r, file, 6)
+    for _ in 0..times {
+        let b = file.clone()
+        for _ in 0..r.below(5) {
+            let at = r.below(if r.below(2) == 0 { b.len() } else { std.num.min(head, b.len()) })
+            b[at] = match r.below(4) { 0 => 0, 1 => 0xFF, 2 => b[at] ^ (1u8 << r.below(8).to_u8()), _ => r.next().to_u8() }
+        }
+        if r.below(3) == 0 { b.truncate(r.below(b.len() + 1)) }
+        let _ = assert_same(mut r, b, 2)
+    }
+    played
+}
+
+test "real files, damaged and cut" {
+    let r = std.rand.seeded(2)
+    provide { C, std.sys.Host } {
+        for name in NAMES { assert assert_same_damaged(mut r, std.sys.Fs.read("oracle/wma/files/$name.wma")?, 700, 150) > 10_000 }
+    }
+}
+
+test "files of every kind" {
+    let r = std.rand.seeded(3)
+    let played = 0u64
+    provide { C, oracle.wma.make.Kinds } {
+        for _ in 0u64..300 {
+            let s = oracle.wma.make.song(mut r)
+            let packets = 1 + r.below(20)
+            let sound = s.packets(mut r, packets)
+            let file = oracle.wma.make.file(s, mut r, sound)
+            played += assert_same_damaged(mut r, file, 400, 10)
+        }
+    }
+    assert played > 1_000_000
+}

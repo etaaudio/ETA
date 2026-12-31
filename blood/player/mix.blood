@@ -1,0 +1,266 @@
+/// How ETA chooses, without the player: what it learns from skips, the shuffle that needs no add-on, and what the suggestions add-on is
+/// asked and answers.
+namespace player
+
+@derive(Copy, Eq, Show)
+pub enum Heard {
+    /// After so many seconds.
+    Skip(f64)
+    Listen
+}
+
+/// What became of one of ETA's choices.
+@derive(Eq, Show)
+pub struct Outcome {
+    pub path: str
+    pub kind: Heard
+}
+
+/// Next was pressed at this place: in the last seconds of a song, it was heard to its end.
+pub fn heard_until(at: f64, long: f64) -> Heard { if long > 0.0 && (at >= long - 3.0 || at > 0.9 * long) { .Listen } else { .Skip(at) } }
+
+/// A song of the library, as far as Mix needs it.
+@derive(Eq, Show)
+pub struct Song {
+    pub path: str
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub genre: str = ""
+    pub bpm: Option<f64> = .None
+}
+
+/// The same artist or the same album. No name is never the same as another.
+pub fn Song.near(s: Song, o: Song) -> bool { near(s.artist, o.artist) || near(s.album, o.album) }
+priv fn near(a: str, b: str) -> bool { !a.is_empty() && player.text.same(a) == player.text.same(b) }
+
+// ---- skips ----
+
+/// What the listener's skips say about genres and tempos: penalties, 0 to 0.6. Never enough to silence one.
+pub struct Taste {
+    priv genres: Map<str, f64>
+    priv bands: [f64; 4]
+}
+
+/// songs: at least those of the outcomes.
+pub fn Taste.new(heard: [Outcome], songs: Map<str, Song>) -> Taste {
+    let t = Taste { genres: Map.new(), bands: [0.0; 4] }
+    let row = 0.0
+    for h in heard {
+        let s = songs.get_view(h.path)
+        let genre = if s is .Some(x) { x.first_genre() } else { "" }
+        let band: Option<u64> = if s is .Some(x) { x.band() } else { .None }
+        let was = t.genres.lookup(genre)
+        match h.kind {
+            .Skip(played) => {
+                let more = 0.25 * strength(played) * std.f64.min(2.0, 1.0 + 0.5 * row)
+                row += 1.0
+                if !genre.is_empty() { t.genres.insert(genre, std.f64.min(0.6, (was ?? 0.0) + more)) }
+                if band is .Some(b) { t.bands[b] = std.f64.min(0.6, t.bands[b] + more) }
+            }
+            .Listen => {
+                row = 0.0
+                if was is .Some(w) { t.genres.insert(genre, w / 2.0) }
+                if band is .Some(b) { t.bands[b] /= 2.0 }
+            }
+        }
+    }
+    t
+}
+
+/// 0.2 to 1.
+pub fn Taste.weight(t: Taste, s: Song) -> f64 {
+    let genre = if t.genres.is_empty() { 0.0 } else { t.genres.lookup(s.first_genre()) ?? 0.0 }
+    let band = if s.band() is .Some(b) { t.bands[b] } else { 0.0 }
+    std.f64.max(0.2, (1.0 - genre) * (1.0 - band))
+}
+
+/// Skipped at once: 1. After half a minute it says little about the song.
+priv fn strength(played: f64) -> f64 { if played <= 5.0 { 1.0 } else if played >= 30.0 { 0.1 } else { 1.0 - 0.9 * (played - 5.0) / 25.0 } }
+
+/// Of "Jazz; Fusion" the first, to compare; "": none.
+priv fn Song.first_genre(s: Song) -> str {
+    for g in s.genre.split(";") {
+        let name = player.text.trim(g)
+        if !name.is_empty() { return player.text.same(name) }
+    }
+    ""
+}
+
+/// The bands of the library's filter.
+priv fn Song.band(s: Song) -> Option<u64> {
+    let .Some(b) = s.bpm else { return .None }
+    .Some(if b < 90.0 { 0 } else if b <= 120.0 { 1 } else if b <= 150.0 { 2 } else { 3 })
+}
+
+// ---- shuffle ----
+
+/// `n` songs of these by chance, as places in `songs`; skipped genres and tempos less often. If there are enough, no two in a row share an
+/// artist or album, and none comes again before all others. after: the song before the first. used: paths. chance: 0 to below 1.
+pub fn pick(n: u64, songs: [Song], after: Option<Song>, used: Set<str>, taste: Taste, chance: () -> f64) -> Vec<u64> {
+    // numbers are compared faster; 0: no name, which is never the same as another
+    let names: Map<str, u64> = Map.new()
+    let by: u64 = 0
+    let on: u64 = 0
+    let last: Option<u64> = .None
+    if after is .Some(a) {
+        by = number(mut names, a.artist)
+        on = number(mut names, a.album)
+        last = songs.find_index({ s => s.path == a.path })
+    }
+    let artist = [number(mut names, s.artist) for s in songs]
+    let album = [number(mut names, s.album) for s in songs]
+    let weight = [taste.weight(s) for s in songs]
+    // how often each was heard
+    let times = [if used.contains(s.path) { 1u64 } else { 0 } for s in songs]
+    if last is .Some(i) { times[i] = 1 }
+
+    let out: Vec<u64> = []
+    while out.len() < n {
+        let found: Option<u64> = .None
+        // if there is no other: 1: the same album, 2: also the same artist
+        for loose in 0u64..3 {
+            let least = std.u64.MAX
+            let sum: f64 = 0.0
+            for i in 0..songs.len() {
+                if times[i] > least || !fits(i, last, loose, on, album[i], by, artist[i]) { continue }
+                if times[i] < least {
+                    least = times[i]
+                    sum = 0.0
+                }
+                sum += weight[i]
+            }
+            if sum <= 0.0 { continue }
+            let at = chance() * sum
+            for i in 0..songs.len() {
+                if times[i] != least || !fits(i, last, loose, on, album[i], by, artist[i]) { continue }
+                found = .Some(i)
+                at -= weight[i]
+                if at < 0.0 { break }
+            }
+            break
+        }
+        let .Some(i) = found else { break }
+        out.push(i)
+        times[i] += 1
+        last = found
+        by = artist[i]
+        on = album[i]
+    }
+    out
+}
+
+priv fn number(mut names: Map<str, u64>, name: str) -> u64 {
+    if name.is_empty() { return 0 }
+    let new = names.len() + 1
+    names.get_or_insert_with(player.text.same(name), { => new })
+}
+
+@inline
+priv fn fits(i: u64, last: Option<u64>, loose: u64, on: u64, album: u64, by: u64, artist: u64) -> bool {
+    last != .Some(i) && (loose > 0 || on == 0 || album != on) && (loose > 1 || by == 0 || artist != by)
+}
+
+// ---- the suggestions add-on ----
+
+// It is run as `eta-suggest radio` for each question, and gets one JSON object on stdin, then the end of input. It answers with
+// {"version":1,"songs":[{"path":"/..."},...]} in the order to play them, maybe fewer than `count`, and exits with 0. A song may have "why".
+// `seed_rng`: the same request with the same number gets the same songs. Without an answer: 2 bad request, 3 the library can't be read,
+// 4 nothing to play. Any other code: it crashed.
+
+@derive(Copy, Eq, Show)
+pub enum NoSongs { Missing, Unsigned, Version, Library, Nothing, Failed }
+
+pub fn NoSongs.said(n: NoSongs) -> str {
+    match n {
+        .Missing => "Mix needs ETA's add-on to pick songs that go together"
+        .Unsigned => "The suggestions add-on isn't signed by ETA"
+        .Version => "The suggestions add-on needs an update"
+        .Library => "Your library has no music that can be played now"
+        .Nothing => "No suggestions for this song"
+        .Failed => "No suggestions right now"
+    }
+}
+
+/// Paths of library songs are as in library.json, byte for byte. played: passed over, played, then queued; the last one is the song before
+/// its first answer.
+pub struct Request {
+    pub seed: str
+    pub mood: Mood
+    pub count: u64
+    pub dice: i64
+    pub played: Vec<str>
+    pub feedback: Vec<Outcome>
+}
+
+@derive(std.Json)
+struct Event {
+    path: str
+    event: str
+    @std.Json(omit_empty: true) played_s: Option<f64>
+}
+
+@derive(std.Json)
+struct Asked {
+    version: u64
+    seed: str
+    mood: str
+    count: u64
+    seed_rng: i64
+    played: Vec<str>
+    feedback: Vec<Event>
+}
+
+pub fn Request.json(r: Request) -> str {
+    let feedback: Vec<Event> = []
+    for o in r.feedback {
+        feedback.push(match o.kind {
+            .Skip(s) => Event { path: o.path.clone(), event: "skip", played_s: .Some(s) }
+            .Listen => Event { path: o.path.clone(), event: "listen", played_s: .None }
+        })
+    }
+    std.json.encode(Asked { version: 1, seed: r.seed.clone(), mood: r.mood.word(), count: r.count, seed_rng: r.dice, played: r.played.clone(), feedback })
+}
+
+@derive(Eq, Show)
+pub struct Suggested {
+    pub path: str
+    pub why: Vec<Why>
+}
+
+/// The songs of an answer, each once. What isn't as expected in one is passed over.
+pub fn suggested(answer: [u8]) -> Vec<Suggested> fails { NoSongs } {
+    let v = std.json.Value.parse_bytes(answer) catch { _ => { fail .Failed } }
+    if !v.is_object() { fail .Failed }
+    if !(v.get_view("version") is .Some(n) && n.as_f64() == .Some(1.0)) { fail .Version }
+    let .Some(songs) = v.get_view("songs") else { fail .Failed }
+    if !songs.is_array() { fail .Failed }
+    let seen: Set<str> = Set.new()
+    let out: Vec<Suggested> = []
+    for i in 0..songs.len() {
+        let .Some(s) = songs.at_view(i) else { continue }
+        if !s.is_object() { continue }
+        let .Some(p) = s.get_view("path") else { continue }
+        let .Some(path) = p.as_str() else { continue }
+        if !path.starts_with("/") || !seen.insert(path.clone()) { continue }
+        let why: Vec<Why> = []
+        if s.get_view("why") is .Some(words) && words.is_array() {
+            for k in 0..words.len() { if words.at_view(k) is .Some(w) && w.as_str() is .Some(word) && Why.parse(word) is .Some(known) { why.push(known) } }
+        }
+        out.push(.{ path, why })
+    }
+    out
+}
+
+/// The songs to take from an answer, at least one. code: how the add-on ended; none: a signal ended it.
+pub fn Request.answer(r: Request, code: Option<u8>, answer: [u8]) -> Vec<Suggested> fails { NoSongs } {
+    match code { .Some(0) => {}, .Some(3) => fail .Library, .Some(4) => fail .Nothing, _ => fail .Failed }
+    let not: Set<str> = Set.new()
+    let _ = not.insert(r.seed.clone())
+    for p in r.played { let _ = not.insert(p.clone()) }
+    let new = suggested(answer)?
+    new.retain({ s => !not.contains(s.path) })
+    new.truncate(r.count)
+    if new.is_empty() { fail .Nothing }
+    new
+}

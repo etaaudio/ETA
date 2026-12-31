@@ -1,0 +1,12 @@
+Package {
+    name: "oracle.player"
+    deps: [Dep { name: "eta" }, Dep { name: "player", caps: [.Fs] }, Dep { name: "time", source: .Blood, caps: [.Fs] }]
+    ffi: Ffi {
+        symbols: ["c_*"]
+        common: Link {
+            c_sources: ["c/LibraryCore.c", "c/library.c", "c/json.c", "c/listening.c", "c/insights.c", "c/mix.c", "shim.c", "shim_convert.c"]
+            include_dirs: ["c"]
+            c_flags: ["-std=gnu11", "-O2", "-ffp-contract=off", "-D_GNU_SOURCE"]
+        }
+    }
+}

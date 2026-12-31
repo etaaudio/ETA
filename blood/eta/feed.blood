@@ -31,7 +31,7 @@ pub struct Cross {
     /// What it was set to, or is.
     priv last: Feed
     /// 0 to 1: how much of it is heard.
-    priv fade: f64
+    pub fade: f64
     /// Direct, across, the low-pass, the delay in frames. They glide.
     priv way: [f64; 4]
     priv low: [f64; 2]
@@ -43,7 +43,21 @@ pub fn Cross.new() -> Cross {
     Cross { feed: .None, last: Feed { db: 0.0, hz: 0.0, us: 0.0 }, fade: 0.0, way: [0.0; 4], low: [0.0; 2], ring: [[0.0; 1024]; 2], place: 0 }
 }
 
-/// Where the four numbers are heading.
+/// A stream begins, with crossfeed as it is set.
+pub fn Cross.begin(mut c: Cross, rate: u32) {
+    c.fade = 0.0
+    if c.feed is .Some(f) {
+        empty(mut c, ways(f, rate))
+        c.fade = 1.0
+    }
+}
+
+/// Where its four numbers are heading, for [[Cross.frame]]: for all frames until the next change.
+pub fn Cross.heading(mut c: Cross, rate: u32) -> [f64; 4] {
+    if c.feed is .Some(f) { c.last = f }
+    ways(c.last, rate)
+}
+
 priv fn ways(f: Feed, rate: u32) -> [f64; 4] {
     let much = std.f64.pow(10.0, -f.db / 20.0)
     let low = if f.hz > 0.0 { std.f64.exp(-2.0 * std.f64.PI * f.hz / rate.to_f64()) } else { 0.0 }
@@ -58,7 +72,7 @@ priv fn empty(mut c: Cross, to: [f64; 4]) {
 }
 
 /// One frame, while it is on or fades out.
-priv fn frame(mut c: Cross, rate: u32, to: [f64; 4], mut s: [f64; 2]) {
+pub fn Cross.frame(mut c: Cross, rate: u32, to: [f64; 4], mut s: [f64; 2]) {
     // 5 ms, and 20 ms to fade in or out
     let glide = 200.0 / rate.to_f64()
     let step = 50.0 / rate.to_f64()
@@ -118,11 +132,7 @@ pub fn Shape.begin(mut s: Shape, rate: u32) {
     s.run = 0
     s.still = 0
     s.d.left = 0
-    s.cross.fade = 0.0
-    if s.cross.feed is .Some(f) {
-        empty(mut s.cross, ways(f, rate))
-        s.cross.fade = 1.0
-    }
+    s.cross.begin(rate)
 }
 
 /// The DoP marker of a frame of 24-bit sound, or 0.
@@ -149,8 +159,7 @@ priv fn take(p: eta.format.Phys, b: [u8], i: u64) -> [f64; 2] {
 /// As [[eta.format.convert]], with what is set; what that refuses is refused with crossfeed too. DSD and DoP pass as they are.
 pub fn Shape.run(mut s: Shape, p: eta.format.Phys, w: eta.proto.Format, rate: u32, src: [u8], mut out: [u8], frames: u64) fails { eta.proto.Bad } {
     if s.rate != rate { s.begin(rate) }
-    if s.cross.feed is .Some(f) { s.cross.last = f }
-    let to = ways(s.cross.last, rate)
+    let to = s.cross.heading(rate)
     let (top, shift) = eta.format.steps(w)
     if p.rank(w).is_none() { fail .Format }
     let i: u64 = 0
@@ -176,7 +185,7 @@ pub fn Shape.run(mut s: Shape, p: eta.format.Phys, w: eta.proto.Format, rate: u3
             k += 1
         }
         let dop = run >= 8
-        if dop { s.cross.fade = 0.0 } else { frame(mut s.cross, rate, to, mut v) }
+        if dop { s.cross.fade = 0.0 } else { s.cross.frame(rate, to, mut v) }
         s.still = if v[0] == 0.0 && v[1] == 0.0 { std.num.min(s.still + 1, 1 << 30) } else { 0 }
         for e in 0u64..2 {
             let noise = if !dop && s.dither != .Off && s.still < eta.format.DITHER_REST { s.d.noise() } else { 0.0 }

@@ -41,6 +41,9 @@ pub fn Clock.new(rate: u32, ppb: i64, integral: f64) -> Clock {
 
 priv fn tight(target_ms: f64) -> bool { target_ms < eta.tuning.BUFFER_MIN_MS.to_f64() }
 
+/// No STATUS yet: it is new, or has run dry.
+pub fn Clock.fresh(c: Clock) -> bool { c.filled == 0 }
+
 /// The level, averaged over the last second.
 pub fn Clock.level_ms(c: Clock) -> f64 {
     if c.filled == 0 { return 0.0 }

@@ -1,0 +1,626 @@
+/// The state machine [SPEC 12.1]: which receivers there are, their sessions, the stream they get, and what the user asks for. One thread at a time
+/// has it: packets, a tick every 2 ms and commands. This file: what it holds, its messages and its paths. Then session.blood (packets),
+/// group.blood, tick.blood, commands.blood and status.blood.
+namespace etad
+
+@derive(Copy, Eq, Show)
+pub enum State { Discovering, Ready, Probing, Opening, Streaming, Closing, Fault }
+
+pub fn State.name(s: State) -> str {
+    match s {
+        .Discovering => "DISCOVERING", .Ready => "READY", .Probing => "PROBING", .Opening => "OPENING", .Streaming => "STREAMING", .Closing => "CLOSING"
+        .Fault => "FAULT"
+    }
+}
+
+pub fn State.answers(s: State) -> bool { !(s is .Discovering | .Fault) }
+
+/// How far behind the sender's timeline a receiver plays [SPEC 10.3].
+@derive(Copy)
+pub struct Lag {
+    ns: i32
+    at: u64
+}
+
+/// A receiver: its place among those chosen, and its session. The first one is the paired receiver, with paths and failover of its own [SPEC 11.2].
+/// Alone it is all there is. In a group [SPEC 11.4] all share one format, one cycle and one clock, which follows the leader. A time of 0: none.
+pub struct Member {
+    /// NAME or DEVICE_ID (8 digits or more); "": whoever answers first.
+    sel: str
+    lag: Option<Lag>
+    slips: u32
+    /// It doesn't answer since then.
+    gone_since: u64
+    /// Seconds it didn't while another did.
+    silent: u32
+    /// Switched off; it leaves the group once nothing plays.
+    off: bool
+    /// It joined by itself, and we said so [SPEC 11.8].
+    joined: bool
+    told: bool
+    sync: etad.switch.SyncWatch
+    fails: etad.switch.FailLog
+
+    state: State
+    paired: bool
+    /// Its address stays when it isn't paired any more.
+    who: Pair
+    on: Option<u64>
+    /// Its last start.
+    epoch: Option<u16>
+    epochs: etad.switch.EpochWatch
+    caps: Vec<eta.format.Cap>
+    /// It said NO_DAC after its last CAPS.
+    stale: bool
+    /// What its DAC didn't open with since its last CAPS [SPEC 9.1].
+    refused: Vec<eta.format.Cap>
+    name: str
+    dac: str
+    /// Shown until its next CAPS; about another sender: until that stops.
+    error: str
+    /// The largest packet: what CAPS says, what is agreed (0: nothing yet), what is being tried.
+    size_most: u32
+    size: u32
+    size_try: u32
+    /// The buffer it asks for, us, and its smallest.
+    buffer: u32
+    least: u32
+    tries: u32
+    timer: u64
+    next_hello: u64
+    last_status: u64
+    /// Another sender has it: open again after this.
+    busy_until: u64
+    /// Its OPEN_OK.
+    joined_at: u64
+    /// It sends STATUS.
+    armed: bool
+    /// Taken over: no TAKEOVER until our sound starts anew.
+    yielded: bool
+    /// It refused another cycle than 500 us (older than revision 1.6).
+    only_500: bool
+    gen: u16
+    packets: u32
+    cap: u32
+    /// Its last STATUS: its state, the stream it plays, does the output run.
+    says: u8
+    says_gen: u16
+    runs: bool
+    counters: [u32; 6]
+    /// Its underruns that the clock knows of.
+    dry: u32
+}
+
+pub fn Member.new(sel: str) -> Member {
+    Member {
+        sel: sel.clone(), lag: .None, slips: 0, gone_since: 0, silent: 0, off: false, joined: false, told: false, sync: etad.switch.SyncWatch.new()
+        fails: etad.switch.FailLog.new(), state: .Discovering, paired: false, who: Pair { id: .None, mac: NO_MAC, interface: "", udp: false }, on: .None
+        epoch: .None, epochs: etad.switch.EpochWatch.new(), caps: [], stale: false, refused: [], name: "", dac: "", error: "", size_most: 0, size: 0, size_try: 0, buffer: 0
+        least: 0, tries: 0, timer: 0, next_hello: 0, last_status: 0, busy_until: 0, joined_at: 0, armed: false, yielded: false, only_500: false, gen: 0
+        packets: 0, cap: 0, says: 0, says_gen: 0, runs: false, counters: [0; 6], dry: 0
+    }
+}
+
+/// Its name, else what it was chosen by.
+pub fn Member.called(m: Member) -> str { if m.name.is_empty() { m.sel.clone() } else { m.name.clone() } }
+
+pub fn lists(k: [eta.format.Cap], f: eta.proto.Format, rate: u32) -> bool {
+    for c in k { if c.format == f && c.rate == rate { return true } }
+    false
+}
+
+/// It lists the format, and its DAC didn't refuse it since.
+pub fn Member.takes(m: Member, f: eta.proto.Format, rate: u32) -> bool { lists(m.caps, f, rate) && !lists(m.refused, f, rate) }
+
+/// The first receiver's playback devices [SPEC 1.5], and senders waiting to pair with it (revision 1.8).
+pub struct Output {
+    id: str
+    name: str
+    current: bool
+    /// The others are held to its clock (revision 1.10).
+    leads: bool
+}
+
+pub struct Waiting {
+    id: str
+    name: str
+}
+
+/// What only the first receiver's STATUS is kept of.
+@derive(Copy)
+pub struct Report {
+    played: u64
+    delay: u32
+    ring: u32
+    arrival: [u16; 4]
+    write: [u16; 4]
+}
+
+pub struct Control {
+    /// Of the state files, for the log.
+    dir: str
+    ports: Vec<Port>
+    epoch: u16
+    next_gen: u16
+    /// Ours, in every HELLO.
+    id: [u8; 16]
+    host: Option<[u8; 16]>
+    m: Vec<Member>
+    /// The stream, as the sender gets it.
+    sp: Stream
+    /// The first receiver isn't in the group's stream.
+    out: bool
+    /// The device's format that the stream was opened for.
+    opened: u32
+    stream_start: u64
+
+    /// When the ring last had a sample that isn't 0, how far it was looked through, and since when there is sound (gaps under 300 ms don't count).
+    last_sound: u64
+    sound_pos: u64
+    sound_since: u64
+    /// The last tick that wanted the stream.
+    want_at: u64
+    noted: bool
+
+    block: u32
+    block_auto: bool
+    block_most: u32
+    outputs: Vec<Output>
+    waiting: Vec<Waiting>
+    report: Report
+    reported: bool
+    /// "beta-os" and its version; empty: it can't be updated.
+    system: str
+    version: str
+    no_way_back: bool
+    /// The other system it could start.
+    other: str
+
+    /// The send cycle setting.
+    cycle: u32
+    clock: eta.clock.Clock
+    saved_ppb: i64
+    saved_integral: f64
+    /// The sender's underruns that the clock knows of.
+    dry: u64
+    dropped: u64
+    /// The user's interface; `.None`: automatic, wired first.
+    only: Option<str>
+    seen: Peers
+    failover: bool
+    dsd: eta.format.Dsd
+    dither: eta.feed.DitherMode
+    /// Crossfeed as the status says it.
+    feed: str
+
+    /// Rounds of HELLO: to other paths in FAULT, since DISCOVERING began, and without the paired receiver.
+    elsewhere: u32
+    looked: u32
+    lost: u32
+    lost_at: u64
+    /// Played to; taken out by hand; fell out of sync (until a restart); told already that these didn't join, at this rate.
+    known: etad.switch.Known
+    taken: etad.switch.Known
+    failed: etad.switch.Known
+    cant: etad.switch.Known
+    cant_rate: u32
+    /// The user chose no receiver: one joined by itself, and the first one's `sel` only says which it is.
+    any: bool
+    switched_from: str
+    switched_at: u64
+    gone: etad.switch.GoneList
+    next_gone: u64
+    next_ask: u64
+    trial: etad.switch.Trial
+    path: etad.switch.Path
+    /// `ahead on`: songs sent ahead [SPEC 10.4]. What the receiver can store; is the last stream such a one; its format epoch, which isn't opened a
+    /// second time; and until when it may say where it ended.
+    ahead: bool
+    ahead_bytes: u64
+    songs: bool
+    songs_format: u32
+    songs_wait: u64
+    notice: str
+    notice_at: u64
+    /// The paired receiver's address on each interface, from CAPS since we run.
+    seen_on: Vec<Option<[u8; 6]>>
+    /// `autoswitch off` [SPEC 11.5, 11.8].
+    no_switch: bool
+    update: etad.update.Run
+    update_was: etad.update.Stage
+    switching: etad.update.Other
+    switching_was: etad.update.Phase
+    pub mode: Pace
+
+    /// The group.
+    leader: Option<u64>
+    first_ok: u64
+    next_sync: u64
+    group_hello: u64
+    /// The buffer this stream was started at, or grew to [SPEC 11.8].
+    level: u32
+    /// The leader's lag follows a growth slowly: until GROW_HOLD after it the others get `hold_ns`.
+    grown_at: u64
+    hold_ns: i32
+
+    /// The driver's heartbeat, and when it last moved.
+    beat: u64
+    beat_at: u64
+    /// `eta play` last had the ring.
+    played_at: u64
+    /// Frames between what was sent and played, in the last five reports.
+    levels: [i64; 5]
+    leveled: u64
+    /// An interface that failed while nobody used it.
+    dead: str
+    next_scan: u64
+    /// Not before this: the apps read how an update ended.
+    shown: u64
+    port_gone: Vec<bool>
+    pending: str
+    wired_new: bool
+    next_look: u64
+    /// Crossfeed was changed: a stored song is sent again then.
+    feed_at: u64
+    /// The service ends, with this exit code. launchd starts it again.
+    pub quit: Option<u8>
+}
+
+const GROW_HOLD: u64 = 5 * SECOND
+
+/// Between two times. A clock that went back gives a long time, not a trap.
+pub fn since(now: u64, then: u64) -> u64 { now.wrapping_sub(then) }
+
+pub fn Control.group(c: Control) -> bool { c.m.len() > 1 }
+
+/// How the log calls it.
+pub fn Control.tag(c: Control, i: u64) -> str {
+    if i == 0 { return "etad: " }
+    let n = c.m[i].called()
+    "etad [${if n.is_empty() { "?" } else { n }}]: "
+}
+
+/// No music, and nobody else takes its place.
+pub fn Control.updating(c: Control) -> bool { c.update.active() || c.switching.active() }
+
+/// The interface in use hears only the paired receiver, unless others matter: ones that may join, a group, one listed as not answering, or the other
+/// system on its card.
+pub fn Control.hears(c: Control) -> Option<[u8; 6]> {
+    let all = !c.no_switch || c.switching.active() || c.gone.g.any { g => g.at != 0 } || c.group()
+    if all { .None } else { .Some(c.m[0].who.mac) }
+}
+
+pub fn Control.hear_again(c: Control) needs { World } { if c.m[0].on is .Some(on) && c.m[0].paired { World.hear(on, c.hears()) } }
+
+/// What the player and the driver see of the link. A group's belongs to the group, not to its first receiver.
+pub fn Control.show_link(c: Control, w: Board) needs { Region } {
+    let l: LinkState = match c.m[0].state { .Discovering => .Discovering, .Streaming => .Streaming, .Fault => .Fault, _ => .Ready }
+    if c.group() {
+        if c.m.any({ m => m.state.answers() }) { l = .Ready }
+        if c.sp.live { l = .Streaming }
+    }
+    if l == .Streaming { w.open_format.store(c.opened, .Relaxed) }
+    Region.set(w.shm, .LinkState, l.code())
+}
+
+pub fn Control.go(mut c: Control, w: Board, i: u64, to: State) needs { Mac } {
+    let was = c.m[i].state
+    if to != was { World.say("${c.tag(i)}${was.name()} -> ${to.name()}") }
+    if i == 0 {
+        // in FAULT the interface hears anyone, so the receiver can answer from a new address there [SPEC 11.1]
+        if c.m[0].on is .Some(on) && c.m[0].paired && (to == .Fault) != (was == .Fault) { World.hear(on, if to == .Fault { .None } else { c.hears() }) }
+        if to == .Fault && was != .Fault { c.elsewhere = 0 }
+        if to == .Discovering && was != .Discovering { c.looked = 0 }
+    }
+    if to.answers() {
+        c.lost = 0
+        c.lost_at = 0
+    }
+    c.m[i].state = to
+    c.show_link(w)
+}
+
+/// The interface the first receiver answers on, for the sending thread too.
+pub fn Control.pin(mut c: Control, w: Board, on: Option<u64>) {
+    c.m[0].on = on
+    w.pinned.store(on ?? NOWHERE, .Release)
+}
+
+pub fn Control.send(c: Control, i: u64, b: [u8]) needs { Mac } {
+    let on = c.m[i].on
+    if on.is_none() && i != 0 { return }
+    let e = if on is .Some(at) { Wire.send(at, c.m[i].who.mac, b) } else { NO_NETWORK }
+    if e != 0 { World.say("${c.tag(i)}send failed: ${if on.is_none() { "Network is down" } else { World.why(e) }}") }
+}
+
+const NO_NETWORK: i32 = -1
+
+// ---- paths ----
+
+pub fn Control.has_link(c: Control, on: u64) -> bool needs { World } { World.link(c.ports[on].name).up }
+
+/// The user's interface, or any.
+pub fn Control.allowed(c: Control, on: u64) -> bool { if c.only is .Some(n) { n == c.ports[on].name } else { true } }
+
+/// Where receivers beside the first may be: the cable and Wi-Fi, or only the interface the user chose.
+pub fn Control.open_to(c: Control, on: u64) -> bool needs { World } { c.ports[on].open && c.has_link(on) && c.allowed(on) }
+
+pub fn Control.wired_link(c: Control) -> bool needs { World } {
+    for i in 0..c.ports.len() { if c.ports[i].open && !c.ports[i].wifi && c.has_link(i) { return true } }
+    false
+}
+
+/// Rounds of HELLO that wired interfaces get to answer before Wi-Fi is asked too.
+const WIRED_ROUNDS: u32 = 3
+
+/// HELLO goes out there, and CAPS is taken from there, while no interface is pinned.
+pub fn Control.candidate(c: Control, on: u64) -> bool needs { World } {
+    if !c.ports[on].open { return false }
+    if c.only.is_some() { return c.allowed(on) }
+    c.has_link(on) && (!c.ports[on].wifi || c.looked >= WIRED_ROUNDS || !c.wired_link())
+}
+
+pub fn Control.on_wifi(c: Control, i: u64) -> bool { c.m[i].on is .Some(on) && c.ports[on].wifi }
+
+/// On Wi-Fi: look for the receiver on a cable, playing or not, so that it moves back there [SPEC 11.2].
+pub fn Control.upgrade_wanted(c: Control) -> bool {
+    !c.updating() && c.only.is_none() && c.m[0].state is .Ready | .Streaming && c.on_wifi(0) && c.m[0].paired && c.m[0].who.id.is_some()
+}
+
+/// A DNS-SD announcement of the paired receiver there [SPEC 2.6].
+pub fn Control.announced_on(c: Control, on: u64) -> Option<Announced> needs { World } {
+    if !c.m[0].paired || c.m[0].who.id.is_none() { return .None }
+    for a in World.announced() { if a.raw && c.m[0].who.id == .Some(a.id) && a.interface == c.ports[on].name { return .Some(a.clone()) } }
+    .None
+}
+
+pub fn Control.last_on(c: Control, on: u64) -> bool { !c.m[0].who.interface.is_empty() && c.m[0].who.interface == c.ports[on].name }
+
+/// The paired receiver's address there, if known: where it was last reached, one heard in a CAPS with its DEVICE_ID, or one read from an announced
+/// address.
+pub fn Control.mac_on(c: Control, on: u64) -> Option<[u8; 6]> needs { World } {
+    if !c.m[0].paired { return .None }
+    if c.m[0].on == .Some(on) || c.last_on(on) { return .Some(c.m[0].who.mac) }
+    if c.seen_on[on].is_some() { return c.seen_on[on] }
+    if c.announced_on(on) is .Some(a) { a.mac } else { .None }
+}
+
+/// The interfaces that reach the paired receiver, the best first [SPEC 11.2]. Raw or UDP there follows from how it answers.
+pub fn Control.paths(c: Control) -> Vec<u64> needs { World } {
+    let all: Vec<PathIn> = []
+    let only: Option<u64> = .None
+    for i in 0..c.ports.len() {
+        let known = c.seen_on[i].is_some() || c.last_on(i) || c.announced_on(i).is_some()
+        all.push(.{ usable: c.ports[i].open, wifi: c.ports[i].wifi, link: c.has_link(i), known })
+        if c.only.is_some() && c.allowed(i) { only = .Some(i) }
+    }
+    if !c.m[0].paired || (c.only.is_some() && only.is_none() && c.m[0].on.is_none()) { return [] }
+    paths_order(all, c.m[0].on, only)
+}
+
+/// Only in FAULT, only when the user turned it on and pinned no interface, and only for a receiver with a DEVICE_ID: without one a CAPS from
+/// elsewhere can't be told apart.
+pub fn Control.failing_over(c: Control) -> bool {
+    c.failover && c.only.is_none() && c.m[0].state == .Fault && c.m[0].paired && c.m[0].who.id.is_some()
+}
+
+/// While we look, every interface hears HELLO at once, so the receiver may answer on several. The one it was last reached on gets the first round, so
+/// that a restart doesn't move it only because another interface was quicker.
+pub fn Control.move_ok(c: Control, on: u64) -> bool needs { World } {
+    if c.m[0].on.is_some() || c.m[0].state != .Discovering { return true }
+    for i in 0..c.ports.len() { if i != on && c.last_on(i) && c.candidate(i) { return c.looked >= 2 } }
+    true
+}
+
+// ---- files ----
+
+/// No real DAC's clock is further off. More was measured over a bad link, and starting from it would drain or flood the receiver's buffer.
+const CLOCK_REAL_PPB: i64 = 200_000
+
+pub fn Control.clock_file(c: Control) -> str {
+    let o = std.bytes.Bytes.new()
+    o.push_str("clock-")
+    for b in std.bytes.of_str(if c.m[0].dac.is_empty() { c.m[0].name } else { c.m[0].dac }) {
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if o.len() < 79 { o.push_byte(if plain { b } else { '_' }) }
+    }
+    o.to_str() ?? ""
+}
+
+/// The DAC's clock offset from last time, before it streams.
+pub fn Control.clock_load(mut c: Control, w: Board) needs { Mac } {
+    c.saved_ppb = 0
+    c.saved_integral = 0.0
+    let f = World.load(c.clock_file())
+    if f.len() == 16 {
+        let ppb = std.bytes.load_u64_le(f, 0).to_i64()
+        let much = signed(ppb.to_f64() / 1000.0)
+        if ppb > CLOCK_REAL_PPB || ppb < -CLOCK_REAL_PPB {
+            World.say("etad: ignored saved clock offset $much ppm for this DAC: out of range")
+        } else {
+            c.saved_ppb = ppb
+            let x = std.f64.from_bits(std.bytes.load_u64_le(f, 8))
+            c.saved_integral = if x.is_finite() { x } else { 0.0 }
+            World.say("etad: restored clock offset $much ppm for this DAC")
+        }
+    }
+    Region.set(w.shm, .RateOffset, c.saved_ppb.to_u64())
+}
+
+/// C's "%+.1f".
+pub fn signed(v: f64) -> str { "${if v < 0.0 { "" } else { "+" }}${fixed(v, 1)}" }
+
+pub fn Control.clock_save(mut c: Control, to_disk: bool) needs { World } {
+    let (ppb, integral) = c.clock.saved()
+    let real = ppb <= CLOCK_REAL_PPB && ppb >= -CLOCK_REAL_PPB
+    c.saved_ppb = if real { ppb } else { 0 }
+    c.saved_integral = if real { integral } else { 0.0 }
+    if !real || !to_disk { return }
+    let b: Vec<u8> = []
+    b.push_u64_le(ppb.to_u64())
+    b.push_u64_le(integral.to_bits())
+    let name = c.clock_file()
+    if !World.save(name, b) { World.say("etad: could not save ${c.dir}/$name") }
+}
+
+pub fn Control.save_pair(c: Control) needs { World } {
+    if !World.save("peer", c.m[0].who.bytes()) { World.say("etad: could not save pairing") }
+}
+
+pub fn save_known(name: str, k: etad.switch.Known) needs { World } {
+    let b: Vec<u8> = []
+    k.bytes(mut b)
+    let _ = World.save(name, b)
+}
+
+// ---- messages ----
+
+/// A control packet being written. It has the room for all that goes in here, so nothing is left out.
+pub struct Letter {
+    b: Vec<u8>
+}
+
+pub fn Letter.new(kind: u8, epoch: u16, room: u64) -> Letter {
+    let l = Letter { b: Vec.filled(room, 0u8) }
+    let _ = try eta.proto.begin(mut l.b, kind, epoch)
+    l
+}
+
+pub fn Letter.bytes(mut l: Letter, tag: u8, v: [u8]) { let _ = try eta.proto.add(mut l.b, tag, v) }
+pub fn Letter.byte(mut l: Letter, tag: u8, v: u8) { let _ = try eta.proto.add_u8(mut l.b, tag, v) }
+pub fn Letter.short(mut l: Letter, tag: u8, v: u16) { let _ = try eta.proto.add_u16(mut l.b, tag, v) }
+pub fn Letter.word(mut l: Letter, tag: u8, v: u32) { let _ = try eta.proto.add_u32(mut l.b, tag, v) }
+pub fn Letter.sent(l: Letter) -> [u8] from { l } { l.b[..eta.proto.packet_len(l.b)] }
+
+/// The name the receiver lists this Mac by: the one people gave it, not its network name. As much as the receiver keeps of it.
+pub fn sender_name() -> str needs { World } {
+    let n = World.computer()
+    let s = "ETA on ${if n.is_empty() { "Mac" } else { n }}"
+    s[..s.floor_char_boundary(63)].clone()
+}
+
+/// `host`: with what tells the senders on one computer from strangers (revision 1.8), so that they pair by themselves.
+pub fn Control.hello(c: Control, host: bool) -> Letter needs { World } {
+    let l = Letter.new(eta.msg.HELLO, c.epoch, 256)
+    l.byte(eta.tag.VERSIONS, eta.proto.VERSION)
+    l.bytes(eta.tag.NAME, std.bytes.of_str(sender_name()))
+    l.bytes(eta.tag.DEVICE_ID, c.id)
+    if host && c.host is .Some(h) { l.bytes(eta.tag.HOST_ID, h) }
+    l
+}
+
+/// HELLO to everyone who can be reached.
+pub fn Control.ask_all(c: Control) needs { Mac } {
+    let h = c.hello(true)
+    let b = h.sent()
+    for i in 0..c.ports.len() { if c.open_to(i) { let _ = Wire.send(i, EVERYONE, b) } }
+}
+
+/// HELLO to a receiver we know. The first one: also where it may be found, while we look for it.
+pub fn Control.say_hello(mut c: Control, i: u64) needs { Mac } {
+    let h = c.hello(true)
+    let b = h.sent()
+    if i != 0 {
+        c.send(i, b)
+        return
+    }
+    let pin = c.m[0].on
+    if c.m[0].paired && pin is .Some(on) {
+        // to it alone, so no other receiver pairs with us
+        let _ = Wire.send(on, c.m[0].who.mac, b)
+        if c.failing_over() {
+            // and the next other path
+            let at = failover_pick(c.paths(), pin, c.elsewhere)
+            c.elsewhere = c.elsewhere.wrapping_add(1)
+            if at is .Some(k) {
+                let _ = Wire.send(k, c.mac_on(k) ?? EVERYONE, b)
+                World.say("etad: failover: trying ${c.ports[k].name}")
+            }
+        }
+        // is there another [SPEC 11.5]?
+        if c.lost >= etad.switch.LOOK {
+            for k in 0..c.ports.len() {
+                if (!c.ports[k].wifi || c.lost >= etad.switch.LOOK_WIFI) && c.open_to(k) { let _ = Wire.send(k, EVERYONE, b) }
+            }
+        }
+        return
+    }
+    c.looked = c.looked.saturating_add(1)
+    for k in 0..c.ports.len() {
+        if if pin is .Some(on) { k != on } else { !c.candidate(k) } { continue }
+        if c.mac_on(k) is .Some(mac) { let _ = Wire.send(k, mac, b) }
+        let _ = Wire.send(k, EVERYONE, b)
+    }
+}
+
+/// On each wired interface with a link: is the receiver there too?
+pub fn Control.ask_wired(c: Control) needs { Mac } {
+    let h = c.hello(false)
+    let b = h.sent()
+    for k in 0..c.ports.len() { if c.ports[k].open && !c.ports[k].wifi && c.has_link(k) { let _ = Wire.send(k, c.mac_on(k) ?? EVERYONE, b) } }
+}
+
+pub fn Control.send_probe(mut c: Control, i: u64, now: u64) needs { Mac } {
+    let size = c.m[i].size_try
+    let l = Letter.new(eta.msg.PROBE, c.epoch, size.to_u64())
+    l.short(eta.tag.PROBE_SIZE, size.to_u16())
+    let left = size.to_u64() - eta.proto.CONTROL_HEADER - 4
+    // each PAD costs 2 bytes more; never leave 1, which nothing can fill
+    while left != 0 {
+        let n = std.num.min(left - 2, 255)
+        if left - (n + 2) == 1 { n -= 1 }
+        let _ = try eta.proto.add_zeros(mut l.b, eta.tag.PAD, n)
+        left -= n + 2
+    }
+    c.send(i, l.sent())
+    c.m[i].timer = now + 200 * MS
+}
+
+/// Why songs aren't sent ahead now; `.None`: they may be [SPEC 10.4].
+pub fn Control.songs_not(c: Control) -> Option<str> {
+    if c.group() { return .Some("several receivers play together") }
+    if c.ahead_bytes == 0 { return .Some(if c.m[0].caps.is_empty() { "no receiver" } else { "the receiver can't store songs" }) }
+    .None
+}
+
+pub fn Control.send_open(mut c: Control, w: Board, i: u64, now: u64) needs { Mac } {
+    let ahead = if i == 0 && c.ahead && c.songs_not().is_none() && w.play.is_active() && w.play.whole() {
+        std.num.min(c.ahead_bytes / c.sp.wire.frame_bytes(), std.u32.MAX.to_u64()).to_u32()
+    } else {
+        0
+    }
+    let l = Letter.new(eta.msg.OPEN, c.epoch, 256)
+    l.short(eta.tag.GENERATION, c.m[i].gen)
+    l.byte(eta.tag.FORMAT, c.sp.wire.code())
+    l.word(eta.tag.RATE, c.sp.rate)
+    l.short(eta.tag.MAX_PACKET, c.m[i].size.to_u16())
+    l.byte(eta.tag.PACKETS_PER_CYCLE, c.m[i].packets.to_u8())
+    l.short(eta.tag.CYCLE_US, c.sp.cycle_us.to_u16())
+    // new sound wins the receiver [SPEC 1.7], but not for one that joined by itself
+    if !c.m[i].yielded && !c.m[i].joined { l.bytes(eta.tag.TAKEOVER, []) }
+    if ahead != 0 { l.word(eta.tag.AHEAD_FRAMES, ahead) }
+    c.send(i, l.sent())
+    c.m[i].timer = now + 200 * MS
+}
+
+pub fn Control.send_close(mut c: Control, i: u64, now: u64) needs { Mac } {
+    let l = Letter.new(eta.msg.CLOSE, c.epoch, 64)
+    l.short(eta.tag.GENERATION, c.m[i].gen)
+    c.send(i, l.sent())
+    c.m[i].timer = now + 200 * MS
+}
+
+/// A follower holds the leader's lag [SPEC 10.3].
+pub fn Control.send_sync(c: Control, i: u64, ns: i32) needs { Mac } {
+    let l = Letter.new(eta.msg.SYNC, c.epoch, 64)
+    l.short(eta.tag.GENERATION, c.m[i].gen)
+    l.word(eta.tag.TARGET_LAG, ns.to_u32())
+    c.send(i, l.sent())
+}
+
+/// What we did about it, for the apps.
+pub fn Control.tell(mut c: Control, text: str, now: u64) needs { World } {
+    c.notice = clip(text, 95)
+    c.notice_at = now
+    World.say("etad: $text")
+}

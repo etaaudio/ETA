@@ -1,0 +1,90 @@
+/// The paired receiver: its record, recognising it when it has moved, the paths to it and which to try when one dies [SPEC 11.1, 11.2]. Only
+/// decisions.
+namespace etad
+
+@derive(Eq)
+pub struct Pair {
+    pub id: Option<[u8; 16]>
+    /// Its last address.
+    pub mac: [u8; 6]
+    /// The interface it was last reached on, "" from a revision 1.2 file.
+    pub interface: str
+    /// `mac` is then its key ([[is_udp]]).
+    pub udp: bool
+}
+
+/// The `peer` file. Revision 1.2 wrote the MAC only. 1.3 keeps it first, so an older etad still finds it, and adds: version 2, flags (1: DEVICE_ID
+/// known), binding (1: UDP), DEVICE_ID, and the interface's name in 16 bytes.
+pub fn Pair.bytes(p: Pair) -> [u8; 41] {
+    let o: [u8; 41] = [0; 41]
+    let _ = std.slice.copy_bytes(mut o, p.mac)
+    o[6] = 2
+    o[7] = if p.id.is_some() { 1 } else { 0 }
+    o[8] = if p.udp { 1 } else { 0 }
+    if p.id is .Some(id) { let _ = std.slice.copy_bytes(mut o[9..25], id) }
+    let name = std.bytes.of_str(p.interface)
+    let _ = std.slice.copy_bytes(mut o[25..40], name[..std.num.min(name.len(), 15)])
+    o
+}
+
+pub fn Pair.parse(b: [u8]) -> Option<Pair> {
+    let old = b.len() == 6
+    if !old && (b.len() < 41 || b[6] != 2) { return .None }
+    let p = Pair { id: .None, mac: NO_MAC, interface: "", udp: false }
+    let _ = std.slice.copy_bytes(mut p.mac, b[..6])
+    if old { return .Some(p) }
+    if b[7] & 1 != 0 { p.id = .Some(id_of(b[9..25])) }
+    p.udp = b[8] == 1
+    p.interface = name_of(b[25..40], 15)
+    .Some(p)
+}
+
+/// The first 16 bytes of `b`, which has them.
+pub fn id_of(b: [u8]) -> [u8; 16] {
+    let id: [u8; 16] = [0; 16]
+    let _ = std.slice.copy_bytes(mut id, b[..16])
+    id
+}
+
+/// Who sent a CAPS: the paired receiver where it was, that one somewhere else, or not ours.
+@derive(Copy, Eq, Show)
+pub enum Who { Stranger, Ours, Moved }
+
+pub fn Pair.who(p: Pair, mac: [u8; 6], interface: str, id: Option<[u8; 16]>) -> Who {
+    let same = p.mac == mac
+    // SPEC 11.1: the ID decides, whatever the address
+    if p.id.is_some() && id.is_some() {
+        if p.id != id { return .Stranger }
+        return if same && (p.interface.is_empty() || p.interface == interface) { .Ours } else { .Moved }
+    }
+    // no ID on one side: the address only, and it never moves
+    if same { .Ours } else { .Stranger }
+}
+
+/// One interface. `known`: the receiver was heard or announced there.
+@derive(Copy)
+pub struct PathIn {
+    pub usable: bool
+    pub wifi: bool
+    pub link: bool
+    pub known: bool
+}
+
+/// The paths to the paired receiver in SPEC 11.2's order: the cables, then Wi-Fi. `now`: the current interface, always listed. `only`: the user's.
+pub fn paths_order(all: [PathIn], now: Option<u64>, only: Option<u64>) -> Vec<u64> {
+    if only is .Some(i) { return [i] }
+    let o: Vec<u64> = []
+    for wifi in [false, true] {
+        for i in 0..all.len() {
+            let a = all[i]
+            if a.wifi == wifi && (now == .Some(i) || (a.usable && a.link && a.known)) { o.push(i) }
+        }
+    }
+    o
+}
+
+/// The path to try in this round of HELLOs besides the current one: the others in turn.
+pub fn failover_pick(paths: [u64], now: Option<u64>, round: u32) -> Option<u64> {
+    let others = paths.to_vec().filter { i => !(now is .Some(n) && n == i) }
+    if others.is_empty() { .None } else { .Some(others[round.to_u64() % others.len()]) }
+}

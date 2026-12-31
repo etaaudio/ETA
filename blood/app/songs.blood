@@ -1,0 +1,34 @@
+/// Made-up songs, for the proof and its tests. The real list comes from `library`.
+namespace app
+
+pub struct Song {
+    pub title: str
+    pub artist: str
+    pub album: str
+    pub format: str
+    pub seconds: u64
+    /// What the search looks in: all of it, in small letters.
+    pub words: str
+}
+
+priv const FIRST: [str; 16] = ["Amber", "Broken", "Cobalt", "Distant", "Early", "Folded", "Golden", "Hollow",
+    "Idle", "Jade", "Kinder", "Lunar", "Mellow", "Northern", "Open", "Paper"]
+priv const SECOND: [str; 14] = ["Bridge", "Café", "Dial", "Engine", "Field", "Garden", "Harbour", "Island",
+    "Lantern", "Mirror", "Orbit", "Signal", "Tide", "Window"]
+priv const PLAYER: [str; 11] = ["Test Quartet", "The Sample Rates", "Ana Example", "Placeholder Five", "Mock Orchestra", "Dummy Head",
+    "Low Pass", "Unit Circle", "Björk Nobody", "The Fixtures", "Null Island Trio"]
+priv const FORMAT: [str; 4] = ["FLAC 24/96", "FLAC 16/44.1", "ALAC 24/192", "DSD64"]
+
+/// `n` songs, ten to an album; the same ones each time.
+pub fn made_up(n: u64) -> Vec<app.Song> {
+    let out: Vec<app.Song> = []
+    for i in 0..n {
+        let disc = i / 10
+        let title = "${FIRST[i * 7 % 16]} ${SECOND[i * 5 % 14]} ${i + 1}"
+        let artist = PLAYER[disc % 11].clone()
+        let album = "${SECOND[disc * 3 % 14]} No. ${disc + 1}"
+        let words = std.text.lower("$title $artist $album")
+        out.push(app.Song { title, artist, album, format: FORMAT[disc % 4].clone(), seconds: 90 + i * 37 % 400, words })
+    }
+    out
+}

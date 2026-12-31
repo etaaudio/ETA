@@ -1,0 +1,799 @@
+/// The player without a window: what is asked for, what plays, what comes next, and where a song goes on.
+///
+/// It does nothing slow itself. Each call may leave things to do ([[Player.todo]]), which the app does in that order and tells the end of:
+///
+/// - The line: what goes to the player, one after the other ([[Do.Hand]], [[Do.Switch]], and [[Do.Tell]] with `line`). A stop comes after the
+///   song that is being handed over, and the next song after the stop.
+/// - [[Do.Open]] and [[Do.Look]] begin when what is in the line by now is done, and don't hold it up: a file on a NAS that is off may take for
+///   ever.
+/// - Everything else begins at once.
+///
+/// The last click counts: each has a number (`asked`), and what an earlier one began comes to nothing.
+namespace player
+
+pub enum Do {
+    /// Open the files, or for `passes` find out that the one to play can't be read: [[Player.gone]]. Else ask [[Player.opened]].
+    Open(Way)
+    /// Give the songs to the player. If it takes them: "play seek" to `at`, if that isn't 0, then "play pause" if `held`. The end is
+    /// [[Player.handed]].
+    Hand(Way)
+    /// A command for the player. Its end is [[Player.told]].
+    Tell { cmd: str, line: bool }
+    /// Choose this output of the computer, or none: the receiver. stop: "play stop" before that, as the receiver has the music. The end is
+    /// [[Player.look]].
+    Switch { stop: bool, output: Option<str> }
+    /// Ask for the status; `slow`: also what changes seldom, the paired receivers and the networks. The end is [[Player.answered]].
+    Look(Ticket)
+    /// Read the tags of these songs, in this order. The end is [[Player.read]].
+    Read(Reading)
+    /// Is its file there? [[Player.there]]
+    There(Again)
+    /// The same, for the window. No answer after 3 seconds counts as no until there is one. [[Player.reached]]
+    Reach(str)
+    /// Choose songs: [[Player.found]].
+    Find(Search)
+    /// After so many seconds: [[Player.soon]].
+    Soon(f64)
+    /// The next song's file, to read into memory (up to 256 MB) in so many seconds, so that it follows at once.
+    Warm(str, f64)
+    /// The system mustn't let the app rest: the next song would come late.
+    Awake(bool)
+    Keep(Setting)
+    /// For the listening log: what became of ETA's choice.
+    Log(Outcome, Row)
+    /// Radio: play this one, the one after or before it, or end it.
+    Station(Station)
+    Beside(Station, i64)
+    Hush
+}
+
+/// What is kept for the next start, by [[Player.saved]].
+@derive(Copy, Eq, Show)
+pub enum Setting { List, Last, Place, Mood }
+pub fn Setting.key(s: Setting) -> str { match s { .List => "etaList", .Last => "lastPlayed", .Place => "lastPlace", .Mood => "etaMood" } }
+
+/// Songs on their way to the player.
+pub struct Way {
+    pub asked: u64
+    pub songs: Vec<Track>
+    /// The one to play.
+    pub start: u64
+    /// Seconds.
+    pub at: f64
+    /// If its file is gone, the next song plays.
+    pub passes: bool
+    pub held: bool
+    /// The list as it was, for when it doesn't start and the old song plays on.
+    pub before: Option<List>
+}
+
+/// A status counts only if nothing changed since it was asked for, and if no later one came first: with an old "paused" the next song wouldn't
+/// follow. (2.8.1 doesn't look at the latter.)
+@derive(Eq, Show)
+pub struct Ticket {
+    pub n: u64
+    pub asked: u64
+    pub line: u64
+    pub here: Option<str>
+    pub slow: bool
+    /// What was handed over by `asked` (its number), and whether that failed: it is over when this status is here.
+    pub done: Option<(u64, bool)>
+}
+
+@derive(Eq, Show)
+pub struct Reading {
+    pub asked: u64
+    pub paths: Vec<str>
+    pub from: u64
+    pub album: bool
+}
+
+@derive(Eq, Show)
+pub struct Again {
+    pub asked: u64
+    pub track: Track
+    /// Its row, if the list has it.
+    pub row: Option<u64>
+}
+
+/// Where a song is or was.
+@derive(Eq, Show, std.Json)
+pub struct Place {
+    pub path: str
+    pub at: f64
+}
+
+@derive(Copy, Eq, Show)
+enum End { Heard, Next, Neither }
+
+pub struct Player {
+    pub list: List
+    pub mood: Mood
+    /// Why the songs aren't by the mood, or why there are none.
+    pub note: Option<str>
+    /// The last ones, the oldest first: what the choosing learns from. The listening log has those of before a restart.
+    pub heard: Vec<Outcome>
+    pub status: Status
+    /// For the listener: what went wrong.
+    pub message: Option<str>
+    /// So many albums or drops are being read.
+    pub loading: u64
+    /// By a window, or by a phone: else nothing is asked while nothing plays.
+    pub watched: bool
+    /// An output of this computer; none: a receiver.
+    pub here: Option<str>
+    /// On its way, by the last click.
+    pub starting: Option<Track>
+    /// Pause was pressed since: it waits at its start, or its place, until Play.
+    pub held: bool
+    /// The music ended during this song: Play starts it again.
+    pub stopped: Option<Track>
+    /// The song that played last, also before a restart: it shows while nothing plays, and Play starts it.
+    pub last: Option<Track>
+    /// Its file can't be reached.
+    pub away: bool
+    /// It is a station that was paused, not stopped: the media keys are still its.
+    pub rests: bool
+    /// Where the last file is or was: it goes on there. One for all songs. A station leaves it alone.
+    pub place: Option<Place>
+    /// A station is on. The app sets it.
+    pub radio: bool
+    priv kept: Option<Place>
+    /// Songs asked for so far.
+    priv asked: u64
+    /// What the player knows of `held`; none: it hasn't got the song yet.
+    priv told_held: Option<bool>
+    /// The album whose songs are being read, by `asked`.
+    priv opening: Option<u64>
+    /// The next song starts when ETA has found it, by `asked`.
+    priv due: Option<u64>
+    /// So many went into the line.
+    priv line: u64
+    priv ticks: u64
+    /// Statuses asked for, and the last of those that came.
+    priv looked: u64
+    priv seen: u64
+    priv trouble_at: u64
+    priv waits: bool
+    priv warm: Option<u64>
+    priv awake: bool
+    /// Songs in a row that never made a sound.
+    priv silent: u64
+    priv searches: [bool; 2]
+    priv waiting: [Option<Search>; 2]
+    priv rng: std.rand.Rng
+    doing: Vec<Do>
+}
+
+// ---- kept for the next start ----
+
+@derive(std.Json)
+struct Last {
+    path: str
+    title: str
+    artist: str
+    album: str
+    format: str
+    seconds: f64
+    @std.Json(omit_empty: true) station: Option<Station>
+}
+
+/// What the settings have; what can't be read counts as none. The playlist of 2.8 and before stays saved, unread, for whoever goes back to it.
+pub fn Player.new(kept: Setting -> Option<str>, move rng: std.rand.Rng) -> Player {
+    let r = rng
+    let dice = roll(mut r)
+    let p = Player {
+        list: List.new(dice)
+        mood: .Balanced
+        note: .None
+        heard: []
+        status: .{ player: .None }
+        message: .None
+        loading: 0
+        watched: false
+        here: .None
+        starting: .None
+        held: false
+        stopped: .None
+        last: .None
+        away: false
+        rests: false
+        place: .None
+        radio: false
+        kept: .None
+        asked: 0
+        told_held: .None
+        opening: .None
+        due: .None
+        line: 0
+        ticks: 0
+        looked: 0
+        seen: 0
+        trouble_at: 0
+        waits: false
+        warm: .None
+        awake: false
+        silent: 0
+        searches: [false, false]
+        waiting: [.None, .None]
+        rng: r
+        doing: []
+    }
+    if kept(.List) is .Some(s) { p.list = List.load(s, dice) ?? List.new(dice) }
+    if kept(.Mood) is .Some(s) && Mood.parse(s) is .Some(m) { p.mood = m }
+    if kept(.Place) is .Some(s) && (try std.json.decode<Place>(s)) is .Ok(x) { p.place = .Some(x.clone()) }
+    p.kept = p.place.clone()
+    if kept(.Last) is .Some(s) && (try std.json.decode<Last>(s)) is .Ok(l) {
+        let x = l.clone()
+        // a station without the song it played then
+        p.last = .Some(if x.station is .Some(st) { Track.of_station(st) } else { .{ path: x.path, title: x.title, artist: x.artist, album: x.album, format: x.format, seconds: x.seconds } })
+    }
+    if p.last is .Some(l) && p.list.at() is .Some(i) {
+        // the one before: it ended before the next song had begun
+        for k in [i, i.saturating_sub(1)] {
+            if p.list.rows[k].track.path != l.path { continue }
+            let t = p.list.rows[k].track.clone()
+            p.list.plays(t.id)
+            p.last = .Some(t)
+            break
+        }
+    }
+    p.reach()
+    p
+}
+
+/// The value for this setting.
+pub fn Player.saved(p: Player, what: Setting) -> str {
+    match what {
+        .List => p.list.save()
+        .Mood => p.mood.word()
+        .Place => if p.place is .Some(x) { std.json.encode(x) } else { "" }
+        .Last => {
+            let .Some(t) = p.last.clone() else { return "" }
+            std.json.encode(Last { path: t.path, title: t.title, artist: t.artist, album: t.album, format: t.format, seconds: t.seconds, station: t.station })
+        }
+    }
+}
+
+fn Player.keep(mut p: Player, what: Setting) {
+    if !p.doing.any({ d => d is .Keep(w) && w == what }) { p.doing.push(.Keep(what)) }
+}
+
+/// What there is to do since this was called last.
+pub fn Player.todo(mut p: Player) -> Vec<Do> { std.mem.replace(mut p.doing, move []) }
+
+// ---- what plays ----
+
+pub fn Player.on_its_way(p: Player) -> bool { p.starting.is_some() || p.opening == .Some(p.asked) || p.due == .Some(p.asked) }
+/// Also between two songs: there is something to stop.
+pub fn Player.busy(p: Player) -> bool { p.status.player.is_some() || p.on_its_way() }
+pub fn Player.paused(p: Player) -> bool { p.status.player is .Some(x) && x.paused() }
+/// What the Play button goes by: a song on its way counts as playing, unless Pause was pressed since.
+pub fn Player.plays(p: Player) -> bool { if p.on_its_way() { !p.held } else { p.status.player.is_some() && !p.paused() } }
+
+/// The song that plays.
+pub fn Player.playing(p: Player) -> Option<Track> {
+    let .Some(x) = p.status.player else { return .None }
+    if x.index >= 1 && x.index <= p.list.given.len() { return .Some(p.list.given[x.index - 1].clone()) }
+    // it played on while the app was closed: by the file's name. "01.flac" may be any album's
+    let named = p.list.rows.filter({ r => r.track.file() == x.track })
+    if named.len() == 1 { .Some(named[0].track.clone()) } else { .None }
+}
+
+/// What the player shows: the song that plays or is on its way, else the last one. None only if nothing was ever played, or if a file of
+/// another program plays.
+pub fn Player.shown(p: Player) -> Option<Track> {
+    if p.status.player.is_some() { p.playing() } else if p.starting.is_some() { p.starting.clone() } else { p.last.clone() }
+}
+
+/// The songs that follow the one that plays, in the order they will.
+pub fn Player.up_next(p: Player, most: u64) -> Vec<Track> {
+    let now = if p.starting.is_some() { p.starting.clone() } else { p.playing() }
+    if !(now is .Some(t) && t.station.is_none()) { return [] }
+    let all = [r.track.clone() for r in p.list.rows[p.list.next()..] if r.track.playable]
+    all.truncate(most)
+    all
+}
+
+@derive(Copy, Eq, Show)
+pub enum Page { Album, Mix, Stations }
+
+/// Where the song that the play bar shows came from. known: the library has its album. None: it shows none.
+pub fn Player.origin(p: Player, known: Track -> bool) -> Option<Page> {
+    let .Some(t) = p.shown() else { return .None }
+    if t.station.is_some() { return .Some(.Stations) }
+    // none: a song of an earlier version
+    let album = if p.list.row(t.id) is .Some(i) { p.list.rows[i].from == .Album } else { true }
+    .Some(if album && known(t) { .Album } else { .Mix })
+}
+
+pub fn Player.quality(p: Player) -> Option<str> {
+    let .Some(x) = p.status.player else { return .None }
+    x.quality(move p.playing().map({ move t => t.format }), p.here.is_some() || p.status.dither != "off")
+}
+
+/// Where this song starts, in seconds. Not behind its end: another file may have its name by now.
+pub fn Player.starts_at(p: Player, t: Track) -> f64 { if p.place is .Some(x) && x.path == t.path && (t.seconds <= 0.0 || x.at < t.seconds) { x.at } else { 0.0 } }
+
+/// After each change of the status.
+priv fn Player.heed(mut p: Player) {
+    if p.playing() is .Some(t) {
+        p.lasts(t)
+        if p.starting.is_none() && t.station.is_none() && p.list.now != .Some(t.id) { p.passes_to(t.id) }
+        if t.station.is_none() && p.status.player is .Some(x) && x.state != "loading" {
+            let same = p.place is .Some(o) && o.path == t.path
+            // 0 in the same song: the service says so until it has gone to the place it was sent to
+            if x.position_s > 0.0 || !same { p.place = .Some(.{ path: t.path.clone(), at: x.position_s }) }
+        }
+    }
+    p.keep_place()
+}
+
+priv fn Player.lasts(mut p: Player, t: Track) {
+    if p.last == .Some(t.clone()) { return }
+    if !(p.last is .Some(o) && o.path == t.path) { p.away = false }
+    p.last = .Some(t.clone())
+    p.keep(.Last)
+}
+
+/// The list goes on to this song.
+priv fn Player.passes_to(mut p: Player, id: u64) {
+    if p.list.now == .Some(id) { return }
+    p.list.plays(id)
+    p.keep(.List)
+}
+
+/// Not every second: all settings are saved with it.
+priv fn Player.keep_place(mut p: Player) {
+    let .Some(x) = p.place else { return }
+    let new = if p.kept is .Some(k) { if p.status.player.is_none() { k != x } else { k.path != x.path || std.f64.abs(k.at - x.at) >= 5.0 } } else { true }
+    if !new { return }
+    p.kept = p.place.clone()
+    p.keep(.Place)
+}
+
+priv fn Player.anew(mut p: Player) {
+    p.asked += 1
+    p.none_comes()
+}
+priv fn Player.none_comes(mut p: Player) {
+    p.starting = .None
+    p.held = false
+    p.told_held = .None
+}
+
+/// Asks whether the last song's file is there, when that may have changed: at the start, when a disk came or went, when the app is in front
+/// again. Not all the time, or a NAS never sleeps.
+pub fn Player.reach(mut p: Player) {
+    if p.status.player.is_none() && p.last is .Some(t) && t.station.is_none() { p.doing.push(.Reach(t.path.clone())) } else { p.away = false }
+}
+pub fn Player.reached(mut p: Player, path: str, there: bool) {
+    if p.status.player.is_none() && p.last is .Some(t) && t.path == path { p.away = !there }
+}
+
+// ---- the status ----
+
+/// Once a second, and whenever something was done. Not while nothing plays and nobody looks.
+pub fn Player.look(mut p: Player) { let _ = p.looks(.None) }
+
+priv fn Player.looks(mut p: Player, done: Option<(u64, bool)>) -> bool {
+    if !p.watched && !p.busy() { return false }
+    p.ticks += 1
+    p.looked += 1
+    p.doing.push(.Look(.{ n: p.looked, asked: p.asked, line: p.line, here: p.here.clone(), slow: p.ticks % 2 == 1, done }))
+    true
+}
+
+/// service: etad's answer; none: it gave none. own: that of this computer's output, if one is chosen, with the place in the songs as the
+/// player counts them.
+pub fn Player.answered(mut p: Player, t: Ticket, service: Option<Status>, own: Option<Status>) {
+    // else another output or song was chosen meanwhile, or none, or one was handed over: its place is in another queue
+    if t.asked == p.asked && t.line == p.line && t.here == p.here && t.n > p.seen {
+        p.seen = t.n
+        let new = service.clone() ?? Status { player: .None }
+        if t.here.is_some() { new.player = if own is .Some(o) { o.player.clone() } else { .None } }
+        if own is .Some(o) && o.trouble_at != p.trouble_at {
+            p.trouble_at = o.trouble_at
+            if !o.trouble.is_empty() {
+                p.message = .Some(o.trouble.clone())
+                if o.player.is_none() && !o.trouble.contains("was skipped") { p.remember() }
+            }
+        }
+        let was = p.status.player.clone()
+        let song = p.playing()
+        let some = service.is_some() || new.player.is_some()
+        p.status = new
+        p.heed()
+        if some { p.go_on(was, song) }
+        p.watch()
+    }
+    if t.done is .Some(d) { p.settled(d.0, d.1) }
+}
+
+/// The player has only songs that can't change any more ([[List.batch]]). When they are over, the list's next one starts.
+priv fn Player.go_on(mut p: Player, before: Option<Plays>, song: Option<Track>) {
+    let .Some(was) = before else { return }
+    if p.status.player.is_some() || p.stopped.is_some() { return }
+    // else it was stopped
+    let ended = was.state == "playing" && was.duration_s > 0.0 && was.position_s > was.duration_s - 3.0
+    if ended && song is .Some(t) && p.place is .Some(x) && x.path == t.path {
+        // it ended by itself: the next time it starts anew
+        p.place = .Some(.{ path: t.path.clone(), at: 0.0 })
+        p.keep_place()
+    }
+    if p.starting.is_some() || p.due == .Some(p.asked) || was.index == 0 || was.index != p.list.given.len() { return }
+    if ended {
+        p.silent = 0
+        p.next(.Heard)
+    } else if was.position_s == 0.0 && was.state != "paused" { p.skip_silent() }
+}
+
+/// The song never made a sound: the player passed over it, as over any that can't be played there. So does the list, if it was ETA's choice,
+/// but not for ever.
+priv fn Player.skip_silent(mut p: Player) {
+    let n = p.list.given.len()
+    if n > 0 && p.list.given[n - 1].station.is_some() { return }
+    if !(p.list.at() is .Some(i) && p.list.rows[i].mood().is_some()) || p.silent >= 5 || p.list.following().is_none() { return }
+    p.silent += 1
+    p.next(.Neither)
+}
+
+/// Near the end of what the player has it is asked more often, so that the next song follows at once.
+priv fn Player.watch(mut p: Player) {
+    let on = p.status.player is .Some(x) && x.state == "playing"
+    p.wake(on)
+    let .Some(x) = p.status.player else { return }
+    if !on || p.starting.is_some() || p.waits || x.index != p.list.given.len() || x.duration_s <= 0.0 { return }
+    let left = x.duration_s - x.position_s
+    if left < 20.0 && p.list.following() is .Some(r) && p.warm != .Some(p.list.rows[r].track.id) {
+        p.warm = .Some(p.list.rows[r].track.id)
+        p.doing.push(.Warm(p.list.rows[r].track.path.clone(), left))
+    }
+    if left >= 1.5 { return }
+    p.waits = true
+    p.doing.push(.Soon(std.f64.min(0.3, std.f64.max(0.05, left))))
+}
+pub fn Player.soon(mut p: Player) {
+    p.waits = false
+    p.look()
+}
+
+priv fn Player.wake(mut p: Player, on: bool) {
+    if on == p.awake { return }
+    p.awake = on
+    p.doing.push(.Awake(on))
+}
+
+// ---- the next song ----
+
+/// The list's next song.
+priv fn Player.next(mut p: Player, why: End) {
+    // it was pressed before
+    if why == .Next && p.due == .Some(p.asked) { return }
+    let row: Option<Row> = if p.list.at() is .Some(i) { .Some(p.list.rows[i].clone()) } else { .None }
+    let at = if p.starting.is_none() && p.status.player is .Some(x) { x.position_s } else { 0.0 }
+    let long = if p.status.player is .Some(x) { x.duration_s } else { 0.0 }
+    if p.list.following() is .Some(r) { p.go(r, 0.0, true) } else {
+        // what plays goes on until there is one
+        p.anew()
+        p.due = .Some(p.asked)
+    }
+    if row is .Some(r) && r.mood().is_some() && why != .Neither {
+        p.left(r.clone(), Outcome { path: r.track.path.clone(), kind: if why == .Heard { .Listen } else { heard_until(at, long) } })
+    } else { p.more() }
+}
+
+/// ETA has chosen songs, or found none.
+fn Player.came(mut p: Player) {
+    if p.due != .Some(p.asked) { return }
+    p.due = .None
+    if p.list.following() is .Some(r) { p.go(r, 0.0, true, p.held) }
+}
+
+// ---- the buttons ----
+
+/// A command for the player, such as "play next" or "play seek 12.5".
+pub fn Player.run(mut p: Player, cmd: str) {
+    if p.hold(cmd) || p.tune(cmd) { return }
+    if cmd == "play next" {
+        // else the player has the next song, and goes on to it without a gap
+        let on = p.starting.is_some() || p.playing().map({ move t => t.id }) == p.list.now
+        if on && !(p.starting.is_none() && p.list.led()) {
+            p.next(.Next)
+            return
+        }
+    }
+    if cmd != "play next" && cmd != "play prev" {
+        p.tell(cmd, false)
+        return
+    }
+    // in this order: a late Next would skip a song of the queue that came after it
+    p.tell(cmd, true)
+    if cmd == "play next" && p.status.player is .Some(x) && x.index < p.list.given.len() {
+        // so that a second Next goes on from there
+        p.now(x.index, 0.0)
+    }
+}
+
+/// Until the next status: the song at this place of the player's plays.
+priv fn Player.now(mut p: Player, i: u64, at: f64) {
+    if p.status.player is .Some(x) {
+        let new = x.clone()
+        new.index = i + 1
+        new.track = p.list.given[i].file()
+        new.position_s = at
+        p.status.player = .Some(new)
+        p.heed()
+    }
+}
+
+/// Pause and Play while a song is on its way are for that one, and the last press counts: [[Player.settle]] tells the player. The song before
+/// it pauses at once.
+priv fn Player.hold(mut p: Player, cmd: str) -> bool {
+    if !p.on_its_way() || p.starting is .Some(t) && t.station.is_some() { return false }
+    match cmd {
+        "play pause" => p.held = true
+        "play resume" => p.held = false
+        "play toggle" => p.held = !p.held
+        _ => return false
+    }
+    if p.held && p.told_held.is_none() && p.status.player.is_some() { p.tell("play pause", true) }
+    true
+}
+
+/// While a station is on: false if it isn't, or if the command goes on to the player.
+priv fn Player.tune(mut p: Player, cmd: str) -> bool {
+    let now: Option<Track> = if p.starting.is_some() { p.starting.clone() } else if p.status.player.is_some() { p.playing() } else if p.rests { p.stopped.clone() } else { .None }
+    let .Some(t) = now else { return false }
+    let .Some(s) = t.station.clone() else { return false }
+    // paused: by `eta`, so the player still has it
+    let held = p.starting.is_none() && (p.paused() || p.status.player.is_none())
+    match cmd {
+        "play toggle" | "play resume" if held => p.doing.push(.Station(s))
+        "play pause" if held => {}
+        "play toggle" | "play pause" => p.stop(true)
+        "play next" => p.doing.push(.Beside(s, 1))
+        "play prev" => p.doing.push(.Beside(s, -1))
+        "play resume" => {}
+        _ => return cmd.starts_with("play seek ")
+    }
+    true
+}
+
+fn Player.tell(mut p: Player, cmd: str, line: bool) {
+    if line { p.line += 1 }
+    p.doing.push(.Tell { cmd: cmd.clone(), line })
+}
+
+/// The end of a command.
+pub fn Player.told(mut p: Player, cmd: str, error: Option<str>) {
+    if error is .Some(e) && (cmd != "play stop" || !e.starts_with("nothing is playing")) { p.message = .Some("$cmd: $e") }
+    p.ticks = 0
+    p.look()
+}
+
+pub fn Player.play_pause(mut p: Player) {
+    if p.busy() {
+        p.run("play toggle")
+        return
+    }
+    // what the player shows
+    let what = if p.stopped.is_some() { p.stopped.clone() } else { p.last.clone() }
+    if what is .Some(t) {
+        if t.station is .Some(s) { p.doing.push(.Station(s.clone())) } else { p.again(t) }
+        return
+    }
+    if p.list.following() is .Some(r) { p.play(r) } else {
+        p.anew()
+        p.due = .Some(p.asked)
+        p.more()
+    }
+}
+
+/// The last song. It may not be in the list, as after the update that brought it.
+priv fn Player.again(mut p: Player, t: Track) {
+    let row: Option<u64> = if p.list.at() is .Some(i) && p.list.rows[i].track.path == t.path { .Some(i) } else { .None }
+    if row is .Some(i) && !p.away {
+        p.play(i)
+        return
+    }
+    p.anew()
+    p.opening = .Some(p.asked)
+    p.doing.push(.There(.{ asked: p.asked, track: t.clone(), row }))
+}
+pub fn Player.there(mut p: Player, a: Again, yes: bool) {
+    if p.asked != a.asked { return }
+    p.opening = .None
+    p.away = !yes
+    if !yes { p.message = .Some("${a.track.title} can't be reached. Connect the disk it is on, then press Play again.") } else if a.row is .Some(i) { p.play(i, p.held) } else { p.play_songs([a.track.path.clone()], 0, false, p.held) }
+}
+
+/// An output of this computer is other programs' again. A song on its way doesn't start. rest: a station's Pause.
+pub fn Player.stop(mut p: Player, rest: bool = false) {
+    p.end()
+    p.rests = rest
+    p.tell("play stop", true)
+}
+
+/// To this output of the computer, or none: to the receiver. The music stops first: the next output may be much louder.
+pub fn Player.play_to(mut p: Player, output: Option<str>) {
+    let stop = p.here.is_none()
+    p.here = output.clone()
+    p.end()
+    p.line += 1
+    p.doing.push(.Switch { stop, output: output.clone() })
+}
+
+priv fn Player.end(mut p: Player) {
+    p.remember()
+    p.status.player = .None
+    p.heed()
+    p.anew()
+    p.hush()
+    p.reach()
+    p.list.given = []
+    p.wake(false)
+}
+priv fn Player.remember(mut p: Player) {
+    let t = if p.starting.is_some() { p.starting.clone() } else { p.playing() }
+    if t is .Some(x) { p.stops_at(x) }
+}
+priv fn Player.stops_at(mut p: Player, t: Track) {
+    p.rests = false
+    p.stopped = .Some(t.clone())
+    p.lasts(t)
+}
+/// The station is over, if one is on.
+priv fn Player.hush(mut p: Player) {
+    if p.radio { p.doing.push(.Hush) }
+    p.radio = false
+}
+
+// ---- a song on its way ----
+
+/// Play this row, the last song from its place.
+pub fn Player.play(mut p: Player, row: u64, held: bool = false, move before: Option<List> = .None) {
+    if row >= p.list.rows.len() { return }
+    let t = p.list.rows[row].track.clone()
+    if p.starting is .Some(s) && s.id == t.id {
+        // a third click: it is on its way
+        p.held = false
+        return
+    }
+    // It plays already. Not if another computer took the receiver: the service says "playing" all the same, and only a new start takes it back
+    if p.starting.is_none() && !p.radio && p.playing() is .Some(now) && now.id == t.id && (p.paused() || p.here.is_some() || p.status.state == "STREAMING") {
+        // the last click counts: an album that is still being read doesn't come after it
+        p.anew()
+        p.stopped = .None
+        p.rests = false
+        if p.paused() { p.run("play resume") }
+        return
+    }
+    if !t.playable {
+        p.message = .Some("${t.title}: ${t.format}")
+        return
+    }
+    p.go(row, p.starts_at(t), false, held, move before)
+    p.more()
+}
+
+/// Gives the player this row, with what [[List.batch]] says. What can't be wound, such as a damaged file, plays from its start: the status says
+/// so, and the place follows.
+priv fn Player.go(mut p: Player, row: u64, at: f64, passes: bool, held: bool = false, move before: Option<List> = .None) {
+    let (songs, start) = p.list.batch(row)
+    p.anew()
+    p.starting = .Some(songs[start].clone())
+    p.held = held
+    p.stopped = .None
+    p.rests = false
+    p.hush()
+    p.passes_to(songs[start].id)
+    p.doing.push(.Open(.{ asked: p.asked, songs, start, at, passes, held, before }))
+}
+
+/// The file of this song can't be read: the next one plays.
+pub fn Player.gone(mut p: Player, w: Way) {
+    if p.asked != w.asked { return }
+    let held = p.held
+    p.none_comes()
+    p.list.lose({ r => r.track.id == w.songs[w.start].id })
+    p.keep(.List)
+    p.next(.Neither)
+    p.held = held
+}
+
+/// The files are open. False: close them, another song was asked for meanwhile, or Stop was pressed. True: they go into the line, and from
+/// here on a stop waits, and then stops them.
+pub fn Player.opened(mut p: Player, move w: Way) -> bool {
+    if p.asked != w.asked { return false }
+    p.told_held = .Some(p.held)
+    let way = w
+    way.held = p.held
+    p.line += 1
+    p.doing.push(.Hand(move way))
+    true
+}
+
+/// The player has the songs, or said why it doesn't take them.
+pub fn Player.handed(mut p: Player, move w: Way, error: Option<str>) {
+    let mine = p.asked == w.asked
+    if error is .Some(e) {
+        p.message = .Some(e.clone())
+        if mine {
+            if p.status.player.is_none() { if p.starting is .Some(t) { p.stops_at(t.clone()) } else { p.stopped = .None } } else if w.before is .Some(old) {
+                p.list.back(old)
+                p.keep(.List)
+            }
+        }
+    } else if mine || p.busy() {
+        // until now the old song played, from the old queue. Else Stop was pressed
+        p.list.given = w.songs.clone()
+        p.now(w.start, w.at)
+    }
+    p.settle(w.asked, error.is_some())
+}
+
+/// Pause or Play pressed since it was handed over goes to the player. The song isn't on its way any more when the status shows it, so that Stop
+/// doesn't flicker.
+priv fn Player.settle(mut p: Player, asked: u64, failed: bool) {
+    if p.unsaid(asked, failed) {
+        p.told_held = .Some(p.held)
+        p.tell(if p.held { "play pause" } else { "play resume" }, true)
+    }
+    if !p.looks(.Some((asked, failed))) { p.settled(asked, failed) }
+}
+priv fn Player.unsaid(p: Player, asked: u64, failed: bool) -> bool { !failed && p.asked == asked && p.told_held != .Some(p.held) }
+
+priv fn Player.settled(mut p: Player, asked: u64, failed: bool) {
+    if p.unsaid(asked, failed) {
+        p.settle(asked, failed)
+        return
+    }
+    if p.asked != asked { return }
+    p.none_comes()
+    if p.playing() is .Some(t) { p.passes_to(t.id) } else if !failed && p.status.player.is_none() && p.stopped.is_none() { p.skip_silent() }
+}
+
+// ---- the listener's own choice ----
+
+/// An album from the library, what the search found, or songs that were dropped. It plays whole and in order, and then ETA's list goes on.
+pub fn Player.play_songs(mut p: Player, move songs: Vec<str>, from: u64 = 0, album: bool = false, held: bool = false) {
+    if p.list.stands(songs) is .Some(at) {
+        p.play(at + from, held)
+        return
+    }
+    // one that plays goes on until the songs do
+    if p.starting is .Some(t) && t.station.is_some() { p.hush() }
+    // the last click counts, also if its files are slow
+    p.loading += 1
+    p.anew()
+    p.opening = .Some(p.asked)
+    p.held = held
+    p.doing.push(.Read(.{ asked: p.asked, paths: songs, from, album }))
+}
+
+pub fn Player.read(mut p: Player, r: Reading, new: Vec<Track>) {
+    p.loading -= 1
+    // clicked twice: the second one has them
+    if p.asked != r.asked { return }
+    p.opening = .None
+    let .Some(t) = new.get_view(r.from) else { return }
+    if !t.playable {
+        p.message = .Some("${t.title}: ${t.format}")
+        return
+    }
+    let before = p.list.clone()
+    let row = p.list.choose(new, r.from, if r.album { .Album } else { .Picked })
+    p.keep(.List)
+    p.play(row, p.held, move .Some(before))
+}
+
+pub const NO_MUSIC: str = "ETA Player found no music it can play in this folder."
+
+/// Takes a folder's songs out of what is to come: it was removed from the library.
+pub fn Player.remove(mut p: Player, folder: str) {
+    let inside = if folder.ends_with("/") { folder.clone() } else { "$folder/" }
+    p.list.lose({ r => r.track.path.starts_with(inside) })
+    p.keep(.List)
+    p.more()
+}

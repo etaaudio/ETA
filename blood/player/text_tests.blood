@@ -1,0 +1,9 @@
+namespace player.text
+
+test "case and accents" {
+    assert same("Ångström Études") == same("ångstro\u{308}m e\u{301}tudes") && same("Etude") != same("Étude")
+    assert same("ΔΈΛΤΑ") == same("δέλτα") && same("ЙОД") == same("и\u{306}од") && same("STRASSE") != same("straße")
+    // two marks in either order, a letter with two, and Korean
+    assert same("a\u{323}\u{302}") == same("a\u{302}\u{323}") && same("ậ") == same("a\u{302}\u{323}") && same("한국") == same("\u{1112}\u{1161}\u{11ab}\u{1100}\u{116e}\u{11a8}")
+    assert lower("İI") == "i\u{307}i" && same("") == ""
+}

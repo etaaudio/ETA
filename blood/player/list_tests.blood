@@ -1,0 +1,127 @@
+/// The cases of 2.8.1's tests/list_test.swift that are about the list alone.
+namespace player
+
+priv fn eta(from: u64, to: u64) -> Vec<Row> { [Row { track: Track { path: "/m/s$i.wav", title: "s$i" }, from: .Mix(.Shuffle) } for i in from..to + 1] }
+priv fn an_album() -> Vec<Track> { [Track { path: "/m/album$i.wav", title: "album$i", artist: "Copper Fable", album: "Ultramarine", format: "WAV 16/44.1", seconds: 0.1 } for i in 0u64..4] }
+priv fn names(l: List) -> str { std.text.join([r.track.title.clone() for r in l.rows], " ") }
+priv fn row_id(l: List, i: u64) -> u64 { l.rows[i].track.id }
+priv fn asked(mut l: List, mood: Mood, fresh: bool) -> u64 { if l.ask(mood, fresh) is .Some(q) { q.number } else { 0 } }
+
+test "List: one question at a time, and each answer once" {
+    let l = List.new(1)
+    let q = asked(mut l, .Shuffle, false)
+    assert q > 0 && l.ask(.Shuffle, false).is_none()
+    assert l.take(eta(0, 3), q) && !l.take(eta(0, 3), q) && l.rows.len() == 4
+    l.plays(row_id(l, 1))
+    let old = asked(mut l, .Calm, true)
+    let new = asked(mut l, .Shuffle, true)
+    // a late answer changes nothing
+    assert !l.take(eta(4, 6), old) && l.rows.len() == 4
+    l.plays(row_id(l, 2))
+    let mixed: Vec<Row> = [l.rows[2].clone()]
+    mixed.append_move(eta(4, 6))
+    // a song that began while they were looked for stays, and doesn't come again
+    assert l.take(move mixed, new) && names(l) == "s0 s1 s2 s4 s5 s6"
+
+    let album = an_album()
+    let row = l.choose(album, 1, .Picked)
+    assert row == 4 && names(l) == "s0 s1 s2 album0 album1 album2 album3 s4 s5 s6"
+    // the album whole, and ETA's songs one at a time
+    let (songs, start) = l.batch(row)
+    assert songs.len() == 7 && songs[6].title == "album3" && start == 4 && l.batch(7).0.len() == 8
+    l.plays(row_id(l, row))
+    l.given = songs
+    assert l.led()
+    let q2 = asked(mut l, .Shuffle, true)
+    // other choices never touch an album that plays
+    assert l.take(eta(7, 8), q2) && names(l) == "s0 s1 s2 album0 album1 album2 album3 s7 s8"
+    assert l.stands([t.path.clone() for t in album]) == .Some(3) && l.stands(["/m/s7.wav"]).is_none()
+    // another choice takes the place of the rest of it
+    assert l.choose([album[0].clone()], 0, .Picked) == 5 && names(l) == "s0 s1 s2 album0 album1 album0 s7 s8"
+
+    let back = List.load(l.save(), 9)?
+    assert names(back) == names(l) && back.at() == l.at() && back.dice == 1 && back.question.is_none() && !back.unfinished
+    assert back.rows.all({ r => r.track.playable }) && [r.from for r in back.rows] == [r.from for r in l.rows]
+}
+
+test "List.back: ETA answers while an album is on its way that then can't be started" {
+    let l = List.new(1)
+    let q = asked(mut l, .Shuffle, false)
+    assert l.take(eta(0, 1), q)
+    l.plays(row_id(l, 0))
+    l.given = [l.rows[0].track.clone()]
+    let old = l.clone()
+    let new = asked(mut l, .Shuffle, true)
+    let i = l.choose(an_album(), 0, .Album)
+    l.plays(row_id(l, i))
+    assert l.take(eta(2, 3), new)
+    l.back(old)
+    assert names(l) == "s0 s2 s3" && l.at() == .Some(0)
+}
+
+test "List: long ones, and songs that can't be played" {
+    let l = List.new(1)
+    let many = [Track { path: "/m/$i", title: "$i" } for i in 0u64..260]
+    assert l.choose(many, 0, .Picked) == 0
+    // the player takes 200 at once
+    assert l.batch(0).0.len() == 200 && l.batch(70) .0.len() == 200 && l.batch(70).1 == 50
+    l.plays(row_id(l, 150))
+    assert l.rows.len() == 210 && l.at() == .Some(100) && l.rows[0].track.title == "50"
+
+    l = List.new(1)
+    let q = asked(mut l, .Shuffle, false)
+    let three = eta(0, 2)
+    three[1].track.playable = false
+    assert l.take(move three, q)
+    l.plays(row_id(l, 0))
+    assert l.following() == .Some(2) && l.batch(2).0.len() == 2
+    // it isn't saved, as it would look as if it could be played
+    assert List.load(l.save(), 1)?.rows.len() == 2
+    l.lose({ r => r.track.title == "s2" })
+    assert names(l) == "s0 s1" && l.following().is_none()
+    // it was to play, and its file is gone
+    l.lose({ r => r.track.title == "s0" })
+    assert names(l) == "s1" && l.now.is_none()
+    // no answer: the list stays as it was, and comes to rest
+    let again = asked(mut l, .Shuffle, true)
+    assert l.renews() && l.take([], again) && names(l) == "s1" && !l.renews()
+}
+
+test "List.load: what 2.8.1 saves" {
+    // JSONEncoder: keys in any order, a slash escaped, whole seconds without a point
+    let l = List.load(r#"{"at":1,"rows":[{"seconds":200,"title":"Slow \"Prisms\"","mood":"calm","path":"\/m\/\u00e4 1.flac","album":"Ultramarine","format":"FLAC 16\/44.1","artist":"Odalys","why":["same_genre","of_tomorrow","mood_tempo"]},{"album":"","artist":"","format":"MP3 44.1","path":"\/m\/b.mp3","seconds":183.40625,"title":"b","whole":true},{"album":"","artist":"","format":"MP3 44.1","path":"\/m\/c.mp3","seconds":0,"title":"c","mood":"of_tomorrow","later":[1]},{"album":"","artist":"","format":"","path":"\/m\/d.mp3","seconds":0,"title":"d"}],"dice":1804289383,"renews":true}"#, 3)?
+    assert l.rows[0].track == .{ id: 1, path: "/m/ä 1.flac", title: "Slow \"Prisms\"", artist: "Odalys", album: "Ultramarine", format: "FLAC 16/44.1", seconds: 200.0 }
+    assert l.rows[0].why == [.Genre, .Mood] && [r.from for r in l.rows] == [.Mix(.Calm), .Album, .Mix(.Shuffle), .Picked]
+    assert l.dice == 1804289383 && l.unfinished && l.at() == .Some(1) && l.rows[1].track.seconds == 183.40625
+    // and as it was: all it needs is there
+    let again = List.load(l.save(), 3)?
+    assert again.rows == l.rows && again.unfinished && again.at() == .Some(1) && again.dice == l.dice
+    assert l.save().contains("\"whole\":true") && !l.save().contains("null")
+
+    // one from before the dice; a place that isn't there
+    let few = List.load(r#"{"rows":[],"at":0}"#, 3)?
+    assert few.dice == 3 && few.now.is_none() && few.rows.is_empty()
+    assert List.load(r#"{"rows":[],"at":-1}"#, 3)?.now.is_none()
+    let damaged = [r#"{"rows":3"#, r#"{"rows":3}"#, "{}", "", "[]", r#"{"rows":[{}]}"#, r#"{"rows":[{"path":"/a"}]}"#]
+    assert damaged.all({ d => (try List.load(d, 3)).is_err() })
+}
+
+test "Mood and Why: their words" {
+    assert [m.title() for m in MOODS] == ["Calm", "Balanced", "Energetic", "Shuffle library"]
+    assert MOODS.to_vec().all({ m => Mood.parse(m.word()) == .Some(m) }) && Mood.parse("Calm").is_none()
+    let whys = [Why.Genre, .Tempo, .Mood]
+    assert whys.all({ w => Why.parse(w.word()) == .Some(w) }) && [w.said() for w in whys] == ["Same genre", "Near tempo", "Tempo fits the mood"] && Why.parse("").is_none()
+    let r = std.rand.seeded(1)
+    for _ in 0u64..1000 {
+        let n = roll(mut r)
+        assert n >= 1 && n <= 0x7FFF_FFFF
+    }
+}
+
+test "List.save: the song that plays is kept also if it can't be played any more, others aren't" {
+    let l = List.new(1)
+    let _ = l.choose([Track { path: "/$i", playable: i != 1 && i != 2 } for i in 0u64..4], 0, .Album)
+    l.plays(l.rows[2].track.id)
+    let back = List.load(l.save(), 1)?
+    assert [r.track.path.clone() for r in back.rows] == ["/0", "/2", "/3"] && back.at() == .Some(1)
+}

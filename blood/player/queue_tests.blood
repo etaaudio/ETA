@@ -1,0 +1,1078 @@
+/// The cases of 2.8.1's tests/playlist_test.swift that are about the queue, then those of tests/list_test.swift with a player, both without
+/// files, sound and waiting. Not here: this Mac's own outputs (Here.swift), and radio.
+namespace player
+
+priv fn fresh(move settings: Map<str, str> = Map.new()) -> player.stage.World { player.stage.new(settings, 5) }
+priv fn row(i: u64) -> str { "/m/row$i.wav" }
+
+/// Four songs of the listener's own. The add-on isn't there, and the library is empty.
+priv fn clicked() -> player.stage.World {
+    let w = fresh()
+    let _ = w.p.list.choose(w.songs([row(i) for i in 0u64..4]), 0, .Picked)
+    w
+}
+priv fn started(i: u64) -> player.stage.World {
+    let w = clicked()
+    w.p.play(i)
+    w.rest(0.3)
+    w
+}
+priv fn id(w: player.stage.World, i: u64) -> u64 { w.p.list.rows[i].track.id }
+priv fn shown(w: player.stage.World) -> Track { w.p.shown() ?? Track { path: "-" } }
+priv fn says(mut w: player.stage.World, i: u64, name: str) {
+    w.p.answered(.{ n: w.p.seen + 1, asked: w.p.asked, line: w.p.line, here: .None, slow: false, done: .None }, .Some(.{ player: .Some(.{ state: "playing", index: i, track: name.clone(), format: .None }) }), .None)
+}
+priv fn stopped(w: player.stage.World) -> u64 { if w.p.stopped is .Some(t) { t.id } else { 0 } }
+/// It has come to rest at this row.
+priv fn rests_at(w: player.stage.World, i: u64, state: str) -> bool {
+    w.at.is_some() && w.state == state && w.p.starting.is_none() && w.p.paused() == (state == "paused") && w.p.plays() != w.p.paused() && w.playing() == w.names()[i] && w.p.message.is_none()
+}
+
+// ---- quick clicks while the service or the NAS is slow: the last one counts ----
+
+test "two albums asked for quickly: the first one's file hangs, and doesn't start after the second" {
+    let w = clicked()
+    w.hangs.insert(row(0), 5.0)
+    w.p.play(0)
+    w.p.play_pause()
+    w.p.play(1)
+    w.rest(9.0)
+    // nothing was playing: there is nothing to pause
+    assert w.log == ["start row1"] && w.opened == 0
+}
+
+test "the song that plays is known by what was sent, not by its place or its file's name" {
+    let w = fresh()
+    let _ = w.p.list.choose(w.songs(["/x/01.wav", "/y/01.wav", "/y/02.wav"]), 0, .Picked)
+    says(mut w, 1, "01.wav")
+    // two files of that name: no guess
+    assert w.p.playing().is_none()
+    says(mut w, 1, "02.wav")
+    assert w.p.playing() == .Some(w.p.list.rows[2].track.clone()) && w.p.list.at() == .Some(2)
+    w.p.play(1)
+    assert w.p.playing().map({ move t => t.id }) != .Some(id(w, 1))
+    w.rest(0.0)
+    assert w.playing() == "01" && w.p.list.at() == .Some(1)
+}
+
+test "Play after Stop: the song that was stopped, from where it was" {
+    let w = clicked()
+    assert !w.p.busy() && w.p.list.following() == .Some(0)
+    w.p.play(1)
+    assert w.p.busy()
+    w.rest(0.1)
+    w.goes(8.0)
+    w.log.clear()
+    w.stops = [0.2]
+    w.p.stop()
+    assert !w.p.busy() && stopped(w) == id(w, 1)
+    w.p.play_pause()
+    // it waits for the stop
+    assert w.p.busy() && w.log.is_empty()
+    w.rest(0.3)
+    assert w.log == ["stop", "start row1", "seek 8.0"] && w.pos == 8.0
+    w.p.play(3)
+    w.p.stop()
+    assert stopped(w) == id(w, 3) && w.p.list.at() == .Some(3) && !w.p.busy()
+    w.rest(0.5)
+    assert !w.log.contains("start row3")
+}
+
+test "the song that played last shows after Stop and after a restart, and Play starts it" {
+    let w = fresh()
+    let _ = w.p.list.choose(w.songs(["/m/one.wav", "/m/two.wav"]), 0, .Picked)
+    assert w.p.shown().is_none() && !w.p.away
+    w.p.play(1)
+    w.rest(0.0)
+    assert w.p.shown().map({ move t => t.path }) == .Some("/m/two.wav")
+    // at its end it stays
+    w.ends()
+    w.look()
+    assert w.p.shown().map({ move t => t.path }) == .Some("/m/two.wav") && w.p.list.at() == .Some(1)
+    w.p.play(0)
+    w.rest(0.0)
+    w.goes(30.5)
+    w.p.stop()
+    w.rest(0.0)
+    assert w.p.shown().map({ move t => t.path }) == .Some("/m/one.wav") && !w.p.busy()
+
+    // after a restart, with its length and its place
+    let q = fresh(w.settings.clone())
+    let last = shown(q)
+    assert last.path == "/m/one.wav" && last.seconds == 100.0 && last.id != 0 && !q.p.busy() && q.p.starts_at(last) == 30.5
+    q.p.play_pause()
+    q.rest(0.1)
+    assert q.log == ["start one", "seek 30.5"]
+
+    // a list without it: it takes the place of what was chosen before, and plays from there too
+    let other = w.settings.clone()
+    other.insert("etaList", r#"{"rows":[{"path":"/m/two.wav","title":"two","artist":"","album":"","format":"","seconds":1}],"dice":3}"#)
+    let r = fresh(other)
+    r.p.play_pause()
+    r.rest(0.1)
+    assert r.log == ["start one", "seek 30.5"] && r.names() == ["one"]
+
+    // another file has its name by now, and is shorter
+    let short = w.settings.clone()
+    short.insert("lastPlace", r#"{"path":"\/m\/one.wav","at":100}"#)
+    let s = fresh(short)
+    assert s.p.starts_at(shown(s)) == 0.0
+
+    // its disk is away: name and length stay
+    let a = fresh(w.settings.clone())
+    let _ = a.gone.insert("/m/one.wav")
+    a.p.reach()
+    a.rest(0.1)
+    assert a.p.away && a.p.shown().map({ move t => t.title }) == .Some("one")
+    a.p.play_pause()
+    a.rest(0.1)
+    assert a.p.message == .Some("one can't be reached. Connect the disk it is on, then press Play again.") && !a.p.busy() && a.log.is_empty()
+    let _ = a.gone.remove("/m/one.wav")
+    a.p.reach()
+    a.rest(0.1)
+    assert !a.p.away
+}
+
+test "Stop while a song is handed over stops it" {
+    let w = clicked()
+    w.sending = 0.4
+    w.p.play(2)
+    w.rest(0.2)
+    w.p.stop()
+    w.rest(0.8)
+    assert w.log == ["start row2", "stop"] && !w.p.busy() && w.p.list.at() == .Some(2)
+}
+
+test "a slow stop doesn't end the song after the next one" {
+    let w = started(1)
+    w.stops = [0.5, 0.0]
+    w.p.stop()
+    w.p.play(2)
+    w.p.stop()
+    w.p.play(3)
+    w.rest(1.0)
+    assert w.log == ["start row1", "stop", "stop", "start row3"] && w.at == .Some(3)
+    w.p.stop()
+    w.p.stop()
+    assert w.p.list.at() == .Some(3) && stopped(w) == id(w, 3)
+}
+
+test "a Play that failed starts the same song again" {
+    let w = started(2)
+    w.p.stop()
+    w.fails = true
+    w.p.play_pause()
+    w.rest(0.4)
+    assert !w.p.busy() && stopped(w) == id(w, 2) && w.p.message == .Some("can't open this song")
+}
+
+test "an album that is still being read can be stopped" {
+    let w = clicked()
+    w.hangs.insert("/m/album.wav", 2.0)
+    let _ = w.bad.insert("/m/album.wav")
+    w.p.play_songs(["/m/album.wav"])
+    assert w.p.busy() && w.p.loading == 1
+    w.p.stop()
+    assert !w.p.busy()
+    w.rest(3.0)
+    assert w.p.loading == 0 && w.p.message.is_none() && !w.p.busy() && w.log == ["stop"]
+    // without the Stop it says why
+    w.p.play_songs(["/m/album.wav"])
+    w.rest(0.0)
+    assert w.p.message == .Some("album: MP3 not stereo") && !w.p.busy()
+}
+
+test "a double or triple click starts a song once, and an album is in the list once" {
+    let w = clicked()
+    w.sending = 0.2
+    w.p.play(2)
+    w.p.play(2)
+    w.rest(0.1)
+    w.p.play(2)
+    w.rest(0.8)
+    assert w.log == ["start row2"] && w.playing() == "row2"
+    let a = clicked()
+    let two: Vec<str> = ["/a/1.wav", "/a/2.wav"]
+    a.p.play_songs(two.clone(), 1)
+    a.p.play_songs(two.clone(), 1)
+    a.rest(0.5)
+    assert a.names() == ["1", "2"] && a.playing() == "2" && a.log == ["start 2"]
+}
+
+test "Play To another output stops the song, and Play starts it there" {
+    let w = started(2)
+    w.goes(60.0)
+    w.log.clear()
+    w.p.play_to(.Some("dac"))
+    w.p.play_pause()
+    w.rest(0.3)
+    assert w.log == ["stop", "start row2", "seek 60.0"] && w.playing() == "row2"
+    // from one output to another there is no receiver to stop: the old output ends
+    w.log.clear()
+    w.p.play_to(.Some("other"))
+    w.rest(0.3)
+    assert w.log.is_empty() && stopped(w) == id(w, 2)
+}
+
+// ---- a song goes on where it was, whatever stopped it ----
+
+test "a song's place" {
+    let w = started(2)
+    w.goes(42.0)
+    w.p.stop()
+    let t = shown(w)
+    assert w.p.starts_at(t) == 42.0
+    w.p.play_pause()
+    w.rest(0.3)
+    assert w.log == ["start row2", "stop", "start row2", "seek 42.0"]
+    // not yet there, the service says 0: that is no place
+    w.goes(0.0)
+    assert w.p.starts_at(t) == 42.0
+    // nor has the next song one while it loads
+    w.at = .Some(1)
+    w.goes(0.0, "loading")
+    assert w.p.starts_at(t) == 42.0
+    w.at = .Some(2)
+    w.goes(60.0)
+    // without a Stop, as after a crash, it is a few seconds off at most
+    assert std.f64.abs(fresh(w.settings.clone()).p.starts_at(t) - 60.0) < 5.0
+    w.goes(63.0)
+    assert fresh(w.settings.clone()).p.starts_at(t) == 60.0
+    // Stop while it is handed over comes after the jump
+    w.p.stop()
+    w.rest(0.2)
+    w.log.clear()
+    w.sending = 0.4
+    w.p.play_pause()
+    w.rest(0.2)
+    w.p.stop()
+    w.rest(0.8)
+    assert w.log == ["start row2", "seek 63.0", "stop"] && !w.p.busy() && w.at.is_none()
+}
+
+test "another song starts at its start; one that ended has no place" {
+    let w = started(2)
+    w.goes(42.0)
+    w.p.play(1)
+    w.rest(0.3)
+    w.p.stop()
+    w.p.play_pause()
+    w.rest(0.3)
+    assert w.log == ["start row2", "start row1", "stop", "start row1"]
+    // a service that died in the middle of a song
+    w.goes(50.0)
+    w.at = .None
+    w.look()
+    w.log.clear()
+    w.p.play_pause()
+    w.rest(0.3)
+    assert w.log == ["start row1", "seek 50.0"]
+    w.p.play(3)
+    w.rest(0.3)
+    w.goes(98.0)
+    w.at = .None
+    w.look()
+    w.rest(0.3)
+    let t = w.p.list.rows[3].track.clone()
+    assert !w.p.busy() && w.p.starts_at(t) == 0.0 && fresh(w.settings.clone()).p.starts_at(t) == 0.0
+    w.p.play_pause()
+    w.rest(0.3)
+    assert w.log[w.log.len() - 1] == "start row3"
+}
+
+test "the song that plays, asked for again, plays on" {
+    let w = started(2)
+    w.goes(42.0)
+    w.hangs.insert("/m/before.wav", 1.0)
+    w.p.play_songs(["/m/before.wav"])
+    w.p.play(2)
+    w.rest(2.0)
+    assert w.log == ["start row2"] && w.p.message.is_none() && w.playing() == "row2"
+    // paused, too
+    w.goes(43.0, "paused")
+    w.p.play(2)
+    w.rest(0.3)
+    assert w.log == ["start row2", "resume"] && !w.p.paused()
+    // another computer took the receiver: the song takes it back, and goes on
+    w.link = "READY"
+    w.goes(44.0)
+    w.log.clear()
+    w.p.play(2)
+    w.rest(0.3)
+    assert w.log == ["start row2", "seek 44.0"]
+    // paused, it needs no new start for that
+    w.goes(45.0, "paused")
+    w.log.clear()
+    w.p.play(2)
+    w.rest(0.3)
+    assert w.log == ["resume"]
+}
+
+test "if the place can't be found, the song still starts" {
+    let w = started(2)
+    w.no_seek = true
+    w.goes(42.0)
+    w.p.stop()
+    w.log.clear()
+    w.p.play_pause()
+    w.rest(0.3)
+    assert w.log == ["stop", "start row2", "seek 42.0"] && w.at == .Some(2) && w.p.busy() && w.p.message.is_none()
+}
+
+test "nothing is asked while nobody looks, but a song that starts is noticed" {
+    let w = clicked()
+    w.p.watched = false
+    w.p.look()
+    assert w.p.todo().is_empty()
+    w.p.play(1)
+    w.rest(0.5)
+    assert w.p.status.player.is_some() && w.at == .Some(1)
+    // the receivers and networks every second time, and right after a command
+    let slow: Vec<bool> = []
+    for i in 0u64..5 {
+        if i == 2 { w.p.told("play pause", .None) } else { w.p.look() }
+        for d in w.p.todo() { if d is .Look(k) { slow.push(k.slow) } }
+    }
+    assert slow[2] && slow[0] != slow[1] && !slow[3] && slow[4]
+}
+
+// ---- Pause while a song is on its way: the last press counts, whenever it comes ----
+
+test "Pause while the first song loads: it waits at its start until Play" {
+    let w = clicked()
+    w.sending = 0.4
+    w.p.play(2)
+    assert w.p.plays()
+    w.rest(0.1)
+    w.p.play_pause()
+    assert !w.p.plays()
+    w.rest(0.9)
+    assert rests_at(w, 2, "paused") && w.pos == 0.0
+    w.p.play_pause()
+    w.rest(0.9)
+    assert rests_at(w, 2, "playing")
+    // Pause, then Play before it has loaded
+    let v = clicked()
+    v.sending = 0.4
+    v.p.play(2)
+    v.rest(0.1)
+    v.p.play_pause()
+    v.p.play_pause()
+    v.rest(0.9)
+    assert rests_at(v, 2, "playing")
+}
+
+test "a media key or the phone pauses it too, at its place" {
+    let w = started(2)
+    w.goes(42.0)
+    w.p.stop()
+    w.rest(0.2)
+    w.sending = 0.4
+    w.p.play_pause()
+    w.rest(0.1)
+    w.p.run("play pause")
+    w.rest(0.9)
+    assert rests_at(w, 2, "paused") && w.pos == 42.0
+    for x in [(0.0f64, 0.1f64), (0.1, 0.1), (0.1, 0.6), (0.6, 0.1)] {
+        let v = clicked()
+        v.sending = 0.4
+        v.p.play(2)
+        v.rest(x.0)
+        v.p.run("play pause")
+        v.rest(x.1)
+        v.p.run("play pause")
+        v.rest(0.9)
+        // twice is Pause
+        assert rests_at(v, 2, "paused")
+    }
+}
+
+test "Pause while an old song still plays is for the new one, and the old one is silent at once" {
+    for again in [false, true] {
+        let w = started(1)
+        // something slow is in the line
+        w.line = w.t + 0.4
+        w.p.play(2)
+        w.rest(0.1)
+        w.p.play_pause()
+        if again { w.p.play_pause() }
+        w.rest(0.9)
+        assert rests_at(w, 2, if again { "playing" } else { "paused" })
+        assert w.log[..3] == ["start row1", "pause", "start row2"]
+    }
+}
+
+test "a click on the paused song is Play; another song after Pause plays; Stop after Pause stops it" {
+    for then in 0u64..3 {
+        let w = clicked()
+        w.sending = 0.4
+        w.p.play(2)
+        w.rest(0.1)
+        w.p.run("play pause")
+        if then == 2 { w.p.stop() } else { w.p.play(2 + then) }
+        w.rest(1.3)
+        if then == 2 { assert !w.p.busy() && w.at.is_none() && w.log[w.log.len() - 1] == "stop" } else { assert rests_at(w, 2 + then, "playing") }
+    }
+}
+
+test "an album is read after Pause: it waits too, and the old song is silent at once" {
+    for old in [false, true] {
+        let w = clicked()
+        if old {
+            w.p.play(1)
+            w.rest(0.3)
+        }
+        w.hangs.insert("/m/slow.wav", 1.0)
+        w.p.play_songs(["/m/first.wav", "/m/slow.wav"])
+        w.p.play_pause()
+        w.rest(0.0)
+        assert !old || w.log == ["start row1", "pause"]
+        w.rest(2.0)
+        assert rests_at(w, if old { 2 } else { 0 }, "paused") && w.playing() == "first"
+        w.p.play_pause()
+        w.rest(0.9)
+        assert w.playing() == "first" && !w.p.paused()
+    }
+}
+
+test "after a restart the last song waits as well" {
+    let w = started(1)
+    w.p.stop()
+    w.rest(0.1)
+    let q = fresh(w.settings.clone())
+    q.sending = 0.4
+    q.p.play_pause()
+    q.p.play_pause()
+    q.rest(0.9)
+    assert q.p.paused() && q.state == "paused" && q.playing() == "row1"
+}
+
+test "an output that goes away: its message, and Play starts the same song" {
+    let w = clicked()
+    w.p.play_to(.Some("dac"))
+    w.p.play(1)
+    w.rest(0.3)
+    w.goes(20.0)
+    let k = Ticket { n: 100, asked: w.p.asked, line: w.p.line, here: .Some("dac"), slow: false, done: .None }
+    let own = Status { trouble: "My DAC isn't connected.", trouble_at: 7, player: .None }
+    w.p.answered(k, .Some(.{ player: .None }), .Some(own.clone()))
+    assert w.p.message == .Some("My DAC isn't connected.") && !w.p.busy() && stopped(w) == id(w, 1)
+    // said once
+    w.p.message = .None
+    k.n += 1
+    w.p.answered(k, .Some(.{ player: .None }), .Some(own))
+    assert w.p.message.is_none()
+    w.log.clear()
+    w.p.play_pause()
+    w.rest(0.3)
+    assert w.log == ["start row1", "seek 20.0"]
+}
+
+priv fn quality(json: str, song: Option<str> = .None, dithers: bool = true) -> str {
+    let s = Status.parse("{\"ok\":true,\"volume\":0.5,\"player\":$json}") ?? Status { player: .None }
+    if s.player is .Some(p) { p.quality(move song.clone(), dithers) ?? "none" } else { "bad" }
+}
+
+test "a status counts only if nothing changed since" {
+    let w = started(1)
+    w.goes(10.0)
+    let old = Ticket { n: 100, asked: w.p.asked, line: w.p.line, here: .None, slow: false, done: .None }
+    let says = Status { state: "STREAMING", player: .Some(.{ state: "playing", index: 4, position_s: 77.0, duration_s: 100.0, format: .None }) }
+    for change in 0u64..4 {
+        let k = old.clone()
+        if change == 0 { k.asked -= 1 } else if change == 1 { k.line -= 1 } else if change == 2 { k.here = .Some("dac") } else { k.n = 0 }
+        w.p.answered(k, .Some(says.clone()), .None)
+        assert w.playing() == "row1" && w.p.starts_at(w.p.list.rows[1].track) == 10.0
+    }
+    w.p.answered(old, .Some(says), .None)
+    assert w.playing() == "row3" && w.p.list.at() == .Some(3)
+}
+
+test "a song that began while an album is being read is the one that plays" {
+    let w = fresh()
+    let _ = w.p.list.choose(w.songs(["/x/01.wav", "/y/01.wav"]), 0, .Picked)
+    w.sending = 0.4
+    w.p.play(1)
+    w.rest(0.1)
+    w.hangs.insert("/m/slow.wav", 5.0)
+    w.p.play_songs(["/m/slow.wav"])
+    w.rest(1.0)
+    assert w.log == ["start 01"] && w.p.playing() == .Some(w.p.list.rows[1].track.clone())
+}
+
+test "near the end of a song: the next one is read, the look comes sooner, and the app stays awake" {
+    let w = started(1)
+    w.goes(50.0)
+    assert w.did == ["awake true"]
+    w.goes(85.0)
+    w.goes(86.0)
+    // the player has all four songs, and goes on by itself
+    assert w.did.len() == 1
+    w.p.play(3)
+    w.rest(0.0)
+    let _ = w.p.list.choose(w.songs(["/m/next.wav"]), 0, .Picked)
+    w.goes(85.0)
+    w.goes(86.0)
+    w.goes(98.9)
+    w.goes(98.9)
+    assert w.did == ["awake true", "warm /m/next.wav 15.00", "soon 0.30"]
+    w.rest(0.31)
+    w.goes(99.9)
+    assert w.did.len() == 4
+    w.rest(0.3)
+    assert w.did[4] == "soon 0.10"
+    w.p.stop()
+    w.take()
+    assert w.did[w.did.len() - 1] == "awake false"
+}
+
+test "radio: the buttons are the station's, and a pause keeps the media keys" {
+    let w = clicked()
+    let s = Station { id: "1", name: "a/b", url: "http://127.0.0.1:9/x", place: "Far", codec: "MP3", kbits: 128, others: .None }
+    let t = Track.of_station(s)
+    assert t.path == "/dev/null/a-b" && t.title == "a/b" && t.artist == "Far" && t.format == "MP3"
+    w.p.starting = .Some(t.clone())
+    w.p.radio = true
+    w.p.run("play next")
+    w.p.run("play prev")
+    w.p.run("play resume")
+    w.p.run("play pause")
+    w.take()
+    assert w.did == ["station a/b 1", "station a/b -1", "hush"] && w.p.rests && !w.p.busy() && w.p.shown() == .Some(t.clone())
+    // paused: the keys are still its, and don't start the list
+    w.p.run("play pause")
+    w.p.run("play next")
+    w.p.run("play toggle")
+    w.p.play_pause()
+    w.take()
+    assert w.did[3..] == ["station a/b 1", "station a/b", "station a/b"]
+    // it is there after a restart, without the song it played then
+    let q = fresh(w.settings.clone())
+    assert q.p.last == .Some(t) && q.p.starts_at(shown(q)) == 0.0 && !q.p.away
+    // stopped, the media keys are the list's
+    w.p.stop()
+    w.p.run("play next")
+    w.rest(0.1)
+    assert w.did[6..] == ["awake true"] && last(w.log) == "start row0"
+}
+
+test "Plays.quality: what the play bar says" {
+    assert quality(r#"{"state":"loading","format":"S16_LE","rate":0}"#) == "none" && quality(r#"{"state":"loading"}"#) == "none"
+    assert quality(r#"{"format":"16-bit","rate":44100}"#) == "Bit-perfect · 16-bit / 44.1 kHz"
+    assert quality(r#"{"format":"24-bit packed","rate":96000,"dsd_rate":0,"dop":false,"bit_perfect":true}"#) == "Bit-perfect · 24-bit / 96 kHz"
+    let aac: Option<str> = .Some("AAC 44.1")
+    assert quality(r#"{"format":"24-bit","rate":44100,"bit_perfect":false}"#, aac) == "Not bit-perfect · AAC 44.1"
+    assert quality(r#"{"format":"24-bit","rate":44100,"bit_perfect":false}"#) == "Not bit-perfect · 44.1 kHz"
+    assert quality(r#"{"format":"24-bit","rate":44100,"plain":true}"#, aac) == "AAC 44.1" && quality(r#"{"format":"24-bit","rate":44100,"plain":true}"#) == "24-bit / 44.1 kHz"
+    // DSD: its own rate, and how it travels
+    assert quality(r#"{"format":"24-bit packed","rate":176400,"dsd_rate":2822400,"dop":true}"#) == "Bit-perfect · DSD64 · DoP"
+    assert quality(r#"{"format":"32-bit","rate":352800,"dsd_rate":11289600}"#) == "Bit-perfect · DSD256 · native DSD"
+    assert quality(r#"{"format":"24-bit","rate":176400,"dsd_rate":3072000,"bit_perfect":false}"#) == "DSD 3.072 MHz · Converted to PCM, 24-bit / 176.4 kHz"
+    // converted or turned down
+    let k = r#"{"format":"16-bit","rate":44100,"to_rate":44100,"to_bits":24,"loud":80,"crossfeed":true,"filter":true}"#
+    assert quality(k) == "Volume 80 % · Crossfeed · ETA Filter · Dithered to 24-bit / 44.1 kHz" && quality(k, .None, false).ends_with("Converted to 24-bit / 44.1 kHz")
+    assert quality(r#"{"format":"16-bit","rate":44100,"to_rate":192000,"to_bits":24}"#) == "Converted to 24-bit / 192 kHz"
+    assert quality(r#"{"format":"24-bit","rate":44100,"to_rate":176400,"to_bits":24}"#, aac) == "AAC · Converted to 24-bit / 176.4 kHz"
+    assert quality(r#"{"format":"24-bit","rate":44100,"to_rate":176400,"to_bits":24,"to_dsd":64}"#, aac) == "AAC · Converted to DSD64 · DoP"
+}
+
+// ---- the Mix list with a player: tests/list_test.swift ----
+
+priv const ARTISTS: [str; 3] = ["Bright Cartography", "Copper Fable", "Velvet Parallax"]
+priv fn library() -> Vec<Song> {
+    [Song { path: "/lib/s$i.wav", title: "s$i", artist: ARTISTS[i % 3].clone(), album: "${if i % 2 == 0 { "Atlas of Small Rooms" } else { "Ultramarine" }} ${i / 6}" } for i in 0u64..80]
+}
+priv fn album() -> Vec<str> { ["/a/album$i.wav" for i in 0u64..4] }
+
+/// A new player with a library of 80 songs, without the add-on, and its list.
+priv fn made(seed: u64 = 5) -> player.stage.World {
+    let w = player.stage.new(Map.new(), seed)
+    w.library = library()
+    w.p.more()
+    w.quiet()
+    w
+}
+/// The same, with its first song playing.
+priv fn on(seed: u64 = 5) -> player.stage.World {
+    let w = made(seed)
+    w.p.play_pause()
+    w.quiet()
+    w
+}
+priv fn differ(names: [str]) -> bool {
+    let s: Set<str> = Set.new()
+    for n in names { if !s.insert(n.clone()) { return false } }
+    true
+}
+priv fn last(log: [str]) -> str { if log.is_empty() { "" } else { log[log.len() - 1].clone() } }
+priv fn dice(w: player.stage.World) -> i64 { w.p.list.dice }
+
+test "without the add-on the library is shuffled, and it says so" {
+    let w = made()
+    let n = w.names()
+    assert n.len() == 25 && differ(n) && w.p.list.rows.all({ r => r.mood() == .Some(.Shuffle) }) && w.log.is_empty() && !w.p.busy()
+    assert w.p.mood == .Balanced
+    assert w.p.note == .Some("Mix needs ETA's add-on to pick songs that go together. Until it's installed, your library is shuffled.")
+    w.p.more()
+    w.p.more()
+    w.quiet()
+    assert w.names() == n
+    w.p.choose(.Shuffle)
+    w.quiet()
+    assert w.names() != n && w.p.note.is_none() && w.settings.lookup("etaMood") == .Some("shuffle")
+}
+
+test "a restart while songs are looked for keeps the list and its place" {
+    let w = on()
+    let n = w.names()
+    w.lag = 0.5
+    w.p.choose(.Shuffle)
+    w.take()
+    let q = fresh(w.settings.clone())
+    q.library = library()
+    assert q.names() == n && q.p.list.at() == .Some(0) && q.p.last.is_some() && q.p.list.question.is_none() && q.p.mood == .Shuffle
+    // the new list that wasn't finished is made then, once, by the same number
+    assert q.p.list.unfinished && dice(q) == dice(w)
+    q.p.play_pause()
+    q.quiet()
+    assert q.log == ["start ${n[0]}"] && q.names()[0] == n[0] && q.names() != n && !q.p.list.unfinished && dice(q) == dice(w)
+    assert !fresh(q.settings.clone()).p.list.unfinished
+    let bad = w.settings.clone()
+    bad.insert("etaList", "{\"rows\":3")
+    assert fresh(bad).p.list.rows.is_empty()
+}
+
+test "one song after the other" {
+    let w = on()
+    let n = w.names()
+    assert w.queue == [n[0].clone()] && [t.title.clone() for t in w.p.up_next(3)] == n[1..4].to_vec()
+    w.goes(99.0)
+    w.rest(0.4)
+    // it isn't cut off near its end
+    assert w.log.len() == 1
+    w.goes(99.9)
+    w.ends()
+    w.rest(0.3)
+    // at once, without waiting for the next look
+    assert w.log.len() == 2
+    w.quiet()
+    assert w.playing() == n[1] && w.outcomes == ["heard ${n[0]}"] && w.names() == n
+}
+
+test "Next is a skip, after which ETA chooses anew" {
+    let w = on()
+    let n = w.names()
+    w.goes(7.0)
+    w.p.run("play next")
+    w.quiet()
+    let m = w.names()
+    assert w.log == ["start ${n[0]}", "start ${n[1]}"] && w.outcomes == ["skipped ${n[0]}"] && w.p.heard == [Outcome { path: "/lib/${n[0]}.wav", kind: .Skip(7.0) }]
+    assert m[..2] == n[..2] && m != n && m.len() == 27 && differ(m)
+    // two quick clicks are two skips
+    w.p.run("play next")
+    w.p.run("play next")
+    w.quiet()
+    assert w.outcomes.len() == 3 && w.p.list.at() == .Some(3) && w.playing() == w.names()[3]
+}
+
+test "a click on a song changes nothing in the list, and is no skip" {
+    let w = on()
+    let n = w.names()
+    w.p.play(6)
+    w.p.play(6)
+    w.quiet()
+    assert w.log == ["start ${n[0]}", "start ${n[6]}"] && w.names() == n && w.outcomes.is_empty() && w.p.heard.is_empty()
+    w.goes(99.9)
+    w.ends()
+    w.quiet()
+    assert last(w.log) == "start ${n[7]}" && w.outcomes == ["heard ${n[6]}"] && w.p.heard[0].kind == .Listen
+    // near its end more songs join it, none twice
+    w.p.play(22)
+    w.quiet()
+    assert w.names().len() == 50 && w.names()[..25] == n && differ(w.names())
+}
+
+test "a new list below the song that plays" {
+    let w = on()
+    w.p.play(3)
+    w.quiet()
+    let n = w.names()
+    w.p.refresh()
+    assert w.p.list.renews()
+    w.quiet()
+    assert !w.p.list.renews() && w.names()[..4] == n[..4] && w.names() != n && w.log.len() == 2
+    // one that fails leaves the list as it was, and comes to rest
+    w.library = []
+    let was = w.names()
+    w.p.refresh()
+    w.quiet()
+    assert !w.p.list.renews() && w.names() == was && w.p.note == .Some("Your library has no music that can be played now.")
+}
+
+priv fn origin(w: player.stage.World, known: bool) -> Option<Page> { w.p.origin({ _ => known }) }
+
+test "where a song came from, for the cover in the play bar" {
+    let w = on()
+    assert origin(w, true) == .Some(.Mix)
+    w.p.play_songs(album(), 1, true)
+    w.quiet()
+    assert origin(w, true) == .Some(.Album) && origin(w, false) == .Some(.Mix)
+    w.p.stop()
+    w.rest(0.0)
+    assert origin(w, true) == .Some(.Album)
+    let q = fresh(w.settings.clone())
+    assert q.p.last.is_some() && origin(q, true) == .Some(.Album)
+    q.p.play_songs(["/a/album3.wav"])
+    q.quiet()
+    // a dropped song stands in Mix
+    assert origin(q, true) == .Some(.Mix)
+    // the last song of an earlier version: its album, if there is one
+    let old = w.settings.clone()
+    let _ = old.remove("etaList")
+    let r = fresh(old)
+    assert origin(r, true) == .Some(.Album) && origin(r, false) == .Some(.Mix)
+    r.p.last = .Some(Track.of_station(.{ id: "1", name: "x", url: "http://127.0.0.1:9/x", others: .None }))
+    assert origin(r, true) == .Some(.Stations) && origin(fresh(), true).is_none()
+}
+
+test "Previous" {
+    let w = on()
+    let n = w.names()
+    w.p.play(1)
+    w.quiet()
+    w.p.run("play prev")
+    w.quiet()
+    assert w.p.list.at() == .Some(0) && w.playing() == n[0] && w.p.up_next(1)[0].title == n[1]
+    // what the player has doesn't change, whatever is chosen
+    w.p.choose(.Shuffle)
+    w.quiet()
+    assert w.names()[..2] == n[..2] && w.names() != n
+    w.p.run("play next")
+    w.quiet()
+    assert w.p.list.at() == .Some(1) && last(w.log) == "next"
+    // after a Stop it has nothing
+    w.p.run("play prev")
+    w.quiet()
+    w.p.stop()
+    w.p.refresh()
+    w.quiet()
+    assert w.names()[0] == n[0] && w.names()[1] != n[1]
+}
+
+test "an album plays whole and in order, then the list goes on" {
+    let w = on()
+    let n = w.names()
+    w.p.play_songs(album(), 1)
+    w.quiet()
+    let whole = n.clone()
+    for i in 0u64..4 { whole.insert(1 + i, "album$i")? }
+    assert last(w.log) == "start album1" && w.queue[w.queue.len() - 4..] == ["album0", "album1", "album2", "album3"] && w.names() == whole
+    w.p.run("play next")
+    w.p.run("play next")
+    w.quiet()
+    assert w.log[w.log.len() - 2..] == ["next", "next"] && w.playing() == "album3" && w.outcomes.is_empty()
+    w.p.run("play next")
+    w.quiet()
+    assert w.playing() == n[1] && last(w.log) == "start ${n[1]}" && w.p.list.at() == .Some(5) && w.outcomes.is_empty()
+
+    // four quick clicks go through the album and on
+    let v = on()
+    v.p.play_songs(album())
+    v.quiet()
+    for _ in 0u64..4 { v.p.run("play next") }
+    v.quiet()
+    assert v.playing() == v.names()[5] && v.names()[5] == n[1] && last(v.queue) == n[1]
+
+    // another song of the album that plays: it isn't in the list twice, and by itself it goes on, too
+    let u = on()
+    u.p.play_songs(album())
+    u.quiet()
+    u.p.play_songs(album(), 2)
+    u.quiet()
+    assert u.names().len() == 29 && last(u.log) == "start album2"
+    for _ in 0u64..2 {
+        u.goes(99.9)
+        u.ends()
+        u.look()
+    }
+    u.quiet()
+    assert last(u.log) == "start ${n[1]}"
+}
+
+test "an album that can't be started leaves the song and the list as they were" {
+    let w = on()
+    let n = w.names()
+    w.fails = true
+    w.p.play_songs(album())
+    w.quiet()
+    assert w.playing() == n[0] && w.names() == n && w.p.list.at() == .Some(0) && w.p.message == .Some("can't open this song")
+    w.p.run("play next")
+    w.quiet()
+    assert w.playing() == n[0] && w.p.list.at() == .Some(0)
+}
+
+test "files that are gone are passed over, and songs that can't be played there, but not for ever" {
+    let w = on()
+    let n = w.names()
+    for i in 1u64..3 { let _ = w.gone.insert("/lib/${n[i]}.wav") }
+    w.goes(99.9)
+    w.ends()
+    w.rest(1.0)
+    w.quiet()
+    assert last(w.log) == "start ${n[3]}" && w.log.len() == 2 && w.p.message.is_none() && !w.names().contains(n[1]) && !w.names().contains(n[2])
+    let v = made()
+    let m = v.names()
+    for i in 1u64..3 { let _ = v.mute.insert(m[i].clone()) }
+    v.p.play_pause()
+    v.quiet()
+    v.p.play(1)
+    v.rest(1.0)
+    v.quiet()
+    assert v.playing() == m[3] && v.outcomes.is_empty()
+    for s in v.library { let _ = v.mute.insert(s.title.clone()) }
+    v.p.run("play next")
+    v.rest(1.0)
+    v.quiet()
+    assert !v.p.busy() && v.log.len() < 12
+}
+
+test "a folder that leaves the library takes its songs out of what is to come" {
+    let w = on()
+    w.p.remove("/lib")
+    assert w.names().len() == 1 && w.log.len() == 1
+    w.quiet()
+    assert w.names().len() > 5
+}
+
+test "Stop in the last seconds: nothing follows. Paused, it waits" {
+    let w = on()
+    let n = w.names()
+    w.goes(99.9)
+    w.p.stop()
+    w.rest(0.4)
+    w.look()
+    assert w.log == ["start ${n[0]}", "stop"] && !w.p.busy() && w.p.list.at() == .Some(0)
+    w.p.play_pause()
+    w.quiet()
+    assert w.log[2] == "start ${n[0]}"
+    w.p.run("play toggle")
+    w.quiet()
+    w.goes(99.9, "paused")
+    w.rest(0.3)
+    assert w.p.paused() && w.p.list.at() == .Some(0) && w.outcomes.is_empty()
+}
+
+test "an empty library has no list, and is looked through once" {
+    let w = fresh()
+    w.p.play_pause()
+    w.rest(0.5)
+    assert w.reads <= 2 && w.p.list.question.is_none() && !w.p.busy() && w.p.list.rows.is_empty() && w.p.note.is_some()
+    w.p.play_songs(["/a/album0.wav"])
+    w.quiet()
+    w.goes(99.9)
+    w.ends()
+    w.rest(1.0)
+    w.quiet()
+    // a song without a library ends in silence, and starts anew the next time
+    assert !w.p.busy() && w.log == ["start album0"] && w.p.starts_at(w.p.list.rows[0].track) == 0.0
+}
+
+test "Next before there is a next song: this one plays on, or waits" {
+    for pause in [false, true] {
+        let w = on()
+        w.lag = 0.3
+        w.p.remove("/lib")
+        for _ in 0u64..3 { w.p.run("play next") }
+        if pause { w.p.play_pause() }
+        assert w.playing() == w.names()[0] && w.p.busy() && w.p.plays() != pause
+        w.rest(1.0)
+        w.quiet()
+        // pressed three times it is one skip
+        assert w.p.list.at() == .Some(1) && w.outcomes.len() == 1 && w.p.paused() == pause && (!pause || w.log[1] == "pause")
+        if pause {
+            w.p.play_pause()
+            w.quiet()
+            assert w.p.plays() && w.p.list.at() == .Some(1)
+        }
+        w.p.remove("/lib")
+        w.p.run("play next")
+        w.p.stop()
+        w.quiet()
+        w.rest(0.4)
+        assert !w.p.busy() && last(w.log) == "stop"
+    }
+}
+
+priv fn feedback(r: Request) -> Vec<bool> { [o.kind is .Skip(_) for o in r.feedback] }
+
+test "the add-on is asked with what was played and skipped; until it answers, the library is shuffled" {
+    let w = fresh()
+    w.library = library()[40..].to_vec()
+    w.engine = .Some([Suggested { path: "/lib/s$i.wav", why: if i == 10 { [.Genre] } else { [] } } for i in 10u64..18])
+    w.lag = 0.3
+    w.p.more()
+    w.rest(0.3)
+    assert w.names().len() == 25 && w.p.list.question.clone().map({ move q => q.mood }) == .Some(.Balanced)
+    let first = w.names()[0].clone()
+    w.quiet()
+    let engine = ["s$i" for i in 10u64..18]
+    engine.insert(0, first.clone())?
+    assert w.names() == engine && w.p.note.is_none()
+    let ask = w.asked[0].clone()
+    assert ask.mood == .Balanced && ask.seed == "/lib/$first.wav" && ask.played == ["/lib/$first.wav"] && ask.count == 25
+    assert w.p.list.rows[1].why == [.Genre] && w.p.list.rows[2].why.is_empty()
+    w.p.play_pause()
+    w.quiet()
+    for _ in 0u64..2 {
+        w.p.run("play next")
+        w.quiet()
+    }
+    let then = w.asked[w.asked.len() - 1].clone()
+    assert feedback(then) == [true, true] && last(then.played) == "/lib/s11.wav" && differ(w.names())
+    // the engine's number is kept with the list, so that a restart asks with the same one
+    assert then.dice == dice(w) && dice(fresh(w.settings.clone())) == then.dice
+    let n = w.names()
+    let said = w.log.clone()
+    w.p.refresh()
+    let q = w.p.list.question.clone()
+    w.p.refresh()
+    assert w.p.list.renews() && w.p.list.question == q
+    w.quiet()
+    assert !w.p.list.renews() && w.asked[w.asked.len() - 1].dice != then.dice && w.log == said && w.names()[..3] == n[..3]
+    w.p.choose(.Calm)
+    w.quiet()
+    assert w.asked[w.asked.len() - 1].mood == .Calm && w.playing() == "s11" && w.log.len() == 3
+}
+
+test "four moods in a row don't start four searches" {
+    let w = on()
+    w.engine = .Some([Suggested { path: "/lib/s$i.wav", why: [] } for i in 10u64..18])
+    w.lag = 0.3
+    for m in [Mood.Calm, .Energetic, .Calm, .Balanced] {
+        w.p.choose(m)
+        w.rest(0.01)
+    }
+    w.quiet()
+    assert [r.mood for r in w.asked] == [Mood.Calm, .Balanced] && w.p.list.rows[1].mood() == .Some(.Balanced)
+    // one that has its answer from the shuffle isn't asked again
+    w.p.choose(.Calm)
+    w.p.choose(.Energetic)
+    w.p.choose(.Shuffle)
+    w.quiet()
+    w.rest(1.0)
+    assert w.asked.len() == 3
+}
+
+test "three songs go on for ever, none twice in a row" {
+    let w = fresh()
+    w.library = library()[..3].to_vec()
+    w.p.more()
+    w.quiet()
+    w.p.play_pause()
+    w.quiet()
+    for _ in 0u64..8 {
+        w.p.run("play next")
+        w.quiet()
+    }
+    let n = w.names()
+    assert w.p.list.at() == .Some(8) && w.p.status.player.is_some()
+    for i in 1..n.len() { assert n[i] != n[i - 1] }
+}
+
+@derive(Show)
+struct Broken {
+    seed: u64
+    what: str
+}
+
+/// Random clicks while songs end and answers are slow. Whatever happens: no song is cut off unless somebody asked for another one, what plays is
+/// what the list says, and the list's next song follows.
+priv fn clicks(seed: u64) -> u64 fails { Broken } {
+    let r = std.rand.seeded(seed)
+    let w = player.stage.new(Map.new(), seed)
+    w.library = library()
+    w.lag = [0.0f64, 0.005, 0.06][r.below(3)]
+    w.slow = [0.0f64, 0.02, 0.08][r.below(3)]
+    w.runs = true
+    w.every = 0.2
+    w.add(0.0, .Timer)
+    w.p.more()
+    w.rest(0.1)
+    w.p.play_pause()
+    let followed: u64 = 0
+    for _ in 0u64..6 {
+        for _ in 0..1 + r.below(5) {
+            w.rest(r.below(30).to_f64() / 100.0)
+            let op = r.below(12)
+            let on = w.p.status.player.is_some()
+            w.may += 1
+            if op < 5 { if on { w.p.run("play next") } } else if op == 5 { if on { w.p.run("play prev") } } else if op == 6 {
+                if on {
+                    w.p.run("play toggle")
+                    w.rest(0.1)
+                    if w.p.paused() { w.p.run("play toggle") }
+                }
+            } else if op < 9 { w.p.choose(.Shuffle) } else if op == 9 { w.p.play(r.below(w.p.list.rows.len())) } else if op == 10 {
+                let i = r.below(60)
+                w.p.play_songs(["/lib/s${i + k}.wav" for k in 0u64..3], r.below(3))
+            } else {
+                w.p.stop()
+                w.rest(0.05)
+                w.p.play_pause()
+            }
+        }
+        for _ in 0u64..200 {
+            w.rest(0.02)
+            if w.is_quiet() { break }
+        }
+        w.rest(0.3)
+        if w.p.paused() { w.p.run("play resume") }
+        w.p.message = .None
+        w.may = 0
+        if w.plays().is_none() && !w.p.busy() {
+            w.p.play_pause()
+            w.rest(0.3)
+        }
+        // now nobody clicks: each song plays to its end, and the one below it follows
+        for _ in 0u64..2 {
+            for _ in 0u64..100 {
+                // paused: a song that ends before its Play is seen isn't followed, as in 2.8.1
+                if w.is_quiet() && !w.p.paused() && w.plays() == .Some(w.playing()) { break }
+                w.rest(0.01)
+            }
+            let .Some(was) = w.plays() else { continue }
+            if w.p.paused() { continue }
+            let .Some(at) = w.p.list.at() else { fail Broken { seed, what: "the list is nowhere" } }
+            if w.names()[at] != was { fail Broken { seed, what: "$was plays, not ${w.names()[at]}" } }
+            let .Some(f) = w.p.list.following() else { continue }
+            let want = w.names()[f].clone()
+            // the listener chose the same song again: one can't see where it begins
+            if want == was { continue }
+            let now: Option<str> = .None
+            for _ in 0u64..800 {
+                now = w.plays()
+                if now.is_some() && now != .Some(was.clone()) { break }
+                w.rest(0.005)
+            }
+            if now != .Some(want.clone()) { fail Broken { seed, what: "after $was came ${now ?? "nothing"}, not $want" } }
+            followed += 1
+        }
+        if !w.cut.is_empty() { fail Broken { seed, what: "cut off: ${std.text.join(w.cut, ", ")}" } }
+    }
+    w.p.stop()
+    w.every = 1000.0
+    w.rest(3.0)
+    if w.opened != 0 || w.p.busy() { fail Broken { seed, what: "${w.opened} files are left open" } }
+    followed
+}
+
+test "random clicks: no song is cut off, and the list's next song follows" {
+    let followed: u64 = 0
+    for seed in 0u64..2000 {
+        match (try clicks(seed)) {
+            .Ok(n) => followed += n
+            .Err(e) => { assert "seed ${e.seed}: ${e.what}" == "" }
+        }
+    }
+    assert followed > 15_000
+}

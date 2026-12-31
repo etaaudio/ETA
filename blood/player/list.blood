@@ -1,0 +1,316 @@
+/// The list that ETA makes, shown as Mix: what was played, what plays, then what comes: first what the listener chose, whole and in order,
+/// then ETA's own choices. Nobody edits it.
+///
+/// The player can't add to its queue, and a new one starts its song from the beginning. So it never gets a song that may still change: an
+/// album or a few songs of the listener's own go to it whole, and ETA's choices one at a time ([[List.batch]]). Only what comes after those
+/// can change. ETA is asked one question at a time, and each has a number: an answer that is late, or comes twice, changes nothing.
+namespace player
+
+@derive(Copy, Eq, Show)
+pub enum Mood { Calm, Balanced, Energetic, Shuffle }
+
+pub const MOODS: [Mood; 4] = [.Calm, .Balanced, .Energetic, .Shuffle]
+
+/// As the settings, the add-on and the listening log have it.
+pub fn Mood.word(m: Mood) -> str { match m { .Calm => "calm", .Balanced => "balanced", .Energetic => "energetic", .Shuffle => "shuffle" } }
+pub fn Mood.title(m: Mood) -> str { match m { .Calm => "Calm", .Balanced => "Balanced", .Energetic => "Energetic", .Shuffle => "Shuffle library" } }
+pub fn Mood.parse(s: str) -> Option<Mood> { MOODS.find_index({ m => m.word() == s }).map({ move i => MOODS[i] }) }
+
+/// Why the add-on chose a song. What this version doesn't know is passed over.
+@derive(Copy, Eq, Show)
+pub enum Why { Genre, Tempo, Mood }
+
+pub fn Why.word(w: Why) -> str { match w { .Genre => "same_genre", .Tempo => "near_tempo", .Mood => "mood_tempo" } }
+pub fn Why.said(w: Why) -> str { match w { .Genre => "Same genre", .Tempo => "Near tempo", .Mood => "Tempo fits the mood" } }
+pub fn Why.parse(s: str) -> Option<Why> {
+    match s { "same_genre" => .Some(.Genre), "near_tempo" => .Some(.Tempo), "mood_tempo" => .Some(.Mood), _ => .None }
+}
+
+/// Where a song came from: the cover in the play bar leads back there.
+@derive(Copy, Eq, Show)
+pub enum From {
+    /// ETA chose it by this mood; the others are the listener's own.
+    Mix(Mood)
+    Album
+    /// Dropped, or found by the search.
+    Picked
+}
+
+@derive(Eq, Show)
+pub struct Row {
+    pub track: Track
+    pub from: From = .Picked
+    pub why: Vec<Why> = []
+}
+
+/// The mood that ETA chose it by; none: the listener's own choice.
+pub fn Row.mood(r: Row) -> Option<Mood> { if r.from is .Mix(m) { .Some(m) } else { .None } }
+
+@derive(Eq, Show)
+pub struct Question {
+    pub number: u64
+    pub mood: Mood
+    /// Other songs for those that ETA chose before; else more of them.
+    pub fresh: bool
+    /// The library's shuffle, as the engine had no answer.
+    pub instead: bool
+    /// The paths of all songs before the first answer, the oldest first.
+    pub played: Vec<str>
+    /// The last of them.
+    pub after: Option<u64>
+}
+
+/// Fewer than these to come: more are asked for.
+pub const FEW: u64 = 5
+/// So many stay that were played.
+const MOST: u64 = 100
+/// What the player takes at once.
+const BATCH: u64 = 200
+
+pub struct List {
+    pub rows: Vec<Row>
+    /// The song that plays, is on its way, or played last.
+    pub now: Option<u64>
+    /// The songs the player has, in its order.
+    pub given: Vec<Track>
+    /// Still without an answer.
+    pub question: Option<Question>
+    /// The engine's: the same question gets the same songs again, also after a crash.
+    pub dice: i64
+    /// A new list was being made when the player ended: the same question is asked again.
+    pub unfinished: bool
+    priv revision: u64
+    priv ids: u64
+}
+
+/// The engine's number, for a new question: 1 to 2^31 - 1.
+pub fn roll(mut r: std.rand.Rng) -> i64 { r.range_i64(1, 0x7FFF_FFFF) }
+
+pub fn List.new(dice: i64) -> List { List { rows: [], now: .None, given: [], question: .None, dice, unfinished: false, revision: 0, ids: 0 } }
+
+/// Its place in the list.
+pub fn List.row(l: List, id: u64) -> Option<u64> { l.rows.find_index({ r => r.track.id == id }) }
+pub fn List.at(l: List) -> Option<u64> { if l.now is .Some(id) { l.row(id) } else { .None } }
+/// The first row after the song that plays.
+pub fn List.next(l: List) -> u64 { if l.at() is .Some(i) { i + 1 } else { 0 } }
+
+/// The row that comes next, of those that can be played.
+pub fn List.following(l: List) -> Option<u64> {
+    for i in l.next()..l.rows.len() { if l.rows[i].track.playable { return .Some(i) } }
+    .None
+}
+
+/// Whether the player goes on by itself to the song that comes next here.
+pub fn List.led(l: List) -> bool {
+    let (.Some(now), .Some(f)) = (l.now, l.following()) else { return false }
+    let .Some(i) = l.given.find_index({ t => t.id == now }) else { return false }
+    i + 1 < l.given.len() && l.given[i + 1].id == l.rows[f].track.id
+}
+
+pub fn List.plays(mut l: List, id: u64) {
+    let .Some(i) = l.row(id) else { return }
+    if l.now == .Some(id) { return }
+    l.now = .Some(id)
+    if i > MOST { l.rows.drop_front(i - MOST) }
+}
+
+/// Puts these in the place of the rows from `at` on. Each gets a number of its own.
+priv fn List.put(mut l: List, at: u64, move new: Vec<Row>) {
+    l.rows.truncate(at)
+    for row in move new {
+        l.ids += 1
+        let r = row
+        r.track.id = l.ids
+        l.rows.push(move r)
+    }
+}
+
+/// The listener's own choice comes right after the song that plays, in place of an earlier one that isn't over. ETA's choices stay below
+/// it. The row to play.
+pub fn List.choose(mut l: List, songs: [Track], from: u64, kind: From) -> u64 {
+    let at = l.next()
+    let rest = l.rows.slice(at, l.rows.len()).filter({ r => r.mood().is_some() })
+    l.put(at, [Row { track: t.clone(), from: kind } for t in songs])
+    l.rows.append_move(move rest)
+    at + from
+}
+
+/// Where these songs begin, if they are what the listener chose last and one of them is the song that plays.
+pub fn List.stands(l: List, paths: [str]) -> Option<u64> {
+    let .Some(at) = l.at() else { return .None }
+    let n = paths.len()
+    for i in (at + 1).saturating_sub(n)..at + 1 {
+        if i + n > l.rows.len() { break }
+        let same = true
+        for k in 0..n { same = same && l.rows[i + k].mood().is_none() && l.rows[i + k].track.path == paths[k] }
+        if same { return .Some(i) }
+    }
+    .None
+}
+
+/// The last choice couldn't be played, and the song before it plays on. ETA may have answered meanwhile: its songs stay.
+pub fn List.back(mut l: List, old: List) {
+    let rows = old.rows.slice(0, old.open())
+    let there = rows.len()
+    let own = l.rows.len()
+    while own > 0 && l.rows[own - 1].mood().is_some() { own -= 1 }
+    for r in l.rows[own..] { if !rows[..there].any({ o => o.track.id == r.track.id }) { rows.push(r.clone()) } }
+    l.rows = rows
+    l.now = old.now
+}
+
+/// What the player gets to play this row: with the songs before it, for Previous, and none after it that may still change. And its place
+/// among them.
+pub fn List.batch(l: List, row: u64) -> (Vec<Track>, u64) {
+    let from = row.saturating_sub(50)
+    let end = row + 1
+    if l.rows[row].mood().is_none() { while end < std.num.min(l.rows.len(), from + BATCH) && l.rows[end].mood().is_none() { end += 1 } }
+    let songs: Vec<Track> = []
+    let start: u64 = 0
+    for i in from..end {
+        if i == row { start = songs.len() }
+        if i == row || l.rows[i].track.playable { songs.push(l.rows[i].track.clone()) }
+    }
+    (songs, start)
+}
+
+/// The first row that may change: below what plays, what the player has and what the listener chose.
+priv fn List.open(l: List) -> u64 {
+    let i = l.rows.len()
+    let least = l.next()
+    while i > least && l.rows[i - 1].mood().is_some() && !l.given.any({ t => t.id == l.rows[i - 1].track.id }) { i -= 1 }
+    i
+}
+
+/// How many of ETA's choices are still to come.
+pub fn List.ahead(l: List) -> u64 { l.rows.len() - l.open() }
+
+/// Whether a new list is being made.
+pub fn List.renews(l: List) -> bool { l.question is .Some(q) && q.fresh }
+
+/// The question to ask, if there is one: not for more while an answer is on its way. dice: for other songs than the same question had before.
+pub fn List.ask(mut l: List, mood: Mood, fresh: bool, instead: bool = false, dice: Option<i64> = .None) -> Option<Question> {
+    if !fresh && l.question.is_some() { return .None }
+    if dice is .Some(d) { l.dice = d }
+    // nothing was ever played: the engine goes by the song that will be
+    let kept = std.num.max(if fresh { l.open() } else { l.rows.len() }, std.num.min(1, l.rows.len()))
+    l.revision += 1
+    l.unfinished = false
+    l.question = .Some(Question {
+        number: l.revision
+        mood
+        fresh
+        instead
+        played: [r.track.path.clone() for r in l.rows[..kept]]
+        after: if kept > 0 { .Some(l.rows[kept - 1].track.id) } else { .None }
+    })
+    l.question.clone()
+}
+
+/// False: another question was asked since, or this one has its answer. No songs: there was no answer.
+pub fn List.take(mut l: List, move new: Vec<Row>, number: u64) -> bool {
+    let .Some(q) = l.question.clone() else { return false }
+    if q.number != number { return false }
+    l.question = .None
+    let next = l.next()
+    let kept = l.rows.len()
+    if q.fresh {
+        let after = if q.mood != .Shuffle && q.after is .Some(id) && l.row(id) is .Some(i) { i + 1 } else { 0 }
+        kept = std.num.max(l.open(), after)
+    }
+    // played while they were looked for, and what is still to come
+    let asked: Set<str> = Set.new()
+    for p in q.played { let _ = asked.insert(p.clone()) }
+    let there: Set<str> = Set.new()
+    for i in 0..kept {
+        let p = l.rows[i].track.path.clone()
+        if i >= next || !asked.contains(p) { let _ = there.insert(p) }
+    }
+    let some: Vec<Row> = []
+    for r in move new { if there.insert(r.track.path.clone()) { some.push(r) } }
+    if some.is_empty() { return true }
+    l.revision += 1
+    l.put(kept, move some)
+    true
+}
+
+/// ETA's choices that can't be played any more.
+pub fn List.lose(mut l: List, gone: Row -> bool) {
+    if l.at() is .Some(i) && !l.given.any({ t => t.id == l.rows[i].track.id }) && gone(l.rows[i]) {
+        l.now = if i > 0 { .Some(l.rows[i - 1].track.id) } else { .None }
+        let _ = l.rows.try_remove(i)
+    }
+    let from = l.open()
+    let rest = l.rows.slice(from, l.rows.len()).filter({ r => !gone(r) })
+    l.rows.truncate(from)
+    l.rows.append_move(move rest)
+}
+
+// ---- kept for the next start ----
+
+/// With what a row shows, so that nothing has to be read from a NAS that is off. Words, as a newer version may have others.
+@derive(std.Json)
+struct Kept {
+    path: str
+    title: str
+    artist: str
+    album: str
+    format: str
+    seconds: f64
+    @std.Json(omit_empty: true) mood: Option<str>
+    /// An album.
+    @std.Json(omit_empty: true) whole: Option<bool>
+    @std.Json(omit_empty: true) why: Option<Vec<str>>
+}
+
+/// What the player had isn't in it: that is over then.
+@derive(std.Json)
+struct Saved {
+    rows: Vec<Kept>
+    dice: Option<i64>
+    @std.Json(omit_empty: true) renews: Option<bool>
+    @std.Json(omit_empty: true) at: Option<i64>
+}
+
+/// The setting `etaList`, as 2.8.1 writes and reads it.
+pub fn List.save(l: List) -> str {
+    let rows: Vec<Kept> = []
+    let at: Option<i64> = .None
+    for r in l.rows {
+        let now = l.now == .Some(r.track.id)
+        // one that can't be played would look as if it could
+        if !r.track.playable && !now { continue }
+        if now { at = .Some(rows.len().to_i64()) }
+        let t = r.track.clone()
+        rows.push(Kept {
+            path: t.path
+            title: t.title
+            artist: t.artist
+            album: t.album
+            format: t.format
+            seconds: t.seconds
+            mood: r.mood().map({ move m => m.word() })
+            whole: if r.from == .Album { .Some(true) } else { .None }
+            why: if r.why.is_empty() { .None } else { .Some(r.why.map({ w => w.word() })) }
+        })
+    }
+    std.json.encode(Saved { rows, dice: .Some(l.dice), renews: if l.renews() || l.unfinished { .Some(true) } else { .None }, at })
+}
+
+/// A damaged one fails: then a new list begins. dice: if none was saved.
+pub fn List.load(text: [u8], dice: i64) -> List fails { std.json.Bad } {
+    let s: Saved = std.json.decode_bytes(text)?
+    let l = List.new(s.dice ?? dice)
+    let rows: Vec<Row> = []
+    for k in s.rows {
+        let from: From = if k.mood is .Some(m) { .Mix(Mood.parse(m) ?? .Shuffle) } else if k.whole == .Some(true) { .Album } else { .Picked }
+        let why: Vec<Why> = []
+        if k.why is .Some(words) { for w in words { if Why.parse(w) is .Some(known) { why.push(known) } } }
+        let c = k.clone()
+        rows.push(Row { track: Track { path: c.path, title: c.title, artist: c.artist, album: c.album, format: c.format, seconds: c.seconds }, from, why })
+    }
+    l.put(0, move rows)
+    l.unfinished = s.renews == .Some(true)
+    if s.at is .Some(i) && i >= 0 && l.rows.get_view(i.to_u64()) is .Some(r) { l.now = .Some(r.track.id) }
+    l
+}

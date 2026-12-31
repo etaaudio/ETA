@@ -1,0 +1,185 @@
+/// What `eta play` plays, as the rest of the service sees it, and what its user asks for. Its thread is in play.blood.
+namespace etad
+
+/// What plays, and where.
+pub struct Playing {
+    pub active: bool
+    pub paused: bool
+    /// Asked for, but the receiver doesn't answer and plays on [SPEC 10.4].
+    pub pausing: bool
+    pub name: str
+    pub index: u64
+    pub count: u64
+    pub phys: Option<eta.format.Phys>
+    pub rate: u32
+    /// A DSD file's own rate, whatever it is sent as; else 0.
+    pub dsd_rate: u32
+    pub dop: bool
+    /// Bit-perfect: not a lossy or float file, nor DSD as PCM.
+    pub exact: bool
+    pub position_s: f64
+    pub duration_s: f64
+}
+
+pub fn Playing.new() -> Playing {
+    Playing {
+        active: false, paused: false, pausing: false, name: "", index: 0, count: 0, phys: .None, rate: 0, dsd_rate: 0, dop: false, exact: false, position_s: 0.0
+        duration_s: 0.0
+    }
+}
+
+/// Crossfeed can change it: it isn't DSD, as it is or as DoP.
+pub fn Playing.feedable(p: Playing) -> bool { !p.active || (!p.dop && p.phys != .Some(.Dsd32)) }
+
+/// One song of a stream that is sent ahead: where it begins there and in its file.
+@derive(Copy)
+pub struct Song {
+    pub pos: u64
+    pub from: u64
+    pub frames: u64
+    pub index: u64
+    pub dsd: u32
+    pub dop: bool
+    pub exact: bool
+}
+
+/// What the play thread tells, all at once.
+pub struct Shown {
+    /// False: the test signal.
+    pub files: bool
+    pub names: Vec<str>
+    pub index: u64
+    pub phys: Option<eta.format.Phys>
+    pub rate: u32
+    pub dsd: u32
+    pub dop: bool
+    pub exact: bool
+    /// The track's length, 0: not known.
+    pub frames: u64
+    /// Where it began in the stream; `.None` until its stream starts. And the track's frame there: not 0 after a jump or a pause.
+    pub began: Option<u64>
+    pub from: u64
+    /// Sent ahead [SPEC 10.4]: the songs in this stream.
+    pub songs: Vec<Song>
+    /// Since when a pause waits for the receiver's answer.
+    pub asked: Option<u64>
+}
+
+pub fn Shown.new() -> Shown {
+    Shown { files: false, names: [], index: 0, phys: .None, rate: 0, dsd: 0, dop: false, exact: false, frames: 0, began: .None, from: 0, songs: [], asked: .None }
+}
+
+/// The song at this place of the stream.
+pub fn Shown.song(s: Shown, pos: u64) -> u64 {
+    let i = s.songs.len().saturating_sub(1)
+    while i > 0 && s.songs[i].pos > pos { i -= 1 }
+    i
+}
+
+pub struct Player {
+    pub active: Atomic<bool>
+    pub stopping: Atomic<bool>
+    /// Reached: the stream may close. Only the play thread sets it.
+    pub paused: Atomic<bool>
+    /// The user wants it paused; the play thread follows.
+    pub hold: Atomic<bool>
+    /// The format is in the shared memory: control may open a stream for it.
+    pub published: Atomic<bool>
+    /// Tracks to go on or back, summed up.
+    pub skip: Atomic<i32>
+    /// ms into the track, or -1.
+    pub seek: Atomic<i64>
+    /// It comes through a pipe as it plays.
+    pub live: Atomic<bool>
+    pub files: Atomic<bool>
+    /// Published, and the stream for it hasn't begun.
+    pub fresh: Atomic<bool>
+    /// A new stream, at the place that is heard.
+    pub again: Atomic<bool>
+    /// `play album-queue`: a song's whole folder goes into memory.
+    pub queue: Atomic<bool>
+    pub shown: Mutex<Shown>
+}
+
+pub fn Player.new() -> Player {
+    Player {
+        active: Atomic.new(false), stopping: Atomic.new(false), paused: Atomic.new(false), hold: Atomic.new(false), published: Atomic.new(false)
+        skip: Atomic.new(0), seek: Atomic.new(-1), live: Atomic.new(false), files: Atomic.new(false), fresh: Atomic.new(false), again: Atomic.new(false)
+        queue: Atomic.new(true), shown: Mutex.new(Shown.new())
+    }
+}
+
+pub fn Player.is_active(p: Player) -> bool { p.active.load(.Acquire) }
+pub fn Player.ready(p: Player) -> bool { p.published.load(.Acquire) }
+pub fn Player.is_paused(p: Player) -> bool { p.paused.load(.Acquire) }
+/// A file whose stream hasn't begun: it may be sent ahead.
+pub fn Player.whole(p: Player) -> bool { p.files.load(.Acquire) && !p.live.load(.Acquire) && p.fresh.load(.Acquire) }
+
+pub fn Player.stop(p: Player) { p.stopping.store(true, .Release) }
+pub fn Player.pause(p: Player) { if p.is_active() { p.hold.store(true, .Release) } }
+pub fn Player.play_again(p: Player) { if p.is_active() { p.again.store(true, .Release) } }
+
+// These play, which ends standby: [[Control.play]] comes after them.
+pub fn Player.resume(p: Player) { p.hold.store(false, .Release) }
+/// The other of what was asked for last, reached or not. True: it plays.
+pub fn Player.toggle(p: Player) -> bool {
+    if !p.is_active() { return false }
+    let was = p.hold.load(.Acquire)
+    while true {
+        let (seen, done) = p.hold.compare_exchange(was, !was, .AcqRel, .Acquire)
+        if done { break }
+        was = seen
+    }
+    was
+}
+// A skip or a jump ends the pause before it, here and not when it is taken, so that a pause pressed after it counts.
+pub fn Player.skip_by(p: Player, by: i32) {
+    if !p.is_active() { return }
+    p.hold.store(false, .Release)
+    let _ = p.skip.fetch_add(by, .AcqRel)
+}
+pub fn Player.seek_to(p: Player, seconds: f64) {
+    if !p.is_active() || !(seconds >= 0.0) { return }
+    p.hold.store(false, .Release)
+    p.seek.store((std.f64.min(seconds, 1e9) * 1000.0).to_i64(), .Release)
+}
+
+pub fn Board.playing(w: Board, now: u64) -> Playing needs { Region } {
+    let o = Playing.new()
+    // stopped: whatever is still being put away doesn't play
+    if !w.play.is_active() || w.play.stopping.load(.Acquire) { return o }
+    let read = Region.get(w.shm, .ReadPos)
+    let hold = w.play.hold.load(.Acquire)
+    let ahead = w.songs.with { mut s => s.heard(now) }
+    w.play.shown.with { mut s =>
+        let rate = std.num.max(s.rate, 1).to_f64()
+        o.active = true
+        o.paused = hold
+        o.index = s.index
+        o.count = if s.files { s.names.len() } else { 1 }
+        o.phys = s.phys
+        o.rate = s.rate
+        o.dsd_rate = if s.files { s.dsd } else { 0 }
+        o.dop = o.dsd_rate != 0 && s.dop
+        o.exact = !s.files || s.exact
+        if s.rate != 0 {
+            o.duration_s = s.frames.to_f64() / rate
+            // what was sent is what the DAC is about to play
+            o.position_s = (read.saturating_sub(s.began ?? std.u64.MAX).saturating_add(s.from)).to_f64() / rate
+        }
+        if !s.songs.is_empty() {
+            // what the DAC plays, not what is decoded
+            let x = s.songs[s.song(ahead)]
+            o.index = x.index
+            o.dsd_rate = x.dsd
+            o.dop = x.dop
+            o.exact = x.exact
+            o.duration_s = x.frames.to_f64() / rate
+            o.position_s = ahead.wrapping_sub(x.pos).wrapping_add(x.from).to_f64() / rate
+            o.pausing = hold && s.asked is .Some(t) && now.wrapping_sub(t) > SECOND
+        }
+        o.name = s.names.get_cloned(o.index) ?? ""
+    }
+    if o.duration_s > 0.0 && o.position_s > o.duration_s { o.position_s = o.duration_s }
+    o
+}

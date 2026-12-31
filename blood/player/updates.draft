@@ -1,0 +1,344 @@
+/// Which newer version of ETA, or of a receiver's system, GitHub has for this one, and how to get a receiver's. Only when the user asks for it:
+/// nothing here runs by itself. The questions say nothing about the user, the computer or the receiver.
+///
+/// What comes from the network may be anyone's. It is read up to a size and a time, and a file counts only with ETA's signature ([[eta.update]]).
+namespace player.updates
+
+// ---- versions ----
+
+/// The longest one that counts. 2.8.1's Windows app has the same limit, its Mac app none.
+const VERSION_MAX: u64 = 38
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn letter(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+/// "1.2.0", "1.3.0-beta.10": numbers with a dot between them, and for a test version a word.
+pub fn is_version(v: str) -> bool {
+    let (numbers, word) = apart(v)
+    v.len() <= VERSION_MAX && numbers.split(".").view_of().all({ n => !n.is_empty() && std.bytes.of_str(n).all({ c => digit(c) }) })
+        && (numbers.len() == v.len() || !word.is_empty() && std.bytes.of_str(word).all({ c => digit(c) || letter(c) || c == '.' }))
+}
+
+/// A number without the zeros before it; `at` moves past it.
+priv fn number(s: [u8], mut at: u64) -> [u8] from { s } {
+    while at < s.len() && s[at] == '0' { at += 1 }
+    let from = at
+    while at < s.len() && digit(s[at]) { at += 1 }
+    s[from..at]
+}
+
+/// Numbers go by their value, however long they are: "beta.3" comes before "beta.10".
+priv fn by_number(a: [u8], b: [u8]) -> std.Ordering {
+    let i: u64 = 0
+    let k: u64 = 0
+    while i < a.len() && k < b.len() {
+        if digit(a[i]) && digit(b[k]) {
+            let x = number(a, mut i)
+            let y = number(b, mut k)
+            if x.len() != y.len() { return x.len().cmp(y.len()) }
+            for n in 0..x.len() { if x[n] != y[n] { return x[n].cmp(y[n]) } }
+        } else {
+            if a[i] != b[k] { return a[i].cmp(b[k]) }
+            i += 1
+            k += 1
+        }
+    }
+    (i < a.len()).cmp(k < b.len())
+}
+
+/// Up to the first "-", and what is behind it.
+priv fn apart(v: str) -> (str, str) {
+    let i = std.bytes.find_byte(v, 0, v.len(), '-')
+    (v[..i].clone(), if i < v.len() { v[i + 1..].clone() } else { "" })
+}
+
+/// 1.2.0-beta.3 < 1.2.0-beta.10 < 1.2.0 < 1.10.0. Nothing is older or newer than no version.
+pub fn older(a: str, b: str) -> bool {
+    let (x, x_word) = apart(a)
+    let (y, y_word) = apart(b)
+    if x.is_empty() || y.is_empty() { return false }
+    let c = by_number(x, y)
+    if c != .Equal { return c == .Less }
+    // a test version comes before its release
+    if x_word.is_empty() != y_word.is_empty() { return y_word.is_empty() }
+    by_number(x_word, y_word) == .Less
+}
+
+// ---- what GitHub has ----
+
+/// Where the releases of this system (`rx_system`) are. Others can't be updated over the network yet.
+pub fn repo(system: str) -> Option<str> { if system == "beta-os" { .Some("etaaudio/beta-os") } else { .None } }
+pub const OWN_REPO: str = "etaaudio/ETA"
+
+/// What is looked for in a release.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// A receiver's update file.
+    Update
+    /// ETA's installer for a Mac.
+    AppleSilicon
+    Intel
+}
+
+priv fn Kind.fits(k: Kind, name: str, version: str) -> bool {
+    match k { .Update => name.ends_with(".update"), .AppleSilicon => name == "ETA-$version-macOS.pkg", .Intel => name == "ETA-$version-macOS-x86_64.pkg" }
+}
+
+@derive(Eq, Show)
+pub struct File {
+    pub name: str
+    pub url: str
+    /// GitHub's: it finds a damaged download. It doesn't say who made the file.
+    pub sha256: [u8; 32]
+}
+
+@derive(Eq, Show)
+pub enum Found {
+    UpToDate
+    New { version: str, early: bool, file: File }
+    /// Newer, but without a file for this one: a receiver's can only be written to a card.
+    NoFile(str)
+    /// Why, for the user.
+    Failed(str)
+}
+
+@derive(Eq, Show)
+pub struct Offer {
+    pub version: str
+    pub early: bool
+}
+
+/// Newer than the newest stable version, or named like a test version.
+priv fn is_early(v: str, stable: Option<str>) -> bool {
+    if v.contains("-") { return true }
+    if stable is .Some(s) { older(s, v) } else { true }
+}
+
+/// The versions to offer, the newest first. GitHub's "latest" is the newest stable one. A stable version is offered stable ones only.
+pub fn offers(latest: Option<str>, feed: [str], running: str) -> Vec<Offer> {
+    let stable: Option<str> = if latest is .Some(v) && is_version(v) && !v.contains("-") { .Some(v.clone()) } else { .None }
+    let all: Vec<str> = if stable is .Some(s) { [s.clone()] } else { [] }
+    if is_early(running, stable) { for v in feed { if is_version(v) { all.push(v.clone()) } } }
+    all = [v.clone() for v in all if older(running, v)]
+    all.sort_by({ a, b => if older(b, a) { .Less } else if older(a, b) { .Greater } else { std.text.cmp(a, b) } })
+    [.{ version: all[i].clone(), early: is_early(all[i], stable) } for i in 0..all.len() if i == 0 || all[i] != all[i - 1]]
+}
+
+/// The versions in GitHub's feed of releases.
+pub fn feed_versions(feed: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let entries = feed.split("<id>tag:github.com,2008:Repository/")
+    for i in 1..entries.len() {
+        let entry = entries[i].clone()
+        let at: u64 = 0
+        while at < entry.len() && digit(entry.byte(at)) { at += 1 }
+        let end = std.bytes.find_byte(entry, 0, entry.len(), '<')
+        if at == 0 || at + 2 > end || entry[at..at + 2] != "/v" || !entry[end..].starts_with("</id>") { continue }
+        if is_version(entry[at + 2..end]) { out.push(entry[at + 2..end].clone()) }
+    }
+    out
+}
+
+/// The name goes into an address, and may go into a path.
+priv fn file(name: str, sum: str, repo: str, version: str) -> Option<File> {
+    if name.is_empty() || name.len() > 99 || name.starts_with(".") || !std.bytes.of_str(name).all({ c => digit(c) || letter(c) || c == '.' || c == '_' || c == '-' }) { return .None }
+    let f = File { name: name.clone(), url: "https://github.com/$repo/releases/download/v$version/$name", sha256: [0; 32] }
+    if sum.len() != 64 || (std.enc.hex_decode(sum, mut f.sha256) ?? 0) != 32 { return .None }
+    .Some(f)
+}
+
+/// The file and its checksum in a release's SHA256SUMS: "<sum>  <name>" on each line.
+pub fn listed(sums: str, repo: str, version: str, kind: Kind) -> Option<File> {
+    for line in sums.lines() {
+        let f = [w.clone() for w in line.trim().split(" ") if !w.is_empty()]
+        if f.len() != 2 { continue }
+        let name = if f[1].starts_with("*") { f[1][1..].clone() } else { f[1].clone() }
+        if kind.fits(name, version) { return file(name, f[0], repo, version) }
+    }
+    .None
+}
+
+@derive(std.Json)
+struct Release { assets: Vec<Asset> }
+@derive(std.Json)
+struct Asset {
+    name: str
+    digest: Option<str>
+}
+
+/// The same from GitHub's description of one release, for those without a SHA256SUMS.
+pub fn described(json: [u8], repo: str, version: str, kind: Kind) -> Option<File> {
+    let .Ok(r) = try std.json.decode_bytes<Release>(json) else { return .None }
+    let i = r.assets.find_index({ a => kind.fits(a.name, version) })?
+    let sum = r.assets[i].digest.clone()?
+    if sum.starts_with("sha256:") { file(r.assets[i].name, sum[7..], repo, version) } else { .None }
+}
+
+// ---- asking it ----
+
+pub enum Broken { NoInternet, NoAnswer }
+
+/// The head of an answer. Its body follows with [[Web.read]].
+pub struct Head {
+    pub id: u64
+    pub code: u32
+    /// Where it was in the end, after being sent on.
+    pub url: str
+    /// X-RateLimit-Reset and Retry-After.
+    pub reset: Option<str>
+    pub after: Option<str>
+}
+
+/// What asks the internet; the app has the live one. Only `https`, also after being sent on, which happens a few times at most. No cookies, nothing kept,
+/// `Accept-Language: en`, and [[agent]]. Each call waits at most 15 seconds.
+pub service Web {
+    /// Seconds since 1970.
+    fn now() -> f64
+    /// `bare`: only the head is asked for (HEAD).
+    fn open(url: str, bare: bool) -> Head fails { Broken }
+    /// The next bytes, `most` at most. Empty: that was all.
+    fn read(id: u64, most: u64) -> Vec<u8> fails { Broken }
+    fn close(id: u64)
+}
+
+/// Nothing about the Mac or its system.
+pub fn agent(version: str) -> str { "ETA-Player/$version ( https://github.com/etaaudio/ETA )" }
+
+/// etad's limit too.
+const FILE_MAX: u64 = 256 << 20
+const PAGE_MAX: u64 = 4 << 20
+const SUMS_MAX: u64 = 1 << 20
+/// The newest ones that are asked for in one check. GitHub's feed has 10.
+const LOOKS_MAX: u64 = 12
+/// For a whole check and for a file, or a server that sends a byte now and then would hold it for ever.
+const CHECK_TIME: f64 = 120.0
+const FILE_TIME: f64 = 3600.0
+/// GitHub's limit is by the hour. A time further away isn't believed.
+const WAIT_MAX: f64 = 3600.0
+
+/// What can be asked of GitHub, and from when on.
+pub struct GitHub {
+    /// The Mac's, for the time in a text.
+    pub zone: time.TimeZone
+    priv until: f64 = 0.0
+    priv why: str = ""
+}
+
+/// GitHub isn't asked again before the time it named, and this says why.
+pub fn GitHub.waiting(g: GitHub, now: f64) -> Option<str> { if now < g.until { .Some(g.why.clone()) } else { .None } }
+
+priv fn seconds(s: Option<str>) -> Option<f64> {
+    let n = std.num.parse_f64(s?.trim()) catch { std.Malformed { .. } => { return .None } }
+    if std.f64.is_finite(n) { .Some(n) } else { .None }
+}
+
+/// "3:05 PM"
+priv fn clock(zone: time.TimeZone, at: f64) -> str {
+    let s = std.f64.floor(at).to_i64()
+    let minute = (s + zone.offset_at(s).offset_secs.to_i64()).rem_euclid(86400) / 60
+    let hour = minute / 60
+    "${(hour + 11) % 12 + 1}:${if minute % 60 < 10 { "0" } else { "" }}${minute % 60} ${if hour < 12 { "AM" } else { "PM" }}"
+}
+
+/// GitHub's hourly limit for one internet address, used up: also by others who share it.
+pub fn GitHub.refused(mut g: GitHub, code: u32, reset: Option<str>, after: Option<str>, now: f64) -> str {
+    let named: Option<f64> = if seconds(after) is .Some(n) { .Some(now + n) } else { seconds(reset) }
+    let .Some(at) = named else { return "GitHub sent an error ($code). Try again later." }
+    if code != 403 && code != 429 { return "GitHub sent an error ($code). Try again later." }
+    g.until = std.f64.min(std.f64.max(at, now), now + WAIT_MAX)
+    g.why = "GitHub got too many requests from your internet connection. Try again after ${clock(g.zone, g.until + 60.0)}."
+    g.why.clone()
+}
+
+struct Page {
+    head: Head
+    body: Vec<u8>
+}
+
+/// `most` 0: only the head. It never takes more than `most`, nor longer than `until` and one wait.
+priv fn page(url: str, most: u64, until: f64) -> Page needs { Web } fails { Broken } {
+    if Web.now() > until { fail .NoAnswer }
+    let head = Web.open(url, most == 0)?
+    defer Web.close(head.id)
+    let body: Vec<u8> = []
+    while most > 0 {
+        let more = Web.read(head.id, 65536)?
+        if more.is_empty() { break }
+        if body.len() + more.len() > most || Web.now() > until { fail .NoAnswer }
+        body.append_move(move more)
+    }
+    .{ head: move head, body: move body }
+}
+
+/// The feed, the latest release and SHA256SUMS are plain pages without an hourly limit; only a release without SHA256SUMS needs the API.
+/// It waits for GitHub: 2 minutes at most, not on the window's thread.
+pub fn GitHub.check(mut g: GitHub, repo: Option<str>, running: str, kind: Kind) -> Found needs { Web } {
+    let .Some(r) = repo else { return .Failed("This receiver can't be updated from here.") }
+    if g.waiting(Web.now()) is .Some(why) { return .Failed(why.clone()) }
+    g.ask(r, running, kind) catch {
+        .NoInternet => .Failed("No internet connection.")
+        .NoAnswer => .Failed("GitHub isn't answering. Try again later.")
+    }
+}
+
+priv fn GitHub.ask(mut g: GitHub, repo: str, running: str, kind: Kind) -> Found needs { Web } fails { Broken } {
+    let base = "https://github.com/$repo/releases"
+    let until = Web.now() + CHECK_TIME
+    let latest = page("$base/latest", 0, until)?.head.url
+    let feed = page("$base.atom", PAGE_MAX, until)?
+    if feed.head.code != 200 { return .Failed(g.refused(feed.head.code, feed.head.reset, feed.head.after, Web.now())) }
+    // it leads to .../releases/tag/v1.2.0; without a stable release it doesn't
+    let steps = latest.split("/")
+    let n = steps.len()
+    let stable: Option<str> = if n >= 2 && steps[n - 2] == "tag" && steps[n - 1].starts_with("v") { .Some(steps[n - 1][1..].clone()) } else { .None }
+    let all = offers(stable, feed_versions(std.bytes.to_str(feed.body) ?? ""), running)
+    // from the newest down to the first that GitHub has: its feed also names the tag of a release that is still a draft, whose files nobody can get
+    for i in 0..std.num.min(all.len(), LOOKS_MAX) {
+        let v = all[i].version.clone()
+        let sums = page("$base/download/v$v/SHA256SUMS", SUMS_MAX, until)?
+        let file = if sums.head.code == 200 { listed(std.bytes.to_str(sums.body) ?? "", repo, v, kind) } else {
+            let api = page("https://api.github.com/repos/$repo/releases/tags/v$v", PAGE_MAX, until)?
+            if api.head.code == 404 { continue }
+            if api.head.code != 200 { return .Failed(g.refused(api.head.code, api.head.reset, api.head.after, Web.now())) }
+            described(api.body, repo, v, kind)
+        }
+        return match move file { .Some(f) => .New { version: v, early: all[i].early, file: f }, .None => .NoFile(v) }
+    }
+    .UpToDate
+}
+
+// ---- getting one ----
+
+/// Why, for the user.
+@derive(Eq, Show)
+pub struct Wrong { pub why: str }
+
+/// What a download has to be.
+@derive(Eq, Show)
+pub struct Want {
+    pub file: File
+    pub version: str
+    /// The receiver's now.
+    pub system: str
+    pub running: str
+}
+
+const DAMAGED: str = "The download is damaged. Try again."
+const UNSAVED: str = "Couldn't save the file on this Mac."
+
+/// Downloads a receiver's update into `folder`, a new one that only this user can read, and gives its path. Nothing stays of one that fails.
+///
+/// It must be signed by one of `keys`, ETA's public keys, be the version that was offered and suit the receiver; without a key every file is refused.
+/// Its header is checked before the rest is asked for. It waits for the network, an hour at most.
+pub fn get(want: Want, keys: [[u8; 32]], folder: str) -> str needs { Web, std.sys.Fs } fails { Wrong } {
+    let path = std.path.join(folder, want.file.name)
+    std.sys.Fs.create_dir_mode(folder, 0o700) catch { std.sys.IoError { .. } => { fail .{ why: UNSAVED } } }
+    errdefer (std.sys.Fs.remove_tree(folder) ?? ())
+    let out = std.sys.Fs.open(path, .CreateNew) catch { std.sys.IoError { .. } => { fail .{ why: UNSAVED } } }
+    defer std.sys.Fs.close_quiet(move out)
+    let head = Web.open(want.file.url, false) catch { e => { fail .{ why: why_broken(e) } } }
+    defer Web.close(head.id)
+    if head.code != 200 { fail .{ why: "Couldn't download the file (GitHub error ${head.code}). Try again later." } }
+    take(want, keys, head.id, out)?
+    path
+}

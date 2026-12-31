@@ -1,0 +1,272 @@
+/// For a song an output can't take as it is, when the user wants it to play anyway: another sample rate, and fewer bits with dither; the volume;
+/// and crossfeed.
+///
+/// Not here: what makes DSD of a song, and the ETA Filter add-on.
+namespace player.convert
+
+/// Frames made at a time, at most.
+pub const PIECE: u64 = 512
+
+const RATES: [u32; 11] = [32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000]
+
+// ---- what to ask an output for ----
+
+@derive(Copy, Eq, Show)
+pub struct Ask {
+    /// 16 bits, or 24 in 3 bytes.
+    pub format: eta.proto.Format
+    pub rate: u32
+    /// DSD, as DoP: 16 of its bits in each frame.
+    pub dsd: bool = false
+}
+
+/// 44.1 kHz and what is made of it, or 48 kHz; .None: neither.
+priv fn kind(rate: u32) -> Option<u32> { if rate % 11025 == 0 { .Some(44100) } else if rate % 48000 == 0 { .Some(48000) } else { .None } }
+
+/// The user's sample rate can be DSD too: 64, 128 or 256.
+pub fn is_dsd(only: u32) -> bool { only == 64 || only == 128 || only == 256 }
+/// The name of the DSD that has this frame rate.
+pub fn dsd_name(rate: u32) -> u32 { rate * 16 / (if rate % 11025 == 0 { 44100 } else { 48000 }) }
+
+/// What to ask the output for, the best first. The song's own rate, then a multiple of it, then the next higher one. For a song above all the output
+/// has: the highest of its own kind, and only then of the other. Each with 24 bits first, then 16.
+///
+/// A lossy song: four times its rate before all else, or the highest multiple below that: the filter here has linear phase, the one in a DAC
+/// may not. only: the user's sample rate; where that is DSD, it comes first: in the song's kind, in the other, then the next lower ones.
+// ponytail: an output that says 18 or 20 bits gets 16; give the converter a depth of its own if someone has one
+pub fn asks(song: u32, lossy: bool, only: u32) -> Vec<Ask> {
+    let out: Vec<Ask> = []
+    let n = if is_dsd(only) { only } else { 0 }
+    while n >= 64 {
+        let (own, other): (u32, u32) = if kind(song) == .Some(48000) { (48000, 44100) } else { (44100, 48000) }
+        for r in [own, other] { out.push(.{ format: .S24Packed, rate: n * r / 16, dsd: true }) }
+        n /= 2
+    }
+    let all: Vec<(i64, u32)> = [(0i64, song)]
+    for r in RATES { if r != song { all.push((cost(song, lossy, r), r)) } }
+    all.sort_by({ a, b => if a.0 < b.0 { .Less } else { .Greater } })
+    for a in all { for f in [eta.proto.Format.S24Packed, .S16] { out.push(.{ format: f, rate: a.1 }) } }
+    out
+}
+priv fn cost(song: u32, lossy: bool, r: u32) -> i64 {
+    let much = r.to_i64()
+    if r > song {
+        let whole = r % song == 0
+        if lossy && whole && r <= 4 * song { -much } else if whole { 1_000_000 + much } else { 2_000_000 + much }
+    } else if kind(song) == kind(r) { 4_000_000 - much } else { 6_000_000 - much }
+}
+
+/// What the decoder makes of DSD with this word rate as PCM: 88.2 or 96 kHz.
+pub fn dsd_pcm(word: u32) -> Option<u32> {
+    let to: u32 = if word % 48000 == 0 { 96000 } else { 88200 }
+    if word >= to && word % to == 0 { .Some(to) } else { .None }
+}
+
+pub fn song_bits(p: eta.format.Phys) -> u64 { match p { .S16 => 16, .S24Packed | .S24 => 24, _ => 32 } }
+
+// ---- the converter ----
+
+/// A low-pass (windowed sinc, 120 dB, the same forwards and backwards: linear phase) at out/in = l/m: flat to 20 kHz between 44.1 and 48 kHz, and nothing
+/// left that would come back as another tone.
+pub struct Convert {
+    /// .None: off. It glides when it changes.
+    pub cross: eta.feed.Cross
+    priv from: eta.format.Phys
+    priv form: eta.proto.Format
+    priv rate: u32
+    priv l: u64
+    priv m: u64
+    priv taps: u64
+    priv phase: u64
+    priv have: u64
+    /// `taps` for each of the l places between two frames.
+    priv h: Vec<f64>
+    /// The song's last frames, in pairs.
+    priv x: Vec<f64>
+    priv dice: eta.format.Dither
+    /// Frames of silence in a row.
+    priv still: u32
+    /// The volume now. .None: nothing has played yet.
+    priv gain: Option<f64>
+    /// The same rate, room for all of the song's bits, and lossless: at full volume every sample stays as it is. A lossy song always gets dither.
+    priv whole: bool
+}
+
+/// The volume, 0 to 100, as the ear has it: 60 dB from the end to the beginning, and there nothing.
+pub fn loudness(percent: i64) -> f64 { if percent >= 100 { 1.0 } else if percent <= 0 { 0.0 } else { std.f64.pow(10.0, (percent - 100).to_f64() * 0.03) } }
+
+priv fn i0(x: f64) -> f64 {
+    let s: f64 = 1.0
+    let t: f64 = 1.0
+    let k: f64 = 1.0
+    while t > s * 1e-17 {
+        t *= x / (2.0 * k) * (x / (2.0 * k))
+        s += t
+        k += 1.0
+    }
+    s
+}
+
+/// .None: a pair of formats or rates no output has. All it needs is taken here: [[Convert.run]] allocates nothing.
+///
+/// sine: the C library's `sin`, as 2.8.1 calls it. With `std.f64.sin` 6 of 100 numbers of the low-pass have another last bit, and then a sample is one step off now and
+/// then.
+pub fn open(p: eta.format.Phys, from: u32, q: eta.proto.Format, to: u32, sine: f64 -> f64) -> Option<Convert> {
+    if from == 0 || to == 0 || p == .Dsd32 || p == .F32 || !(q == .S16 || q == .S24Packed) { return .None }
+    let a = from
+    let b = to
+    while b > 0 {
+        let rest = a % b
+        a = b
+        b = rest
+    }
+    let l = (to / a).to_u64()
+    let m = (from / a).to_u64()
+    // in parts of the song's rate: where nothing may be left, and how wide the way down is
+    let half = std.num.min(from, to).to_f64() / 2.0 / from.to_f64()
+    let wide = 0.093 * half
+    let taps = if from == to { 1u64 } else { 2 * std.f64.ceil((120.0 - 8.0) / (2.285 * 2.0 * std.f64.PI * wide) / 2.0).to_u64() }
+    if l * taps > 4_000_000 { return .None }
+    let room = taps + PIECE * m / l + 4
+    let out_bits: u64 = if q == .S16 { 16 } else { 24 }
+    .Some(Convert {
+        cross: eta.feed.Cross.new(), from: p, form: q, rate: to, l, m, taps, phase: 0
+        // silence before the first frame, so that the song starts at once
+        have: taps / 2
+        h: if taps == 1 { [1.0] } else { places(l, taps, half - wide / 2.0, sine) }, x: Vec.filled(2 * room, 0.0)
+        dice: eta.format.Dither.new(), still: 0, gain: .None, whole: from == to && song_bits(p) <= out_bits && p != .S24
+    })
+}
+
+/// up_to: what stays, in parts of the song's rate.
+priv fn places(l: u64, taps: u64, up_to: f64, sine: f64 -> f64) -> Vec<f64> {
+    let beta = 0.1102 * (120.0 - 8.7)
+    let h = Vec.filled(l * taps, 0.0f64)
+    for j in 0..l {
+        let sum: f64 = 0.0
+        for k in 0..taps {
+            let t = k.to_f64() - taps.to_f64() / 2.0 - j.to_f64() / l.to_f64()
+            let u = 2.0 * t / taps.to_f64()
+            let s = 2.0 * up_to * t
+            let v = if u * u >= 1.0 { 0.0 } else { (if s.abs() < 1e-12 { 1.0 } else { sine(std.f64.PI * s) / (std.f64.PI * s) }) * i0(beta * std.f64.sqrt(1.0 - u * u)) }
+            h[j * taps + k] = v
+            sum += v
+        }
+        for k in 0..taps { h[j * taps + k] /= sum }
+    }
+    h
+}
+
+/// The numbers of the low-pass, for tests.
+pub fn Convert.places(c: Convert) -> [f64] { c.h }
+
+/// How many frames of the song the next n (at most [[PIECE]]) need.
+pub fn Convert.need(c: Convert, n: u64) -> u64 { if n == 0 { 0 } else { ((c.phase + (n - 1) * c.m) / c.l + c.taps).saturating_sub(c.have) } }
+/// The most it ever needs for [[PIECE]] frames.
+pub fn Convert.most(c: Convert) -> u64 { c.x.len() / 2 }
+
+/// Fills `out`, at most [[PIECE]] frames, from as many of the song as [[Convert.need]] says. volume: as [[loudness]] has it. It gets there in 20 ms, so that it
+/// doesn't click. For the audio thread: no memory, no lock, no file.
+pub fn Convert.run(mut c: Convert, song: [u8], mut out: [u8], volume: f64) {
+    let top = if c.form == .S16 { 32768.0 } else { 8388608.0 }
+    let shift: u32 = if c.form == .S16 { 16 } else { 8 }
+    let step = 50.0 / c.rate.to_f64()
+    let gain = if c.gain is .Some(g) { g } else {
+        // a song starts with what is set
+        c.cross.begin(c.rate)
+        volume
+    }
+    let to = c.cross.heading(c.rate)
+    let fresh = song.len() / c.from.frame_bytes()
+    let .Some(form) = c.from.wire() else { return }
+    for i in 0..2 * fresh { c.x[2 * c.have + i] = eta.format.take(form, song, i).to_i32().to_f64() / 2147483648.0 }
+    c.have += fresh
+    let at: u64 = 0
+    for i in 0..out.len() / c.form.frame_bytes() {
+        let h = c.h[c.phase * c.taps..(c.phase + 1) * c.taps]
+        let x = c.x[2 * at..2 * (at + c.taps)]
+        let s: [f64; 2] = [0.0; 2]
+        for k in 0..c.taps {
+            s[0] += h[k] * x[2 * k]
+            s[1] += h[k] * x[2 * k + 1]
+        }
+        if gain != volume { gain = if (volume - gain).abs() <= step { volume } else { gain + (if volume > gain { step } else { -step }) } }
+        s[0] *= gain
+        s[1] *= gain
+        if c.cross.feed.is_some() || c.cross.fade > 0.0 { c.cross.frame(c.rate, to, mut s) }
+        let as_is = c.whole && gain == 1.0 && c.cross.fade == 0.0
+        c.still = if s[0] == 0.0 && s[1] == 0.0 { std.num.min(c.still + 1, 1 << 30) } else { 0 }
+        for e in 0u64..2 {
+            // none in long silence
+            let noise = if !as_is && c.still < eta.format.DITHER_REST { c.dice.noise() } else { 0.0 }
+            eta.format.put(c.form, mut out, 2 * i + e, eta.format.round(s[e] * top + noise, top).to_u32() << shift)
+        }
+        let next = c.phase + c.m
+        at += next / c.l
+        c.phase = next % c.l
+    }
+    c.gain = .Some(gain)
+    c.have -= at
+    c.x.copy_within(0, 2 * at, 2 * c.have)
+}
+
+// ---- DoP, and lossy songs ----
+
+/// The marker of frame `i` of 24-bit sound; 0: that is music.
+priv fn marker(b: [u8], i: u64) -> u8 {
+    let l = b[6 * i + 2]
+    if l == b[6 * i + 5] && (l == 0x05 || l == 0xFA) { l } else { 0 }
+}
+
+/// How many frames (24 bits) come before DSD as DoP that goes on to their end. It must never be converted or turned down: that makes noise of it.
+pub fn before_dop(b: [u8]) -> u64 {
+    let n = b.len() / 6
+    let next: u8 = 0
+    while n > 0 {
+        let m = marker(b, n - 1)
+        if m == 0 || next != 0 && m != ~next { return n }
+        next = m
+        n -= 1
+    }
+    0
+}
+
+/// Silence behind the first `have` frames. DSD has its own; and DoP must go on as DoP, or the DAC changes to PCM with a click. mark: its last marker byte, 0
+/// for other music.
+// ponytail: music that goes on may repeat a marker once; hold back a frame if a DAC clicks after a pause
+pub fn quiet(p: eta.format.Phys, mut b: [u8], have: u64, mut mark: u8) {
+    let size = p.frame_bytes()
+    if p != .S24Packed {
+        for i in have * size..b.len() { b[i] = if p == .Dsd32 { 0x69 } else { 0 } }
+        return
+    }
+    if have > 1 {
+        // two frames, because music can have such a byte by chance
+        let m = marker(b, have - 1)
+        mark = if m != 0 && marker(b, have - 2) == ~m { m } else { 0 }
+    } else if have == 1 && mark != 0 { mark = ~mark }
+    for i in have..b.len() / size {
+        if mark != 0 { mark = ~mark }
+        for c in 0u64..2 {
+            let s = 6 * i + 3 * c
+            b[s] = if mark != 0 { 0x69 } else { 0 }
+            b[s + 1] = b[s]
+            b[s + 2] = mark
+        }
+    }
+}
+
+/// What the decoder writes behind the sound of a lossy song: an empty chunk, which WAV readers pass over.
+pub const LOSSY_MARK: str = "lssy\0\0\0\0"
+
+pub fn is_lossy(wav: [u8]) -> bool { wav.len() > 52 && wav[..4] == std.bytes.of_str("RIFF") && wav[wav.len() - 8..] == std.bytes.of_str(LOSSY_MARK) }
+
+/// Lossy songs play at four times their rate, and lossless ones must not. So the decoder gives them in a format that no file has by itself, 24 bits in 4
+/// bytes. In place: the first 6 bytes of each 8 are the frames, one after another.
+pub fn widen(mut b: [u8], frames: u64) {
+    for k in 0..2 * frames {
+        let i = 2 * frames - 1 - k
+        let v = eta.format.take(.S24Packed, b, i)
+        eta.format.put(.S24, mut b, i, v)
+    }
+}

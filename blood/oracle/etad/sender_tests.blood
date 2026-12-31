@@ -1,0 +1,367 @@
+/// sender.blood against 2.8.1's sender.c: the same stream, driver and clock, and every packet and number compared after every cycle. Each has its
+/// own shared memory, written by etad/c/shm.c and read by the C through the driver's own header.
+namespace oracle.etad
+
+shareable extern service Snd {
+    fn reset(shm: u64) -> () = "c_reset"
+    fn sent(mut out: [u8]) -> i32 = "c_sent"
+    fn stream(s: [u32]) -> () = "c_stream"
+    fn shape(dither: i32, feed: u64) -> () = "c_shape"
+    fn cycle(now: u64) -> () = "c_cycle"
+    fn told(mut out: [u64]) -> () = "c_told"
+    fn spacing(mut out: [u8]) -> i32 = "c_spacing"
+    fn layout(mut out: [u64]) -> i32 = "c_layout"
+    fn ahead_open(grant: u32, now: u64) -> () = "c_ahead_open"
+    fn ahead_none() -> () = "c_ahead_none"
+    fn ahead_status(played: u64, arrived: u64, running: i32, now: u64) -> () = "c_ahead_status"
+    fn ahead_nack(v: [u8], now: u64) -> () = "c_ahead_nack"
+    fn ahead_over(played: u64) -> () = "c_ahead_over"
+    fn ahead_put(b: [u8], frames: u32) -> i32 = "c_ahead_put"
+    fn ahead_send(now: u64) -> i32 = "c_ahead_send"
+    fn ahead_told(now: u64, mut o: [u64]) -> () = "c_ahead_told"
+    fn peek(h: u64, at: u64) -> u64 = "c_peek"
+    fn poke(h: u64, at: u64, v: u32) -> () = "c_poke"
+}
+
+/// What is sent, in the shim's words: interface, address, length, bytes.
+layer Kept(b: view Mutex<Vec<u8>>): etad.Wire {
+    fn send(on: u64, to: [u8; 6], b_: [u8]) -> i32 {
+        b.with { mut v =>
+            v.push(on.to_u8())
+            v.push_bytes(to)
+            v.push(b_.len().to_u8())
+            v.push((b_.len() >> 8).to_u8())
+            v.push_bytes(b_)
+        }
+        0
+    }
+}
+
+priv struct Two {
+    a: u64
+    b: u64
+}
+
+priv fn Two.set(t: Two, f: etad.Field, v: u64) needs { etad.Region } {
+    etad.Region.set(t.a, f, v)
+    etad.Region.set(t.b, f, v)
+}
+
+priv fn Two.write(t: Two, at: u64, b: [u8]) needs { etad.Region } {
+    etad.Region.write(t.a, at, b)
+    etad.Region.write(t.b, at, b)
+}
+
+test "the sender: every packet, position and count is the C's, over pauses, dropouts, groups and crossfeed" {
+    let d = std.rand.seeded(21)
+    let log: Mutex<Vec<u8>> = Mutex.new([])
+    let packets: u64 = 0
+    let held: u64 = 0
+    let gaps: u64 = 0
+    let under: u64 = 0
+    provide { Snd, etad.Region, Kept(log) } {
+        let t = Two { a: etad.Region.new(), b: etad.Region.new() }
+        assert t.a != 0 && t.b != 0
+        let noise: Vec<u8> = []
+        while noise.len() < 1 << 16 { noise.push_u64_le(d.next()) }
+        let at: u64 = 0
+        while at < etad.RING_BYTES {
+            let n = std.num.min(noise.len(), etad.RING_BYTES - at)
+            t.write(at, noise[..n])
+            at += n
+        }
+        let his: Vec<u8> = Vec.filled(1 << 20, 0u8)
+        for round in 0u32..260 {
+            Snd.reset(t.b)
+            let w = etad.Board.new(t.a, .{ numer: 1, denom: 1 })
+            w.pinned.store(0, .Relaxed)
+            let s = etad.Sender.new()
+            let phys = [eta.format.Phys.S16, .S24Packed, .S24, .S32, .F32, .Dsd32][d.below(6)]
+            let wires: Vec<eta.proto.Format> = []
+            for f in [eta.proto.Format.S16, .S24Packed, .S24, .S32, .DsdBe, .DsdLe] { if phys.rank(f).is_some() { wires.push(f) } }
+            let wire = wires[d.below(wires.len())]
+            let rate = [44100u32, 48000, 96000, 192000, 384000][d.below(5)]
+            let ring = if d.below(30) == 0 { [0u64, 3_000_000][d.below(2)] } else { rate.to_u64() / 4 }
+            let size = phys.frame_bytes()
+            t.set(.RingFrames, ring)
+            t.set(.Numer, [1u64, 125][d.below(2)])
+            t.set(.Denom, [1u64, 3][d.below(2)])
+            t.set(.SourceOverride, d.below(2))
+            t.set(.ReadPos, d.below(2) * 1000)
+            t.set(.StreamBase, 7)
+            let now = 1_000_000_000_000u64 + d.below(1_000_000)
+            let speed = etad.timebase_of(t.a)
+            let cycle_us = [500u32, 1000, 250, 4000][d.below(4)]
+            // its cycle, in the Mac's ticks
+            let step = cycle_us.to_u64() * 1000 * speed.denom.to_u64() / speed.numer.to_u64()
+            let start = now - d.below(4) * step
+            let ppb = d.below(400_000).to_i64() - 200_000
+            let most = rate.to_u64() * cycle_us.to_u64() / 1_000_000 + 2
+            let epoch: u32 = 1 + round
+            let p = etad.Stream.new()
+            p.live = true
+            p.epoch = epoch
+            p.rate = rate
+            p.phys = phys
+            p.wire = wire
+            p.cycle_us = cycle_us
+            p.parts = [1u64, 1, 2, 3, 8][d.below(5)]
+            for i in 0..p.parts {
+                p.part[i] = .{
+                    live: i == 0 || d.below(4) != 0, on: if i == 0 { 0 } else { d.below(4) }, peer: [0, 0, 0, 0, 0, i.to_u8() + 1], gen: d.below(65536).to_u16()
+                    packets: 1 + d.below(4).to_u32(), cap: 0
+                }
+                p.part[i].cap = std.num.min(most / p.part[i].packets.to_u64() + 1 + d.below(20), eta.proto.MAX_PACKET / 8 - 3).to_u32()
+                if d.below(40) == 0 { p.part[i].packets = 0 }
+            }
+            let written = d.below(2) * d.below(2000)
+            t.set(.WritePos, written)
+            let marked = false
+            let send_it = true
+            let pausing = d.below(3) == 0
+            for k in 0u64..90 {
+                now += step + d.below(step / 20 + 1)
+                if d.below(60) == 0 { now += step * d.below(700) }
+                if k == d.below(5) || k == 5 {
+                    // the driver's timeline: none for a moment, then one, then its next laps
+                    marked = true
+                    etad.Region.mark(t.a, 0, start, ppb)
+                    etad.Region.mark(t.b, 0, start, ppb)
+                } else if k == 0 {
+                    etad.Region.mark(t.a, 0, 0, 0)
+                    etad.Region.mark(t.b, 0, 0, 0)
+                }
+                if marked && !p.hold && d.below(12) != 0 {
+                    let here = etad.mark_of(t.a).at(now, rate, speed)
+                    written = std.num.max(written, std.num.max(here + 40 + d.below(300).to_i64(), 0).to_u64())
+                    t.set(.WritePos, written)
+                }
+                if d.below(25) == 0 {
+                    // a change of the stream
+                    match d.below(6) {
+                        0 => { p.epoch += 1000 }
+                        1 => { p.lead += d.below(500).to_u32() }
+                        2 => { p.part[d.below(p.parts)].live = d.below(2) == 0 }
+                        3 => { let i = d.below(p.parts); p.part[i].gen = p.part[i].gen.wrapping_add(1) }
+                        4 => { p.live = d.below(3) != 0 }
+                        _ => {
+                            let feed = if d.below(2) == 0 { 0u64 } else { 1 << 48 | 450 << 32 | 700 << 16 | 300 }
+                            let dither = d.below(3)
+                            w.feed.store(feed, .Relaxed)
+                            w.dither.store(dither.to_u8(), .Relaxed)
+                            Snd.shape(dither.to_i32(), feed)
+                        }
+                    }
+                    send_it = true
+                }
+                if pausing && k == 40 && ring > 0 && ring * size <= etad.RING_BYTES {
+                    p.hold = true
+                    send_it = true
+                    if d.below(3) == 0 && written > 2 {
+                        // DoP: its markers never fade
+                        for i in 0..2 {
+                            let f: Vec<u8> = Vec.filled(size, if i == 0 { 0x05u8 } else { 0xFA })
+                            t.write((written - 1 - i) % ring * size, f)
+                        }
+                    }
+                }
+                if pausing && k == 75 { p.hold = false; send_it = true }
+                if send_it {
+                    let raw: Vec<u32> = [
+                        if p.live { 1 } else { 0 }, p.epoch, rate, etad.phys_code(phys), wire.code().to_u32(), cycle_us, if p.hold { 1 } else { 0 }, p.lead, p.parts.to_u32()
+                    ]
+                    for i in 0..p.parts {
+                        let m = p.part[i]
+                        for v in [if m.live { 1u32 } else { 0 }, m.on.to_u32(), m.gen.to_u32(), m.packets, m.cap, m.peer[5].to_u32()] { raw.push(v) }
+                    }
+                    w.publish(p)
+                    Snd.stream(raw)
+                    send_it = false
+                }
+                s.cycle(w, now)
+                Snd.cycle(now)
+                let n = Snd.sent(mut his).to_u64()
+                let mine = log.with { mut v => std.mem.take(mut v) }
+                assert mine.len() == n
+                assert mine == his[..n]
+                let told: [u64; 23] = [0; 23]
+                Snd.told(mut told)
+                assert [
+                    w.sent_pos.load(.Relaxed), w.sent_ns.load(.Relaxed), w.started.load(.Relaxed).to_u64(), w.gaps.load(.Relaxed), w.underruns.load(.Relaxed), 0
+                    w.packets.load(.Relaxed)
+                ] == told[..7]
+                for i in 0..8 { assert w.joined[i].load(.Relaxed).to_u64() == told[7 + i] && w.base[i].load(.Relaxed) == told[15 + i] }
+                for f in [etad.Field.ReadPos, .StreamBase, .DaemonHeartbeat] { assert etad.Region.get(t.a, f) == etad.Region.get(t.b, f) }
+                if p.hold && n > 0 { held += 1 }
+            }
+            packets += w.packets.load(.Relaxed)
+            gaps += w.gaps.load(.Relaxed)
+            under += w.underruns.load(.Relaxed)
+            let out: [u8; 64] = [0; 64]
+            let m = w.spacing.snapshot()
+            assert "${m.n} ${m.max}" == said(Snd.spacing(mut out), out)
+            w.close()
+        }
+        etad.Region.free(t.a)
+        etad.Region.free(t.b)
+    }
+    let _ = Mutex.into_inner(move log)
+    assert packets > 50_000 && held > 1000 && gaps > 100 && under > 500
+}
+
+test "the memory shared with the driver is where the driver's own header says" {
+    provide { Snd, etad.Region } {
+        let at: [u64; 40] = [0; 40]
+        assert Snd.layout(mut at) == 31
+        let h = etad.Region.new()
+        assert etad.Region.size() == at[0] && at[0] - at[26] >= etad.RING_BYTES
+        assert Snd.peek(h, 0) == 0x3_5746_5348 && Snd.peek(h, 8) & 0xFFFF_FFFF == etad.RING_BYTES
+        // each field, and where it is in the list of offsets. 8 bytes wide, or 4
+        for (f, i, wide) in [
+            (etad.Field.LinkState, 6u64, false), (.RateOffset, 8, true), (.BufferMs, 9, false), (.ReadPos, 10, true), (.StreamBase, 11, true), (.SourceOverride, 12, false)
+            (.IoRunning, 13, false), (.Phys, 15, false), (.Rate, 16, false), (.BytesPerFrame, 17, false), (.RingFrames, 18, false), (.BitPerfect, 19, false), (.WritePos, 22, true)
+            (.Numer, 21, false)
+        ] {
+            let v = 0x0102_0304_0506_0708u64 * (i + 1)
+            let v4 = v & 0xFFFF_FFFF
+            etad.Region.set(h, f, v)
+            assert etad.Region.get(h, f) == if wide { v } else { v4 }
+            assert (if wide { Snd.peek(h, at[i]) } else { Snd.peek(h, at[i]) & 0xFFFF_FFFF }) == if wide { v } else { v4 }
+        }
+        for (f, i) in [(etad.Field.DaemonHeartbeat, 7u64), (.PluginHeartbeat, 23), (.FormatEpoch, 14)] {
+            etad.Region.count(h, f)
+            etad.Region.count(h, f)
+            assert etad.Region.get(h, f) == 2 && Snd.peek(h, at[i]) & 0xFFFF_FFFF == 2
+        }
+        etad.Region.set(h, .Denom, 3)
+        assert Snd.peek(h, at[21] + 4) & 0xFFFF_FFFF == 3
+        etad.Region.mark(h, 11, 22, -33)
+        assert Snd.peek(h, at[20] + at[28]) == 11 && Snd.peek(h, at[20] + at[29]) == 22 && Snd.peek(h, at[20] + at[30]).to_i64() == -33
+        let m = etad.mark_of(h)
+        assert m.sample == 11 && m.host == 22 && m.ppb == -33
+        // a write that never ends: no timeline
+        Snd.poke(h, at[20], 7)
+        assert etad.mark_of(h).host == 0
+        etad.Region.write(h, etad.RING_BYTES - 8, [1, 2, 3, 4, 5, 6, 7, 8])
+        assert Snd.peek(h, at[26] + etad.RING_BYTES - 8) == 0x0807_0605_0403_0201
+        // outside the ring: nothing
+        let b: [u8; 8] = [9; 8]
+        etad.Region.write(h, etad.RING_BYTES - 7, b)
+        etad.Region.read(h, std.u64.MAX - 3, mut b)
+        assert b == [9; 8] && Snd.peek(h, at[26] + etad.RING_BYTES - 8) == 0x0807_0605_0403_0201
+        etad.Region.caps(h, [3 << 24 | 96000, 44100], b"ETA (standby)")
+        assert etad.Region.get(h, .CapsGeneration) == 1 && Snd.peek(h, at[1]) & 0xFFFF_FFFF == 2 && Snd.peek(h, at[3]) & 0xFFFF_FFFF == 2
+        assert Snd.peek(h, at[4]) == std.bytes.load_u64_le(b"ETA (sta", 0) && Snd.peek(h, at[4] + 8) == std.bytes.load_u64_le(b"ndby)\0\0\0", 0)
+        assert Snd.peek(h, at[5]) == 96000 << 32 | 3 && Snd.peek(h, at[5] + 8) == 44100 << 32
+        etad.Region.free(h)
+    }
+}
+
+test "songs sent ahead: every packet and answer is the C's, over losses, full receivers, late rounds and wrong reports" {
+    let d = std.rand.seeded(31)
+    let log: Mutex<Vec<u8>> = Mutex.new([])
+    let packets: u64 = 0
+    let overs: u64 = 0
+    let untils: u64 = 0
+    provide { Snd, etad.Region, Kept(log) } {
+        let h = etad.Region.new()
+        let noise: Vec<u8> = []
+        while noise.len() < 1 << 20 { noise.push_u64_le(d.next()) }
+        let his: Vec<u8> = Vec.filled(1 << 20, 0u8)
+        for round in 0u32..16 {
+            Snd.reset(h)
+            let w = etad.Board.new(h, .{ numer: 1, denom: 1 })
+            let now = 1_000 * etad.SECOND
+            for turn in 0u32..3 {
+                let phys = [eta.format.Phys.S16, .S24Packed, .S32, .Dsd32][d.below(4)]
+                let wires: Vec<eta.proto.Format> = []
+                for f in [eta.proto.Format.S16, .S24Packed, .S24, .S32, .DsdBe, .DsdLe] { if phys.rank(f).is_some() { wires.push(f) } }
+                let p = etad.Stream.new()
+                p.rate = [44100u32, 48000, 192000, 768000, 1411200][d.below(5)]
+                p.phys = phys
+                p.wire = wires[d.below(wires.len())]
+                p.part[0] = .{ live: false, on: 0, peer: [0, 0, 0, 0, 0, 9], gen: d.below(65536).to_u16(), packets: 1, cap: 20 + d.below(1000).to_u32() }
+                Snd.stream([0, 1, p.rate, etad.phys_code(phys), p.wire.code().to_u32(), 500, 0, 0, 1, 0, 0, p.part[0].gen.to_u32(), 1, p.part[0].cap, 9])
+                if d.below(2) == 0 {
+                    w.feed.store(1 << 48 | 450 << 32 | 700 << 16 | 300, .Relaxed)
+                    Snd.shape(0, 1 << 48 | 450 << 32 | 700 << 16 | 300)
+                }
+                // small grants, so that a full receiver happens; the ring's end is reached by the largest formats
+                let grant = [20_000u32, 400_000, 4_000_000][d.below(3)]
+                w.songs.with { mut s => s.open(p, grant.to_u64(), now) }
+                Snd.ahead_open(grant, now)
+                let played: u64 = 0
+                let arrived: u64 = 0
+                for _ in 0..if round == 0 { 1500u64 } else { 250 } {
+                    now += [d.below(3), d.below(12), d.below(60)][d.below(3)] * 1_000_003
+                    match d.below(12) {
+                        0 | 1 | 2 | 3 => {
+                            // mostly true reports
+                            arrived = std.num.max(arrived, w.songs.with { mut s => s.end }.saturating_sub(d.below(3000)))
+                            played = std.num.max(played, arrived.saturating_sub(d.below(4) * grant.to_u64() / 4))
+                            let run = d.below(3) != 0
+                            w.songs.with { mut s => s.status(played, arrived, run, now) }
+                            Snd.ahead_status(played, arrived, int(run), now)
+                        }
+                        4 => {
+                            let v: Vec<u8> = []
+                            for _ in 0..d.below(6) {
+                                v.push_u64_le(if d.below(20) == 0 { d.next() } else { arrived + d.below(4000) })
+                                v.push_u32_le(d.below(900).to_u32())
+                            }
+                            w.songs.with { mut s => s.nack(v, now) }
+                            Snd.ahead_nack(v, now)
+                        }
+                        5 => {
+                            if d.below(60) == 0 {
+                                let at = if d.below(2) == 0 { etad.LAST } else { played + d.below(9000) }
+                                w.songs.with { mut s => s.finish(at) }
+                                Snd.ahead_over(at)
+                                overs += 1
+                            } else if d.below(90) == 0 {
+                                w.songs.with { mut s => s.none() }
+                                Snd.ahead_none()
+                            } else if d.below(40) == 0 {
+                                // a receiver that lies
+                                let a = d.next()
+                                w.songs.with { mut s => s.status(a, a, true, now) }
+                                Snd.ahead_status(a, a, 1, now)
+                            }
+                        }
+                        _ => {}
+                    }
+                    let n = std.num.min(w.songs.with { mut s => s.room() }, d.below(30_000).to_u32())
+                    if n > 0 {
+                        let from = d.below(1000) * 8
+                        w.songs.with { mut s => s.put(w, noise[from..], n.to_u64()) }
+                        assert Snd.ahead_put(noise[from..], n) == 1
+                    }
+                    let sent = w.songs.with { mut s => s.send(0, now) }
+                    assert (sent != 0) == (Snd.ahead_send(now) != 0)
+                    packets += sent
+                    let k = Snd.sent(mut his).to_u64()
+                    let mine = log.with { mut v => std.mem.take(mut v) }
+                    assert mine.len() == k
+                    assert mine == his[..k]
+                    let told: [u64; 8] = [0; 8]
+                    Snd.ahead_told(now, mut told)
+                    w.songs.with { mut s =>
+                        assert s.on == (told[0] != 0) && (s.on && s.over) == (told[1] != 0)
+                        assert s.heard(now) == told[4] && s.room().to_u64() == told[5] && s.played_out() == (told[6] != 0)
+                        assert s.stored(now).to_bits() == told[7]
+                        // played more than arrived, it says: the C's number wraps
+                        if s.stored(now) > 0.0 {
+                            assert s.until() == told[3]
+                            untils += 1
+                        }
+                        if told[1] != 0 { assert s.heard(now) == told[2] }
+                    }
+                }
+            }
+            w.close()
+        }
+        etad.Region.free(h)
+    }
+    let _ = Mutex.into_inner(move log)
+    assert packets > 20_000 && overs > 8 && untils > 3000
+}

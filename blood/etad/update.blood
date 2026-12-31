@@ -1,0 +1,400 @@
+/// Sends an update file to the paired receiver [SPEC 7.5], or has it start the other system on its card: what to send next, what the answers mean,
+/// and when to give up. 2.8.1's mac/Daemon/update.c. No clock of its own, and it sends nothing itself.
+namespace etad.update
+
+const SEC: u64 = 1_000_000_000
+
+@derive(Copy, Eq, Show)
+pub enum Stage { None, Begin, Sending, Writing, Restarting, Keeping, Done, Failed }
+
+/// As the status says it.
+pub fn Stage.name(s: Stage) -> str {
+    match s {
+        .None => "", .Begin => "asking", .Sending => "sending", .Writing => "writing", .Restarting => "restarting", .Keeping => "keeping", .Done => "done"
+        .Failed => "failed"
+    }
+}
+
+pub struct Run {
+    pub stage: Stage
+    /// The whole file, while it runs.
+    priv file: Vec<u8>
+    pub system: str
+    pub version: str
+    priv length: u32
+    /// Before the update; and now, on the new version.
+    priv had_dac: bool
+    priv no_dac: bool
+    /// The receiver's before the update: another one is a new start.
+    priv epoch: u16
+    priv place: u32
+    priv piece: u32
+    priv waiting: bool
+    priv again: u32
+    priv began: u64
+    priv heard: u64
+    /// The last time the receiver took a new piece.
+    priv moved: u64
+    priv sent: u64
+    /// Nothing plays before this: what plays fades out first.
+    pub rest: u64
+    priv written: u64
+    pub error: str
+}
+
+pub fn Run.new() -> Run {
+    Run {
+        stage: .None, file: [], system: "", version: "", length: 0, had_dac: false, no_dac: false, epoch: 0, place: 0, piece: 0, waiting: false, again: 0
+        began: 0, heard: 0, moved: 0, sent: 0, rest: 0, written: 0, error: ""
+    }
+}
+
+priv fn Run.fail_with(mut r: Run, why: str) {
+    r.stage = .Failed
+    r.error = why.clone()
+    r.file = []
+}
+
+priv fn means(code: u8, r: eta.update.Refusal) -> bool { code == r.code() }
+
+/// What the receiver's refusal means for a person.
+priv fn reason(code: u8) -> str {
+    if means(code, .Header) || means(code, .Signature) {
+        "The receiver refused the file: it is damaged, or not from ETA Audio."
+    } else if means(code, .Key) {
+        "The receiver refused the file: it isn't signed by ETA Audio."
+    } else if means(code, .System) {
+        "This file is for another system."
+    } else if means(code, .Board) {
+        "This file is for another board."
+    } else if means(code, .Older) {
+        "The receiver already has this version or a newer one."
+    } else if means(code, .Size) {
+        "This update is too large for the receiver's card. Write the card by hand."
+    } else if means(code, .Data) {
+        "The update didn't arrive whole. Nothing was changed; try again."
+    } else if means(code, .Trial) {
+        "The receiver is still trying its last update. Try again in 3 minutes."
+    } else if means(code, .Busy) {
+        "The receiver is busy: another computer plays to it or updates it. Stop that, then try again."
+    } else if means(code, .Write) {
+        "The receiver couldn't write its card. The old version stays. The card may be worn out."
+    } else {
+        "The receiver refused the update."
+    }
+}
+
+pub fn Run.active(r: Run) -> bool { r.stage is .Begin | .Sending | .Writing | .Restarting | .Keeping }
+
+pub fn Run.percent(r: Run) -> u32 {
+    match r.stage {
+        .None | .Begin => 0
+        .Sending => (r.place.to_u64() * 100 / std.num.max(r.length, 1).to_u64()).to_u32()
+        _ => 100
+    }
+}
+
+/// A file for another system: which one to get instead.
+priv fn other_system(file: str, receiver: str) -> str {
+    if file == "ode-os" && receiver == "beta-os" {
+        "This is an ODE update. Drop it on a Pi that runs ODE. To put ODE beside βETA OS, use the file ending in -with-ode.update."
+    } else if file == "beta-os" && receiver == "ode-os" {
+        "This is a βETA OS update. Drop it on a Pi that runs βETA OS. To update ODE, use the file ode-rpi4-….update or ode-rpi5-….update."
+    } else {
+        "This file is for another system."
+    }
+}
+
+/// What a file is, if it is one for this receiver, which runs `running` of `system`. Else why not. The signature is the receiver's to check.
+pub fn check(file: [u8], system: str, running: str) -> Result<eta.update.Update, str> {
+    if file.len() < eta.update.HEADER { return .Err("This isn't an update file.") }
+    let u = eta.update.Update.parse(file[..eta.update.HEADER]) catch { _ => return .Err("This isn't an update file.") }
+    if system.is_empty() { return .Err("This receiver can't be updated over the network. Write its card by hand once.") }
+    if (try u.allowed(system, .None, running, .None)).err() is .Some(e) {
+        return .Err(if e == .System { other_system(u.system, system) } else { reason(e.code()) })
+    }
+    if (try u.check(file[eta.update.HEADER..])).is_err() { return .Err("The file is damaged or incomplete. Download it again.") }
+    .Ok(u)
+}
+
+/// Starts with this file, or says why not. `dac`: the receiver has one. `room`: bytes that one message may have.
+pub fn Run.start(mut r: Run, move file: Vec<u8>, system: str, running: str, dac: bool, epoch: u16, room: u32, now: u64) -> Option<str> {
+    if r.active() { return .Some("An update is already running.") }
+    let u = match check(file, system, running) { .Ok(u) => u, .Err(e) => return .Some(e.clone()) }
+    // the header, UPDATE_STEP and UPDATE_PLACE
+    let left = std.num.min(room, 1302).saturating_sub(17)
+    r = .{
+        stage: .Begin, file, system: u.system, version: u.version, length: u.length, had_dac: dac, epoch, began: now, heard: now, moved: now
+        piece: left / 257 * 255 + (left % 257).saturating_sub(2), ..Run.new()
+    }
+    .None
+}
+
+/// The next message into `b`: its length, or 0.
+pub fn Run.next(mut r: Run, now: u64, epoch: u16, mut b: [u8]) -> u64 {
+    let early = r.stage is .Begin | .Sending
+    if !r.active() { return 0 }
+    // a large file on slow Wi-Fi may take long: only an update that stands still is given up
+    if early && now.wrapping_sub(r.moved) > 60 * SEC {
+        r.fail_with("The update didn't get any further for a minute. Nothing was changed; try again over a cable.")
+        return 0
+    }
+    if early && now.wrapping_sub(r.heard) > 10 * SEC {
+        r.fail_with("The receiver stopped answering. Nothing was changed. Check its power and the network, then try again.")
+        return 0
+    }
+    if r.stage == .Writing && (now.wrapping_sub(r.heard) > 10 * SEC || now.wrapping_sub(r.written) > 180 * SEC) {
+        // the answer got lost: see what comes back
+        r.stage = .Restarting
+        r.written = now
+    }
+    if r.stage is .Restarting | .Keeping && now.wrapping_sub(r.written) > 300 * SEC {
+        r.fail_with(if r.no_dac {
+            "The new version found no DAC, so the receiver goes back to the old one by itself."
+        } else {
+            "The receiver didn't come back in time. It goes back to the old version by itself. If it doesn't show up, switch its power off and on."
+        })
+        return 0
+    }
+    if r.stage == .Restarting || now < r.rest || (r.waiting && now.wrapping_sub(r.sent) < SEC / 5) { return 0 }
+    if (try r.message(epoch, mut b)).is_err() { return 0 }
+    r.waiting = true
+    r.sent = now
+    eta.proto.packet_len(b)
+}
+
+priv fn Run.message(r: Run, epoch: u16, mut b: [u8]) fails { eta.proto.Bad } {
+    eta.proto.begin(mut b, eta.msg.UPDATE, epoch)?
+    let step = match r.stage { .Begin => eta.step.BEGIN, .Sending => eta.step.PIECE, .Writing => eta.step.END, _ => eta.step.KEEP }
+    eta.proto.add_u8(mut b, eta.tag.UPDATE_STEP, step)?
+    match r.stage {
+        .Sending => {
+            let from = eta.update.HEADER + r.place.to_u64()
+            let to = from + std.num.min(r.length - r.place, r.piece).to_u64()
+            eta.proto.add_u32(mut b, eta.tag.UPDATE_PLACE, r.place)?
+            while from < to {
+                let n = std.num.min(to - from, 255)
+                eta.proto.add(mut b, eta.tag.UPDATE_DATA, r.file[from..from + n])?
+                from += n
+            }
+        }
+        .Keeping => eta.proto.add(mut b, eta.tag.SYSTEM, std.bytes.of_str("${r.system} ${r.version}"))?
+        _ => eta.proto.add(mut b, eta.tag.UPDATE_HEADER, r.file[..eta.update.HEADER])?
+    }
+}
+
+/// An UPDATE_STATE from the receiver: the values of UPDATE_RESULT and UPDATE_PLACE, empty if they aren't there.
+pub fn Run.answer(mut r: Run, result: [u8], place: [u8], now: u64) {
+    if !r.active() || r.stage == .Restarting || result.len() != 2 { return }
+    let state = result[0]
+    let why = result[1]
+    let refused = state == eta.result.REFUSED
+    r.heard = now
+    if refused && means(why, .Busy) && r.stage == .Begin && now.wrapping_sub(r.began) < 15 * SEC {
+        // our own music is still closing
+        r.rest = now + SEC
+        return
+    }
+    if refused && means(why, .NotBegun) && r.stage is .Sending | .Writing {
+        r.again += 1
+        if r.again <= 3 {
+            r.stage = .Begin
+            r.waiting = false
+            return
+        }
+    }
+    if refused {
+        r.fail_with(if r.stage == .Keeping { "The receiver didn't keep the new version. It goes back to the old one by itself." } else { reason(why) })
+        return
+    }
+    if r.stage == .Keeping {
+        if state == eta.result.KEPT {
+            r.stage = .Done
+            r.file = []
+        }
+        return
+    }
+    if state == eta.result.RECEIVING {
+        if place.len() != 4 { return }
+        let at = std.bytes.load_u32_le(place, 0)
+        // the same place again is a late copy of the last answer: only the timer repeats a piece, or every one would go twice from then on
+        if at > r.length || (r.stage != .Begin && at == r.place) { return }
+        r.place = at
+        r.moved = now
+        r.stage = if at == r.length { .Writing } else { .Sending }
+        if r.stage == .Writing { r.written = now }
+        r.waiting = false
+    } else if r.stage == .Writing && state == eta.result.WRITING {
+        r.rest = now + SEC / 2
+    } else if r.stage == .Writing && state == eta.result.WRITTEN {
+        r.stage = .Restarting
+        r.written = now
+    }
+}
+
+/// A CAPS from the receiver: which version runs, does it have a DAC, and which start of it is this.
+pub fn Run.caps(mut r: Run, system: str, version: str, dac: bool, epoch: u16) {
+    if !(r.stage is .Writing | .Restarting | .Keeping) || epoch == r.epoch { return }
+    if system != r.system || version != r.version {
+        r.fail_with(if r.stage == .Writing {
+            "The receiver restarted before the update was written. The old version runs; try again."
+        } else {
+            "The new version didn't work on this receiver, so it went back to the old one."
+        })
+        return
+    }
+    r.no_dac = r.had_dac && !dac
+    if r.no_dac {
+        // no "keep": without a DAC it goes back
+        r.stage = .Restarting
+    } else if r.stage != .Keeping {
+        r.stage = .Keeping
+        r.waiting = false
+        r.rest = 0
+    }
+}
+
+// ---- the other system on the receiver's card ----
+// To us that is another receiver: it comes up with its own DEVICE_ID and name, or never says a word (ETA may be off on it).
+
+@derive(Copy, Eq, Show)
+pub enum Phase { None, Asking, Restarting, Done, Failed }
+
+/// As the status says it.
+pub fn Phase.name(p: Phase) -> str {
+    match p { .None => "", .Asking => "asking", .Restarting => "restarting", .Done => "done", .Failed => "failed" }
+}
+
+pub const OTHER_BUSY: str = "The receiver is already starting its other system."
+
+pub struct Other {
+    pub phase: Phase
+    pub to: str
+    /// The receiver's when it was asked: another one is a new start.
+    priv epoch: u16
+    /// It said it gets ready: silence means that it restarts.
+    priv ready: bool
+    /// This phase began.
+    priv began: u64
+    priv heard: u64
+    priv sent: u64
+    /// Nothing plays before this: what plays fades out first.
+    pub rest: u64
+    /// Receivers that ran that system before the restart: none of them is the one asked.
+    priv running: Vec<[u8; 16]>
+    pub error: str
+}
+
+pub fn Other.new() -> Other { Other { phase: .None, to: "", epoch: 0, ready: false, began: 0, heard: 0, sent: 0, rest: 0, running: [], error: "" } }
+
+priv fn shown(system: str) -> str { match system { "ode-os" => "ODE", "beta-os" => "βETA OS", _ => system.clone() } }
+
+/// OTHER_SYSTEM in CAPS (empty: not there), or "" if it is no name.
+pub fn other_name(v: [u8]) -> str {
+    let ok = v.len() < 16 && v.all { c => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' }
+    if ok { std.text.from_utf8_slice(v) ?? "" } else { "" }
+}
+
+pub fn Other.active(r: Other) -> bool { r.phase is .Asking | .Restarting }
+
+/// `offered`: the system it could start, by its latest CAPS. Says why it can't.
+pub fn Other.start(mut r: Other, to: str, offered: str, epoch: u16, now: u64) -> Option<str> {
+    if r.active() { return .Some(OTHER_BUSY) }
+    if offered.is_empty() || to != offered { return .Some("The receiver doesn't have that system on its card.") }
+    r = .{ phase: .Asking, to: to.clone(), epoch, began: now, heard: now, ..Other.new() }
+    .None
+}
+
+pub fn Other.fail_with(mut r: Other, to: str, why: str) { r = .{ phase: .Failed, to: to.clone(), error: why.clone(), ..Other.new() } }
+
+priv fn Other.failed(mut r: Other, why: str) {
+    let to = r.to.clone()
+    r.fail_with(to, why)
+}
+
+priv fn Other.restarts(mut r: Other, now: u64) {
+    r.phase = .Restarting
+    r.began = now
+}
+
+/// The next message into `b`: its length, or 0. `playing`: our own stream isn't closed yet.
+pub fn Other.next(mut r: Other, playing: bool, now: u64, epoch: u16, mut b: [u8]) -> u64 {
+    if !r.active() { return 0 }
+    if r.phase == .Asking && now.wrapping_sub(r.heard) > 10 * SEC {
+        if !r.ready {
+            r.failed("The receiver doesn't answer. Check its power and the network, then try again.")
+            return 0
+        }
+        // its last answer got lost
+        r.restarts(now)
+    }
+    if now.wrapping_sub(r.began) > 300 * SEC {
+        let to = shown(r.to)
+        r.failed("$to doesn't answer. Open its page: if it is there, $to runs. If not, switch the receiver's power off and on.")
+        return 0
+    }
+    if r.phase != .Asking || playing || now < r.rest || now.wrapping_sub(r.sent) < SEC / 5 { return 0 }
+    let made = try {
+        eta.proto.begin(mut b, eta.msg.UPDATE, epoch)?
+        eta.proto.add_u8(mut b, eta.tag.UPDATE_STEP, eta.step.SWITCH)?
+        eta.proto.add(mut b, eta.tag.OTHER_SYSTEM, std.bytes.of_str(r.to))?
+    }
+    if made.is_err() { return 0 }
+    r.sent = now
+    eta.proto.packet_len(b)
+}
+
+/// An UPDATE_STATE from the receiver: the value of UPDATE_RESULT.
+pub fn Other.answer(mut r: Other, result: [u8], now: u64) {
+    if r.phase != .Asking || result.len() != 2 { return }
+    let why = result[1]
+    let busy = means(why, .Busy)
+    r.heard = now
+    if result[0] == eta.result.WRITING {
+        r.ready = true
+        r.rest = now + SEC / 2
+    } else if result[0] == eta.result.WRITTEN {
+        r.restarts(now)
+    } else if result[0] == eta.result.REFUSED && busy && now.wrapping_sub(r.began) < 15 * SEC {
+        r.rest = now + SEC
+    } else if result[0] == eta.result.REFUSED {
+        let to = shown(r.to)
+        let text = if means(why, .System) {
+            "$to isn't on the receiver's card any more. Send the update file with it again."
+        } else if means(why, .Write) {
+            "The receiver couldn't get $to ready. Switch its power off and on, then try again."
+        } else if means(why, .Trial) || busy {
+            reason(why)
+        } else {
+            "The receiver refused to start $to."
+        }
+        r.failed(text)
+    }
+}
+
+/// A CAPS from any receiver. `ours`: the one that was asked. True: it is the one asked, which now runs the other system with a DEVICE_ID of its own.
+pub fn Other.caps(mut r: Other, id: [u8; 16], ours: bool, system: str, epoch: u16, now: u64) -> bool {
+    if !r.active() { return false }
+    let there = system == r.to
+    if ours {
+        if epoch == r.epoch { return false }
+        if there {
+            r.phase = .Done
+        } else if r.phase == .Asking {
+            // only its network program started again: asking again starts nothing twice
+            r.epoch = epoch
+        } else if !system.is_empty() {
+            r.failed("${shown(r.to)} didn't start. ${shown(system)} is running again.")
+        }
+        return false
+    }
+    if !there || r.running.contains(id) { return false }
+    if now.wrapping_sub(r.heard) < 5 * SEC {
+        // the one asked restarts 3 s after its last answer, and then has to start: this is another computer
+        if r.running.len() < 16 { r.running.push(id) }
+        return false
+    }
+    if r.phase != .Restarting { return false }
+    r.phase = .Done
+    true
+}

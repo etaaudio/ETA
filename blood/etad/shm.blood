@@ -1,0 +1,63 @@
+/// The memory shared with the sound driver, which stays C: it fills a ring with what the Mac plays and says how far its timeline is. Laid out by
+/// c/eta_shm.h, read and written by c/shm.c. The driver runs in macOS's sound service: nothing it writes may trap or stop us.
+namespace etad
+
+/// In the order of c/shm.c.
+@repr(u32)
+@derive(Copy)
+pub enum Field {
+    LinkState
+    DaemonHeartbeat
+    RateOffset
+    BufferMs
+    ReadPos
+    StreamBase
+    SourceOverride
+    IoRunning
+    FormatEpoch
+    Phys
+    Rate
+    BytesPerFrame
+    RingFrames
+    BitPerfect
+    WritePos
+    PluginHeartbeat
+    LateIo
+    Overwrites
+    CapsGeneration
+    Numer
+    Denom
+}
+
+/// What the driver shows of the network.
+@derive(Copy, Eq)
+pub enum LinkState { Discovering, Ready, Streaming, Fault }
+
+pub fn LinkState.code(l: LinkState) -> u64 { match l { .Discovering => 0, .Ready => 1, .Streaming => 2, .Fault => 3 } }
+
+/// 0.25 s at the largest format.
+pub const RING_BYTES: u64 = 5_644_800
+
+pub shareable extern service Region {
+    /// 0: there is no memory.
+    fn new() -> u64 = "etad_shm_new"
+    fn free(h: u64) -> () = "etad_shm_free"
+    fn size() -> u64 = "etad_shm_size"
+    fn get(h: u64, f: Field) -> u64 = "etad_shm_get"
+    fn set(h: u64, f: Field, v: u64) -> () = "etad_shm_set"
+    fn count(h: u64, f: Field) -> () = "etad_shm_count"
+    fn mark(h: u64, sample: u64, host: u64, ppb: i64) -> () = "etad_shm_mark"
+    fn marked(h: u64, mut sample: u64, mut host: u64, mut ppb: i64) -> () = "etad_shm_marked"
+    fn read(h: u64, at: u64, mut b: [u8]) -> () = "etad_shm_read"
+    fn write(h: u64, at: u64, b: [u8]) -> () = "etad_shm_write"
+    fn caps(h: u64, offer: [u32], name: [u8]) -> () = "etad_shm_caps"
+}
+
+/// The driver's timeline, or ETA's own player's. host 0: there is none yet.
+pub fn mark_of(h: u64) -> eta.timeline.Mark needs { Region } {
+    let m = eta.timeline.Mark { sample: 0, host: 0, ppb: 0 }
+    Region.marked(h, mut m.sample, mut m.host, mut m.ppb)
+    m
+}
+
+pub fn timebase_of(h: u64) -> eta.timeline.Timebase needs { Region } { .{ numer: Region.get(h, .Numer).to_u32(), denom: Region.get(h, .Denom).to_u32() } }

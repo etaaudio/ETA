@@ -1,0 +1,267 @@
+/// The sending thread's work: each cycle it reads the driver's timeline, takes the frames due from the ring, converts them to the wire's format,
+/// shares them over the cycle's packets and sends. No locks it can wait on, no allocation. In a group the same frames go to every member in the
+/// stream, each over its own packets, at its own positions [SPEC 11.4].
+namespace etad
+
+/// A pause fades out over this: a cut from music to silence clicks.
+pub const FADE_MS: u32 = 5
+/// Packets in a cycle.
+const PACKETS_MAX: u64 = 255
+
+pub service Wire {
+    /// 0, or an errno. The interface by its place in the list; [[NOWHERE]]: there is none.
+    fn send(on: u64, to: [u8; 6], b: [u8]) -> i32
+}
+
+pub struct Sender {
+    /// The stream as last read, and which change that was.
+    stream: Stream
+    seen: u32
+    epoch: u32
+    started: bool
+    read_pos: u64
+    wire_pos: u64
+    last_send: u64
+    /// The part of the stream's lead already in wire_pos.
+    lead: u32
+    /// Turns the members' order.
+    cycles: u32
+    /// Each member's own stream.
+    joined: [bool; 8]
+    gen: [u16; 8]
+    seq: [u32; 8]
+    base: [u64; 8]
+    shape: eta.feed.Shape
+    /// It has begun this stream.
+    shaped: bool
+    /// One cycle at most, read and converted once for every member.
+    phys: Vec<u8>
+    wire: Vec<u8>
+    packet: Vec<u8>
+    /// Frames in each member's packets.
+    frames: Vec<u32>
+}
+
+pub fn Sender.new() -> Sender {
+    Sender {
+        stream: Stream.new(), seen: 0, epoch: 0, started: false, read_pos: 0, wire_pos: 0, last_send: 0, lead: 0, cycles: 0, joined: [false; 8], gen: [0; 8]
+        seq: [0; 8], base: [0; 8], shape: eta.feed.Shape.new(), shaped: false, phys: Vec.filled(PACKETS_MAX * eta.proto.MAX_PACKET * 2, 0u8)
+        wire: Vec.filled(PACKETS_MAX * eta.proto.MAX_PACKET, 0u8), packet: Vec.filled(eta.proto.MAX_PACKET, 0u8), frames: Vec.filled(MEMBERS * PACKETS_MAX, 0u32)
+    }
+}
+
+/// The stream as control wants it. While control writes a new one, for this once the last.
+pub fn Sender.look(mut s: Sender, w: Board) {
+    let now = w.changed.load(.Acquire)
+    if now == s.seen { return }
+    let got = w.stream.try_with { mut p => p }
+    if got is .Some(p) {
+        s.stream = p
+        s.seen = now
+    }
+}
+
+pub fn Sender.live(s: Sender) -> bool { s.stream.live }
+pub fn Sender.cycle_us(s: Sender) -> u32 { s.stream.cycle_us }
+
+/// One PCM frame times num / den.
+pub fn fade_frame(p: eta.format.Phys, mut frame: [u8], num: u32, den: u32) {
+    for i in 0u64..2 {
+        if p == .F32 {
+            std.bytes.store_u32_le_slice(mut frame, 4 * i, (eta.format.take_f32(frame, i) * num.to_f32() / den.to_f32()).to_bits())
+        } else if p.wire() is .Some(f) {
+            let v = eta.format.take(f, frame, i).to_i32().to_i64() * num.to_i64() / den.to_i64()
+            let keep: u32 = if f == .S24 { 0xFFFFFF00 } else { std.u32.MAX }
+            eta.format.put(f, mut frame, i, v.to_u32() & keep)
+        }
+    }
+}
+
+/// DoP: every sample's top byte is 0x05 in one frame, 0xFA in the next. Scaled, it would be noise.
+priv fn is_dop(p: eta.format.Phys, a: [u8], b: [u8]) -> bool {
+    if !(p is .S24Packed | .S24 | .S32) { return false }
+    let wide = p.frame_bytes() / 2
+    let t: u64 = if p == .S32 { 3 } else { 2 }
+    (a[t] == 0x05 || a[t] == 0xFA) && a[t] == a[t + wide] && b[t] == b[t + wide] && a[t] ^ b[t] == 0xFF
+}
+
+/// IO stopped a moment ago: the frames the app wrote that aren't sent yet, then its last one fading to zero (an app that stops dead leaves a step:
+/// a click), then silence. All 0 is silence in every format the driver writes.
+priv fn Sender.held(mut s: Sender, shm: u64, ring: u64, n: u64) needs { Region } {
+    let p = s.stream.phys
+    let size = p.frame_bytes()
+    let end = Region.get(shm, .WritePos)
+    let fade = (s.stream.rate.to_u64() * FADE_MS.to_u64() / 1000).to_u32()
+    let last: [u8; 8] = [0; 8]
+    let before: [u8; 8] = [0; 8]
+    if end >= 2 {
+        Region.read(shm, (end - 1) % ring * size, mut last[..size])
+        Region.read(shm, (end - 2) % ring * size, mut before[..size])
+    }
+    if end < 2 || p == .Dsd32 || is_dop(p, last, before) { fade = 0 }
+    for i in 0..n {
+        let pos = s.read_pos.wrapping_add(i)
+        let o = i * size
+        if pos < end {
+            Region.read(shm, pos % ring * size, mut s.phys[o..o + size])
+        } else if pos - end < fade.to_u64() {
+            let _ = std.slice.copy_bytes(mut s.phys[o..o + size], last[..size])
+            fade_frame(p, mut s.phys[o..o + size], fade - 1 - (pos - end).to_u32(), fade)
+        } else {
+            for k in o..o + size { s.phys[k] = 0 }
+        }
+    }
+}
+
+/// One cycle. `now`: the Mac's ticks.
+pub fn Sender.cycle(mut s: Sender, w: Board, now: u64) needs { Region, Wire } {
+    let shm = w.shm
+    Region.count(shm, .DaemonHeartbeat)
+    s.look(w)
+    let p = s.stream
+    if !p.live { return }
+    if p.epoch != s.epoch {
+        // a new stream: positions start over
+        s.epoch = p.epoch
+        s.started = false
+        s.shaped = false
+        s.wire_pos = 0
+        s.lead = 0
+        for i in 0..MEMBERS {
+            s.joined[i] = false
+            w.joined[i].store(0, .Relaxed)
+        }
+    }
+    let mark = mark_of(shm)
+    // no timeline yet: `eta play` publishes one when the stream starts
+    if mark.host == 0 { return }
+    let target = std.num.max(mark.at(now, p.rate, timebase_of(shm)), 0).to_u64()
+    if !s.started {
+        // ETA Player's timeline starts a moment before this cycle: from its first frame, so nothing is cut off a song. A stream opened anew in the
+        // song (a dropout, another buffer) goes on at the timeline: from 0 it would send the start again, in a rush.
+        let begins = Region.get(shm, .SourceOverride) != 0 && Region.get(shm, .ReadPos) == 0
+        s.read_pos = if begins { 0 } else { target }
+        Region.set(shm, .StreamBase, s.read_pos)
+        w.sent_pos.store(0, .Relaxed)
+        w.started.store(p.epoch, .Release)
+        s.started = true
+        s.last_send = now
+    }
+    let size = p.phys.frame_bytes()
+    let ring = Region.get(shm, .RingFrames)
+    if ring == 0 || ring * size > RING_BYTES { return }
+    // what every member can carry this cycle. One that never opened has no packets.
+    let parts = std.num.min(p.parts, MEMBERS)
+    let cap: u64 = 0
+    for i in 0..parts {
+        let m = p.part[i]
+        p.part[i].live = m.live && m.packets >= 1 && m.packets.to_u64() <= PACKETS_MAX && m.cap != 0
+        let most = m.packets.to_u64() * m.cap.to_u64()
+        if p.part[i].live && (cap == 0 || most < cap) { cap = most }
+    }
+    let bytes = p.wire.frame_bytes()
+    if cap == 0 || cap * bytes > s.wire.len() || cap * size > s.phys.len() { return }
+    let due = target.saturating_sub(s.read_pos)
+    if p.hold {
+        // at the timeline's pace: keeps the stream and its positions
+        due = std.num.min(due, cap)
+        s.held(shm, ring, due)
+    } else {
+        let end = Region.get(shm, .WritePos)
+        // Overrun: frames older than the ring holds behind the writer are gone. Skip to the timeline; the wire position jumps too, so the
+        // receiver plays silence.
+        let ahead = end.saturating_sub(target)
+        if due.saturating_add(ahead).saturating_add(cap) > ring {
+            s.wire_pos = s.wire_pos.wrapping_add(due)
+            s.read_pos = target
+            let _ = w.gaps.fetch_add(1, .Relaxed)
+            due = 0
+        }
+        // Underrun: the writer is behind the timeline. Send what exists; positions don't skip.
+        let there = end.saturating_sub(s.read_pos)
+        if due > there {
+            due = there
+            let _ = w.underruns.fetch_add(1, .Relaxed)
+        }
+        due = std.num.min(due, cap)
+        let done: u64 = 0
+        while done < due {
+            // out of the ring, across its end
+            let at = s.read_pos.wrapping_add(done) % ring
+            let k = std.num.min(ring - at, due - done)
+            Region.read(shm, at * size, mut s.phys[done * size..(done + k) * size])
+            done += k
+        }
+    }
+    w.shape(mut s.shape)
+    if due != 0 && !s.shaped {
+        s.shape.begin(p.rate)
+        s.shaped = true
+    }
+    // the pair of formats was chosen by eta.format.choose: it can be converted
+    if due != 0 && (try s.shape.run(p.phys, p.wire, p.rate, s.phys, mut s.wire, due)).is_err() { return }
+    s.send(w, p, parts, due)
+    let spent = now.wrapping_sub(s.last_send).wrapping_mul(w.tb.numer.to_u64()) / w.tb.denom.to_u64() / 1000
+    w.spacing.add(std.num.min(spent, std.u32.MAX.to_u64()).to_u32())
+    s.last_send = now
+    Region.set(shm, .ReadPos, s.read_pos)
+    w.sent_ns.store(now.wrapping_mul(w.tb.numer.to_u64()) / w.tb.denom.to_u64(), .Relaxed)
+    w.sent_pos.store(s.wire_pos, .Release)
+}
+
+/// `due` frames to every member in the stream.
+priv fn Sender.send(mut s: Sender, w: Board, p: Stream, parts: u64, due: u64) needs { Wire } {
+    let bytes = p.wire.frame_bytes()
+    let at: [u64; 8] = [0; 8]
+    let most: u64 = 0
+    for i in 0..parts {
+        let m = p.part[i]
+        if !m.live {
+            s.joined[i] = false
+            continue
+        }
+        if !s.joined[i] || s.gen[i] != m.gen {
+            // new to the stream: it starts at wire position 0 here
+            s.joined[i] = true
+            s.gen[i] = m.gen
+            s.seq[i] = 0
+            s.base[i] = s.wire_pos
+            w.base[i].store(s.wire_pos, .Relaxed)
+            w.joined[i].store(m.gen.to_u32() + 1, .Release)
+        }
+        let _ = eta.timeline.split(due.to_u32(), m.cap, mut s.frames[i * PACKETS_MAX..i * PACKETS_MAX + m.packets.to_u64()])
+        most = std.num.max(most, m.packets.to_u64())
+    }
+    // SPEC 11.8: the receivers play the positions skipped as silence, and hold that much more from here on. After the joins above, so a stream can
+    // begin with it.
+    if p.lead > s.lead {
+        s.wire_pos = s.wire_pos.wrapping_add((p.lead - s.lead).to_u64())
+        s.lead = p.lead
+    }
+    // members take turns going first and their packets interleave, so no member's first packet is always later than another's
+    let sent: u64 = 0
+    for k in 0..most {
+        for j in 0..parts {
+            let i = s.cycles.wrapping_add(j.to_u32()).to_u64() % parts
+            let m = p.part[i]
+            if !m.live || k >= m.packets.to_u64() { continue }
+            let n = s.frames[i * PACKETS_MAX + k].to_u64()
+            let head = eta.proto.Audio {
+                generation: m.gen, frames: n.to_u16(), seq: s.seq[i], flags: if k == 0 { eta.proto.CYCLE_START } else { 0 }
+                pos: s.wire_pos.wrapping_sub(s.base[i]).wrapping_add(at[i])
+            }
+            head.write(mut s.packet)
+            let len = eta.proto.AUDIO_HEADER + n * bytes
+            if len > s.packet.len() { continue }
+            let _ = std.slice.copy_bytes(mut s.packet[eta.proto.AUDIO_HEADER..len], s.wire[at[i] * bytes..(at[i] + n) * bytes])
+            let _ = Wire.send(if i == 0 { w.pinned.load(.Acquire) } else { m.on }, m.peer, s.packet[..len])
+            s.seq[i] = s.seq[i].wrapping_add(1)
+            at[i] += n
+            sent += 1
+        }
+    }
+    s.cycles = s.cycles.wrapping_add(1)
+    s.read_pos = s.read_pos.wrapping_add(due)
+    s.wire_pos = s.wire_pos.wrapping_add(due)
+    let _ = w.packets.fetch_add(sent, .Relaxed)
+}

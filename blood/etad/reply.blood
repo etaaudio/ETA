@@ -1,0 +1,90 @@
+/// The status socket's commands (docs/status-socket.md): one line in, one line of JSON out. Errors are those of 2.8.1, word for word.
+namespace etad
+
+/// `group` takes up to 8 names of 64 bytes.
+pub const COMMAND_MAX: u64 = 639
+
+const NOTHING_PLAYS: str = "nothing is playing (eta play <files>)"
+
+priv fn after(cmd: str, what: str) -> Option<str> { if cmd.starts_with(what) { .Some(cmd[what.len()..].clone()) } else { .None } }
+
+/// As C's strtod: the number a text begins with, 0 if none.
+priv fn seconds(s: str) -> f64 {
+    let t = s.trim()
+    let n = std.num.min(t.len(), 32)
+    while n > 0 {
+        if t.is_char_boundary(n) && (try std.num.parse_f64(t[..n])) is .Ok(v) { return v }
+        n -= 1
+    }
+    0.0
+}
+
+/// The player's own: `.None` it is none of them.
+priv fn Control.play_command(mut c: Control, w: Board, what: str) -> Option<Option<str>> needs { Mac } {
+    let seek = after(what, "seek ")
+    if seek.is_none() && !(what is "pause" | "resume" | "next" | "prev" | "stop" | "toggle") { return .None }
+    if !w.play.is_active() { return .Some(.Some(NOTHING_PLAYS)) }
+    // what plays ends standby
+    let plays = true
+    if seek is .Some(s) {
+        let to = seconds(s)
+        w.play.seek_to(to)
+        plays = to >= 0.0
+    } else if what == "pause" {
+        w.play.pause()
+        plays = false
+    } else if what == "stop" {
+        w.play.stop()
+        plays = false
+    } else if what == "resume" {
+        w.play.resume()
+    } else if what == "toggle" {
+        plays = w.play.toggle()
+    } else {
+        w.play.skip_by(if what == "next" { 1 } else { -1 })
+    }
+    if plays { c.play(w) }
+    .Some(.None)
+}
+
+priv fn Control.command(mut c: Control, w: Board, cmd: str, now: u64) -> Option<str> needs { Mac } {
+    // the first words of "play ..." and "rx ..." are the player's and the receiver's
+    if after(cmd, "play ") is .Some(what) {
+        if c.play_command(w, what) is .Some(e) { return e }
+        if after(what, "feed ") is .Some(how) { return c.set_feed(w, how, now) }
+        if what is "album-queue on" | "album-queue off" { return c.set_queue(w, what == "album-queue on") }
+    }
+    if after(cmd, "rx buffer ") is .Some(v) {
+        let us = eta.proto.buffer_parse(v)
+        return if us.is_none() { .Some("buffer must be 10..500 ms, or less if the receiver can (1.5)") } else { c.rx_set(us, .None) }
+    }
+    if after(cmd, "rx output ") is .Some(v) { return c.rx_set(.None, .Some(v)) }
+    if after(cmd, "rx usb ") is .Some(v) {
+        return if eta.proto.block_parse(v) is .Some(us) { c.rx_block(us) } else { .Some("rx usb takes auto, 0.125, 0.25, 0.5, 1, 2, 5 or 10 (ms)") }
+    }
+    if after(cmd, "rx pair ") is .Some(v) { return c.rx_pair(v) }
+    if after(cmd, "rx switch ") is .Some(v) { return c.switch_to(w, v, now) }
+    if after(cmd, "interface ") is .Some(v) { return c.set_interface(w, v, now) }
+    if after(cmd, "pair ") is .Some(v) { return c.pair(w, v, now) }
+    if cmd is "failover on" | "failover off" { return c.set_failover(cmd == "failover on") }
+    if after(cmd, "dsd ") is .Some(v) { return c.set_dsd(v) }
+    if after(cmd, "cycle ") is .Some(v) { return c.set_cycle(w, number(v), now) }
+    if cmd is "ahead on" | "ahead off" { return c.set_ahead(w, cmd == "ahead on") }
+    if cmd == "group" { return c.choose_group(w, "", now) }
+    if after(cmd, "group ") is .Some(v) { return c.choose_group(w, v, now) }
+    if after(cmd, "sender ") is .Some(v) { return c.set_mode(w, v) }
+    if after(cmd, "autoswitch ") is .Some(v) { return c.set_switching(v) }
+    if after(cmd, "dither ") is .Some(v) { return c.set_dither(w, v) }
+    if cmd == "unpair" { return if c.unpair_all(w, now) { .None } else { .Some("could not remove the pairing file") } }
+    .Some("unknown command")
+}
+
+/// `line`: what came in, up to its newline or [[COMMAND_MAX]].
+pub fn Control.reply(mut c: Control, w: Board, line: [u8], now: u64) -> str needs { Mac } {
+    let cmd = first_line(name_of(line, COMMAND_MAX))
+    if cmd == "status" { return c.status_json(w, now) }
+    if cmd == "interfaces" { return c.interfaces_json() }
+    if cmd == "peers" { return c.peers_json(now) }
+    let e: Option<str> = if c.updating() { .Some("the receiver is being updated: wait until that is done") } else { c.command(w, cmd, now) }
+    if e is .Some(why) { "{\"ok\":false,\"error\":${quoted_plain(why)}}\n" } else { "{\"ok\":true}\n" }
+}

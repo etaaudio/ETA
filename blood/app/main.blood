@@ -1,0 +1,38 @@
+/// `eta-player` shows the window. `eta-player --shot FILE [WORDS]` draws it once without a screen,
+/// with WORDS typed into the search and the third song playing, and writes it to FILE as a PNG.
+namespace app
+
+priv const W: f32 = 1240.0
+priv const H: f32 = 760.0
+
+priv fn shell(_l: app.List, mut sh: ui.app.Shell<ui.app.Main, app.Msg>) {
+    sh.window_with(ui.app.MAIN, "ETA Player", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: W, h: H }, min: .Some(ui.Size { w: 720.0, h: 400.0 }), toolbar: .Unified {} }
+    })
+    sh.on_change { i => Msg.Sized { h: i.h } }
+}
+
+// ponytail: always dark. pkg/ui doesn't say which one the Mac uses (PLAN.md, slice 1)
+priv fn paint(_w: ui.app.Main, l: app.List, mut v: ui.View<app.Msg>) { app.draw(l, true, mut v) }
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let args = std.os.args()
+    let shot = args.len() >= 2 && args[0] == "--shot"
+    provide { ui.WindowHost } {
+        let r = if shot { ui.app.Runner.open_headless<ui.app.Main, app.Msg>() } else { ui.app.Runner.open<ui.app.Main, app.Msg>() }
+        defer r.close()
+        let l = app.List.new(app.made_up(10_000))
+        let none = ui.Cmds.new<app.Msg>()
+        app.on(mut l, .Sized { h: H }, mut none)
+        if shot {
+            if args.len() > 2 { app.on(mut l, .Search(args[2].clone()), mut none) }
+            app.on(mut l, .Open(2), mut none)
+            for _ in 0..3 { if !r.next(mut l, shell, paint, app.on) { return 2 } }
+            let done = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(args[1]) }
+            return if done { 0 } else { 1 }
+        }
+        while r.next(mut l, shell, paint, app.on) {}
+        if r.open_error_count() > 0 { 2 } else { 0 }
+    }
+}

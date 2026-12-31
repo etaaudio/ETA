@@ -1,0 +1,313 @@
+/// The listening log: which songs were played on this computer, when and for how long. It stays there, in one file (listening.jsonl), with a
+/// JSON object a line:
+///
+/// - `{"key":..,"title":..,"artist":..,"album":..,"start":"2026-12-01T20:15:30Z","seconds":61}`. A play that went on after it was saved has
+///   several, and the last one counts.
+/// - `{"choice":"skipped","path":..,"title":..,"artist":..,"album":..,"mood":"calm","time":..,"seconds":3}`: what became of one of ETA's
+///   choices. A version that doesn't know it passes over it.
+///
+/// Times are seconds since 1970.
+namespace player.log
+
+/// The setting that keeps [[Log.paused]].
+pub const PAUSED: str = "listeningLogPaused"
+
+/// One song played.
+@derive(Eq, Show)
+pub struct Play {
+    pub key: str
+    pub title: str
+    pub artist: str
+    pub album: str
+    pub start: f64
+    pub seconds: f64 = 0.0
+}
+
+/// What became of one of ETA's choices.
+@derive(Eq, Show)
+pub struct Choice {
+    pub path: str
+    pub title: str
+    pub artist: str
+    pub album: str
+    pub mood: player.Mood
+    pub time: f64
+    pub end: player.Heard
+}
+
+/// The song that plays or played last. It is in `plays`, as the last one, once enough of it was heard.
+struct Now {
+    play: Play
+    at: f64
+    /// When it was at `at`; none: it doesn't play, and where it goes on is no listening.
+    seen: Option<f64>
+    counts: bool
+    saved: f64
+}
+
+pub struct Log {
+    pub plays: Vec<Play>
+    pub choices: Vec<Choice>
+    pub paused: bool
+    /// Of what the cards of Mix show, but for the seconds of the song that plays.
+    pub changes: u64
+    /// The file couldn't be written the last time.
+    pub failed: bool
+    /// Of each song, by its key: how often, and when last. A list asks for many.
+    priv times: Map<str, (u64, f64)>
+    priv now: Option<Now>
+    priv file: str
+}
+
+/// The same after a restart, and for another file with the same tags. Without an artist and an album it is the file's path: "Track 01" may be
+/// any album's.
+pub fn key(path: str, title: str, artist: str, album: str) -> str {
+    if artist.is_empty() && album.is_empty() { path.clone() } else { player.text.lower("$artist\u{1f}$album\u{1f}$title") }
+}
+priv fn key_of(t: player.Track) -> str { key(t.path, t.title, t.artist, t.album) }
+
+// ---- the file ----
+
+@derive(std.Json)
+struct PlayLine {
+    key: str
+    title: str
+    artist: str
+    album: str
+    start: str
+    seconds: f64
+}
+
+@derive(std.Json)
+struct ChoiceLine {
+    choice: str
+    path: str
+    title: str
+    artist: str
+    album: str
+    mood: str
+    time: str
+    @std.Json(omit_empty: true) seconds: Option<f64>
+}
+
+priv fn stamp(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(t).to_i64() * 1_000_000_000 }) }
+/// Whole seconds, as it is written.
+priv fn moment(s: str) -> Option<f64> {
+    if s.contains(".") { return .None }
+    (try std.time.parse_rfc3339(s)).ok().map({ move t => (t.ns / 1_000_000_000).to_f64() })
+}
+
+// ponytail: all plays are read at the start and stay in memory, about 250 bytes each. Add up old years if that gets slow
+pub fn open(file: str, paused: bool) -> Log needs { std.sys.Fs } {
+    let l = Log { plays: [], choices: [], paused, changes: 0, failed: false, times: Map.new(), now: .None, file: file.clone() }
+    let all = std.sys.Fs.read(file) ?? []
+    let from: u64 = 0
+    while from < all.len() {
+        let end = std.bytes.find_byte(all, from, all.len(), '\n')
+        l.read_line(all[from..end])
+        from = end + 1
+    }
+    for p in l.plays { count(mut l.times, p) }
+    // the player goes on with its last song after a restart, and that is no new play
+    if !l.plays.is_empty() {
+        let p = l.plays[l.plays.len() - 1].clone()
+        l.now = .Some(Now { saved: p.seconds, play: p, at: std.f64.INFINITY, seen: .None, counts: true })
+    }
+    l
+}
+
+/// What isn't as expected is passed over.
+priv fn Log.read_line(mut l: Log, line: [u8]) {
+    if (try std.json.decode_bytes<PlayLine>(line)) is .Ok(p) {
+        let .Some(start) = moment(p.start) else { return }
+        let new = Play { key: p.key.clone(), title: p.title.clone(), artist: p.artist.clone(), album: p.album.clone(), start, seconds: p.seconds }
+        let n = l.plays.len()
+        if n > 0 && l.plays[n - 1].start == start && l.plays[n - 1].key == new.key { l.plays[n - 1] = new } else { l.plays.push(new) }
+        return
+    }
+    let .Ok(c) = try std.json.decode_bytes<ChoiceLine>(line) else { return }
+    let end: player.Heard = match c.choice { "heard" => .Listen, "skipped" => .Skip(c.seconds ?? 0.0), _ => return }
+    let (.Some(mood), .Some(time)) = (player.Mood.parse(c.mood), moment(c.time)) else { return }
+    l.choices.push(.{ path: c.path.clone(), title: c.title.clone(), artist: c.artist.clone(), album: c.album.clone(), mood, time, end })
+}
+
+/// Its end comes first: a line that was cut off spoils no other. Only this user can read the file.
+priv fn Log.add(mut l: Log, line: str) -> bool needs { std.sys.Fs } {
+    l.failed = (try {
+        std.sys.Fs.make_dir_all(std.path.parent(l.file) ?? "/")?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(l.file), .Append, 0o600)?
+        defer { std.sys.Fs.close(move fd) ?? {} }
+        std.sys.Fs.write_all(fd, std.bytes.of_str("\n$line"))?
+    }).is_err()
+    !l.failed
+}
+
+/// A play that went on after it was saved gets another line.
+priv fn Log.save(mut l: Log) needs { std.sys.Fs } {
+    let .Some(n) = l.now else { return }
+    if !n.counts || n.play.seconds == n.saved { return }
+    let p = n.play.clone()
+    let line = std.json.encode(PlayLine { key: p.key, title: p.title, artist: p.artist, album: p.album, start: stamp(p.start), seconds: p.seconds })
+    if l.add(line) {
+        let new = n.clone()
+        new.saved = n.play.seconds
+        l.now = .Some(new)
+    }
+}
+
+// ---- listening ----
+
+priv fn count(mut times: Map<str, (u64, f64)>, p: Play) {
+    let k = player.text.exact(p.key)
+    let was = times.lookup(k)
+    times.insert(k, ((if was is .Some(w) { w.0 } else { 0 }) + 1, p.start))
+}
+
+/// Not another song, one that began again, or one left on another day.
+priv fn goes_on(n: Now, key: str, at: f64, time: f64, zone: time.TimeZone) -> bool {
+    if player.text.exact(n.play.key) != player.text.exact(key) || at < 3.0 && n.at >= 3.0 { return false }
+    n.seen.is_some() || player.day.number(zone, n.play.start) == player.day.number(zone, time)
+}
+
+/// The song that plays and where it is, about once a second; long: how long it is, 0: not known. It counts as a play once 30 seconds of it were
+/// heard, or half of a shorter one.
+pub fn Log.hear(mut l: Log, song: player.Track, at: f64, long: f64, time: f64, zone: time.TimeZone) needs { std.sys.Fs } {
+    if l.paused { return }
+    let key = key_of(song)
+    let new = Now { play: Play { key, title: song.title.clone(), artist: song.artist.clone(), album: song.album.clone(), start: time }, at, seen: .Some(time), counts: false, saved: 0.0 }
+    if l.now is .Some(n) && goes_on(n, new.play.key, at, time, zone) {
+        new.play = n.play.clone()
+        new.counts = n.counts
+        new.saved = n.saved
+        let step = at - n.at
+        // more is a jump in the song
+        if n.seen is .Some(seen) && step > 0.0 && step < time - seen + 2.0 { new.play.seconds += step }
+    } else { l.save() }
+    let enough = new.play.seconds >= (if long > 0.0 { std.f64.min(30.0, long / 2.0) } else { 30.0 })
+    let last = l.plays.len()
+    if new.counts { l.plays[last - 1] = new.play.clone() } else if enough {
+        l.plays.push(new.play.clone())
+        count(mut l.times, new.play)
+        new.counts = true
+        l.changes += 1
+        l.now = .Some(new)
+        l.save()
+        return
+    }
+    l.now = .Some(new)
+}
+
+/// No song plays.
+pub fn Log.rest(mut l: Log) needs { std.sys.Fs } {
+    if l.paused { return }
+    l.ends()
+}
+priv fn Log.ends(mut l: Log) needs { std.sys.Fs } {
+    l.save()
+    if l.now is .Some(n) {
+        let new = n.clone()
+        new.seen = .None
+        l.now = .Some(new)
+    }
+}
+
+/// Each new status of the player. Radio isn't recorded: a station isn't a song. At 0 nothing was heard yet: a song that goes on where it was is
+/// there until it has been wound.
+pub fn Log.follow(mut l: Log, p: player.Player, time: f64, zone: time.TimeZone) needs { std.sys.Fs } {
+    if p.status.player is .Some(x) && x.state == "playing" && x.position_s > 0.0 && p.playing() is .Some(t) && t.station.is_none() {
+        l.hear(t, x.position_s, x.duration_s, time, zone)
+    } else { l.rest() }
+}
+
+/// One of ETA's choices was heard to its end, or skipped.
+pub fn Log.chose(mut l: Log, h: player.Outcome, row: player.Row, time: f64) needs { std.sys.Fs } {
+    if l.paused { return }
+    let .Some(mood) = row.mood() else { return }
+    let t = row.track.clone()
+    let seconds: Option<f64> = if h.kind is .Skip(s) { .Some(s) } else { .None }
+    let _ = l.add(std.json.encode(ChoiceLine {
+        choice: if seconds.is_some() { "skipped" } else { "heard" }, path: h.path.clone(), title: t.title.clone(), artist: t.artist.clone(), album: t.album.clone()
+        mood: mood.word(), time: stamp(time), seconds
+    }))
+    l.choices.push(.{ path: h.path.clone(), title: t.title, artist: t.artist, album: t.album, mood, time, end: h.kind })
+    l.changes += 1
+}
+
+/// Stops recording, or goes on with it. What is there stays.
+pub fn Log.pause(mut l: Log, on: bool) needs { std.sys.Fs } {
+    l.ends()
+    l.paused = on
+}
+
+/// Deletes what is recorded. False: the file couldn't be deleted, and nothing was cleared.
+pub fn Log.clear(mut l: Log) -> bool needs { std.sys.Fs } {
+    if std.sys.Fs.exists(l.file) ?? true { std.sys.Fs.remove(l.file) catch { _ => return false } }
+    l.plays = []
+    l.choices = []
+    l.times = Map.new()
+    l.now = .None
+    l.changes += 1
+    true
+}
+
+// ---- what it says ----
+
+/// False: paused or empty, so there are no numbers.
+pub fn Log.speaks(l: Log) -> bool { !l.paused && !(l.plays.is_empty() && l.choices.is_empty()) }
+
+@derive(Copy, Eq, Show)
+pub struct Stats {
+    /// Of the song asked about.
+    pub plays: u64
+    /// Seconds, of all songs.
+    pub today: f64
+}
+
+/// For the menu bar. None: show no numbers, as the log is paused or empty. A song has 0 plays until it counts as one.
+// ponytail: a song that plays over midnight belongs to the day it began
+pub fn Log.stats(l: Log, song: Option<player.Track>, day: i64, zone: time.TimeZone) -> Option<Stats> {
+    if l.paused || l.plays.is_empty() { return .None }
+    let from = player.day.begins(zone, day)
+    let to = player.day.begins(zone, day + 1)
+    let today: f64 = 0.0
+    for p in l.plays { if p.start >= from && p.start < to { today += p.seconds } }
+    let plays: u64 = 0
+    if song is .Some(t) && l.times.lookup(player.text.exact(key_of(t))) is .Some(x) { plays = x.0 }
+    .Some(.{ plays, today })
+}
+
+/// How often a song was played, and when last. None: the log is paused, or doesn't have it.
+pub fn Log.played(l: Log, t: player.Track) -> Option<(u64, f64)> { if l.paused { .None } else { l.times.lookup(player.text.exact(key_of(t))) } }
+
+/// What ETA learns from after a restart.
+pub fn Log.learnt(l: Log) -> Vec<player.Outcome> {
+    [player.Outcome { path: c.path.clone(), kind: c.end } for c in l.choices[l.choices.len().saturating_sub(100)..]]
+}
+
+@derive(Eq, Show)
+pub struct Top {
+    pub title: str
+    pub artist: str
+    pub plays: u64
+    pub seconds: f64
+}
+
+/// The songs played most since the log began, each with the title and artist of its latest play. Of two with as many plays the one heard longer
+/// comes first, then it goes by title and artist. None while the log is paused.
+pub fn Log.top(l: Log, most: u64) -> Vec<Top> {
+    if l.paused { return [] }
+    let songs: Map<str, u64> = Map.new()
+    let all: Vec<Top> = []
+    for p in l.plays {
+        let i = songs.get_or_insert_with(player.text.exact(p.key), { => all.len() })
+        if i == all.len() { all.push(.{ title: "", artist: "", plays: 0, seconds: 0.0 }) }
+        all[i] = .{ title: p.title.clone(), artist: p.artist.clone(), plays: all[i].plays + 1, seconds: all[i].seconds + p.seconds }
+    }
+    all.sort_by({ a, b =>
+        if a.plays != b.plays { if a.plays > b.plays { .Less } else { .Greater } } else if a.seconds != b.seconds { if a.seconds > b.seconds { .Less } else { .Greater } } else {
+            std.text.cmp(player.text.exact(a.title), player.text.exact(b.title)).then(std.text.cmp(player.text.exact(a.artist), player.text.exact(b.artist)))
+        }
+    })
+    all.truncate(most)
+    all
+}

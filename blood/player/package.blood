@@ -1,0 +1,6 @@
+Package {
+    name: "player"
+    version: "2.8.1"
+    caps: [.Fs]
+    deps: [Dep { name: "eta" }, Dep { name: "time", source: .Blood, caps: [.Fs] }]
+}

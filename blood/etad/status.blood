@@ -1,0 +1,212 @@
+/// What the apps read: `status`, `interfaces`, `peers` and the histogram. JSON, byte for byte as 2.8.1 writes it.
+namespace etad
+
+priv fn yes(b: bool) -> str { if b { "true" } else { "false" } }
+
+/// `null` for "".
+priv fn text_or_null(s: str) -> str { if s.is_empty() { "null" } else { quoted(s) } }
+
+priv fn listed(l: Vec<str>) -> str { "[${std.text.join(l, ",")}]" }
+
+priv fn wire_name(f: eta.proto.Format) -> str {
+    match f {
+        .S16 => "S16_LE", .S24Packed => "S24_3LE", .S24 => "S24_LE", .S32 => "S32_LE", .DsdBe => "DSD_U32_BE", .DsdLe => "DSD_U32_LE"
+    }
+}
+
+priv fn phys_name(code: u32) -> str {
+    match phys_from(code) {
+        .Some(.S16) => "16-bit", .Some(.S24Packed) => "24-bit packed", .Some(.S24) => "24-bit in 32", .Some(.S32) => "32-bit", .Some(.F32) => "float"
+        .Some(.Dsd32) => "DSD", .None => "?"
+    }
+}
+
+/// The apps say what happened for a while.
+priv fn shown(s: str, at: u64, now: u64) -> str { if since(now, at) < etad.switch.SHOWN { text_or_null(s) } else { "null" } }
+
+/// Its DEVICE_ID, else its address.
+priv fn who_text(p: Pair) -> str { if p.id is .Some(id) { std.enc.hex_str(id) } else { mac_text(p.mac) } }
+
+// ---- interfaces ----
+
+pub fn Control.interfaces_json(c: Control) -> str needs { World } {
+    let l: Vec<str> = []
+    for i in 0..c.ports.len() {
+        let p = c.ports[i]
+        if !p.open { continue }
+        let link = World.link(p.name)
+        let selected = if c.m[0].on is .Some(on) { on == i } else { c.only == .Some(p.name.clone()) }
+        let kind = if p.wifi { "wifi" } else { "ethernet" }
+        l.push("{\"name\":${quoted_plain(p.name)},\"kind\":\"$kind\",\"label\":${quoted(p.label)},\"mtu\":${link.mtu},\"link\":${yes(link.up)},\"selected\":${yes(selected)}}")
+    }
+    "{\"ok\":true,\"mode\":${quoted_plain(c.only ?? "auto")},\"interfaces\":${listed(l)}}\n"
+}
+
+// ---- peers ----
+
+pub fn Control.peers_json(mut c: Control, now: u64) -> str needs { World } {
+    c.seen.age(now)
+    let l = Peers { list: c.seen.list.clone() }
+    // only announced [SPEC 2.6]: listed, never paired from
+    for a in World.announced() {
+        if l.list.any({ p => p.id == .Some(a.id) }) { continue }
+        let on = c.ports.find_index { p => p.name == a.interface }
+        l.note(.{ mac: NO_MAC, id: .Some(a.id), standing: .Discovered, name: .Some(a.name.clone()), detail: .Some(""), on }, a.last)
+    }
+    if c.gone.any(now) {
+        for g in c.gone.g {
+            if g.at != 0 { l.note(.{ mac: NO_MAC, id: .Some(g.id), standing: .Gone, name: .Some(g.name.clone()), detail: .Some(""), on: .None }, g.at) }
+        }
+    }
+    for p in mut l.list { if p.id is .Some(id) && c.failed.find(id).is_some() { p.detail = "couldn't stay in sync" } }
+    let who = c.m[0].who
+    let name = c.m[0].name.clone()
+    for p in l.list {
+        if !c.m[0].paired || !(if who.id.is_some() { p.id == who.id } else { p.mac == who.mac }) { continue }
+        if !p.name.is_empty() { name = p.name.clone() }
+        break
+    }
+    let pair: Option<Pair> = if c.m[0].paired && !c.m[0].off { .Some(who.clone()) } else { .None }
+    let o = l.json(pair, name, now)
+    // `seen` has every receiver heard; `group` its members, in order
+    let members: Vec<str> = []
+    for i in 0..c.m.len() {
+        let m = c.m[i]
+        if m.paired && !m.off { members.push("{\"id\":\"${who_text(m.who)}\",\"name\":${quoted(if i == 0 { name } else { m.name })}}") }
+    }
+    "${o[..o.len() - 2]},\"group\":${listed(members)}}\n"
+}
+
+// ---- status ----
+
+/// `null` for one receiver, else every member in order: the leader leads the clock.
+priv fn Control.group_json(c: Control, now: u64) -> str {
+    if !c.group() { return "null" }
+    let lead: Option<i32> = .None
+    if c.leader is .Some(l) && c.m[l].lag is .Some(x) && since(now, x.at) < 500 * MS { lead = .Some(x.ns) }
+    let o: Vec<str> = []
+    for i in 0..c.m.len() {
+        let m = c.m[i]
+        if m.off { continue }
+        let leads = c.leader == .Some(i)
+        let why = if m.error.is_empty() && m.gone_since != 0 && since(now, m.gone_since) >= etad.switch.GONE_NOW { "not answering" } else { m.error.clone() }
+        let lag = "null"
+        let off = "null"
+        if m.lag is .Some(x) && since(now, x.at) < 500 * MS && c.in_stream(i) {
+            lag = fixed(x.ns.to_f64() * 1e-6, 3)
+            if leads { off = "0" } else if lead is .Some(ns) { off = fixed((x.ns.to_i64() - ns.to_i64()).to_f64() * 1e-3, 1) }
+        }
+        let role = if !c.sp.live { "waiting" } else if leads { "leader" } else if c.in_stream(i) { "follower" } else { "waiting" }
+        let s = "{\"select\":${quoted_plain(m.sel)},\"id\":${if m.paired { "\"${who_text(m.who)}\"" } else { "null" }},\"name\":${quoted(m.name)}"
+        s.push(",\"dac\":${quoted(m.dac)},\"state\":\"${m.state.name()}\",\"role\":\"$role\",\"lag_ms\":$lag,\"sync_error_us\":$off")
+        s.push(",\"slips\":${m.slips},\"gaps\":${m.counters[0]},\"underruns\":${m.counters[3]}")
+        s.push(",\"last_error\":${if why.is_empty() { "null" } else { quoted_plain(why) }}}")
+        o.push(s)
+    }
+    listed(o)
+}
+
+/// `bits`: of what goes to the DAC.
+priv fn player_json(p: Playing, fed: bool, bits: u64) -> str {
+    if !p.active { return "null" }
+    let state = if p.pausing { "pausing" } else if p.paused { "paused" } else { "playing" }
+    let phys = if p.phys is .Some(x) { phys_name(phys_code(x)) } else { phys_name(0) }
+    let s = "{\"state\":\"$state\",\"track\":${quoted(p.name)},\"index\":${p.index + 1},\"count\":${p.count},\"format\":\"$phys\",\"rate\":${p.rate}"
+    s.push(",\"dsd_rate\":${p.dsd_rate},\"dop\":${yes(p.dop)},\"position_s\":${fixed(p.position_s, 1)},\"duration_s\":${fixed(p.duration_s, 1)}")
+    s.push(",\"bit_perfect\":${yes(p.exact && !fed)}")
+    // as the player's own outputs say it
+    if fed { s.push(",\"crossfeed\":true,\"to_rate\":${p.rate},\"to_bits\":$bits") }
+    s.push("}")
+    s
+}
+
+/// "50,99,99.9 % and the most" of a report.
+priv fn four(v: [u16; 4]) -> str { "[${v[0]},${v[1]},${v[2]},${v[3]}]" }
+
+pub fn Control.status_json(mut c: Control, w: Board, now: u64) -> str needs { World, Region } {
+    // a group: its leader, else the first that answers
+    let at: u64 = 0
+    if c.leader is .Some(l) {
+        at = l
+    } else {
+        for i in 0..c.m.len() {
+            if c.m[i].state.answers() && !c.m[i].off {
+                at = i
+                break
+            }
+        }
+    }
+    let io = c.io_runs(w, now)
+    let d = device_format(w)
+    let m = c.m[at]
+    let live = m.state == .Streaming
+    let place = if m.on.is_some() { m.on } else { c.m[0].on }
+    let play = w.playing(now)
+    let fed = w.feed.load(.Relaxed) != 0 && play.feedable()
+    let exact = Region.get(w.shm, .BitPerfect) != 0 && d.phys != phys_code(.F32) && (!play.active || play.exact) && !fed
+    let paths: Vec<str> = []
+    for k in c.paths() {
+        let udp = c.mac_on(k) is .Some(mac) && is_udp(mac)
+        paths.push("{\"interface\":\"${c.ports[k].name}\",\"binding\":\"${if udp { "udp" } else { "raw" }}\",\"current\":${yes(c.m[0].on == .Some(k))}}")
+    }
+    let outputs: Vec<str> = []
+    for x in c.outputs { outputs.push("{\"id\":${quoted(x.id)},\"name\":${quoted(x.name)},\"current\":${yes(x.current)},\"leader\":${yes(x.leads)}}") }
+    let waiting: Vec<str> = []
+    for x in c.waiting { waiting.push("{\"id\":\"${x.id}\",\"name\":${quoted(x.name)}}") }
+    let update = "null"
+    if c.update.stage != .None {
+        let why = if c.update.stage == .Failed { quoted_plain(c.update.error) } else { "null" }
+        update = "{\"state\":\"${c.update.stage.name()}\",\"system\":\"${c.update.system}\",\"version\":\"${c.update.version}\",\"percent\":${c.update.percent()},\"error\":$why}"
+    }
+    let switching = "null"
+    if c.switching.phase != .None {
+        let why = if c.switching.phase == .Failed { quoted(c.switching.error) } else { "null" }
+        switching = "{\"state\":\"${c.switching.phase.name()}\",\"system\":\"${c.switching.to}\",\"error\":$why}"
+    }
+    let not = c.songs_not()
+    let id = if m.who.id is .Some(x) { "\"${std.enc.hex_str(x)}\"" } else { "null" }
+
+    let o = "{\"ok\":true,\"version\":1,\"live\":true,\"role\":\"sender\",\"state\":\"${m.state.name()}\""
+    o.push(",\"interface\":\"${if place is .Some(k) { c.ports[k].name } else { "" }}\",\"interface_mode\":\"${c.only ?? "auto"}\"")
+    o.push(",\"last_error\":${if c.m[0].error.is_empty() { "null" } else { quoted_plain(c.m[0].error) }}")
+    o.push(",\"switched_from\":${shown(c.switched_from, c.switched_at, now)},\"notice\":${shown(c.notice, c.notice_at, now)}")
+    o.push(",\"paired\":${yes(c.m[0].paired)},\"peer\":\"${mac_text(m.who.mac)}\",\"peer_id\":$id,\"device_id\":\"${std.enc.hex_str(c.id)}\"")
+    o.push(",\"failover\":${yes(c.failover)},\"dsd\":\"${dsd_name(c.dsd)}\",\"dither\":\"${dither_name(c.dither)}\",\"crossfeed\":\"${c.feed}\"")
+    o.push(",\"album_queue\":${yes(w.play.queue.load(.Relaxed))},\"paths\":${listed(paths)},\"receiver\":${quoted(m.name)},\"dac\":${quoted(m.dac)}")
+    o.push(",\"device_format\":\"${phys_name(d.phys)}\",\"rate\":${d.rate},\"sender_mode\":\"${c.mode.name()}\",\"auto_switch\":${yes(!c.no_switch)}")
+    o.push(",\"io_running\":${yes(io)},\"playing\":${yes(w.play.is_active())},\"bit_perfect\":${yes(exact)}")
+    o.push(",\"wire_format\":\"${if live { wire_name(c.sp.wire) } else { "" }}\",\"max_packet\":${if live { m.size } else { 0 }}")
+    o.push(",\"packets_per_cycle\":${if live { m.packets } else { 0 }},\"generation\":${if live { m.gen } else { 0 }}")
+    o.push(",\"ppm\":${fixed(Region.get(w.shm, .RateOffset).to_i64().to_f64() / 1000.0, 2)}")
+    o.push(",\"level_ms\":${fixed(if live && !c.songs { c.clock.level_ms() } else { 0.0 }, 2)},\"buffer_ms\":${ms(c.asked())},\"buffer_min_ms\":${ms(c.group_least())}")
+    o.push(",\"usb_block_ms\":${ms(c.block)},\"usb_block_auto\":${yes(c.block_auto)},\"usb_block_max_ms\":${ms(c.block_most)}")
+    o.push(",\"cycle_us\":${if live { c.sp.cycle_us } else { c.next_cycle() }},\"cycle_setting_us\":${c.cycle}")
+    o.push(",\"ahead\":${yes(c.ahead)},\"ahead_can\":${yes(not.is_none())},\"ahead_why\":${if not is .Some(why) { "\"$why\"" } else { "null" }}")
+    o.push(",\"stored_s\":${fixed(if c.songs { w.songs.with({ mut s => s.stored(now) }) } else { 0.0 }, 1)}")
+    o.push(",\"gaps\":${w.gaps.load(.Relaxed)},\"late_cycles\":${w.late_cycles.load(.Relaxed)},\"underruns\":${w.underruns.load(.Relaxed)}")
+    o.push(",\"packets\":${w.packets.load(.Relaxed)},\"overwrites\":${Region.get(w.shm, .Overwrites)},\"late_io\":${Region.get(w.shm, .LateIo)}")
+    o.push(",\"dropped\":${c.dropped},\"player\":${player_json(play, fed, if c.sp.wire == .S16 && c.sp.rate != 0 { 16 } else { 24 })},\"rx_outputs\":${listed(outputs)},\"rx_waiting\":${listed(waiting)}")
+    o.push(",\"rx_system\":\"${c.system}\",\"rx_version\":\"${c.version}\",\"rx_no_way_back\":${yes(c.no_way_back)},\"update\":$update")
+    o.push(",\"rx_other\":\"${c.other}\",\"switch\":$switching,\"group\":${c.group_json(now)},\"rx\":")
+    let k = m.counters
+    if at != 0 {
+        o.push("{\"state\":${m.says},\"output_running\":${yes(m.runs)},\"gaps\":${k[0]},\"late\":${k[1]},\"too_far\":${k[2]},\"underruns\":${k[3]}}}")
+    } else if c.reported {
+        let r = c.report
+        o.push("{\"state\":${m.says},\"output_running\":${yes(m.runs)},\"played_pos\":${r.played},\"output_delay\":${r.delay},\"ring_level\":${r.ring}")
+        o.push(",\"gaps\":${k[0]},\"late\":${k[1]},\"too_far\":${k[2]},\"underruns\":${k[3]},\"sw_timestamps\":${k[4]},\"wrong_generation\":${k[5]}")
+        o.push(",\"arrival_us\":${four(r.arrival)},\"write_us\":${four(r.write)}}}")
+    } else {
+        o.push("null}")
+    }
+    o
+}
+
+// ---- the time between two sends ----
+
+pub fn histo_csv(w: Board) -> str {
+    let h = w.spacing.snapshot()
+    let o = "send_spacing_us,count\n"
+    for i in 0..=eta.histo.BUCKETS { if h.count[i] != 0 { o.push("${if i < eta.histo.BUCKETS { "" } else { ">=" }}${i * eta.histo.US.to_u64()},${h.count[i]}\n") } }
+    o
+}

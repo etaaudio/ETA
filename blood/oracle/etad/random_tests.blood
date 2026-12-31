@@ -1,0 +1,300 @@
+/// control.blood beside control.c with everything at random: receivers that come, go and say anything, the user's commands, cards, broken packets,
+/// a full disk, updates and restarts. After each step [[Both.same]] compares all that was sent, logged and kept.
+namespace oracle.etad
+
+const SYSTEMS: [str; 7] = ["beta-os 1.3.0", "beta-os 1.4.0", "ode-os 2.0", "beta-os", "lyte-os 1.0.0", "x", " 1"]
+
+priv fn commands() -> Vec<str> { [
+    "unpair", "group", "group $BETA", "group $BETA,$KITCHEN", "group $BETA,$KITCHEN", "group $KITCHEN,$BETA,$LYTE", "group $BEDROOM_ID,$BETA,$KITCHEN,$LYTE", "group Kitchen"
+    "group nobody", "group ,,", "group $BETA,$BETA", "pair $BETA", "pair $KITCHEN", "pair $BEDROOM_ID", "pair $LYTE", "pair 02:00:00:00:00:01", "pair 02:00:00:00:00:04"
+    "pair Kitchen", "pair", "autoswitch on", "autoswitch on", "autoswitch off", "autoswitch maybe", "failover on", "failover on", "failover off", "failover", "sender priority"
+    "sender normal", "sender normal", "sender standby", "sender fast", "cycle 500", "cycle 125", "cycle 250", "cycle 2000", "cycle 4000", "cycle 333", "cycle", "ahead on", "ahead on"
+    "ahead off", "dsd auto", "dsd native", "dsd dop", "dsd pcm", "dsd x", "dither auto", "dither on", "dither off", "dither 1", "play feed off", "play feed 4.5 700 300"
+    "play feed 1 300 200", "play feed 99 1 1", "play album-queue on", "play album-queue off", "play pause", "play resume", "play toggle", "play next", "play prev"
+    "play seek 12.5", "play seek -3", "play seek x", "play seek 1e300", "rx buffer 20", "rx buffer 50", "rx buffer 200", "rx buffer 0.5", "rx buffer x", "rx output hw:1"
+    "rx output usb", "rx usb auto", "rx usb 0.5", "rx usb 3", "rx pair 0123456789abcdef0123456789abcdef", "rx pair 12", "rx switch ode-os", "rx switch beta-os", "rx switch x"
+    "interface auto", "interface auto", "interface auto", "interface en3", "interface en0", "interface en9", "interface EN\"0", "nonsense", "", "play stop", "status", "peers"
+    "interfaces", "status extra"
+] }
+
+priv fn pick(mut r: std.rand.Rng, of: [u32]) -> u32 { of[r.below(of.len())] }
+priv fn one_in(mut r: std.rand.Rng, n: u64) -> bool { r.below(n) == 0 }
+priv fn junk(mut r: std.rand.Rng, n: u64) -> Vec<u8> { [r.below(256).to_u8() for _ in 0..n] }
+
+priv fn tlv(mut v: Vec<u8>, tag: u8, b: [u8]) {
+    v.push(tag)
+    v.push(b.len().to_u8())
+    v.push_bytes(b)
+}
+priv fn words(l: [u32]) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for n in l { v.push_u32_le(n) }
+    v
+}
+
+/// What a receiver may add to its CAPS.
+priv fn more(mut r: std.rand.Rng) -> Vec<u8> {
+    let v: Vec<u8> = []
+    if one_in(mut r, 2) { tlv(mut v, eta.tag.SYSTEM, std.bytes.of_str(SYSTEMS[r.below(7)])) }
+    if one_in(mut r, 2) { tlv(mut v, eta.tag.AHEAD_BYTES, words([pick(mut r, [0, 4096, 64 << 20, 1 << 30]), 0])) }
+    if one_in(mut r, 2) { tlv(mut v, eta.tag.DAC_NAME, std.bytes.of_str(["Babyface", "a \"DAC\"", "", "a name for a DAC that goes on for much longer than sixty-three bytes do"][r.below(4)])) }
+    if one_in(mut r, 3) { tlv(mut v, eta.tag.BLOCK_US, words([pick(mut r, [0, 125, 1000]), pick(mut r, [125, 1000])])) }
+    if one_in(mut r, 4) { tlv(mut v, eta.tag.BLOCK_MAX_US, words([pick(mut r, [1000, 10000])])) }
+    if one_in(mut r, 3) { tlv(mut v, eta.tag.OTHER_SYSTEM, std.bytes.of_str(["ode-os", "Ode OS", "lyte-os", ""][r.below(4)])) }
+    if one_in(mut r, 5) { tlv(mut v, eta.tag.NO_WAY_BACK, [r.below(3).to_u8()]) }
+    if one_in(mut r, 4) {
+        let b = junk(mut r, 16)
+        b.push_bytes(b"\x05Tablet")
+        tlv(mut v, eta.tag.WAITING, b)
+    }
+    if one_in(mut r, 4) {
+        let b: Vec<u8> = []
+        for (id, name) in [("hw:1", "USB \"Audio\""), ("hdmi", "HDMI")] {
+            b.push(if one_in(mut r, 2) { 1 } else { 0 })
+            b.push(id.len().to_u8())
+            b.push_str(id)
+            b.push(name.len().to_u8())
+            b.push_str(name)
+        }
+        if one_in(mut r, 3) { b.truncate(r.below(b.len())) }
+        tlv(mut v, eta.tag.OUTPUTS, b)
+    }
+    if one_in(mut r, 12) { tlv(mut v, pick(mut r, [0x30, 0x31, 0x40, 0x7f]).to_u8(), junk(mut r, r.below(20))) }
+    v
+}
+
+/// A STATUS of a stream, with any numbers.
+priv fn Both.tells(t: Both, mut r: std.rand.Rng, i: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    tlv(mut v, eta.tag.GENERATION, words([if one_in(mut r, 6) { r.below(65536).to_u32() } else { t.rx[i].gen.to_u32() }])[..2])
+    let at = if one_in(mut r, 5) { r.next() } else { t.w.sent_pos.load(.Relaxed).wrapping_sub(r.below(4000)) }
+    let pos: Vec<u8> = []
+    pos.push_u64_le(at)
+    tlv(mut v, eta.tag.PLAYED_POS, pos)
+    tlv(mut v, eta.tag.COUNTERS, words([r.below(3).to_u32() for _ in 0..6]))
+    tlv(mut v, eta.tag.OUTPUT_DELAY, words([r.below(3000).to_u32()]))
+    tlv(mut v, eta.tag.RING_LEVEL, words([r.below(3000).to_u32()]))
+    if one_in(mut r, 2) { tlv(mut v, eta.tag.ARRIVAL_SUMMARY, junk(mut r, 8)) }
+    if one_in(mut r, 2) { tlv(mut v, eta.tag.WRITE_SUMMARY, junk(mut r, 8)) }
+    if !one_in(mut r, 5) {
+        let lag = if one_in(mut r, 6) { r.below(1 << 32) } else { 19_000_000 + r.below(2_000_000) }
+        tlv(mut v, eta.tag.SYNC_LAG, words([lag.to_u32(), r.below(2).to_u32()]))
+    }
+    if one_in(mut r, 3) {
+        let to: Vec<u8> = []
+        to.push_u64_le(at.wrapping_add(r.below(100_000)))
+        tlv(mut v, eta.tag.ARRIVED_TO, to)
+    }
+    v
+}
+
+/// What the player shows: a list of files, some sent ahead, or the test signal.
+priv fn shown(mut r: std.rand.Rng, now: u64) -> etad.Shown {
+    let s = etad.Shown.new()
+    s.files = !one_in(mut r, 6)
+    s.names = ["song \"$i\"" for i in 0..1 + r.below(3)]
+    s.index = r.below(s.names.len())
+    s.phys = etad.phys_from(r.below(6).to_u32())
+    s.rate = pick(mut r, [44100, 48000, 96000, 88200])
+    s.dsd = pick(mut r, [0, 0, 2_822_400, 5_644_800, 3_072_000])
+    s.dop = one_in(mut r, 2)
+    s.exact = one_in(mut r, 2)
+    s.frames = r.below(20_000_000)
+    if !one_in(mut r, 3) { s.began = .Some(r.below(100_000)) }
+    s.from = r.below(100_000)
+    if one_in(mut r, 3) {
+        let pos: u64 = 0
+        for k in 0..1 + r.below(3) {
+            s.songs.push(.{ pos, from: r.below(1000), frames: r.below(1_000_000), index: k % s.names.len(), dsd: s.dsd, dop: s.dop, exact: s.exact })
+            pos += r.below(200_000)
+        }
+        if one_in(mut r, 2) { s.asked = .Some(now - r.below(3 * etad.SECOND)) }
+    }
+    s
+}
+
+/// 2.8.1 writes a name's broken UTF-8 into its log as it came and lists a format it doesn't know; ours don't. Such packets aren't compared.
+priv fn plain(b: [u8]) -> bool {
+    let .Ok(v) = try eta.proto.Tlvs.read(b) else { return true }
+    for tag in [eta.tag.NAME, eta.tag.DAC_NAME, eta.tag.ERROR_TEXT, eta.tag.SYSTEM, eta.tag.OUTPUTS, eta.tag.WAITING] { if v.get(b, tag).any({ x => x >= 0x80 || x == 0 }) && tag != eta.tag.WAITING { return false } }
+    let f = v.get(b, eta.tag.FORMATS)
+    let i: u64 = 0
+    while i + 5 <= f.len() {
+        if eta.proto.Format.from_code(f[i]).is_none() { return false }
+        i += 5
+    }
+    true
+}
+
+priv fn Both.change(mut t: Both, d: Mutex<Desk>, mut r: std.rand.Rng) {
+    let i = r.below(4)
+    match r.below(20) {
+        0 | 1 | 2 | 3 => {
+            t.rx[i].on = true
+            t.rx[i].how = .Works
+        }
+        4 | 5 => t.off(i)
+        6 => t.rx[i].how = [How.Works, .OnlyDefaults, .Never, .SilentDac, .PlaysAnother, .NoDac][r.below(6)]
+        7 => t.rx[i].busy = one_in(mut r, 3)
+        8 => t.rx[i].refuses = one_in(mut r, 3)
+        9 => t.rx[i].only = pick(mut r, [0, 0, 48000, 96000])
+        10 => t.rx[i].wont = pick(mut r, [0, 0, 48000, 44100])
+        11 => {
+            t.rx[i].wide = r.below(3).to_u8()
+            t.rx[i].lost_dac = one_in(mut r, 2)
+        }
+        12 => t.rx[i].other = one_in(mut r, 2)
+        13 => t.rx[i].slow = r.below(1500)
+        14 => t.rx[i].deaf = r.below(5).to_u32()
+        15 => {
+            t.rx[i].old = one_in(mut r, 4)
+            t.rx[i].nosync = one_in(mut r, 4)
+        }
+        16 => t.rx[i].off = pick(mut r, [0, 0, 100_000, 3_000_000]).to_i32()
+        17 => t.rx[i].buffer = pick(mut r, [10000, 20000, 50000, 200_000, 500_000])
+        18 => t.rx[i].port = [0u64, 0, 1, 2][r.below(4)]
+        _ => t.rx[i].epoch = r.below(4).to_u8()
+    }
+    if one_in(mut r, 3) { t.rx[i].more = more(mut r) }
+    t.rx[i].tells = if one_in(mut r, 3) { t.tells(mut r, i) } else { [] }
+}
+
+priv fn Both.step(mut t: Both, d: Mutex<Desk>, mut r: std.rand.Rng, asks: Vec<str>, mut said: Set<str>) needs { etad.Mac, Snd, Ctl } {
+    match r.below(30) {
+        0 | 1 | 2 | 3 | 4 | 5 => t.change(d, mut r)
+        6 | 7 | 8 | 9 | 10 | 11 | 12 => {
+            let a = t.ask(d, asks[r.below(asks.len())])
+            if a.len() < 200 { let _ = said.insert(a) }
+        }
+        13 | 14 | 15 => t.music(!one_in(mut r, 4))
+        16 | 17 => {
+            t.w.play.fresh.store(one_in(mut r, 2), .Relaxed)
+            t.w.play.live.store(one_in(mut r, 6), .Relaxed)
+            t.play(shown(mut r, t.now), true, !one_in(mut r, 5))
+        }
+        18 | 19 => {
+            // something broken, or late
+            let i = r.below(4)
+            let kinds: [u8; 7] = [eta.msg.CAPS, eta.msg.CAPS, eta.msg.STATUS, eta.msg.PROBE_OK, eta.msg.OPEN_OK, eta.msg.ERROR, eta.msg.UPDATE_STATE]
+            let kind = kinds[r.below(7)]
+            let .Ok(b) = try t.letter(i, kind) else { return }
+            if kind == eta.msg.UPDATE_STATE { b[3] = kind }
+            for _ in 0..r.below(3) { b[r.below(b.len())] ^= 1u8 << r.below(7).to_u8() }
+            if one_in(mut r, 5) { b.truncate(r.below(b.len())) }
+            if plain(b) { t.packet(d, t.rx[i].port, b, [if one_in(mut r, 8) { 3 } else { 2 }, 0, 0, 0, 0, t.rx[i].mac]) }
+        }
+        20 => {
+            let i = r.below(3)
+            let up = !one_in(mut r, 3)
+            let mtu = pick(mut r, [1500, 1500, 9000])
+            d.with { mut k =>
+                k.plugs[i].up = up
+                k.plugs[i].mtu = mtu
+            }
+            Ctl.card(i.to_u32(), 1, int(up), mtu)
+        }
+        21 => {
+            // announced by DNS-SD
+            let k = r.below(4)
+            let at = pick(mut r, [0, 1, 2, 4])
+            let raw = one_in(mut r, 2)
+            let last = t.now - r.below(4) * etad.SECOND
+            let mac = [2u8, 0, 0, 0, 0, t.rx[k].mac]
+            let known = !one_in(mut r, 4)
+            let a = etad.Announced {
+                id: [t.rx[k].id; 16], name: t.rx[k].name.clone(), raw, interface: if at == 4 { "" } else { CARDS[at.to_u64()].clone() }, mac: if known { .Some(mac) } else { .None }, last
+            }
+            Ctl.announce(0, 1, a.id, zed(a.name), int(raw), at, if known { .Some(mac) } else { .None }, last)
+            d.with { mut v =>
+                v.announced.clear()
+                v.announced.push(a.clone())
+            }
+        }
+        22 => {
+            let full = one_in(mut r, 3)
+            d.with { mut k => k.full = full }
+            Ctl.full(int(full))
+        }
+        23 => {
+            // what the player asks
+            let o: [u32; 7] = [0; 7]
+            let phys = r.below(6).to_u32()
+            let rate = pick(mut r, [44100, 88200, 96000, 176_400, 48000, 22050, 32000])
+            Ctl.asks(phys, rate, mut o)
+            let way = t.c.dsd_way(rate)
+            let dither = bit(t.c.dithers()).to_u32()
+            let n: u32 = match way.way { .Auto => 0, .Native => 1, .Dop => 2, .Pcm => 3 }
+            assert [n, etad.phys_code(way.phys), way.rate, dither, t.c.up_rate(rate), dither] == o[..6]
+            assert t.c.can_play(etad.phys_from(phys) ?? .S16, rate) == (o[6] != 0)
+        }
+        24 => {
+            let rate = pick(mut r, [44100, 352_800, 96000])
+            let dsd = pick(mut r, [0, 2_822_400, 3_072_000, 11_289_600])
+            t.c.skipped(rate, dsd, t.now)
+            Ctl.skips(rate, dsd)
+        }
+        25 => {
+            let .Ok(f) = try update_file(if one_in(mut r, 6) { "ode-os" } else { "beta-os" }, "1.4.0", 3000) else { return }
+            let check = one_in(mut r, 3)
+            let mine = if check { t.c.check_file(f).err() } else { t.c.update_with(t.w, f.clone(), t.now) }
+            let o: [u8; 512] = [0; 512]
+            let n = Ctl.update(f, int(check), mut o).to_u64()
+            assert (mine ?? "") == etad.name_of(o, n)
+        }
+        26 => t.count(.PluginHeartbeat)
+        27 => t.set(.IoRunning, r.below(2))
+        28 => if one_in(mut r, 12) {
+            let on = r.below(3)
+            assert t.c.port_failed(on, 6) == (Ctl.failed(on.to_u32(), 6) != 0)
+        }
+        _ => if one_in(mut r, 25) {
+            t.c.stop(t.w, t.now)
+            Ctl.stop()
+        }
+    }
+    t.same(d, "step")
+}
+
+test "control: packets, log, answers and files are the C's, whatever happens" {
+    let said: Set<str> = Set.new()
+    let starts: u64 = 0
+    let asks = commands()
+    let done: u64 = 0
+    for seed in 0..40u64 {
+        let d: Mutex<Desk> = Mutex.new(Desk.new())
+        provide { Snd, Ctl, etad.Region, Mock(d), Cable(d) } {
+            let r = std.rand.seeded(seed)
+            let t = begin(d, "")
+            for _ in 0..500 {
+                t.step(d, mut r, asks, mut said)
+                for _ in 0..r.below(6) { t.moment(d, if one_in(mut r, 4) { r.below(3000) * etad.MS } else { 100 * etad.MS }) }
+                if one_in(mut r, 10) {
+                    let _ = t.ask(d, "status")
+                    let _ = t.ask(d, "peers")
+                    t.kept(d)
+                }
+                if t.ended {
+                    // launchd starts it again
+                    starts += 1
+                    let files = d.with { mut k => k.files.clone() }
+                    let now = t.now + etad.SECOND
+                    let rx = std.mem.take(mut t.rx)
+                    t.close()
+                    t = Both.new(d, files, 3, 0, "auto", now)
+                    t.set(.Rate, 48000)
+                    t.set(.BytesPerFrame, 4)
+                    t.set(.RingFrames, 12000)
+                    t.timeline()
+                    t.rx = move rx
+                    t.cycles = 1
+                }
+                done += 1
+            }
+            t.close()
+        }
+        let _ = Mutex.into_inner(move d)
+    }
+    dbg("$starts starts, ${said.len()} answers")
+    for a in said.items_view() { dbg(a.clone()) }
+    assert done == 20_000
+}

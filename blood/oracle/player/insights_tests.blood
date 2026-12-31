@@ -1,0 +1,77 @@
+/// As list_tests.blood: the numbers of Mix, of made-up logs and libraries.
+namespace oracle.player
+
+extern service Numbers {
+    fn of(now: f64, week_begins: i32, mut out: [u8]) -> i32 = "c_insights"
+}
+
+const WHO: [str; 12] = [
+    "Bright Cartography", "bright  CARTOGRAPHY", "Copper Fable", "Copper Fable feat. Odalys", "Salt, Pine & Sons", "Marl", "Fen", "Marl; Fen", "Various Artists", "", "Рыжий Ёж", "Copper Fable FT. Marl & Fen"
+]
+const WHAT: [str; 9] = ["Lattice", "Lattice (feat. Odalys)", "Lattice [ft. Marl and Fen] (Live)", "Defeat. The Loft", "Ember featuring Salt, Pine & Sons", "(Feat. Fen/Marl)", "Oak (feat. Ember & Fen)", "Oak feat. Marl , Copper Fable", "Лес"]
+const KINDS: [str; 11] = ["Jazz", "Hip-Hop", "hip hop", "HipHop", "", " ; Fusion", "Rock; Pop", "Folk", "Ambient", "Рок-н-ролл", "???"]
+
+priv fn numbers(i: player.insights.Insights) -> str {
+    let s = "row ${i.streak} ${i.longest} gauge ${if i.gauge() is .Some(g) { g.to_i64() } else { -1 }}\n"
+    for w in i.weeks {
+        for p in w.played { s.push(if p { "1" } else { "0" }) }
+        s.push(" ")
+    }
+    let (n, before) = if i.before is .Some(b) { (b.songs.to_i64(), b.seconds) } else { (-1i64, -1.0f64) }
+    s.push("\n${i.span.songs} ${fixed(i.span.seconds, 3)}, $n ${fixed(before, 3)}, ${i.today.songs} ${fixed(i.today.seconds, 3)}, ${i.heard} ${i.ended}\n")
+    for g in i.genres {
+        let kind = match g.kind {
+            .Genre => 0u64
+            .Other => 1
+            .Untagged => 2
+        }
+        s.push("${g.name} ${g.percent} $kind\n")
+    }
+    for a in i.artists { s.push("${a.name} ${fixed(a.seconds, 3)} ${a.picture.clone() ?? "-"}\n") }
+    s
+}
+
+test "the numbers of Mix" {
+    let r = std.rand.seeded(51)
+    let b = Vec.filled(1 << 16, 0u8)
+    let covers: u64 = 0
+    provide { std.sys.MemFs, Listening, Mix, Numbers } {
+        for round in 0u64..400 {
+            let rule = ZONES[round % 4].clone()
+            let zone = player.day.zone(rule)
+            let songs: Vec<player.Song> = []
+            let lines = ""
+            for i in 0..r.below(60) {
+                let s = player.Song { path: "/$i", title: WHAT[r.below(9)].clone(), artist: WHO[r.below(12)].clone(), album: ["", "Ultramarine", "ULTRAMARINE", "Slow  Prisms"][r.below(4)].clone(), genre: KINDS[r.below(11)].clone() }
+                lines.push("${s.artist}\t${s.album}\t${s.genre}\t0\t${s.title}\n")
+                songs.push(s)
+            }
+            lines.push("\0")
+            Mix.songs(std.bytes.of_str(lines))
+
+            // near a day on which the clock changes, or a new year
+            let now = [1772950000.0f64, 1793510000.0, 1767250000.0][r.below(3)] + r.below(400000).to_f64()
+            let long = [3u64, 40, 100][r.below(3)]
+            let log = ""
+            for _ in 0..r.below(150) {
+                let at = std.time.format_rfc3339(std.time.Timestamp { ns: (now - (r.below(long * 86400)).to_f64()).to_i64() * 1_000_000_000 })
+                if r.below(4) == 0 {
+                    log.push("\n{\"choice\":\"${if r.below(3) == 0 { "skipped" } else { "heard" }}\",\"path\":\"/1\",\"title\":\"\",\"artist\":\"\",\"album\":\"\",\"mood\":\"calm\",\"time\":\"$at\",\"seconds\":3}")
+                    continue
+                }
+                // most are of the library
+                let s = if songs.is_empty() || r.below(5) == 0 { player.Song { path: "/gone", title: "Gone", artist: WHO[r.below(12)].clone(), album: "Ember", genre: "" } } else { songs[r.below(songs.len())].clone() }
+                let key = player.log.key(s.path, s.title, s.artist, s.album).replace("\u{1f}", "\\u001f")
+                log.push("\n{\"key\":\"$key\",\"title\":\"${s.title}\",\"artist\":\"${s.artist}\",\"album\":\"${s.album}\",\"start\":\"$at\",\"seconds\":${fixed(r.range_f64(0.0, 400.0), 2)}}")
+            }
+            std.sys.Fs.write("/log", std.bytes.of_str(log))?
+            Listening.open(std.bytes.of_str(log), zero_ended(rule), false)
+            let week = r.below(2)
+            let mine = player.insights.of(player.log.open("/log", false), songs, now, zone, week.to_i64())
+            assert numbers(mine) == said(Numbers.of(now, week.to_i32(), mut b), b)
+            Listening.close()
+            if mine.artists.any({ a => a.picture.is_some() }) { covers += 1 }
+        }
+    }
+    assert covers > 200
+}

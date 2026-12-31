@@ -1,0 +1,357 @@
+/// Standard Windows Media Audio, versions 1 and 2, what most .wma files are: decoded without the system's libraries, the same sound on every
+/// computer, to the last bit. Refused, with why: WMA Pro, Lossless and Voice, protected files, and the oldest kind, with its loudness as a curve.
+///
+/// Files come from anyone: whatever is in one, a reader doesn't trap, and takes no more memory than the file and a few megabytes.
+namespace eta.wma
+
+/// Why a file isn't played, as the log and the status have it.
+@derive(Eq, Show)
+pub struct Refused {
+    pub why: str
+}
+
+/// An open file.
+pub struct Reader {
+    pub rate: u32
+    /// 1 or 2.
+    pub channels: u32
+    /// About how many there are, from the packets' own heads.
+    pub frames: u64
+    priv core: eta.wma.core.Core
+    /// The sound's packets, one after the other, and the next one.
+    priv data: Vec<u8>
+    priv next: u64
+    /// Frames of silence that come next, for a packet that is damaged; then `ready` frames of the core's, from `from` on.
+    priv quiet: u64 = 0
+    priv ready: u64 = 0
+    priv from: u64 = 0
+    /// Frames still to leave out.
+    priv drop: u64
+}
+
+/// `file`: all of it.
+pub fn open(move file: Vec<u8>) -> Reader fails { Refused } {
+    let f = parse(file)?
+    let .Some(core) = eta.wma.core.open(f.version, f.rate, f.channels, f.bitrate, f.align, f.flags) else { fail Refused { why: "a damaged file" } }
+    let data = gather(file, f)
+    if data.len() < f.align { fail Refused { why: "a damaged file" } }
+    // the first frame has nothing before it to join: Windows leaves it out as well
+    let w = Reader { rate: f.rate.to_u32(), channels: f.channels.to_u32(), frames: 0, drop: core.len, core, data, next: 0 }
+    let all: u64 = 0
+    for i in 0..w.packets() { all += w.frames_in(i) }
+    w.frames = all.saturating_sub(1) * w.core.len
+    w
+}
+
+priv fn Reader.packets(w: Reader) -> u64 { w.data.len() / w.core.align }
+
+/// Frames of up to 2048 samples that packet `i` finishes, by its head: time holds even where it is damaged.
+priv fn Reader.frames_in(w: Reader, i: u64) -> u64 {
+    if !w.core.reservoir { return 1 }
+    let n = (w.data[i * w.core.align] & 15).to_u64()
+    if i == 0 { n.saturating_sub(1) } else { n }
+}
+
+/// Up to `frames` frames, interleaved, -1 to 1 and a little over. Fewer only at the end.
+pub fn Reader.read(mut w: Reader, mut out: [f32], frames: u32) -> u32 {
+    let ch = w.channels.to_u64()
+    let want = frames.to_u64()
+    let done: u64 = 0
+    while done < want {
+        if w.quiet + w.ready == 0 {
+            if !w.decode() { break }
+            continue
+        }
+        let n = if w.quiet > 0 { w.quiet } else { w.ready }
+        if w.drop > 0 {
+            n = std.num.min(n, w.drop)
+            w.drop -= n
+        } else {
+            n = std.num.min(n, want - done)
+            if w.quiet > 0 {
+                std.slice.fill(mut out[done * ch..(done + n) * ch], 0.0)
+            } else {
+                let _ = std.slice.copy_from(mut out[done * ch..], w.core.out[w.from * ch..(w.from + n) * ch])
+            }
+            done += n
+        }
+        if w.quiet > 0 { w.quiet -= n } else {
+            w.ready -= n
+            w.from += n
+        }
+    }
+    done.to_u32()
+}
+
+/// The next packet's sound. False: there is no more.
+priv fn Reader.decode(mut w: Reader) -> bool {
+    if w.next == w.packets() { return false }
+    let want = w.frames_in(w.next) * w.core.len
+    let at = w.next * w.core.align
+    let n = w.core.put(w.data[at..at + w.core.align]) catch { eta.wma.core.Damaged {} => 0 }
+    w.ready = std.num.min(n, want)
+    w.from = n - w.ready
+    w.quiet = want - w.ready
+    w.next += 1
+    true
+}
+
+/// Goes to `frame`. False: past the end.
+pub fn Reader.seek(mut w: Reader, frame: u64) -> bool {
+    let to = frame.saturating_add(w.core.len)
+    // where the packet begins that has it, and the three before
+    let back: [u64; 4] = [0; 4]
+    let at: u64 = 0
+    for i in 0..w.packets() {
+        back[i & 3] = at
+        at += w.frames_in(i) * w.core.len
+        if at <= to { continue }
+        // some before: a frame needs the one before it, and that perhaps the packet before
+        w.next = i.saturating_sub(3)
+        w.core.reset()
+        w.quiet = 0
+        w.ready = 0
+        w.drop = to - back[w.next & 3]
+        return true
+    }
+    false
+}
+
+// ---- the file: ASF, objects of 16 bytes of name and 8 of length, then packets of pieces of the sound ----
+
+/// A place in the file, and the end of what it reads. Past the end come zeros, and `bad` says so.
+@derive(Copy)
+priv struct Place {
+    at: u64
+    end: u64
+    bad: bool = false
+}
+
+/// A number of `n` bytes.
+priv fn Place.take(mut p: Place, file: [u8], n: u64) -> u64 {
+    let at = p.at
+    if !p.skip(n) { return 0 }
+    let v: u64 = 0
+    for i in 0..n { v |= file[at + i].to_u64() << (8 * i) }
+    v
+}
+
+/// A number that `kind` says the width of.
+priv fn Place.field(mut p: Place, file: [u8], kind: u64) -> u64 { p.take(file, if kind & 3 == 3 { 4 } else { kind & 3 }) }
+
+/// False: there isn't as much.
+priv fn Place.skip(mut p: Place, n: u64) -> bool {
+    if n > p.left() {
+        p.bad = true
+        p.at = p.end
+        return false
+    }
+    p.at += n
+    true
+}
+
+priv fn Place.left(p: Place) -> u64 { p.end - p.at }
+
+const HEAD: [u8; 16] = [0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C]
+const DATA: [u8; 16] = [0x36, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C]
+const FILE: [u8; 16] = [0xA1, 0xDC, 0xAB, 0x8C, 0x47, 0xA9, 0xCF, 0x11, 0x8E, 0xE4, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65]
+const STREAM: [u8; 16] = [0x91, 0x07, 0xDC, 0xB7, 0xB7, 0xA9, 0xCF, 0x11, 0x8E, 0xE6, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65]
+const AUDIO: [u8; 16] = [0x40, 0x9E, 0x69, 0xF8, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B]
+const SPREAD: [u8; 16] = [0x50, 0xCD, 0xC3, 0xBF, 0x8F, 0x61, 0xCF, 0x11, 0x8B, 0xB2, 0x00, 0xAA, 0x00, 0xB4, 0xE2, 0x20]
+const LOCKED: [u8; 16] = [0xFB, 0xB3, 0x11, 0x22, 0x23, 0xBD, 0xD2, 0x11, 0xB4, 0xB7, 0x00, 0xA0, 0xC9, 0x55, 0xFC, 0x6E]
+const LOCKED2: [u8; 16] = [0x14, 0xE6, 0x8A, 0x29, 0x22, 0x26, 0x17, 0x4C, 0xB9, 0x35, 0xDA, 0xE0, 0x7E, 0xE9, 0x28, 0x9C]
+
+/// What the head of a file says.
+priv struct Found {
+    version: u64
+    rate: u64
+    channels: u64
+    bitrate: u64
+    align: u64
+    flags: u64
+    /// Which stream it is.
+    id: u64
+    /// The sound is spread out in blocks of `span` rows of `row` bytes, `chunk` at a time, so that a lost packet hurts less. 0: it isn't.
+    span: u64 = 0
+    row: u64 = 0
+    chunk: u64 = 0
+    /// The packets: how long each is, how many, and where.
+    packet: u64 = 0
+    count: u64 = 0
+    data: Place = Place { at: 0, end: 0 }
+}
+
+priv fn parse(file: [u8]) -> Found fails { Refused } {
+    let why = "not a WMA file"
+    if file.len() < 30 || !file[..16].eq(HEAD) { fail Refused { why } }
+    let head = std.bytes.load_u64_le(file, 16)
+    if head < 30 || head > file.len() { fail Refused { why } }
+    let h = Place { at: 30, end: head }
+    let packet: u64 = 0
+    let found: Option<Found> = .None
+    while h.left() >= 24 {
+        let name = file[h.at..h.at + 16]
+        let n = std.bytes.load_u64_le(file, h.at + 16)
+        h.at += 24
+        if n < 24 || n - 24 > h.left() { break }
+        let o = Place { at: h.at, end: h.at + (n - 24) }
+        h.at = o.end
+        if name.eq(LOCKED) || name.eq(LOCKED2) { fail Refused { why: "protected" } }
+        if name.eq(FILE) {
+            let _ = o.skip(68)
+            packet = o.take(file, 4)
+        }
+        if name.eq(STREAM) && found.is_none() && o.left() >= 54 && file[o.at..o.at + 16].eq(AUDIO) {
+            found = stream(file, o, mut why)?
+        }
+    }
+    let .Some(f) = move found else { fail Refused { why } }
+    if f.flags & 1 == 0 { fail Refused { why: "WMA of the oldest kind, with its loudness as a curve" } }
+    f.packet = packet
+    let d = Place { at: h.end, end: file.len() }
+    if packet < 16 || packet > file.len() || d.left() < 50 || !file[d.at..d.at + 16].eq(DATA) { fail Refused { why: "a damaged file" } }
+    let n = std.bytes.load_u64_le(file, d.at + 16)
+    f.count = std.bytes.load_u64_le(file, d.at + 40)
+    // written as it was recorded
+    if f.count == 0 { f.count = std.u64.MAX }
+    if n > 50 && n - 24 < d.left() - 24 { d.end = d.at + n }
+    d.at += 50
+    f.data = d
+    f
+}
+
+/// A stream of sound. None if it isn't one of ours, and in `why` what it is if that is known.
+priv fn stream(file: [u8], at: Place, mut why: str) -> Option<Found> fails { Refused } {
+    let o = at
+    let spread = file[o.at + 16..o.at + 32].eq(SPREAD)
+    let _ = o.skip(40)
+    let len = o.take(file, 4)
+    let more = o.take(file, 4)
+    let id = o.take(file, 2)
+    let _ = o.skip(4)
+    if len < 18 || len > o.left() { return .None }
+    let a = Place { at: o.at, end: o.at + len }
+    let tag = a.take(file, 2)
+    let channels = a.take(file, 2)
+    let rate = a.take(file, 4)
+    let bytes = a.take(file, 4)
+    let align = a.take(file, 2)
+    let _ = a.skip(4)
+    if tag != 0x160 && tag != 0x161 {
+        why = match tag { 0x162 => "WMA Pro", 0x163 => "WMA Lossless", 0xA => "WMA Voice", _ => "not WMA" }
+        return .None
+    }
+    if id & 0x8000 != 0 { fail Refused { why: "protected" } }
+    if rate > 48000 || bytes > 1 << 24 { fail Refused { why: "a damaged file" } }
+    let _ = a.skip(if tag == 0x160 { 2 } else { 4 })
+    let f = Found { version: tag - 0x15F, rate, channels, bitrate: bytes * 8, align, flags: a.take(file, 2), id: id & 127 }
+    let _ = o.skip(len)
+    if spread && more >= 5 {
+        let span = o.take(file, 1)
+        let row = o.take(file, 2)
+        let chunk = o.take(file, 2)
+        if span >= 2 && row != 0 && chunk != 0 && row % chunk == 0 {
+            f.span = span
+            f.row = row
+            f.chunk = chunk
+        }
+    }
+    .Some(f)
+}
+
+/// All of our stream's sound. Pieces make objects; an object with a piece missing is left out.
+priv fn gather(file: [u8], f: Found) -> Vec<u8> {
+    let data: Vec<u8> = Vec.with_capacity(f.data.left())
+    // the object being put together: from there, so long
+    let from: u64 = 0
+    let want: u64 = 0
+    let r = f.data
+    let todo = f.count
+    while todo > 0 && r.left() >= f.packet {
+        todo -= 1
+        let start = r.at
+        let p = Place { at: start, end: start + f.packet }
+        r.at = p.end
+        let flags = p.take(file, 1)
+        if flags & 0x80 != 0 {
+            let _ = p.skip(flags & 15)
+            flags = p.take(file, 1)
+        }
+        let kinds = p.take(file, 1)
+        let whole = p.field(file, flags >> 5)
+        let _ = p.field(file, flags >> 1)
+        let pad = p.field(file, flags >> 3)
+        let _ = p.skip(6)
+        if whole > 0 && whole < f.packet {
+            if whole < p.at - start { continue }
+            p.end = start + whole
+        }
+        if p.bad || pad > p.left() { continue }
+        p.end -= pad
+        let pieces = if flags & 1 != 0 { p.take(file, 1) } else { 1 }
+        for _ in 0..pieces & 63 {
+            if p.bad { break }
+            let id = p.take(file, 1) & 127
+            let _ = p.field(file, kinds >> 4)
+            let offset = p.field(file, kinds >> 2)
+            let extra = p.field(file, kinds)
+            let object: u64 = 0
+            if extra >= 4 {
+                object = p.take(file, 4)
+                let _ = p.skip(extra - 4)
+            } else {
+                let _ = p.skip(extra)
+            }
+            let len = if flags & 1 != 0 { p.field(file, pieces >> 6) } else { p.left() }
+            if p.bad || len > p.left() { break }
+            let b = file[p.at..p.at + len]
+            p.at += len
+            if id != f.id { continue }
+            if extra == 1 {
+                // several small objects, each with its length in a byte
+                data.truncate(from)
+                want = 0
+                let q: u64 = 0
+                while q < len {
+                    let l = b[q].to_u64()
+                    q += 1
+                    if l > len - q { break }
+                    data.push_bytes(b[q..q + l])
+                    q += l
+                }
+                from = data.len()
+                continue
+            }
+            if offset == 0 {
+                data.truncate(from)
+                want = if object != 0 { object } else { len }
+            }
+            let got = data.len() - from
+            if offset != got || want == 0 || len > want - got {
+                data.truncate(from)
+                want = 0
+                continue
+            }
+            data.push_bytes(b)
+            if got + len < want { continue }
+            if f.span > 0 { bring_back(mut data.slice_mut(from, data.len()), f) }
+            from = data.len()
+            want = 0
+        }
+    }
+    data.truncate(from)
+    data
+}
+
+/// The object's sound was spread out: puts it in order again.
+priv fn bring_back(mut object: [u8], f: Found) {
+    let block = f.span * f.row
+    let chunks = f.row / f.chunk
+    for q in 0..object.len() / block {
+        let from = object[q * block..(q + 1) * block].to_vec()
+        for c in 0..f.span * chunks {
+            let at = (c / f.span + c % f.span * chunks) * f.chunk
+            let _ = std.slice.copy_bytes(mut object[q * block + c * f.chunk..], from.view_of()[at..at + f.chunk])
+        }
+    }
+}

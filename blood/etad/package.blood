@@ -1,0 +1,10 @@
+Package {
+    name: "etad"
+    version: "2.8.1"
+    caps: [.Fs, .Stdio, .Random, .Env, .Scheduler]
+    deps: [Dep { name: "eta" }, Dep { name: "eta.disk", caps: [.Fs, .Random] }, Dep { name: "eta.decode", caps: [.Fs, .Scheduler] }]
+    ffi: Ffi {
+        symbols: ["etad_*"]
+        common: Link { c_sources: ["c/shm.c"], include_dirs: ["c"], c_flags: ["-std=gnu11", "-O2", "-D_GNU_SOURCE"] }
+    }
+}

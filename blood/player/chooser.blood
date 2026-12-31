@@ -1,0 +1,159 @@
+/// Chooses the songs of the list: asks the add-on for the mood that is chosen, and shuffles the library without it.
+namespace player
+
+/// So many at a time.
+pub const MANY: u64 = 25
+/// Seconds, for reading the files, and for the add-on's answer.
+pub const LIMIT_READ: f64 = 10.0
+
+/// What is looked for, away from the player: the add-on's answer or a shuffle of the library ([[suggested_rows]], [[shuffled]]). One of each
+/// kind at a time. Its end is [[Player.found]].
+@derive(Eq, Show)
+pub struct Search {
+    pub question: Question
+    pub dice: i64
+    /// What the add-on goes by.
+    pub seed: Option<Track>
+    /// The song before the first answer.
+    pub after: Option<Track>
+    pub heard: Vec<Outcome>
+}
+
+/// The library's shuffle, which doesn't wait for a slow add-on.
+pub fn Search.own(s: Search) -> bool { s.question.mood == .Shuffle }
+
+/// For the add-on.
+pub fn Search.request(s: Search) -> Request {
+    Request {
+        seed: if s.seed is .Some(t) { t.path.clone() } else { "" }
+        mood: s.question.mood
+        count: MANY
+        dice: s.dice
+        played: s.question.played.clone()
+        feedback: s.heard.clone()
+    }
+}
+
+/// Other songs to come. What plays, and what the listener chose, stays.
+pub fn Player.choose(mut p: Player, m: Mood) {
+    p.mood = m
+    p.note = .None
+    p.keep(.Mood)
+    p.ask(true, false, true)
+}
+
+/// A new list by the same mood. Asked again while one is being made, it goes on with that.
+pub fn Player.refresh(mut p: Player) { if !p.list.renews() { p.ask(true, false, true) } }
+
+/// One of ETA's own songs was left, or is over. After a skip it chooses anew.
+fn Player.left(mut p: Player, move row: Row, move h: Outcome) {
+    if p.heard.len() > 99 { p.heard.drop_front(p.heard.len() - 99) }
+    p.heard.push(h.clone())
+    let skip = h.kind is .Skip(_)
+    p.doing.push(.Log(h, row))
+    if skip { p.ask(true) } else { p.more() }
+}
+
+/// Fills the list when few songs are left. Asked twice, it does so once.
+pub fn Player.more(mut p: Player) { if p.list.unfinished || p.list.ahead() < FEW { p.ask(p.list.unfinished) } }
+
+priv fn Player.ask(mut p: Player, fresh: bool, instead: bool = false, again: bool = false) {
+    // an empty list doesn't wait for the engine
+    let first = instead || p.list.next() >= p.list.rows.len()
+    let dice: Option<i64> = if again { .Some(roll(mut p.rng)) } else { .None }
+    let .Some(q) = p.list.ask(if first { .Shuffle } else { p.mood }, fresh, instead, dice) else { return }
+    p.keep(.List)
+    let seed: Option<Track> = .None
+    if p.list.at() is .Some(i) { seed = .Some(p.list.rows[i].track.clone()) } else if p.last is .Some(t) && t.station.is_none() { seed = .Some(t.clone()) } else if p.list.rows.get_view(0) is .Some(r) { seed = .Some(r.track.clone()) }
+    let after = seed.clone()
+    if q.after is .Some(id) && p.list.row(id) is .Some(i) { after = .Some(p.list.rows[i].track.clone()) }
+    let s = Search { question: q, dice: p.list.dice, seed, after, heard: p.heard.clone() }
+    let slot: u64 = if s.own() { 1 } else { 0 }
+    // Next pressed ten times doesn't start ten of them
+    if p.searches[slot] { p.waiting[slot] = .Some(move s) } else {
+        p.searches[slot] = true
+        p.doing.push(.Find(move s))
+    }
+}
+
+/// The search is over.
+pub fn Player.found(mut p: Player, s: Search, move rows: Result<Vec<Row>, NoSongs>) {
+    p.answer(s, move rows)
+    let slot: u64 = if s.own() { 1 } else { 0 }
+    let next = std.mem.replace(mut p.waiting[slot], move .None)
+    p.searches[slot] = false
+    if next is .Some(n) && p.list.question == .Some(n.question.clone()) {
+        p.searches[slot] = true
+        p.doing.push(.Find(n.clone()))
+    }
+}
+
+priv fn Player.answer(mut p: Player, s: Search, move rows: Result<Vec<Row>, NoSongs>) {
+    let q = s.question.clone()
+    let (new, why): (Vec<Row>, Option<NoSongs>) = match move rows { .Ok(r) => (r, .None), .Err(e) => ([], .Some(e)) }
+    if !p.list.take(move new, q.number) { return }
+    p.keep(.List)
+    if why is .Some(e) {
+        if q.mood != .Shuffle {
+            p.note = .Some("${e.said()}. ${if e == .Missing { "Until it's installed, your library is shuffled." } else { "Your library is shuffled instead." }}")
+            p.ask(q.fresh, true)
+            return
+        }
+        p.note = .Some("${e.said()}.")
+    } else if !q.instead { p.note = .None }
+    p.came()
+    // the shuffle was only for the start
+    if why.is_none() && q.mood != p.mood && !q.instead { p.ask(true) }
+}
+
+// ---- looking for them, which is slow ----
+
+/// The add-on's songs as rows. files: those of them that can be played.
+pub fn suggested_rows(songs: [Suggested], mood: Mood, files: Map<str, Track>) -> Vec<Row> fails { NoSongs } {
+    let rows: Vec<Row> = []
+    for s in songs { if files.get_view(s.path) is .Some(t) { rows.push(.{ track: t.to_owned(), from: .Mix(mood), why: s.why.clone() }) } }
+    if rows.is_empty() { fail .Nothing }
+    rows
+}
+
+/// The library's shuffle. playable: those of these files that can be played; one that doesn't answer in time, on a drive that has gone, can't.
+/// late: the time is over.
+pub fn shuffled(s: Search, library: [Song], chance: () -> f64, playable: [str] -> Map<str, Track>, late: () -> bool) -> Vec<Row> fails { NoSongs } {
+    let told: Set<str> = Set.new()
+    for h in s.heard { let _ = told.insert(h.path.clone()) }
+    if s.after is .Some(t) { let _ = told.insert(t.path.clone()) }
+    let some: Map<str, Song> = Map.new()
+    for x in library { if told.contains(x.path) && !some.contains(x.path) { some.insert(x.path.clone(), x.clone()) } }
+    let after: Option<Song> = .None
+    if s.after is .Some(t) {
+        after = .Some(some.lookup(t.path) ?? Song { path: t.path.clone(), title: t.title.clone(), artist: t.artist.clone(), album: t.album.clone() })
+    }
+    let taste = Taste.new(s.heard, some)
+    let used: Set<str> = Set.new()
+    for p in s.question.played { let _ = used.insert(p.clone()) }
+    let from = library.to_vec()
+    let all: Vec<Row> = []
+    loop {
+        let picked = [from[i].clone() for i in pick(MANY - all.len(), from, after, used, taste, chance)]
+        let files = playable([x.path.clone() for x in picked])
+        let gone: Set<str> = Set.new()
+        let gap = false
+        for x in picked {
+            let .Some(t) = files.lookup(x.path) else {
+                let _ = gone.insert(x.path.clone())
+                gap = true
+                continue
+            }
+            // the song that stood between them can't be played
+            if gap && after is .Some(a) && x.near(a) { continue }
+            gap = false
+            after = .Some(x.clone())
+            let _ = used.insert(x.path.clone())
+            all.push(.{ track: t, from: .Mix(.Shuffle) })
+        }
+        from.retain({ x => !gone.contains(x.path) })
+        if gone.is_empty() || all.len() >= MANY || late() { break }
+    }
+    if all.is_empty() { fail if library.len() == 1 { NoSongs.Nothing } else { NoSongs.Library } }
+    all
+}

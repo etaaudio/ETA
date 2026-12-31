@@ -1,0 +1,592 @@
+/// The stream and the group [SPEC 11.4]: one format, one cycle, one clock for all; who leads it; and receivers that come and go by themselves
+/// [SPEC 11.6, 11.8].
+namespace etad
+
+/// Member `i` plays in the stream or, before the group starts, has answered OPEN.
+pub fn Control.in_stream(c: Control, i: u64) -> bool { c.m[i].state == .Streaming && (i != 0 || !c.out) }
+
+/// The clock follows the first in the user's order that streams.
+pub fn Control.pick_leader(c: Control) -> Option<u64> {
+    for i in 0..c.m.len() { if c.in_stream(i) { return .Some(i) } }
+    .None
+}
+
+/// us; what a receiver asks for if it doesn't say.
+pub const LEVEL_US: u32 = 50_000
+
+/// The leader holds the largest buffer any member asked for [SPEC 10.2, 11.4]; with one on Wi-Fi at least GROUP_WIFI_US [SPEC 11.8]. One that joined
+/// by itself counts while it plays.
+/// (One on Wi-Fi behind the router, heard over our cable, can't be told: it asks for its own level.)
+pub fn Control.group_buffer(c: Control) -> u32 {
+    let us: u32 = 0
+    for i in 0..c.m.len() {
+        let m = c.m[i].buffer
+        let counts = !c.group() || (c.m[i].paired && !c.m[i].off && (i == 0 || !c.m[i].joined || c.m[i].state == .Streaming))
+        if counts && m > us { us = m }
+    }
+    if us == 0 { us = LEVEL_US }
+    if !c.group() { return us }
+    for i in 0..c.m.len() { if us < etad.switch.GROUP_WIFI_US && !c.m[i].off && c.in_stream(i) && c.on_wifi(i) { us = etad.switch.GROUP_WIFI_US } }
+    us
+}
+
+/// To the clock and the driver. A stream's buffer never shrinks while it plays [SPEC 11.8].
+pub fn Control.set_level(mut c: Control, w: Board) needs { Region } {
+    let us = c.group_buffer()
+    if c.sp.live && c.group() && c.level > us { us = c.level }
+    c.clock.set_target_us(us)
+    Region.set(w.shm, .BufferMs, (us.to_u64() + 999) / 1000)
+}
+
+/// The smallest level that the receiver, or every member, can do (revision 1.12).
+pub fn Control.group_least(c: Control) -> u32 {
+    let us: u32 = 0
+    for m in c.m { if m.paired && !m.off && m.least > us { us = m.least } }
+    if us == 0 { 10_000 } else { us }
+}
+
+/// The formats every member with a DAC lists: a group plays one format. One that joined by itself never lowers the quality [SPEC 11.8]: it counts only
+/// when no other is left.
+pub fn Control.group_caps(c: Control) -> Vec<eta.format.Cap> {
+    if !c.group() { return c.m[0].caps.clone() }
+    for joined in [false, true] {
+        let all: Option<Vec<eta.format.Cap>> = .None
+        for m in c.m {
+            if !m.paired || m.off || m.caps.is_empty() || m.joined != joined { continue }
+            all = .Some(if all is .Some(k) { k.clone().filter { x => lists(m.caps, x.format, x.rate) } } else { m.caps.clone() })
+        }
+        if all is .Some(k) { return k.clone() }
+    }
+    []
+}
+
+/// It listed the stream's format, but its DAC didn't open with it: not again before its next CAPS [SPEC 9.1].
+pub fn Control.refuses(mut c: Control, i: u64) {
+    if c.m[i].takes(c.sp.wire, c.sp.rate) { c.m[i].refused.push(.{ format: c.sp.wire, rate: c.sp.rate }) }
+}
+
+/// What a stream can start with: not what they all refused. One that refused it sits that stream out.
+pub fn Control.open_caps(c: Control) -> Vec<eta.format.Cap> {
+    c.group_caps().filter { k => c.m.any({ m => m.paired && !m.off && m.takes(k.format, k.rate) }) }
+}
+
+/// Each member's part in the stream, as it is now.
+pub fn Control.fill_parts(mut c: Control) {
+    c.sp.parts = c.m.len()
+    for i in 0..c.m.len() {
+        let live = if i == 0 { !c.out } else { c.m[i].state == .Streaming }
+        c.sp.part[i] = Part { live, on: c.m[i].on ?? NOWHERE, peer: c.m[i].who.mac, gen: c.m[i].gen, packets: c.m[i].packets, cap: c.m[i].cap }
+    }
+}
+
+pub fn Control.publish(mut c: Control, w: Board) {
+    c.fill_parts()
+    w.publish(c.sp)
+}
+
+/// `close`: each one that streams or opens gets CLOSE; else the caller says what comes next for the first.
+pub fn Control.stop_stream(mut c: Control, w: Board, close: bool, now: u64) needs { Mac } {
+    let group = c.group()
+    if c.sp.live {
+        c.sp.live = false
+        c.publish(w)
+        if group { c.show_link(w) }
+        // not over Wi-Fi: late packets there make the buffer look emptier than it is. A group's clock is the first receiver's only while that one led it
+        let settled = c.m[0].on.is_some() && !c.on_wifi(0) && c.clock.running && since(now, c.stream_start) > 60 * SECOND
+        if !group || c.leader == .Some(0) { c.clock_save(settled) }
+    }
+    c.first_ok = 0
+    c.leader = .None
+    if group {
+        c.out = true
+        for i in 1..c.m.len() {
+            let st = c.m[i].state
+            if st != .Streaming && !(close && st == .Opening) { continue }
+            if !close {
+                c.go(w, i, .Ready)
+                continue
+            }
+            c.m[i].tries = 1
+            c.go(w, i, .Closing)
+            c.send_close(i, now)
+        }
+        if !(c.m[0].state is .Streaming | .Opening) { return }
+    }
+    if close {
+        c.m[0].tries = 1
+        c.go(w, 0, .Closing)
+        c.send_close(0, now)
+    }
+}
+
+pub fn Control.leader_name(c: Control, i: u64) -> str {
+    if i == 0 { return if c.m[0].name.is_empty() { "the first receiver" } else { c.m[0].name.clone() } }
+    let n = c.m[i].called()
+    if n.is_empty() { "?" } else { n }
+}
+
+/// A member left the stream: the others play on, and the clock follows the next leader.
+pub fn Control.group_left(mut c: Control, w: Board, now: u64) needs { Mac } {
+    if !c.sp.live { return }
+    let .Some(l) = c.pick_leader() else {
+        c.stop_stream(w, false, now)
+        return
+    }
+    if c.leader != .Some(l) {
+        World.say("etad: ${c.leader_name(l)} now leads the group's clock")
+        c.leader = .Some(l)
+        c.grown_at = 0
+        c.set_level(w)
+    }
+    c.publish(w)
+}
+
+/// A group's format holds while any other member streams or opens.
+pub fn Control.group_formed(c: Control, but: u64) -> bool {
+    if !c.group() { return false }
+    if c.sp.live { return true }
+    for i in 0..c.m.len() { if i != but && c.m[i].state is .Opening | .Streaming { return true } }
+    false
+}
+
+/// 500 us with a receiver that takes no other cycle [SPEC 9.1], else the user's. One that joined by itself changes nobody's.
+pub fn Control.next_cycle(c: Control) -> u32 {
+    let old = c.m[0].only_500
+    for i in 1..c.m.len() { if c.m[i].only_500 && !c.m[i].joined && !c.m[i].off { old = true } }
+    if old || !eta.proto.cycle_ok(c.cycle) { eta.proto.CYCLE_US } else { c.cycle }
+}
+
+/// The driver's format, or that of ETA's own player, read as one.
+pub struct Device {
+    epoch: u32
+    phys: u32
+    rate: u32
+    bytes: u32
+}
+
+pub fn device_format(w: Board) -> Device needs { Region } {
+    let d = Device { epoch: 0, phys: 0, rate: 0, bytes: 0 }
+    // the driver writes it in no time; one that never stops must not hold us
+    for _ in 0u64..1000 {
+        d.epoch = Region.get(w.shm, .FormatEpoch).to_u32()
+        d.phys = Region.get(w.shm, .Phys).to_u32()
+        d.rate = Region.get(w.shm, .Rate).to_u32()
+        d.bytes = Region.get(w.shm, .BytesPerFrame).to_u32()
+        if Region.get(w.shm, .FormatEpoch).to_u32() == d.epoch { break }
+    }
+    d
+}
+
+/// The stream's format, for the device's now. False: the wire can't carry it.
+pub fn Control.choose_format(mut c: Control, w: Board) -> bool needs { Mac } {
+    let d = device_format(w)
+    // shared memory is input: the sender copies by the frame's size
+    let phys = phys_from(d.phys)
+    let fits = phys is .Some(p) && d.bytes.to_u64() == p.frame_bytes() && d.rate != 0
+    let wire: Option<eta.proto.Format> = if fits && phys is .Some(p) { eta.format.choose(p, d.rate, c.open_caps()) } else { .None }
+    let (.Some(p), .Some(f)) = (phys, wire) else {
+        if !c.noted {
+            let rate = if phys is .Some(p) && d.bytes.to_u64() == p.frame_bytes() { d.rate } else { 0 }
+            World.say("etad: the receiver${if c.group() { "s" } else { "" }} can't carry device format ${d.phys} at $rate Hz without loss; not streaming")
+        }
+        c.noted = true
+        return false
+    }
+    c.noted = false
+    c.sp.rate = d.rate
+    c.sp.phys = p
+    c.sp.wire = f
+    c.sp.cycle_us = c.next_cycle()
+    c.opened = d.epoch
+    true
+}
+
+/// What every member takes, for the Mac's sound device. Its name in Sound settings is just "ETA": the DAC and the receiver are in the status.
+pub fn Control.show_caps(c: Control, w: Board) needs { Mac } {
+    let f = offers(c.group_caps())
+    let name = if c.mode == .Standby { "ETA (standby)" } else { "ETA" }
+    let v: Vec<u32> = []
+    for o in f { v.push(phys_code(o.phys) << 24 | o.rate) }
+    Region.caps(w.shm, v, std.bytes.of_str(name))
+    World.say("etad: device \"$name\": ${f.len()} formats")
+}
+
+// ---- leaving [SPEC 11.6] ----
+
+pub fn Control.list_gone(mut c: Control, i: u64, now: u64) {
+    if c.m[i].who.id is .Some(id) { c.gone.add(id, c.m[i].called(), now) }
+    c.next_ask = now + etad.switch.GONE_ASK
+}
+
+/// The receivers chosen, comma-separated, for the next start.
+pub fn save_group(list: str) -> bool needs { World } {
+    let ok = World.save("group", std.bytes.of_str("$list\n"))
+    if !ok { World.say("etad: could not save the group") }
+    ok
+}
+
+/// Those that joined by themselves do so again; if only those are left, they are kept.
+pub fn Control.save_chosen(c: Control) -> bool needs { World } {
+    // nobody was chosen: whoever answers first
+    if c.any && !c.m[0].off { return save_group("") }
+    for joined in [false, true] {
+        let l: Vec<str> = []
+        for m in c.m { if !m.off && m.joined == joined { l.push(m.sel.clone()) } }
+        if !l.is_empty() { return save_group(std.text.join(l, ",")) }
+    }
+    save_group("")
+}
+
+/// Its own stream ends; the others play on.
+priv fn Control.part(mut c: Control, w: Board, i: u64, now: u64) needs { Mac } {
+    let was = c.in_stream(i)
+    let st = c.m[i].state
+    if i == 0 { c.out = true }
+    c.m[i].tries = 1
+    if st is .Streaming | .Opening {
+        c.go(w, i, .Closing)
+        c.send_close(i, now)
+    } else if st == .Probing {
+        c.go(w, i, .Ready)
+    }
+    if was { c.group_left(w, now) }
+}
+
+/// It leaves the group once nothing plays ([[Control.gone_tick]]).
+pub fn Control.switch_off(mut c: Control, w: Board, i: u64, now: u64) needs { Mac } {
+    World.say("etad: ${c.m[i].called()} is switched off")
+    c.part(w, i, now)
+    c.m[i].off = true
+}
+
+priv fn Control.drop_failed(mut c: Control, w: Board, i: u64, now: u64) needs { Mac } {
+    if c.m[i].who.id is .Some(id) { let _ = c.failed.touch(id, true) }
+    c.switch_off(w, i, now)
+}
+
+/// A member lost its stream, or its sync. The third time within a minute the group has failed: the newest plays alone, and true.
+pub fn Control.count_failure(mut c: Control, w: Board, i: u64, sync: bool, now: u64) -> bool needs { Mac } {
+    if !c.group() || c.m[i].off || (c.m[i].joined && !c.m[i].sync.settled) || !c.m[i].fails.thrice(now) { return false }
+    let keep: Option<u64> = .None
+    for k in 0..c.m.len() { if !c.m[k].off && c.in_stream(k) && (k != i || sync) { keep = .Some(k) } }
+    // nobody plays: more likely our own cable
+    let .Some(k) = keep else { return false }
+    let text = "The group kept failing; only ${clip(c.m[k].called(), 40)} plays now"
+    for j in 0..c.m.len() { if j != k && !c.m[j].off { c.drop_failed(w, j, now) } }
+    let _ = c.save_chosen()
+    c.tell(text, now)
+    true
+}
+
+/// Every 100 ms while the group plays. `lag`: what the others should have, if the leader reports it.
+priv fn Control.watch_sync(mut c: Control, w: Board, lag: i32, fresh: bool, now: u64) needs { Mac } {
+    for i in 0..c.m.len() {
+        if c.leader == .Some(i) || c.m[i].off { continue }
+        let playing = c.in_stream(i)
+        let newcomer = c.m[i].joined
+        if !playing && (!newcomer || c.m[i].sync.settled || !lists(c.m[i].caps, c.sp.wire, c.sp.rate)) {
+            c.m[i].sync.rest()
+            continue
+        }
+        let off: Option<i64> = .None
+        if playing && fresh && c.m[i].lag is .Some(l) && since(now, l.at) < 500 * MS { off = .Some(l.ns.to_i64() - lag.to_i64()) }
+        if !c.m[i].sync.failed(newcomer, off, now) { continue }
+        c.m[i].sync.rest()
+        let name = c.m[i].called()
+        if c.m[i].sync.settled {
+            World.say("etad: $name is out of sync; opening its stream again")
+            if !c.count_failure(w, i, true, now) { c.part(w, i, now) }
+        } else {
+            c.drop_failed(w, i, now)
+            c.tell("${clip(name, 40)} ${if playing { "couldn't stay in sync, so it is off" } else { "didn't start, so it is off" }}", now)
+        }
+        // the group changed
+        return
+    }
+}
+
+/// Each follower gets the leader's lag to hold, while it is fresh [SPEC 10.3].
+pub fn Control.group_sync(mut c: Control, w: Board, now: u64) needs { Mac } {
+    c.next_sync = now + 100 * MS
+    let .Some(l) = c.leader else { return }
+    if c.grown_at != 0 && since(now, c.grown_at) >= GROW_HOLD { c.grown_at = 0 }
+    let fresh = c.grown_at != 0
+    let ns = c.hold_ns
+    if !fresh && c.m[l].lag is .Some(x) {
+        fresh = since(now, x.at) < 500 * MS
+        ns = x.ns
+    }
+    if fresh { for i in 0..c.m.len() { if i != l && c.in_stream(i) { c.send_sync(i, ns) } } }
+    c.watch_sync(w, ns, fresh, now)
+}
+
+/// A larger buffer at once: the positions jump, which the receivers play as that much silence.
+pub fn Control.grow(mut c: Control, w: Board, now: u64) needs { Mac } {
+    let want = c.group_buffer()
+    let more = want.saturating_sub(c.level)
+    World.say("etad: buffer ${short(c.level.to_f64() / 1000.0)} -> ${short(want.to_f64() / 1000.0)} ms")
+    if c.leader is .Some(l) && c.m[l].lag is .Some(x) {
+        // the others hear the new lag first, else they would throw the silence away
+        c.hold_ns = x.ns.wrapping_add((more * 1000).to_i32())
+        c.grown_at = now
+        c.next_sync = now
+    }
+    c.level = want
+    c.sp.lead = c.sp.lead.wrapping_add((c.sp.rate.to_u64() * more.to_u64() / 1_000_000).to_u32())
+    c.set_level(w)
+    // it waits until the level is there
+    c.clock.underrun()
+}
+
+// ---- joining [SPEC 11.8] ----
+
+/// Why this receiver didn't join: once for each.
+priv fn Control.say_cant(mut c: Control, id: [u8; 16], rate: u32, text: str, now: u64) needs { World } {
+    if c.cant_rate != rate { c.cant.n = 0 }
+    c.cant_rate = rate
+    if c.cant.find(id).is_some() { return }
+    let _ = c.cant.touch(id, true)
+    c.tell(text, now)
+}
+
+/// A CAPS while music plays: does this receiver join? The CAPS then goes on to it as a member.
+pub fn Control.maybe_join(mut c: Control, w: Board, on: u64, b: [u8], from: [u8; 6], now: u64) needs { Mac } {
+    if c.no_switch || !c.sp.live || c.sp.hold || c.trial != .Off || c.m[0].who.id.is_none() || c.seen.list.is_empty() { return }
+    // note_seen put it there
+    let e = c.seen.list[0].clone()
+    let .Some(id) = e.id else { return }
+    if e.caps_at != now || e.on != .Some(on) || e.mac != from || !c.allowed(on) { return }
+    let at: Option<u64> = .None
+    for i in 0..c.m.len() {
+        if c.m[i].who.id == .Some(id) {
+            at = .Some(i)
+        } else if !c.m[i].off && (c.m[i].who.mac == from || (!c.m[i].sel.is_empty() && chosen(c.m[i].sel, e.name, e.id))) {
+            // chosen, and found that way
+            return
+        }
+    }
+    if at is .Some(i) && !c.m[i].off { return }
+    let wifi = c.ports[on].wifi
+    let may = etad.switch.Joiner { busy: e.busy, busy_at: e.busy_at, wifi, used: c.known.find(id).is_some() }
+    if c.taken.find(id).is_some() || c.failed.find(id).is_some() || !may.may(now) { return }
+    let caps = formats_of(b) ?? []
+    // no DAC yet
+    if caps.is_empty() { return }
+    let l = if c.group() { c.leader ?? 0 } else { 0 }
+    if !(c.m[l].lag is .Some(x) && since(now, x.at) < 500 * MS) {
+        // it doesn't say how far behind it plays, or not yet: nobody can follow it
+        if since(now, c.stream_start) < 5 * SECOND { return }
+        c.say_cant(id, 1, "${clip(c.m[l].called(), 23)} can't play in sync with others, so ${clip(e.name, 24)} didn't join", now)
+        return
+    }
+    if !lists(caps, c.sp.wire, c.sp.rate) {
+        c.say_cant(id, c.sp.rate, "${clip(e.name, 36)} can't play ${short(c.sp.rate.to_f64() / 1000.0)} kHz like this, so it didn't join", now)
+        return
+    }
+    let p = w.playing(now)
+    // the silence it needs isn't DoP: the DAC would click
+    if wifi && p.active && p.dop && c.level.saturating_add(etad.switch.GROW_MIN_US) < etad.switch.GROUP_WIFI_US { return }
+    if at == .Some(0) {
+        // the first receiver, switched off a while ago
+        c.m[0].off = false
+        c.m[0].joined = true
+        c.m[0].told = true
+        c.m[0].sync = etad.switch.SyncWatch.new()
+        c.m[0].silent = 0
+        c.m[0].yielded = true
+        return
+    }
+    let place = at ?? c.m.len()
+    if at.is_none() { for i in 1..c.m.len() { if c.m[i].off && place == c.m.len() { place = i } } }
+    // full, or its last stream is still closing
+    if place == MEMBERS || (place < c.m.len() && c.m[place].state == .Closing) { return }
+    if !c.group() {
+        // one receiver becomes a group of one: its stream goes on as it is
+        c.any = c.m[0].sel.is_empty()
+        c.m[0].sel = std.enc.hex_str(c.m[0].who.id ?? [0; 16])
+        c.m[0].off = false
+        c.m[0].joined = false
+        c.m[0].sync = etad.switch.SyncWatch.new()
+        c.m[0].fails = etad.switch.FailLog.new()
+        c.m[0].gone_since = 0
+        c.m[0].silent = 0
+        c.leader = .Some(0)
+        c.first_ok = 0
+        c.next_sync = 0
+        c.group_hello = 0
+        c.grown_at = 0
+    }
+    let m = Member.new(std.enc.hex_str(id))
+    m.paired = true
+    m.joined = true
+    m.yielded = true
+    m.who.id = .Some(id)
+    m.who.mac = from
+    m.on = .Some(on)
+    if place == c.m.len() { c.m.push(m) } else { c.m[place] = m }
+    World.say("etad: ${e.name} is on; it joins the music")
+    c.publish(w)
+}
+
+// ---- the user's choice ----
+
+/// Members are left out and none is added: the others play on. False: not that simple.
+priv fn Control.only_leaves(mut c: Control, w: Board, sel: [str], now: u64) -> bool needs { Mac } {
+    if !c.group() || !c.sp.live || sel.is_empty() { return false }
+    let stay = [false for _ in 0..c.m.len()]
+    let n: u64 = 0
+    for i in 0..c.m.len() {
+        if n < sel.len() && !c.m[i].off && sel[n] == c.m[i].sel {
+            stay[i] = true
+            n += 1
+        }
+    }
+    if n < sel.len() { return false }
+    for i in 0..c.m.len() { if !stay[i] && !c.m[i].off { c.switch_off(w, i, now) } }
+    true
+}
+
+/// One that the user leaves out stays out, unless it wasn't there to begin with.
+priv fn Control.take_out(mut c: Control, sel: [str]) needs { World } {
+    for i in 0..c.m.len() {
+        let named = sel.is_empty() && i == 0
+        for s in sel { if s == c.m[i].sel || chosen(s, c.m[i].called(), c.m[i].who.id) { named = true } }
+        if !named && !c.m[i].off && c.m[i].state.answers() && c.m[i].who.id is .Some(id) && c.taken.touch(id, true) { save_known("taken_out", c.taken) }
+    }
+}
+
+/// The user adds a receiver while one chosen before doesn't answer: the new one takes its place [SPEC 11.6].
+priv fn Control.without_gone(mut c: Control, sel: [str], now: u64) -> Vec<str> needs { World } {
+    let at: Vec<Option<u64>> = []
+    for s in sel {
+        let k: Option<u64> = .None
+        for j in 0..c.m.len() { if !c.m[j].off && (s == c.m[j].sel || chosen(s, c.m[j].name, c.m[j].who.id)) { k = .Some(j) } }
+        at.push(k)
+    }
+    let added = at.any { k => k.is_none() }
+    let o: Vec<str> = []
+    for i in 0..sel.len() {
+        if added && at[i] is .Some(j) && c.m[j].gone_since != 0 && since(now, c.m[j].gone_since) >= etad.switch.GONE_NOW {
+            World.say("etad: ${c.m[j].called()} doesn't answer; the new choice takes its place")
+            c.list_gone(j, now)
+            continue
+        }
+        o.push(sel[i].clone())
+    }
+    // chosen again
+    for s in o { for j in 0..c.gone.g.len() { if c.gone.g[j].at != 0 && chosen(s, c.gone.g[j].name, .Some(c.gone.g[j].id)) { c.gone.g[j].at = 0 } } }
+    o
+}
+
+pub fn Control.set_group(mut c: Control, w: Board, sel: [str], now: u64) -> bool needs { Mac } {
+    c.any = false
+    c.take_out(sel)
+    let rest = c.without_gone(sel, now)
+    if !c.only_leaves(w, rest, now) { c.apply_group(w, rest, now) }
+    c.save_chosen()
+}
+
+/// The receivers to play to, the first leading the clock. The first is the paired receiver: if it isn't the one chosen first, pair with one heard that
+/// is, else unpair and pair with the first that answers. A member already in the group keeps its session.
+pub fn Control.apply_group(mut c: Control, w: Board, list: [str], now: u64) needs { Mac } {
+    let sel: Vec<str> = if list.is_empty() { [""] } else { list.to_vec() }
+    let same = sel.len() == c.m.len()
+    for i in 0..c.m.len() { if same && (sel[i] != c.m[i].sel || c.m[i].off) { same = false } }
+    if same { return }
+    // they open again together
+    if c.sp.live || c.m.any({ m => m.state is .Streaming | .Opening }) { c.stop_stream(w, true, now) }
+
+    // the new first one, if it was in the group: we know where it is
+    let found: Option<Peer> = .None
+    for j in 1..c.m.len() {
+        if found.is_some() || !c.m[j].paired || c.m[j].on.is_none() || c.m[j].sel != sel[0] { continue }
+        found = .Some(.{ mac: c.m[j].who.mac, id: c.m[j].who.id, name: c.m[j].name.clone(), on: c.m[j].on, ..Peer.new() })
+    }
+    let first_off = c.m[0].off
+    let was = Member.new(sel[0])
+    let joined = false
+    for m in c.m {
+        if joined || !m.joined || m.off || m.sel != sel[0] { continue }
+        joined = true
+        was.told = m.told
+        was.sync = m.sync
+    }
+
+    let old: Vec<Option<Member>> = []
+    for m in std.mem.take(mut c.m) { old.push(.Some(m.clone())) }
+    let first = old[0].take() ?? Member.new("")
+    // the session goes on, the place in the group is a new one
+    first.sel = was.sel.clone()
+    first.lag = .None
+    first.slips = 0
+    first.gone_since = 0
+    first.silent = 0
+    first.off = false
+    first.joined = false
+    first.told = false
+    first.sync = etad.switch.SyncWatch.new()
+    first.fails = etad.switch.FailLog.new()
+    c.m.push(first)
+    for i in 1..sel.len() {
+        let kept: Option<Member> = .None
+        for j in 1..old.len() { if kept.is_none() && old[j] is .Some(o) && o.sel == sel[i] { kept = old[j].take() } }
+        let m = kept ?? Member.new(sel[i])
+        if m.off {
+            m.off = false
+            m.joined = false
+        }
+        c.m.push(m)
+    }
+    // leaving: one more CLOSE, then forgotten
+    for o in old {
+        let .Some(m) = o else { continue }
+        if m.state != .Closing { continue }
+        let l = Letter.new(eta.msg.CLOSE, c.epoch, 64)
+        l.short(eta.tag.GENERATION, m.gen)
+        if m.on is .Some(on) { let _ = Wire.send(on, m.who.mac, l.sent()) }
+    }
+    // one that joined by itself stays so
+    let picked = false
+    for i in 1..c.m.len() { if !c.m[i].joined { picked = true } }
+    if picked && joined {
+        c.m[0].joined = true
+        c.m[0].told = was.told
+        c.m[0].sync = was.sync
+    }
+    c.show_link(w)
+    c.leader = .None
+    c.first_ok = 0
+    // a group: the first receiver is in the stream from its OPEN_OK, and it may be gone
+    c.out = c.group()
+    if !sel[0].is_empty() && c.m[0].paired && !chosen(sel[0], c.m[0].name, c.m[0].who.id) {
+        c.seen.age(now)
+        // it played on its own already
+        let played = found.is_some() && first_off
+        let key = sel[0].clone()
+        for e in c.seen.list {
+            let there = e.standing != .Refused && e.on is .Some(k) && c.ports[k].open && e.mac != NO_MAC
+            if found.is_none() && there && chosen(sel[0], e.name, e.id) {
+                key = e.key()
+                found = .Some(e.clone())
+            }
+        }
+        if found is .Some(p) { c.pair_with(w, p.clone(), key, now) } else { let _ = c.unpair(w, now) }
+        if played { c.trial = .Off }
+    }
+    // never in a group [SPEC 11.7]
+    if c.group() { c.trial.anew(false, mut c.cycle) }
+    if c.any {
+        // for the next start, and from now on once one is left: whoever answers first
+        let _ = save_group("")
+        if !c.group() {
+            c.any = false
+            c.m[0].sel = ""
+        }
+    }
+    if c.m[0].state != .Fault { c.hear_again() }
+    if !c.m[0].caps.is_empty() || c.group() { c.show_caps(w) }
+    c.set_level(w)
+    let names: Vec<str> = []
+    for m in c.m { names.push(" ${m.sel}") }
+    World.say("etad: ${if c.group() { "group:" } else { "one receiver" }}${std.text.join(names, ",")}")
+}

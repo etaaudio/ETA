@@ -1,0 +1,124 @@
+/// What the threads share. Control: the state machine, packets in, commands. Sender: one cycle every 500 us; it never waits, allocates or logs.
+/// Play: only while `eta play` feeds the ring or sends whole songs ahead.
+namespace etad
+
+/// In ns.
+pub const SECOND: u64 = 1_000_000_000
+pub const MS: u64 = 1_000_000
+
+/// Receivers in a group [SPEC 11.4].
+pub const MEMBERS: u64 = 8
+
+/// One receiver's own session, with the group's sound.
+@derive(Copy)
+pub struct Part {
+    /// In the stream now.
+    pub live: bool
+    /// The interface it answers on.
+    pub on: u64
+    pub peer: [u8; 6]
+    pub gen: u16
+    /// In a cycle, and the most frames in one.
+    pub packets: u32
+    pub cap: u32
+}
+
+/// The stream, from control to the sender.
+@derive(Copy)
+pub struct Stream {
+    pub live: bool
+    /// One more for each stream: the sender starts its positions over.
+    pub epoch: u32
+    pub rate: u32
+    pub phys: eta.format.Phys
+    pub wire: eta.proto.Format
+    pub cycle_us: u32
+    /// The driver's IO stopped a moment ago: send what is left, a fade and silence on the timeline.
+    pub hold: bool
+    /// Frames the wire positions run ahead of the sound: a larger buffer at the receivers [SPEC 11.8].
+    pub lead: u32
+    /// The first receiver, then the group's others.
+    pub part: [Part; 8]
+    pub parts: u64
+}
+
+pub fn Stream.new() -> Stream {
+    let none = Part { live: false, on: 0, peer: NO_MAC, gen: 0, packets: 0, cap: 0 }
+    Stream { live: false, epoch: 0, rate: 0, phys: .S16, wire: .S16, cycle_us: 0, hold: false, lead: 0, part: [none; 8], parts: 1 }
+}
+
+/// How the sender thread paces while nothing plays.
+@derive(Copy, Eq, Show)
+@repr(u8)
+pub enum Pace { Priority, Normal, Standby }
+
+pub struct Board {
+    /// [[Region]]'s.
+    pub shm: u64
+    /// Of the Mac's clock.
+    pub tb: eta.timeline.Timebase
+    priv stream: Mutex<Stream>
+    /// One more with each change.
+    priv changed: Atomic<u32>
+    /// The format epoch the stream was opened for; before the link says STREAMING.
+    pub open_format: Atomic<u32>
+    /// The wire position just past the last frame sent, and when it left, in ns.
+    pub sent_pos: Atomic<u64>
+    pub sent_ns: Atomic<u64>
+    /// The stream whose first cycle has run.
+    pub started: Atomic<u32>
+    pub gaps: Atomic<u64>
+    pub underruns: Atomic<u64>
+    pub late_cycles: Atomic<u64>
+    pub packets: Atomic<u64>
+    /// Each member's generation + 1 once it is in the stream, and the wire position where it joined.
+    pub joined: Vec<Atomic<u32>>
+    pub base: Vec<Atomic<u64>>
+    /// Between two sends, us.
+    pub spacing: eta.histo.Histo
+    pub pace: Atomic<u8>
+    /// [[DitherMode]] and [[Feed]] for whoever sends; feed 0: off.
+    pub dither: Atomic<u8>
+    pub feed: Atomic<u64>
+    /// The interface the first receiver answered on; [[NOWHERE]] until then.
+    pub pinned: Atomic<u64>
+    /// Play and control. The sender never looks at it.
+    pub songs: Mutex<Songs>
+    pub play: Player
+}
+
+pub const NOWHERE: u64 = std.u64.MAX
+
+pub fn Board.new(shm: u64, tb: eta.timeline.Timebase) -> Board {
+    Board {
+        shm, tb, stream: Mutex.new(Stream.new()), changed: Atomic.new(0), open_format: Atomic.new(0), sent_pos: Atomic.new(0), sent_ns: Atomic.new(0)
+        started: Atomic.new(0), gaps: Atomic.new(0), underruns: Atomic.new(0), late_cycles: Atomic.new(0), packets: Atomic.new(0)
+        joined: [Atomic.new(0u32) for _ in 0..MEMBERS], base: [Atomic.new(0u64) for _ in 0..MEMBERS], spacing: eta.histo.Histo.new()
+        pace: Atomic.new(1), dither: Atomic.new(0), feed: Atomic.new(0)
+        pinned: Atomic.new(NOWHERE), songs: Mutex.new(Songs.new()), play: Player.new()
+    }
+}
+
+pub fn Board.close(move w: Board) {
+    let Board { stream, songs, play, .. } = move w
+    let Player { shown, .. } = move play
+    let _ = Mutex.into_inner(move shown)
+    let _ = Mutex.into_inner(move stream)
+    let _ = Mutex.into_inner(move songs)
+}
+
+pub fn Board.publish(w: Board, s: Stream) {
+    w.stream.with { mut to => to = s }
+    let _ = w.changed.fetch_add(1, .Release)
+}
+
+/// The dither and crossfeed asked for. Crossfeed is dB * 100, Hz and us, 16 bits each, under a 1.
+pub fn Board.shape(w: Board, mut s: eta.feed.Shape) {
+    let f = w.feed.load(.Relaxed)
+    s.dither = match w.dither.load(.Relaxed) { 1 => .On, 2 => .Off, _ => .Auto }
+    s.cross.feed = if f == 0 {
+        .None
+    } else {
+        .Some(.{ db: (f >> 32 & 0xFFFF).to_f64() / 100.0, hz: (f >> 16 & 0xFFFF).to_f64(), us: (f & 0xFFFF).to_f64() })
+    }
+}

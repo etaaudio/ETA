@@ -1,0 +1,37 @@
+namespace player.day
+
+/// A time zone by its rule, such as "EST5EDT,M3.2.0,M11.1.0": a zone file with nothing else in it.
+pub fn zone(rule: str) -> time.TimeZone {
+    let file = std.bytes.Bytes.new()
+    // the old part of the file, then the new one: no jumps, one kind of time
+    for _ in 0u64..2 {
+        file.push_str("TZif2")
+        for _ in 0u64..15 { file.push_byte(0) }
+        for n in [0u32, 0, 0, 0, 1, 4] { file.push_u32_be(n) }
+        file.push_u32_be(0)
+        file.push_bytes([0u8, 0, 'U', 'T', 'C', 0])
+    }
+    file.push_str("\n$rule\n")
+    time.TimeZone.parse(file) ?? time.TimeZone.utc()
+}
+
+test "days: their number and their first moment" {
+    let utc = time.TimeZone.utc()
+    assert number(utc, 0.0) == 0 && number(utc, 86399.9) == 0 && number(utc, 86400.0) == 1 && number(utc, -0.5) == -1 && begins(utc, 20000) == 20000.0 * 86400.0
+    // 2026-03-08 has 23 hours in New York, 2026-11-01 25
+    let york = zone("EST5EDT,M3.2.0,M11.1.0")
+    let march = number(utc, 1772928000.0)
+    let november = number(utc, 1793491200.0)
+    assert begins(york, march + 1) - begins(york, march) == 23.0 * 3600.0 && begins(york, november + 1) - begins(york, november) == 25.0 * 3600.0
+    // Cuba leaves midnight out in spring, and has the hour after it twice in autumn
+    let havana = zone("CST5CDT,M3.2.0/0,M11.1.0/1")
+    assert begins(havana, march + 1) - begins(havana, march) == 23.0 * 3600.0 && begins(havana, november + 1) - begins(havana, november) == 25.0 * 3600.0
+    // every moment belongs to the day that has begun last
+    for z in [york, havana, zone("<+0545>-5:45"), zone("<-02>2<-01>,M3.4.0/-1,M10.5.0/0")] {
+        for i in 0i64..2 * 366 {
+            let d = 20400 + i
+            let from = begins(z, d)
+            assert number(z, from) == d && number(z, from - 1.0) == d - 1
+        }
+    }
+}

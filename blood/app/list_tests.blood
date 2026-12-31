@@ -1,0 +1,128 @@
+namespace app.tests
+
+priv fn list(n: u64) -> app.List {
+    let l = app.List.new(app.made_up(n))
+    // ten rows show
+    tell(mut l, .Sized { h: app.TOP + app.BAR + app.ROW * 10.0 })
+    l
+}
+
+priv fn tell(mut l: app.List, move msg: app.Msg) {
+    let none = ui.Cmds.new<app.Msg>()
+    app.on(mut l, move msg, mut none)
+}
+
+/// How far down the list is, in rows.
+priv fn down(l: app.List) -> f32 { l.rows.offset().to_f32() / ui.engine.units(app.ROW).to_f32() }
+
+test "ten thousand songs are there, and only the rows that show are drawn" {
+    let l = list(10_000)
+    assert l.found.len() == 10_000 && l.rows.len() == 10_000
+    let at = l.rows.shown()
+    assert at.first == 0 && at.end >= 10 && at.end <= 15 && at.count == 10_000
+    tell(mut l, .Step(.Last))
+    assert l.rows.shown().end == 10_000 && l.rows.shown().first >= 9_985
+}
+
+test "each word is looked for, in any order, in title, artist and album, big or small letters alike" {
+    let l = list(10_000)
+    tell(mut l, .Search("  ORBIT  quartet "))
+    assert l.found.len() > 0 && l.found.len() < 10_000
+    let wrong: u64 = 0
+    for i in 0..10_000u64 {
+        let s = l.songs[i]
+        let all = std.text.lower("${s.title} ${s.artist} ${s.album}")
+        let want = all.contains("orbit") && all.contains("quartet")
+        if want != l.found.contains(i) { wrong += 1 }
+    }
+    assert wrong == 0
+    tell(mut l, .Search("CAFÉ björk"))
+    assert l.found.len() > 0
+    tell(mut l, .Search("no such song"))
+    assert l.found.is_empty() && l.rows.shown().count == 0
+    tell(mut l, .Leave)
+    assert l.query == "" && l.found.len() == 10_000
+}
+
+test "the arrows select, and the list follows no further than it must" {
+    let l = list(100)
+    assert l.selected is .None
+    tell(mut l, .Step(.Down))
+    assert l.selected == .Some(0)
+    for _ in 0..9u64 { tell(mut l, .Step(.Down)) }
+    assert l.selected == .Some(9) && down(l) == 0.0
+    tell(mut l, .Step(.Down))
+    assert l.selected == .Some(10) && down(l) == 1.0
+    tell(mut l, .Step(.Up))
+    assert l.selected == .Some(9) && down(l) == 1.0
+    tell(mut l, .Step(.PageDown))
+    assert l.selected == .Some(19) && down(l) == 10.0
+    tell(mut l, .Step(.PageUp))
+    assert l.selected == .Some(9) && down(l) == 9.0
+    tell(mut l, .Step(.Last))
+    assert l.selected == .Some(99) && down(l) == 90.0
+    tell(mut l, .Step(.Down))
+    assert l.selected == .Some(99)
+    tell(mut l, .Step(.First))
+    tell(mut l, .Step(.Up))
+    assert l.selected == .Some(0) && down(l) == 0.0
+}
+
+test "with nothing selected the arrows start at the first whole row that shows" {
+    let l = list(100)
+    tell(mut l, .Scroll(app.ROW * 20.5))
+    tell(mut l, .Step(.Down))
+    assert l.selected == .Some(21) && down(l) == 20.5
+}
+
+test "the selected song stays selected through a search, and is brought back into view" {
+    let l = list(10_000)
+    tell(mut l, .Step(.Last))
+    let title = l.songs[9_999].title.clone()
+    tell(mut l, .Search(title.clone()))
+    assert l.found.len() == 1 && l.row() == .Some(0) && down(l) == 0.0
+    tell(mut l, .Search(""))
+    assert l.row() == .Some(9_999) && down(l) == 9_990.0
+    // a search that doesn't find it: Return plays nothing, and Down starts from the top
+    tell(mut l, .Search("quartet"))
+    if l.row() is .Some(_) { tell(mut l, .Search("fixtures")) }
+    assert l.row() is .None
+    tell(mut l, .Enter)
+    assert l.playing is .None
+    tell(mut l, .Step(.Down))
+    assert l.row() == .Some(0)
+}
+
+test "scrolling stops at both ends, also after the window grows" {
+    let l = list(20)
+    tell(mut l, .Scroll(-100.0))
+    assert down(l) == 0.0
+    tell(mut l, .Scroll(100_000.0))
+    assert down(l) == 10.0
+    tell(mut l, .Sized { h: app.TOP + app.BAR + app.ROW * 15.0 })
+    assert down(l) == 5.0
+    tell(mut l, .Sized { h: 10.0 })
+    tell(mut l, .Step(.PageDown))
+    assert l.selected == .Some(5)
+}
+
+test "Return and a double click play, Space pauses and goes on" {
+    let l = list(100)
+    tell(mut l, .Space)
+    assert l.playing is .None
+    tell(mut l, .Search("orbit"))
+    tell(mut l, .Pick(3))
+    let third = l.found[3]
+    tell(mut l, .Enter)
+    assert l.playing == .Some(third) && !l.paused
+    tell(mut l, .Space)
+    assert l.playing == .Some(third) && l.paused
+    tell(mut l, .Space)
+    assert !l.paused
+    tell(mut l, .Open(1))
+    assert l.playing == .Some(l.found[1]) && l.selected == l.playing
+    // a click that comes after the list got shorter
+    tell(mut l, .Pick(100_000))
+    tell(mut l, .Open(100_000))
+    assert l.playing == .Some(l.found[1])
+}

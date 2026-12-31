@@ -4,3 +4,7 @@
 ^packaging/licenses/LICENSE-MinGW-w64-runtime\.txt:[0-9]+:Todd\.Miller@courtesan\.com$
 # The example address in a comment of 2.8.1's receiver, copied for 2.B's tests
 ^blood/oracle/c/rx_peers\.c:[0-9]+:aa:bb:cc:dd:ee:ff$
+# The example address in a comment of 2.8.1's sender, copied the same way
+^blood/oracle/c/send_net_tx\.h:[0-9]+:3c:06:30:aa:bb:cc$
+# Made-up addresses in the tests of 2.B's Mac service
+^blood/oracle/etad/random_tests\.blood:[0-9]+:02:00:00:00:00:0[14]$
