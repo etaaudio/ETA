@@ -4,7 +4,7 @@ name: Windows installer
 # on pull requests that touch Windows code or its packaging, and by hand.
 on:
   pull_request:
-    paths: ['windows/**', 'packaging/windows*', 'packaging/windows/**', 'packaging/get-eta.ps1', 'tests/windows_*', 'eta-sender', 'eta-receiver', 'eta-player', '.github/workflows/windows-setup.yml']
+    paths: ['windows/**', 'packaging/windows*', 'packaging/windows/**', 'packaging/addons.*', 'packaging/licenses/**', 'packaging/get-eta.ps1', 'tests/windows_*', 'eta-sender', 'eta-receiver', 'eta-player', '.github/workflows/windows-setup.yml']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -39,7 +39,7 @@ jobs:
         with:
           msystem: UCRT64
           path-type: inherit   # powershell (Compress-Archive) and Windows' own tools
-          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-rust make
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-rust make openssl
       - name: Inno Setup
         shell: pwsh
         run: if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) { choco install innosetup -y --no-progress }
@@ -63,3 +63,19 @@ jobs:
           path: |
             dist/*.exe
             dist/*.zip
+
+  # Pull requests only: a release has the same files, and shouldn't wait for a Remote Desktop session.
+  update:
+    name: Windows update (${{ matrix.part }})
+    needs: setup
+    if: ${{ !inputs.tidy-up }}
+    strategy: { fail-fast: false, matrix: { part: [accounts, files, stops 0 3, stops 1 3, stops 2 3] } }
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { name: windows-x64, path: dist }
+      - name: Whose sender it is, a file in use, and install.ps1 killed at each line
+        shell: powershell
+        run: ./tests/windows_update_test.ps1 ${{ matrix.part }}

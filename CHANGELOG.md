@@ -4,6 +4,136 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+**Add-ons**
+
+- **ETA's add-ons come with the installers:** the ETA Filter and the suggestions for Mix, on Mac and Windows, so that Mix picks songs that go together from the start. You don't download anything or open Terminal. An update of ETA replaces them, and leaves your own Add-ons folder alone. If you installed one yourself, the newer of the two runs; if yours doesn't say its version, ETA's runs. The search for covers and dates on the internet stays an add-on that you install yourself.
+- **The ETA Filter is off until you switch it on** in the DSP window, for each output of this computer, so the update changes no sound. Before, with the add-on installed by hand, MP3, AAC and WMA songs had it by themselves while Dither is Automatic; if you want it, switch it on once. With it, the music is a little quieter and has a little more sub-bass.
+
+**Receivers**
+
+- **The lag in the status** is never a made-up number any more. If it is too large to report, beyond 2.1 seconds, it shows that limit.
+
+## [2.8.0] - 2026-12-30
+
+**Mix plays music from your library by mood, the last song goes on where it was, and one window has every sound effect**
+
+What is new since 2.6.0. There is no 2.7. It is the same program as 2.8.0-beta.2.
+
+**Mix** (Mac)
+
+- **Mix takes the place of the playlist.** ETA picks songs from your library by the mood you choose: Calm, Balanced, Energetic or Shuffle library. A click plays a song, and the list goes on from there. Nobody edits the list. Your old playlist isn't shown any more, but it isn't deleted. Windows keeps its playlist.
+- **Mix picks songs that go together with a suggestions add-on.** Without it, your library is shuffled, and Mix says so. The add-on doesn't come with this version. To install it, paste this into Terminal:
+
+  ```sh
+  d="$HOME/Library/Application Support/ETA/Add-ons"; mkdir -p "$d" && curl -fL -o "$d/eta-suggest" https://github.com/etaaudio/eta-addons/releases/download/eta-suggest-v0.1.0/eta-suggest && chmod +x "$d/eta-suggest"
+  ```
+
+- **The rings** are in Mix and in the top bar, beside DSP. A double-click on the rings in Mix makes a new list.
+- **An album you choose plays whole and in order,** and so does what you choose in the search or on the iPhone. Then Mix goes on. Between two of Mix's songs there is a short gap.
+- **A song you drop on the window plays right away.** A folder joins the library.
+- **Your own numbers,** from the last 30 days: days in a row, songs, time, how many of Mix's picks you heard to the end, genres and top artists.
+- **Internet radio** is behind a double-click on Mix. A station that drops out is asked again for a while.
+
+**ETA Player** (Mac and Windows)
+
+- **The last song goes on where it was,** also after Stop, after you close and open ETA Player, and on another output. Previous starts it again.
+- **DSP** takes the place of the headphones in the bar. A click opens one window with every effect and what it does now. A double-click turns all of them off, and on again as you had them.
+- **ETA Filter,** a little more sub-bass, is a beta add-on with its own switch in that window. It is for this computer's own outputs, not for receivers yet. With it, MP3, AAC and WMA songs have it by themselves while Dither is Automatic; lossless songs only if you switch it on. [How to install it](https://github.com/etaaudio/eta-addons/releases/tag/eta-filter-v0.1.0-beta.1).
+- **MP3, AAC and WMA songs** on this computer's own outputs always get dither while Dither is Automatic. Lossless songs stay as they are.
+- **Album Art shows which albums have pictures to choose from.** An album without a cover shows its likeliest picture, faded, and how many there are. Pick Covers opens those albums one after another.
+- **Pause works while a song loads.** The song then waits until you press Play.
+
+**ETA Player for Windows**
+
+- **One album tag is one album,** as on the Mac, and so are the editions of an album. A new button beside the orders shows each edition by itself instead. Loose songs share one album, Singles. Your files aren't touched.
+- **cover.jpg or cover.png in an album's folder** comes before the picture in the songs. ETA Player reads those covers once more after the update.
+- **DSD songs on this PC's own outputs** are converted to PCM. Before, a DAC that doesn't know DoP played faint noise or nothing. If yours does, choose DoP under Play To, DSD Songs.
+- **It warns before full volume** if Convert When Needed goes off while nothing plays.
+- **Exiting ETA Player** stops the music on a receiver too, and frees it for others.
+
+**ETA Player** (Mac)
+
+- **It can live in the menu bar,** and does at first. A click on its icon minimizes the window or shows it again, and a right-click shows the song, Play/Pause, Stop and what comes next. "Show in Menu Bar" in the View menu turns it off.
+- **A listening log** keeps which songs you played, when and for how long. It is on at first and stays on this Mac. More has Listening Log, with Pause and Clear….
+- **A double-click on the cover in the play bar** leads to the album, Mix or the station that plays.
+- **The iPhone remote** shows the last song also after Stop, and why a song didn't play.
+- **The Small Player and the desktop widget are gone.**
+- **ETA Player is signed with a new certificate.** macOS asks once more whether ETA Player may read your music folder: choose Allow. Add-ons signed with the old certificate work until the end of March 2027.
+
+**Tidy Up Library**
+
+- **Quick Scan,** a new button under Start, is there already, but it still does the full scan.
+
+**Receivers and groups**
+
+- **A group plays on** when its first receiver goes away.
+- **A computer on a cable and Wi-Fi at once** no longer interrupts its own music, and a spare network adapter that fails doesn't stop it.
+- **A receiver with a slow DAC** no longer starts over and over in a group.
+- **An update of a receiver** may take its time on a slow network. One that hangs ends by itself, and music plays again.
+- **ODE beside βETA OS:** a receiver that has both has a button that starts ODE. An update file that brings ODE is installed beside βETA OS, after a question.
+
+**Windows installer**
+
+- **ETA works for the person who installs it,** also from a standard account where you type an administrator's name and password. If ETA Player always said "ETA isn't running", run the new setup from your own account.
+- **An update that can't replace a file changes nothing.** The version from before stays, whole, and plays on.
+
+**Betas**
+
+- **"Check for Updates…" in a beta** offers the next beta and then the release. A stable ETA is never offered a beta. To install one on Linux: `get-eta.sh --version 2.8.0-beta.2`.
+
+## [2.8.0-beta.2] - 2026-12-30
+
+The second test version of 2.8.0. On the Mac, Mix takes the playlist's place, and music stops or starts by itself in fewer cases. What is new since 2.6.0 is in the notes of [2.8.0-beta.1](https://github.com/etaaudio/ETA/releases/tag/v2.8.0-beta.1).
+
+**ETA Player** (Mac)
+
+- **Mix takes the place of the playlist.** ETA picks songs from your library by the mood you choose: Calm, Balanced, Energetic or Shuffle library. A click plays a song, and the list goes on from there. Nobody edits the list. Your old playlist isn't shown any more, but it isn't deleted: 2.8.0-beta.1 still shows it. Windows keeps its playlist.
+- **An album you choose plays whole and in order,** and so does what you choose in the search or on the iPhone. Then Mix goes on.
+- **Mix picks songs that go together with a suggestions add-on.** Without it, your library is shuffled, and Mix says so. The add-on doesn't come with this version. To install it, paste this into Terminal:
+
+  ```sh
+  d="$HOME/Library/Application Support/ETA/Add-ons"; mkdir -p "$d" && curl -fL -o "$d/eta-suggest" https://github.com/etaaudio/eta-addons/releases/download/eta-suggest-v0.1.0/eta-suggest && chmod +x "$d/eta-suggest"
+  ```
+
+- **Between two of Mix's songs there is a short gap.** The songs of an album still follow each other without one.
+- **Internet radio** is behind a double-click on Mix.
+- **The rings** are in Mix and in the top bar, beside DSP. A double-click on the rings in Mix makes a new list.
+- **Your own numbers,** from the last 30 days: days in a row, songs, time, how many of Mix's picks you heard to the end, genres and top artists. They come from the listening log and stay on this Mac.
+- **A song you drop on the window plays right away,** then Mix goes on. A folder joins the library.
+- **A double-click on the cover in the play bar** leads to the album, Mix or the station that plays.
+- **A music folder no longer comes back or goes away by itself** if you close and open the window while a large library is being read.
+- **The listening log counts a song once** that goes on where it was.
+
+**ETA Player** (Mac and Windows)
+
+- **Off in DSP turns every effect off,** the ETA Filter and dither too, and the icon says so. It stays off for that output after a restart, and On brings your choices back.
+- **Pause works while a song loads.** The song then waits until you press Play. On a Mac that plays to a receiver, Pause also works right after you jump in a song.
+- **Album Art's search keeps the words of a title,** and takes no year for an artist.
+
+**ETA Player for Windows**
+
+- **It warns before full volume** if Convert When Needed goes off while nothing plays. Before, the next song could start at full volume.
+- **A loose song that an album already has** shows that album as playing.
+- **Speakers (ETA), for testers:** the sound comes back by itself after its driver restarts or is updated.
+
+**Radio** (Mac)
+
+- **A station that drops out is asked again,** also if its server answers "not found" for a while.
+
+**Receivers and groups**
+
+- **A group plays on** when its first receiver goes away.
+- **A computer on a cable and Wi-Fi at once** no longer interrupts its own music, and a spare network adapter that fails doesn't stop it.
+- **A receiver with a slow DAC** no longer starts over and over in a group.
+- **An update that hangs on a receiver** ends after 15 minutes, and music plays again.
+- **If you unpair a computer,** its next song no longer starts on the receiver.
+
+**Windows installer**
+
+- **ETA works for the person who installs it,** also from a standard account where you type an administrator's name and password. Before, the administrator got the sender, and ETA Player always said "ETA isn't running". Run the new setup from your own account to repair that.
+- **One account on a PC has the sender,** and an update leaves it there. If you run the setup from another account, it asks whether to move it to yours.
+- **An update that can't replace a file changes nothing.** If another program holds one of ETA's files, the version from before stays, whole, and plays on. An update that was cut off is put right by the next one.
+
 ## [2.8.0-beta.1] - 2026-12-29
 
 A test version of 2.8.0, and what is new since 2.6.0. There is no 2.7. The last song goes on where it was, Album Art helps you pick covers, and ETA Player for Windows gets the Mac's library.
@@ -31,9 +161,10 @@ A test version of 2.8.0, and what is new since 2.6.0. There is no 2.7. The last 
 **ETA Player** (Mac)
 
 - **It can live in the menu bar,** and does at first. A click on its icon minimizes the window or shows it again, and a right-click opens a panel with the song, Play/Pause, Stop and the next three songs. "Show in Menu Bar" in the View menu turns it off.
-- **A listening log** keeps which songs you played, when and for how long. It is on at first, stays on this Mac, and gives the menu bar panel its numbers: how often you played this song, and how long you listened today. More has Listening Log, with Pause and Clear….
-- **The Small Player and the desktop widget are gone.** Windows keeps its small player.
-- **The installers and the app are signed with a new certificate.** macOS asks once more whether ETA Player may read your music folder: choose Allow. Add-ons signed with the old certificate work until the end of March 2027.
+- **A listening log** keeps which songs you played, when and for how long. It is on at first, stays on this Mac, and gives the menu bar panel its numbers: how often you played this song, and how long you listened today. A song counts after 30 seconds, or after half of a shorter one; radio and Apple's Music app aren't recorded. More has Listening Log, with Pause and Clear….
+- **The iPhone remote shows more:** the last song also after Stop or a restart of ETA Player, that a song is loading or its disk isn't connected, and why a song didn't play.
+- **The Small Player and the desktop widget are gone.** A click on the cover in the bar does nothing now. Windows keeps its small player.
+- **ETA Player is signed with a new certificate.** macOS asks once more whether ETA Player may read your music folder: choose Allow. Add-ons signed with the old certificate work until the end of March 2027.
 
 **Tidy Up Library**
 
@@ -42,6 +173,7 @@ A test version of 2.8.0, and what is new since 2.6.0. There is no 2.7. The last 
 **Receiver**
 
 - **Switch to ODE:** if ODE is on the card of your βETA OS receiver, the receiver's panel has a button that starts it. It asks first, as the music stops and the Pi restarts. ODE then starts every time; you go back on ODE's page, under System → βETA OS. Without a βETA OS that knows the switch, there is no button.
+- **ODE beside βETA OS:** if you give ETA Player an update file that brings ODE, it asks "Install ODE beside βETA OS, and switch to it?" first. ODE goes into the empty space on the same card, which needs about 1 GB, and βETA OS stays. If ODE doesn't come up, switch the Pi off and on, and βETA OS is back.
 - **An update sent to a receiver** is given up when it stands still, and no longer after 10 minutes, so a slow network can finish it.
 
 **For testers**
