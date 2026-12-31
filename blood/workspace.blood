@@ -1,4 +1,4 @@
 Workspace {
-    members: ["eta", "eta/disk", "eta/decode", "eta/wma", "rx", "rx/main", "send", "send/program", "oracle", "etad", "etad/shm", "driver", "oracle/etad", "oracle/wma", "player", "oracle/player", "app"]
+    members: ["eta", "eta/disk", "eta/decode", "eta/wma", "rx", "rx/main", "send", "send/program", "oracle", "etad", "etad/shm", "driver", "driver/device", "oracle/etad", "oracle/wma", "player", "oracle/player", "app"]
     toolchain: "0.0.28"
 }

@@ -1,5 +1,5 @@
 /// How the samples of a stream lie in the ring, and Apple's words for it.
-namespace driver
+namespace driver.device
 
 // etad's codes, as in eta.format; stereo, little-endian
 const S16: u32 = 0

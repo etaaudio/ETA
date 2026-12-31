@@ -1,5 +1,5 @@
 /// Apple's numbers, from CoreAudio's AudioHardwareBase.h, AudioServerPlugIn.h and CoreAudioBaseTypes.h. Most are four letters.
-namespace driver
+namespace driver.device
 
 /// The objects: the plug-in itself, and the device with its stream and its volume.
 pub const NOTHING: u32 = 0

@@ -1,5 +1,5 @@
 /// What the host can ask of each object, and the answers.
-namespace driver
+namespace driver.device
 
 /// The receiver's buffer, until etad says how long it is.
 pub const DEFAULT_BUFFER_MS: u32 = 50
@@ -231,20 +231,3 @@ priv fn Seen.write_rates(s: Seen, mut b: [u8; 3584]) -> u64 {
 
 /// The volume's lowest. Below it is silence.
 pub const LOWEST: f32 = -96.0
-
-/// The C library's, so that every volume is the same number as in 2.8.1.
-pub shareable extern service Libm {
-    fn log10(x: f32) -> f32 = "log10f"
-    fn pow(x: f32, y: f32) -> f32 = "powf"
-}
-
-/// The gain is the level squared: 40 log10(level).
-pub fn decibels(level: f32) -> f32 needs { Libm } {
-    if level <= 0.0 { return LOWEST }
-    let db = 40.0 * Libm.log10(level)
-    if db > LOWEST { db } else { LOWEST }
-}
-
-pub fn level_of(db: f32) -> f32 needs { Libm } {
-    if db <= LOWEST { 0.0 } else if db >= 0.0 { 1.0 } else { Libm.pow(10.0, db / 40.0) }
-}

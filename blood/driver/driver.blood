@@ -32,7 +32,7 @@ pub enum Cell {
     Denom
 }
 
-priv fn Cell.place(c: Cell) -> u64 {
+fn Cell.place(c: Cell) -> u64 {
     match c {
         .Shared => 8
         .FrameBytes => 16
@@ -65,10 +65,11 @@ pub shareable extern service Raw {
     fn room(n: u64, bytes: u64) -> u64 = "calloc"
     fn copy(to: u64, from: u64, n: u64) -> u64 = "memcpy"
     fn samples(@ptr mut to: [f32], from: u64, n: u64) -> u64 = "memcpy"
+    fn formats(@ptr mut to: [u64], from: u64, n: u64) -> u64 = "memcpy"
     fn mixed(to: u64, @ptr from: [f32], n: u64) -> u64 = "memcpy"
     fn swap(at: u64, v: u64, order: i32) -> u64 = "__atomic_exchange_8"
-    fn desk(mut to: Desk, from: u64, n: u64) -> u64 = "memcpy"
-    fn keep_desk(to: u64, from: Desk, n: u64) -> u64 = "memcpy"
+    fn desk(mut to: device.Desk, from: u64, n: u64) -> u64 = "memcpy"
+    fn keep_desk(to: u64, from: device.Desk, n: u64) -> u64 = "memcpy"
     fn timeline(mut to: Timeline, from: u64, n: u64) -> u64 = "memcpy"
     fn keep_timeline(to: u64, from: Timeline, n: u64) -> u64 = "memcpy"
     fn watch(mut to: Watch, from: u64, n: u64) -> u64 = "memcpy"
@@ -138,25 +139,25 @@ pub fn Driver.shared(d: Driver) -> Option<etad.shm.Shm> needs { etad.shm.Region 
 pub fn Driver.level(d: Driver) -> f32 needs { etad.shm.Region } { std.f32.from_bits(d.small(.Level)) }
 
 /// Takes the lock, and the desk with it. Nothing between this and `leave` may trap or call the host.
-pub fn Driver.take(d: Driver) -> Desk needs { Raw, Lock } {
+pub fn Driver.take(d: Driver) -> device.Desk needs { Raw, Lock } {
     let _ = Lock.take(d.at.wrapping_add(LOCK))
-    let empty = Offer { formats: [0; 64], name: [0; 64], count: 0, spare: 0 }
-    let desk = Desk { now: empty, next: empty, phys: 0, rate: 0, published: 0, active: 0 }
+    let empty = device.Offer { formats: [0; 64], name: [0; 64], count: 0, spare: 0 }
+    let desk = device.Desk { now: empty, next: empty, phys: 0, rate: 0, published: 0, active: 0 }
     let _ = Raw.desk(mut desk, d.at.wrapping_add(DESK), DESK_BYTES)
     desk
 }
 
-pub fn Driver.leave(d: Driver, desk: Desk) needs { Raw, Lock } {
+pub fn Driver.leave(d: Driver, desk: device.Desk) needs { Raw, Lock } {
     let _ = Raw.keep_desk(d.at.wrapping_add(DESK), desk, DESK_BYTES)
     let _ = Lock.leave(d.at.wrapping_add(LOCK))
 }
 
-const DESK_BYTES: u64 = std.mem.size_of<Desk>()
+const DESK_BYTES: u64 = std.mem.size_of<device.Desk>()
 const TIMELINE_BYTES: u64 = std.mem.size_of<Timeline>()
 const WATCH_BYTES: u64 = std.mem.size_of<Watch>()
 
 /// The desk as it is.
-pub fn Driver.desk(d: Driver) -> Desk needs { Raw, Lock } {
+pub fn Driver.desk(d: Driver) -> device.Desk needs { Raw, Lock } {
     let desk = d.take()
     let _ = Lock.leave(d.at.wrapping_add(LOCK))
     desk
@@ -193,19 +194,19 @@ pub fn Driver.ns_of(d: Driver, ticks: u64) -> u64 needs { etad.shm.Region } {
 pub fn Driver.now_ns(d: Driver) -> u64 needs { etad.shm.Region, Mach } { d.ns_of(Mach.ticks()) }
 
 /// Tells etad the format. While ETA's own player fills the ring etad writes this itself, and the driver catches up afterwards.
-pub fn Desk.tell(desk: Desk, s: etad.shm.Shm) needs { etad.shm.Region } {
+pub fn tell(desk: device.Desk, s: etad.shm.Shm) needs { etad.shm.Region } {
     if desk.rate == 0 || s.get(.SourceOverride) != 0 { return }
     s.set(.Phys, desk.phys.to_u64())
     s.set(.Rate, desk.rate.to_u64())
-    s.set(.BytesPerFrame, frame_bytes(desk.phys).to_u64())
-    s.set(.RingFrames, ring_frames(desk.phys, desk.rate).to_u64())
-    s.set(.BitPerfect, if desk.phys == F32 { 0 } else { 1 })
+    s.set(.BytesPerFrame, device.frame_bytes(desk.phys).to_u64())
+    s.set(.RingFrames, device.ring_frames(desk.phys, desk.rate).to_u64())
+    s.set(.BitPerfect, if desk.phys == device.F32 { 0 } else { 1 })
     s.count(.FormatEpoch)
 }
 
 /// The desk plays another format. Behind the lock, while nothing plays.
-pub fn Driver.set_format(d: Driver, desk: Desk) needs { etad.shm.Region } {
-    d.set(.FrameBytes, frame_bytes(desk.phys).to_u64())
-    d.set(.LapFrames, ring_frames(desk.phys, desk.rate).to_u64())
-    if d.shared() is .Some(s) { desk.tell(s) }
+pub fn Driver.set_format(d: Driver, desk: device.Desk) needs { etad.shm.Region } {
+    d.set(.FrameBytes, device.frame_bytes(desk.phys).to_u64())
+    d.set(.LapFrames, device.ring_frames(desk.phys, desk.rate).to_u64())
+    if d.shared() is .Some(s) { tell(desk, s) }
 }

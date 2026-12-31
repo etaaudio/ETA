@@ -1,0 +1,7 @@
+/// What the device is: its formats, what it offers and plays, and its answers to the audio service's questions. Values only: the driver keeps them.
+Package {
+    name: "driver.device"
+    version: "2.8.1"
+    caps: []
+    deps: [Dep { name: "etad.shm" }]
+}

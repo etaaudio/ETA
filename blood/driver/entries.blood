@@ -101,7 +101,7 @@ pub fn query(d: u64, first: u64, second: u64, out: u64) -> i32 {
 pub fn one_holder(_d: u64) -> u32 { 1 }
 
 @c_fn("eta_driver_unsupported", signal_safe: true)
-pub fn unsupported(_d: u64) -> i32 { Refused.Unsupported.code() }
+pub fn unsupported(_d: u64) -> i32 { device.Refused.Unsupported.code() }
 
 /// Clients that come and go, a change that the host gave up, and the steps of a cycle that need nothing.
 @c_fn("eta_driver_nothing", signal_safe: true)
@@ -146,7 +146,7 @@ pub fn initialize(at: u64, host: u64) -> i32 {
 
 @c_fn("eta_driver_tick")
 pub fn tick(d: u64) {
-    provide { std.Unsafe, Host, etad.shm.Region, Raw, Lock, Mach, Copy2, Xpc } { Driver.at(d).look() }
+    provide { std.Unsafe, Host, etad.shm.Region, Raw, Lock, Mach, Xpc } { Driver.at(d).look() }
 }
 
 @c_fn("eta_driver_event")
@@ -164,7 +164,7 @@ priv fn asked(address: u64) -> (u32, u32) needs { etad.shm.Region } {
     (etad.shm.Region.load4(address, RELAXED), etad.shm.Region.load4(address + 4, RELAXED))
 }
 
-pub fn Driver.see(d: Driver) -> Seen needs { etad.shm.Region, Raw, Lock } {
+pub fn Driver.see(d: Driver) -> device.Seen needs { etad.shm.Region, Raw, Lock } {
     let desk = d.desk()
     .{
         offer: desk.now, phys: desk.phys, rate: desk.rate, published: desk.published != 0, active: desk.active != 0
@@ -184,8 +184,8 @@ pub fn has(d: u64, object: u32, _pid: i32, address: u64) -> u8 {
 pub fn can_set(d: u64, object: u32, _pid: i32, address: u64, out: u64) -> i32 {
     provide { etad.shm.Region, Raw, Lock } {
         let (what, scope) = asked(address)
-        if !Driver.at(d).see().answers(object, what, scope) { return Refused.UnknownProperty.code() }
-        let _ = etad.shm.Region.give(out, [if settable(object, what) { 1 } else { 0 }], 1)
+        if !Driver.at(d).see().answers(object, what, scope) { return device.Refused.UnknownProperty.code() }
+        let _ = etad.shm.Region.give(out, [if device.settable(object, what) { 1 } else { 0 }], 1)
         0
     }
 }
@@ -210,26 +210,26 @@ needs { etad.shm.Region, Raw, Lock, Cf, Libm } {
     let (what, scope) = asked(address)
     let s = d.see()
     let a = s.answer(object, what, scope) catch { e => { return e.code() } }
-    if a is .IsThisDevice && (sent < 8 || !has_qualifier) { return Refused.BadSize.code() }
+    if a is .IsThisDevice && (sent < 8 || !has_qualifier) { return device.Refused.BadSize.code() }
     let b: [u8; 3584] = [0; 3584]
     let bytes = s.write(a, mut b)
     let each = a.each()
     let fits = if out == 0 || each == 0 { bytes } else { std.num.min(bytes, room.to_u64() / each * each) }
     etad.shm.Region.store4(size, fits.to_u32(), RELAXED)
     if out == 0 { return 0 }
-    if each == 0 && room.to_u64() < bytes { return Refused.BadSize.code() }
+    if each == 0 && room.to_u64() < bytes { return device.Refused.BadSize.code() }
     match a {
         .Text(t) => {
-            let z = Vec.with_capacity(16)
-            z.push_bytes(std.bytes.of_str(t))
-            z.push(0)
+            // with C's NUL. Not a Vec: once a thread has used Blood's memory, the library may not be unloaded before that thread ends
+            let z: [u8; 32] = [0; 32]
+            let _ = std.slice.copy_bytes(mut z[..31], std.bytes.of_str(t))
             std.bytes.store_u64_le_slice(mut b, 0, Cf.text(0, z, UTF8))
         }
         .Name => {
             let text = if s.offer.name[0] == 0 { Cf.text(0, b"ETA\0", UTF8) } else { Cf.text(0, s.offer.name, UTF8) }
             std.bytes.store_u64_le_slice(mut b, 0, text)
         }
-        .IsThisDevice => std.bytes.store_u32_le_slice(mut b, 0, if s.published && is_this(qualifier) { DEVICE } else { NOTHING })
+        .IsThisDevice => std.bytes.store_u32_le_slice(mut b, 0, if s.published && is_this(qualifier) { device.DEVICE } else { device.NOTHING })
         .Decibels => std.bytes.store_u32_le_slice(mut b, 0, decibels(s.level).to_bits())
         .ToDecibels => std.bytes.store_u32_le_slice(mut b, 0, decibels(std.f32.from_bits(word(out))).to_bits())
         .ToLevel => std.bytes.store_u32_le_slice(mut b, 0, level_of(std.f32.from_bits(word(out))).to_bits())
@@ -263,17 +263,17 @@ pub fn set(at: u64, object: u32, _pid: i32, address: u64, _sent: u32, _qualifier
         let d = Driver.at(at)
         let (what, _) = asked(address)
         try {
-            if !settable(object, what) { fail Refused.Unsupported }
-            let needed = if object == DEVICE { 8 } else if object == STREAM && what != IS_ACTIVE { 40 } else { 4 }
-            if size < needed { fail Refused.BadSize }
+            if !device.settable(object, what) { fail device.Refused.Unsupported }
+            let needed = if object == device.DEVICE { 8 } else if object == device.STREAM && what != device.IS_ACTIVE { 40 } else { 4 }
+            if size < needed { fail device.Refused.BadSize }
             let b: [u8; 40] = [0; 40]
             let _ = etad.shm.Region.take(mut b, data, needed.to_u64())
-            if object == DEVICE { return d.set_rate(std.f64.from_bits(std.bytes.load_u64_le(b, 0)).to_u32())? }
-            if object == VOLUME { d.set_level(std.f32.from_bits(std.bytes.load_u32_le(b, 0)), what == DECIBELS) }
-            else if what == IS_ACTIVE { d.set_active(std.bytes.load_u32_le(b, 0) != 0) }
+            if object == device.DEVICE { return d.set_rate(std.f64.from_bits(std.bytes.load_u64_le(b, 0)).to_u32())? }
+            if object == device.VOLUME { d.set_level(std.f32.from_bits(std.bytes.load_u32_le(b, 0)), what == device.DECIBELS) }
+            else if what == device.IS_ACTIVE { d.set_active(std.bytes.load_u32_le(b, 0) != 0) }
             else {
-                let f = Description.read(b)
-                return d.request(f.phys() ?? fail Refused.BadFormat, f.rate.to_u32())?
+                let f = device.Description.read(b)
+                return d.request(f.phys() ?? fail device.Refused.BadFormat, f.rate.to_u32())?
             }
             0
         } catch { e => e.code() }
@@ -281,25 +281,25 @@ pub fn set(at: u64, object: u32, _pid: i32, address: u64, _sent: u32, _qualifier
 }
 
 /// The format at another rate that is most like this one.
-priv fn Driver.set_rate(d: Driver, rate: u32) -> i32 needs { etad.shm.Region, Raw, Lock, Host } fails { Refused } {
+priv fn Driver.set_rate(d: Driver, rate: u32) -> i32 needs { etad.shm.Region, Raw, Lock, Host } fails { device.Refused } {
     let desk = d.desk()
     match desk.now.best(rate, desk.phys) {
         .Some(f) if f.rate() == rate => d.request(f.phys(), rate)?
-        _ => fail Refused.Illegal
+        _ => fail device.Refused.Illegal
     }
 }
 
 /// Another format goes by the host, which stops the sound first.
-priv fn Driver.request(d: Driver, phys: u32, rate: u32) -> i32 needs { etad.shm.Region, Raw, Lock, Host } fails { Refused } {
+priv fn Driver.request(d: Driver, phys: u32, rate: u32) -> i32 needs { etad.shm.Region, Raw, Lock, Host } fails { device.Refused } {
     let desk = d.desk()
-    if !desk.now.lists(phys, rate) { fail Refused.BadFormat }
+    if !desk.now.lists(phys, rate) { fail device.Refused.BadFormat }
     if phys == desk.phys && rate == desk.rate { 0 } else { d.ask(.Play { phys, rate }) }
 }
 
 priv fn Driver.set_level(d: Driver, x: f32, in_decibels: bool) needs { etad.shm.Region, Raw, Libm, Host } {
     let level = if in_decibels { level_of(x) } else if !(x > 0.0) { 0.0 } else if x < 1.0 { x } else { 1.0 }
     let before = std.f32.from_bits((d.swap(.Level, level.to_bits().to_u64()) & 0xFFFF_FFFF).to_u32())
-    if before != level { d.announce(VOLUME, LEVEL, .Some(DECIBELS)) }
+    if before != level { d.announce(device.VOLUME, device.LEVEL, .Some(device.DECIBELS)) }
 }
 
 priv fn Driver.set_active(d: Driver, on: bool) needs { Raw, Lock } {
@@ -367,7 +367,7 @@ const NO: [u8; 1] = [0]
 /// Whether it takes part in this step of the cycle, and leaves the result where the sound was.
 @c_fn("eta_driver_will", signal_safe: true)
 pub fn will(_d: u64, _device: u32, _client: u32, step: u32, out: u64, in_place: u64) -> i32 needs { etad.shm.Region } {
-    let _ = etad.shm.Region.give(out, if step == WRITE_MIX || step == PROCESS_MIX { YES } else { NO }, 1)
+    let _ = etad.shm.Region.give(out, if step == device.WRITE_MIX || step == device.PROCESS_MIX { YES } else { NO }, 1)
     let _ = etad.shm.Region.give(in_place, YES, 1)
     0
 }
@@ -376,6 +376,6 @@ pub fn will(_d: u64, _device: u32, _client: u32, step: u32, out: u64, in_place: 
 pub fn io(at: u64, _device: u32, _stream: u32, _client: u32, step: u32, frames: u32, cycle: u64, buffer: u64, _second: u64) -> i32
 needs { etad.shm.Region, Raw } {
     let d = Driver.at(at)
-    if step == PROCESS_MIX { d.scale(buffer, frames) } else if step == WRITE_MIX { d.fill(buffer, frames, cycle) }
+    if step == device.PROCESS_MIX { d.scale(buffer, frames) } else if step == device.WRITE_MIX { d.fill(buffer, frames, cycle) }
     0
 }

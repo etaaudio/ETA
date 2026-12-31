@@ -46,14 +46,14 @@ pub fn Driver.announce(d: Driver, object: u32, what: u32, also: Option<u32>) nee
     let host = d.get(.Host)
     if host == 0 { return }
     let _ = Host.changed(etad.shm.Region.load8(host.wrapping_add(HOST_CHANGED), RELAXED), host, object, if also is .None { 1 } else { 2 },
-        [what, SCOPE_GLOBAL, 0, also ?? 0, SCOPE_GLOBAL, 0])
+        [what, device.SCOPE_GLOBAL, 0, also ?? 0, device.SCOPE_GLOBAL, 0])
 }
 
 /// The host is to stop the sound and then make this change. It may do so before this returns.
-pub fn Driver.ask(d: Driver, c: Change) -> i32 needs { etad.shm.Region, Host } {
+pub fn Driver.ask(d: Driver, c: device.Change) -> i32 needs { etad.shm.Region, Host } {
     let host = d.get(.Host)
     if host == 0 { return 0 }
-    Host.ask(etad.shm.Region.load8(host.wrapping_add(HOST_ASK), RELAXED), host, DEVICE, c.code(), 0)
+    Host.ask(etad.shm.Region.load8(host.wrapping_add(HOST_ASK), RELAXED), host, device.DEVICE, c.code(), 0)
 }
 
 // where etad.shm puts the offer
@@ -62,21 +62,17 @@ const OFFER_COUNT: u64 = 136
 const OFFER_NAME: u64 = 140
 const OFFER_FORMATS: u64 = 204
 
-pub shareable extern service Copy2 {
-    fn formats(@ptr mut to: [u64], from: u64, n: u64) -> u64 = "memcpy"
-}
-
 /// etad's offer. `.None`: it is being written, also when its writer died halfway.
 /// ponytail: etad.shm can only write one; this belongs beside it.
-pub fn offered(s: etad.shm.Shm) -> Option<Offer> needs { etad.shm.Region, Copy2 } {
+pub fn offered(s: etad.shm.Shm) -> Option<device.Offer> needs { etad.shm.Region, Raw } {
     let at = s.address()
-    let o = Offer { formats: [0; 64], name: [0; 64], count: 0, spare: 0 }
+    let o = device.Offer { formats: [0; 64], name: [0; 64], count: 0, spare: 0 }
     for _ in 0..1000 {
         let was = etad.shm.Region.load4(at + OFFER_SEQ, ACQUIRE)
         if was & 1 != 0 { continue }
         o.count = std.num.min(etad.shm.Region.load4(at + OFFER_COUNT, RELAXED), 64)
-        let _ = Copy2.formats(mut o.formats, at + OFFER_FORMATS, 512)
-        let _ = etad.shm.Region.take(mut o.name, at + OFFER_NAME, NAME_BYTES)
+        let _ = Raw.formats(mut o.formats, at + OFFER_FORMATS, 512)
+        let _ = etad.shm.Region.take(mut o.name, at + OFFER_NAME, device.NAME_BYTES)
         std.sync.fence(.Acquire)
         if etad.shm.Region.load4(at + OFFER_SEQ, RELAXED) == was {
             o.name[63] = 0
@@ -87,13 +83,13 @@ pub fn offered(s: etad.shm.Shm) -> Option<Offer> needs { etad.shm.Region, Copy2 
 }
 
 /// A new offer: the first makes the device, a later one has to wait until the host has stopped the sound.
-priv fn Driver.accept(d: Driver, o: Offer) needs { etad.shm.Region, Raw, Lock, Host } {
+priv fn Driver.accept(d: Driver, o: device.Offer) needs { etad.shm.Region, Raw, Lock, Host } {
     let desk = d.take()
     let news = desk.offer(o)
     if news.first { d.set_format(desk) }
     d.leave(desk)
-    if news.first { d.announce(PLUG_IN, DEVICES, .Some(OWNED)) }
-    if news.renamed { d.announce(DEVICE, NAME, .None) }
+    if news.first { d.announce(device.PLUG_IN, device.DEVICES, .Some(device.OWNED)) }
+    if news.renamed { d.announce(device.DEVICE, device.NAME, .None) }
     if news.formats { let _ = d.ask(.Formats) }
 }
 
@@ -104,7 +100,7 @@ pub fn Driver.adopt(d: Driver, s: etad.shm.Shm, bytes: u64) needs { etad.shm.Reg
     s.set(.Numer, tb.numer.to_u64())
     s.set(.Denom, tb.denom.to_u64())
     let desk = d.take()
-    desk.tell(s)
+    tell(desk, s)
     s.set(.IoRunning, if d.get(.Clients) != 0 { 1 } else { 0 })
     let old = d.swap(.Shared, s.address())
     d.leave(desk)
@@ -133,7 +129,7 @@ pub fn Driver.lost(d: Driver) needs { etad.shm.Region, Raw, Mach } {
     d.set(.LinkDown, 1)
 }
 
-pub fn Driver.look(d: Driver) needs { etad.shm.Region, Raw, Lock, Mach, Host, Copy2, Xpc } {
+pub fn Driver.look(d: Driver) needs { etad.shm.Region, Raw, Lock, Mach, Host, Xpc } {
     let now = d.now_ns()
     let w = d.watch()
     if w.attached == 0 && now >= w.next_try_ns {
@@ -153,18 +149,18 @@ pub fn Driver.look(d: Driver) needs { etad.shm.Region, Raw, Lock, Mach, Host, Co
     if s is .Some(m) {
         // ETA's own player has just ended: this format again; the timeline follows with the next lap
         let overridden = if m.get(.SourceOverride) != 0 { 1u32 } else { 0 }
-        if w.overridden != 0 && overridden == 0 { d.desk().tell(m) }
+        if w.overridden != 0 && overridden == 0 { tell(d.desk(), m) }
         w.overridden = overridden
         if w.attached != 0 { fresh = d.follow(m, mut w, now) }
     }
     d.set(.LinkDown, if fresh { 0 } else { 1 })
     let alive = d.desk().published != 0 && now.wrapping_sub(w.good_ns) < GRACE_NS
     d.keep_watch(w)
-    if (d.swap(.Alive, if alive { 1 } else { 0 }) != 0) != alive { d.announce(DEVICE, IS_ALIVE, .None) }
+    if (d.swap(.Alive, if alive { 1 } else { 0 }) != 0) != alive { d.announce(device.DEVICE, device.IS_ALIVE, .None) }
 }
 
 /// Whether etad is there.
-priv fn Driver.follow(d: Driver, s: etad.shm.Shm, mut w: Watch, now: u64) -> bool needs { etad.shm.Region, Raw, Lock, Host, Copy2 } {
+priv fn Driver.follow(d: Driver, s: etad.shm.Shm, mut w: Watch, now: u64) -> bool needs { etad.shm.Region, Raw, Lock, Host } {
     let beat = s.get(.DaemonHeartbeat)
     if beat != w.heartbeat {
         w.heartbeat = beat
@@ -180,7 +176,7 @@ priv fn Driver.follow(d: Driver, s: etad.shm.Shm, mut w: Watch, now: u64) -> boo
     let link = s.get(.LinkState)
     if fresh && (link == etad.shm.LinkState.Ready.code() || link == etad.shm.LinkState.Streaming.code()) { w.good_ns = now }
     let told = s.get(.BufferMs)
-    let ms = if told == 0 { DEFAULT_BUFFER_MS.to_u64() } else { told }
-    if d.swap(.BufferMs, ms) != ms && d.desk().published != 0 { d.announce(DEVICE, LATENCY, .None) }
+    let ms = if told == 0 { device.DEFAULT_BUFFER_MS.to_u64() } else { told }
+    if d.swap(.BufferMs, ms) != ms && d.desk().published != 0 { d.announce(device.DEVICE, device.LATENCY, .None) }
     fresh
 }

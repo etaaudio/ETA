@@ -18,7 +18,7 @@ mkdir -p "$work/ws/etad" "$work/cc" "$work/mac" "$work/sdk/usr/lib" "$work/sdk/S
 cp -r "$blood/eta" "$blood/driver" "$work/ws/"
 cp -r "$blood/etad/shm" "$work/ws/etad/"
 rm -rf "$work/ws/eta/"{decode,disk,wma}
-echo 'Workspace { members: ["eta", "etad/shm", "driver"], toolchain: "0.0.28" }' > "$work/ws/workspace.blood"
+echo 'Workspace { members: ["eta", "etad/shm", "driver", "driver/device"], toolchain: "0.0.28" }' > "$work/ws/workspace.blood"
 (cd "$work/ws" && blood pkg lock > /dev/null)
 
 # the linker keeps the names for reach.py, and doesn't mind that the Mac's functions come from the program that loads the library

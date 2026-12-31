@@ -1,5 +1,5 @@
 /// What the device offers and plays. Any thread of the host's may ask or change it, so the driver keeps it behind a lock; here it is only a value.
-namespace driver
+namespace driver.device
 
 pub const FORMATS: u64 = etad.shm.FORMATS
 pub const NAME_BYTES: u64 = 64

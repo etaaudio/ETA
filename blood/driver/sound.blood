@@ -61,7 +61,7 @@ pub fn Driver.run_timeline(d: Driver, now: u64) -> Timeline needs { etad.shm.Reg
 
 /// The first app starts. After a short stop, as between two videos in a browser, the timeline has run on, and the stream that etad held goes on at
 /// the same place; otherwise it begins anew, at the speed it had. Behind the lock.
-pub fn Driver.start_timeline(d: Driver, desk: Desk) needs { etad.shm.Region, Raw, Mach } {
+pub fn Driver.start_timeline(d: Driver, desk: device.Desk) needs { etad.shm.Region, Raw, Mach } {
     let now = Mach.ticks()
     let lap_frames = d.small(.LapFrames)
     let t = d.timeline()

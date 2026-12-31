@@ -3,7 +3,7 @@
 Package {
     name: "driver"
     version: "2.8.1"
-    deps: [Dep { name: "eta" }, Dep { name: "etad.shm", allow_ffi: true }]
+    deps: [Dep { name: "eta" }, Dep { name: "driver.device" }, Dep { name: "etad.shm", allow_ffi: true }]
     ffi: Ffi {
         symbols: [
             "ETA_Create", "@indirect", "eta_driver_*", "memcpy", "calloc", "__atomic_exchange_8", "log10f", "powf"
