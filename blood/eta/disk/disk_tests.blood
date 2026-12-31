@@ -20,12 +20,21 @@ test "state: saved, replaced, private, and nothing left behind" {
 test "a device's id is made once and kept" {
     provide { std.sys.Host } {
         std.r#test.with_temp_dir("eta") { dir =>
-            let id = device_id("$dir/device_id")?
-            assert id != [0u8; 16] && device_id("$dir/device_id")? == id
+            let path = "$dir/device_id"
+            let id = device_id(path)?.id
+            assert id != [0u8; 16] && device_id(path)?.id == id
+            // with a newline after it, as an editor leaves it: the same, and the file stays
+            let line = id.to_vec()
+            line.push(0x0A)
+            save(path, line)?
+            assert device_id(path)?.id == id && load(path)?.len() == 17
+            // where it can't be saved there is still one, another each time
+            let lost = device_id("$dir/no-such-dir/device_id")?
+            assert lost.unsaved.is_some() && lost.id != [0u8; 16] && lost.id != id
             // cut short: made again
-            save("$dir/device_id", id[..7])?
-            let again = device_id("$dir/device_id")?
-            assert again[7..] != id[7..] && again[7..].any({ c => c != 0 }) && load("$dir/device_id")? == again.to_vec()
+            save(path, id[..7])?
+            let again = device_id(path)?.id
+            assert again[7..] != id[7..] && again[7..].any({ c => c != 0 }) && load(path)? == again.to_vec()
         }?
     }
 }
@@ -38,7 +47,7 @@ test "settings from a file" {
             assert keys[0].value == "eth0"
             save("$dir/eta.conf", "interface = eth1\ncolour = blue\n")?
             let notes = settings("$dir/eta.conf", mut keys)?
-            assert keys[0].value == "eth1" && notes == [.{ line: 2, fault: .Unknown }]
+            assert keys[0].value == "eth1" && notes == [.{ line: 2, fault: .Unknown { key: "colour" } }]
         }?
     }
 }

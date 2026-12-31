@@ -32,5 +32,7 @@ The comparisons in `oracle/` want the same answer to the last bit, also from the
 
 - **Updates:** the signature check is Blood's own Ed25519. It agrees with Monocypher, which 2.8.1 uses, on every signature the tests try, but no one has
   audited it. Decide this before a receiver installs updates with it.
-- **Typed numbers:** a buffer level or USB block typed as a hexadecimal number (`0x10`) is refused. C's `strtod` takes it.
-- **Settings:** a value that isn't UTF-8 is ignored, with a line in the log. 2.8.1 passes it on.
+- **Typed numbers:** a buffer level or USB block typed as a hexadecimal number (`0x10`) is refused, and so is a crossfeed setting with letters behind
+  its last number (`9.5 700 300us`). The C takes both.
+- **Settings:** a value that isn't UTF-8 is ignored, with a line in the log; 2.8.1 passes it on. The file must be a real one, not `/dev/null`.
+- **Crossfeed:** sound that would lose bits in the format asked for is refused, as it is without crossfeed. No sender asks for that.

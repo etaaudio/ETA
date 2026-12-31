@@ -146,7 +146,7 @@ priv fn take(p: eta.format.Phys, b: [u8], i: u64) -> [f64; 2] {
     v
 }
 
-/// As [[eta.format.convert]], with what is set. DSD and DoP pass as they are.
+/// As [[eta.format.convert]], with what is set; what that refuses is refused with crossfeed too. DSD and DoP pass as they are.
 pub fn Shape.run(mut s: Shape, p: eta.format.Phys, w: eta.proto.Format, rate: u32, src: [u8], mut out: [u8], frames: u64) fails { eta.proto.Bad } {
     if s.rate != rate { s.begin(rate) }
     if s.cross.feed is .Some(f) { s.cross.last = f }

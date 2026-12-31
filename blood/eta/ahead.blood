@@ -142,7 +142,7 @@ pub struct Sender {
     /// And past `arrived`: what it keeps for sending again.
     pub window: u64
     /// The last STATUS.
-    priv heard: u64
+    pub heard: u64
     /// `arrived` last moved.
     priv moved: u64
     /// The last NACK.
@@ -156,6 +156,12 @@ pub struct Sender {
 
 pub fn Sender.new(grant: u64, window: u64, now: u64) -> Sender {
     Sender { played: 0, arrived: 0, next: 0, end: 0, grant, window, heard: now, moved: now, listed: 0, resent: 0, miss: Vec.with_capacity(NACK_MAX), i: 0 }
+}
+
+/// For the next stream, in the same memory.
+pub fn Sender.reset(mut t: Sender, grant: u64, window: u64, now: u64) {
+    t.miss.clear()
+    t = Sender { grant, window, heard: now, moved: now, played: 0, arrived: 0, next: 0, end: 0, listed: 0, resent: 0, i: 0, ..t }
 }
 
 pub fn Sender.status(mut t: Sender, played: u64, arrived: u64, now: u64) {

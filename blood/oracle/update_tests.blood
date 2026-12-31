@@ -6,6 +6,8 @@ extern service U {
     fn version(a: [u8], b: [u8]) -> i32 = "c_version"
     fn system(v: [u8]) -> i32 = "c_system"
     fn update(b: [u8], keys: [u8], mut u: [u8]) -> i32 = "c_update"
+    fn allowed(b: [u8], system: [u8], board: [u8], running: [u8], max: u32) -> i32 = "c_allowed"
+    fn data(b: [u8], data: [u8]) -> i32 = "c_data"
     fn check(key: [u8], message: [u8], sig: [u8]) -> i32 = "c_ed25519"
     fn sign(seed: [u8], message: [u8], mut key: [u8], mut sig: [u8]) -> () = "c_ed25519_sign"
 }
@@ -29,7 +31,7 @@ test "settings files" {
             let notes = eta.conf.read(text, mut keys)
             let out = Vec.filled(512, 0u8)
             // -EINVAL
-            assert U.conf(text, mut out) == (if notes.any({ n => n.fault == .ValueLong }) { -22 } else { 0 })
+            assert U.conf(text, mut out) == (if notes.any({ n => n.fault is .ValueLong { .. } }) { -22 } else { 0 })
             for i in 0u64..4 {
                 let v = out[128 * i..128 * (i + 1)]
                 assert v[..std.bytes.find_byte(v, 0, 128, 0)].eq(keys[i].value)
@@ -115,4 +117,28 @@ test "update headers: right ones, and right ones with something changed" {
         }
     }
     assert seen[0] > 500 && seen[1] > 100 && seen[2] > 500 && seen[3] > 100
+}
+
+test "updates: whether one may be installed, and whether its data is right" {
+    let r = std.rand.seeded(404)
+    let vs = ["1.2.0", "1.2.0-beta.1", "1.10.0", "bad", "", "1.2"]
+    let ns = ["beta-os", "ode-os", ""]
+    let bs = ["pi4", "pi5", ""]
+    provide { U } {
+        for _ in 0u64..50_000 {
+            let u = eta.update.Update { system: ns[r.below(2)].clone(), board: bs[r.below(2)].clone(), version: vs[r.below(3)].clone(), length: r.below(20).to_u32() + 1, sha256: [0; 32], key_id: [0; 8] }
+            let d = Vec.filled(r.below(20) + 1, 7u8)
+            u.sha256 = std.crypto.sha256(d)
+            if r.below(3) == 0 { u.sha256[r.below(32)] ^= 1 }
+            let h = u.write()?
+            let sys = ns[r.below(3)]
+            let board = bs[r.below(3)]
+            let run = vs[r.below(6)]
+            let max = r.below(20).to_u32()
+            let theirs = U.allowed(h, "$sys\0", "$board\0", "$run\0", max)
+            let mine = match try u.allowed(sys, if board == "" { .None } else { .Some(board.clone()) }, run, if max == 0 { .None } else { .Some(max) }) { .Ok(_) => 0, .Err(e) => -e.code().to_i32() }
+            assert mine == theirs
+            assert U.data(h, d) == (match try u.check(d) { .Ok(_) => 0, .Err(e) => -e.code().to_i32() })
+        }
+    }
 }
