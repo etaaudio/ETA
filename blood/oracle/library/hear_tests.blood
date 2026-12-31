@@ -1,0 +1,137 @@
+/// Tempo and key against 2.8.1's, for made-up music. `c_` has the system's cosines and logarithms, `b_` has Blood's: with those every number is the same
+/// to the last bit, so what differs from `c_` comes from them alone.
+namespace oracle.library.hear
+
+extern service C {
+    fn starts(x: [f32], mut out: [f32]) -> i32 = "c_starts"
+    fn tempo(starts: [f32]) -> f64 = "c_tempo"
+    fn key(x: [f32]) -> i32 = "c_key"
+    fn frames(samples: i32) -> i32 = "c_frames"
+    fn starts_same(x: [f32], mut out: [f32]) -> i32 = "b_starts"
+    fn tempo_same(starts: [f32]) -> f64 = "b_tempo"
+    fn key_same(x: [f32]) -> i32 = "b_key"
+}
+
+/// A bar of chords that is played again and again, with a drum on each beat and some noise.
+priv fn music(mut r: std.rand.Rng, seconds: f64) -> Vec<f32> {
+    let rate: f64 = 22050.0
+    let beat = 60.0 / (60 + r.below(140)).to_f64()
+    let root = 40 + r.below(24)
+    let third: u64 = 3 + r.below(2)
+    let loud = [1.0f64, 0.3, 0.01, 0.0002][r.below(4)]
+    let noise = [0.0f64, 0.001, 0.1][r.below(3)]
+    let drum = [0.0f64, 0.5, 1.0][r.below(3)]
+    let off = (r.below(100).to_f64() - 50.0) / 100.0
+    let steps: [u64; 4] = [0, 5, 7, r.below(12)]
+    let hz: Vec<f64> = []
+    for s in steps { for n in [0u64, third, 7] { hz.push(440.0 * std.f64.exp(((root + s + n).to_f64() + off - 69.0) / 12.0 * std.f64.ln(2.0))) } }
+    let out = Vec.with_capacity<f32>((seconds * rate).to_u64())
+    for i in 0..(seconds * rate).to_u64() {
+        let t = i.to_f64() / rate
+        let b = (t / beat).to_u64()
+        let on = t - b.to_f64() * beat
+        let v = drum * std.f64.exp(-on * 40.0) * std.f64.sin(on * 900.0) + noise * (r.below(2001).to_f64() / 1000.0 - 1.0)
+        let c = b / 4 % 4
+        for k in 0u64..3 { v += 0.2 * std.f64.sin(2.0 * std.f64.PI * hz[3 * c + k] * t) * std.f64.exp(-on * 2.0) }
+        out.push((v * loud).to_f32())
+    }
+    out
+}
+
+/// `far`: how far a start is from the C's with the system's logarithms, at most, as a part of the largest one. `other`: how many tempos and keys differ.
+priv fn assert_same(x: [f32], mut far: f64, mut other: u64) -> (f64, Option<u32>) needs { C } {
+    let theirs = Vec.filled(library.hear.frames(x.len()), 0.0f32)
+    let same = theirs.clone()
+    let ours = library.hear.starts(x)
+    assert ours.is_some() == (C.starts(x, mut theirs) != 0)
+    assert ours.is_some() == (C.starts_same(x, mut same) != 0)
+    let bpm: f64 = 0.0
+    if ours is .Some(s) {
+        assert s.len() == same.len()
+        for i in 0..s.len() {
+            assert s[i].to_bits() == same[i].to_bits()
+        }
+        let most: f32 = 0.0
+        for v in theirs { most = std.f32.max(most, v) }
+        for i in 0..s.len() { if most > 0.0 { far = std.f64.max(far, std.f64.abs(s[i].to_f64() - theirs[i].to_f64()) / most.to_f64()) } }
+        bpm = library.hear.tempo(s)
+        assert bpm.to_bits() == C.tempo_same(s).to_bits() && bpm.to_bits() == C.tempo(s).to_bits()
+        // from beginning to end with the system's
+        if bpm != C.tempo(theirs) { other += 1 }
+    }
+    let key = library.hear.key(x)
+    assert key == (match C.key_same(x) { -1 => .None, k => .Some(k.to_u32()) })
+    if key != (match C.key(x) { -1 => .None, k => .Some(k.to_u32()) }) { other += 1 }
+    (bpm, key)
+}
+
+test "tempo and key" {
+    provide { C } {
+        let r = std.rand.seeded(51)
+        let far: f64 = 0.0
+        let other: u64 = 0
+        let beats: u64 = 0
+        let keys: Set<u32> = Set.new()
+        for i in 0u64..40 {
+            let (bpm, key) = assert_same(music(mut r, 6.0 + r.below(9).to_f64()), mut far, mut other)
+            if bpm > 0.0 { beats += 1 }
+            if key is .Some(k) { let _ = keys.insert(k) }
+        }
+        let _ = dbg("starts at most $far of the largest apart, $other of 80 answers differ, $beats beats, ${keys.len()} keys")
+        assert beats > 10 && keys.len() > 8
+        assert other == 0 && far < 1e-6
+    }
+}
+
+test "sound that isn't music" {
+    provide { C } {
+        let r = std.rand.seeded(52)
+        let far: f64 = 0.0
+        let other: u64 = 0
+        for n in [0u64, 1, 1023, 1024, 1279, 1280, 1281, 17663, 17664, 17665, 98303, 98304, 129279, 129280, 129281, 200_000] {
+            assert library.hear.frames(n).to_i32() == C.frames(n.to_i32())
+            let _ = assert_same(Vec.filled(n, 0.0f32), mut far, mut other)
+            let _ = assert_same(Vec.filled(n, 0.5f32), mut far, mut other)
+            let _ = assert_same(Vec.filled(n, 1e-4f32), mut far, mut other)
+            let _ = assert_same([(r.below(2001).to_f64() / 1000.0 - 1.0).to_f32() for _ in 0..n], mut far, mut other)
+            // one click, and samples far too loud
+            let click = Vec.filled(n, 0.0f32)
+            if n > 0 { click[n / 2] = 1.0 }
+            let _ = assert_same(click, mut far, mut other)
+            let _ = assert_same([if i % 100 < 50 { 1e30f32 } else { -1e30 } for i in 0..n], mut far, mut other)
+        }
+        let _ = dbg("not music: starts at most $far of the largest apart, $other answers differ")
+    }
+}
+
+test "samples that are no numbers" {
+    provide { C } {
+        let r = std.rand.seeded(54)
+        for i in 0u64..16 {
+            let x = music(mut r, 7.0)
+            for _ in 0..1 + r.below(5) { x[r.below(x.len())] = [std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY][if i < 8 { 0 } else { r.below(3) }] }
+            let same = Vec.filled(library.hear.frames(x.len()), 0.0f32)
+            assert C.starts_same(x, mut same) != 0
+            let ours = library.hear.starts(x) ?? []
+            assert [s.to_bits() for s in ours] == [s.to_bits() for s in same]
+            assert library.hear.tempo(ours).to_bits() == C.tempo_same(ours).to_bits()
+            // the C makes a whole number of one that is none here, which can give anything
+            let _ = library.hear.key(x)
+        }
+    }
+}
+
+test "tempo of any starts" {
+    provide { C } {
+        let r = std.rand.seeded(53)
+        let found: u64 = 0
+        for i in 0u64..400 {
+            let every = 20 + r.below(100)
+            let starts: Vec<f32> = [(if k % every == 0 { 200.0 } else { r.below(40).to_f64() }).to_f32() for k in 0..r.below(1500)]
+            let bpm = library.hear.tempo(starts)
+            if bpm > 0.0 { found += 1 }
+            assert bpm.to_bits() == C.tempo(starts).to_bits() && bpm.to_bits() == C.tempo_same(starts).to_bits()
+        }
+        assert found > 100
+    }
+}

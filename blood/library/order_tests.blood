@@ -1,0 +1,73 @@
+/// The same promises as 2.8.1's tests/core_test.c; oracle/library/order_tests.blood compares with 2.8.1 itself.
+namespace library.order
+
+test "every order has one first, one second and one third" {
+    let r = std.rand.seeded(1)
+    let names: [str; 5] = ["", "the beacons", "beacons", "odalys verne", "2nd tide"]
+    for _ in 0u64..20_000 {
+        let x: Vec<Sortable> = [Sortable {
+            artist: names[r.below(5)].clone(), title: names[r.below(2)].clone(), id: "$i", genre: names[r.below(3)].clone(), bpm: (r.below(4) * 45).to_f64(),
+            worth: r.below(3).to_f64(), place: if r.below(4) == 0 { std.f64.INFINITY } else { r.below(5).to_f64() / 5.0 },
+            key: if r.below(4) == 0 { .None } else { .Some(r.below(24).to_u32()) }, year: [0u32, 1959, 1960][r.below(3)], day: r.below(2).to_u32() * 817,
+        } for i in 0u64..3]
+        for o in [Order.Colour, .Tempo, .Genre, .Format, .Both, .Key, .Artist, .Date] {
+            let (ab, bc, ca) = (compare(o, x[0], x[1]), compare(o, x[1], x[2]), compare(o, x[2], x[0]))
+            assert ab != .Equal && compare(o, x[1], x[0]) != ab && compare(o, x[0], x[0]) == .Equal && !(ab == bc && bc == ca)
+        }
+    }
+}
+
+test "what comes first in each" {
+    let x = Sortable { artist: "the beacons", title: "tide", id: "1", genre: "jazz", bpm: 100.0, worth: 2.0, place: 0.2, key: .Some(0), year: 1960 }
+    let y = Sortable { artist: "carver", title: "tide", id: "2", genre: "pop", bpm: 90.0, worth: 3.0, place: 0.3, key: .Some(9), year: 1959, day: 817 }
+    assert compare(.Colour, x, y) == .Less && compare(.Tempo, x, y) == .Greater && compare(.Genre, x, y) == .Less && compare(.Format, x, y) == .Greater
+    assert compare(.Both, x, y) == .Less && compare(.Key, x, y) == .Less && compare(.Artist, x, y) == .Less && compare(.Date, x, y) == .Greater
+    // what isn't known is last
+    let none = Sortable { id: "3" }
+    for o in [Order.Colour, .Tempo, .Genre, .Both, .Key, .Artist, .Date] { assert compare(o, x, none) == .Less && compare(o, none, y) == .Greater }
+}
+
+test "shelves, colours and keys" {
+    assert initial(filed("the beacons")) == "B" && initial(filed("the the tide")) == "T" && initial("2nd tide") == "#" && initial("\u{6F14}\u{6B4C}") == "\u{6F14}"
+    assert initial("") == "" && filed("the ") == "the " && filed("there") == "there"
+    assert colour(0.0, 0.5) == "Red" && colour(0.97, 0.5) == "Red" && colour(0.6, 0.5) == "Blue" && colour(-1.0, 0.8) == "White" && colour(-1.0, 0.1) == "Black"
+    assert colour(-1.0, 0.5) == "Grey" && place(0.97, 0.5) < place(0.1, 0.5) && place(0.9, 0.5) < place(-1.0, 1.0) && place(-1.0, 1.0) < place(-1.0, 0.0)
+    // A minor is 8A, C major 8B, B major 1B
+    assert key_place(21) == 14 && key_place(0) == 15 && key_place(11) == 1 && key_place(23) == 18
+}
+
+/// Where each name begins and its room, for sections of these starts, ends and widths.
+priv fn laid(sections: Vec<(f64, f64, f64)>, length: f64, here: Option<u64>) -> Vec<(f64, f64)> {
+    let all: Vec<Label> = [Label { start: s.0, end: s.1, width: s.2 } for s in sections]
+    labels(mut all, length, here)
+    [(l.x, l.shown) for l in all]
+}
+
+test "names along the bar" {
+    // the first is cut short before the longest, the second has no room, nor has the last, which would end past the bar
+    let five: Vec<(f64, f64, f64)> = [(0.0, 100.0, 200.0), (100.0, 110.0, 50.0), (110.0, 400.0, 60.0), (400.0, 490.0, 40.0), (490.0, 500.0, 60.0)]
+    let l = laid(five, 500.0, .None)
+    assert l[0] == (0.0, 96.0) && l[1].1 == 0.0 && l[2] == (110.0, 60.0) && l[3] == (400.0, 40.0) && l[4].1 == 0.0
+    // where you are: whole, and what was in its way is gone
+    let l = laid(five, 500.0, .Some(0))
+    assert l[0].1 == 200.0 && l[2].1 == 0.0 && l[3].1 == 40.0
+    let l = laid(five, 500.0, .Some(4))
+    assert l[4] == (440.0, 60.0) && l[3].1 == 0.0 && l[2].1 == 60.0
+    // a little on, but not past the middle of its section
+    let three: Vec<(f64, f64, f64)> = [(0.0, 200.0, 230.0), (200.0, 290.0, 60.0), (290.0, 300.0, 50.0)]
+    let l = laid(three, 400.0, .None)
+    assert l[0].1 == 230.0 && l[1] == (244.0, 60.0) && l[2].1 == 0.0
+    let l = laid(three, 400.0, .Some(2))
+    assert l[2] == (290.0, 50.0) && l[0].1 == 230.0 && l[1].1 == 0.0
+    // cut short before where you are
+    let l = laid([(0.0, 200.0, 300.0), (200.0, 290.0, 60.0)], 400.0, .Some(1))
+    assert l[1] == (200.0, 60.0) && l[0].1 == 186.0
+    assert laid([], 400.0, .Some(0)).is_empty()
+}
+
+test "scrolling far goes faster" {
+    let m = Momentum {}
+    let far: f64 = 0.0
+    for i in 0u64..20 { far += m.scroll(1.0, i.to_f64() * 0.1) }
+    assert far == 20.0 && m.scroll(10.0, 2.0) == 20.0 && m.scroll(-1.0, 2.1) == -1.0 && m.scroll(200.0, 2.2) == 2000.0 && m.scroll(1.0, 9.0) == 1.0
+}

@@ -1,0 +1,60 @@
+namespace library.hear
+
+/// I, IV, V and I in a key, a little out of tune.
+priv fn song(key: u64) -> Vec<f32> {
+    let minor = key >= 12
+    let out: Vec<f32> = []
+    for i in 0u64..12 * 22050 {
+        let t = i.to_f64() / 22050.0
+        let root: u64 = [0u64, 5, 7, 0][(t / 0.75).to_u64() % 4]
+        let v: f64 = 0.0
+        for n in [root, root + 24, root + 24 + (if minor && root != 7 { 3 } else { 4 }), root + 31] {
+            let f = 66.05 * std.f64.pow(2.0, (n + key % 12).to_f64() / 12.0)
+            for h in 1u64..=4 { v += std.f64.sin(2.0 * std.f64.PI * f * h.to_f64() * t) / (h * h).to_f64() }
+        }
+        out.push((v / 8.0).to_f32())
+    }
+    out
+}
+
+/// A knock on every beat.
+priv fn knocks(bpm: f64, loud: f64) -> Vec<f32> {
+    let beat = 60.0 / bpm
+    [{
+        let t = i.to_f64() / 22050.0
+        let on = t - std.f64.floor(t / beat) * beat
+        (loud * std.f64.exp(-on * 40.0) * std.f64.sin(on * 900.0)).to_f32()
+    } for i in 0u64..15 * 22050]
+}
+
+test "all 24 keys are heard" {
+    for k in 0u64..24 { assert key(song(k)) == .Some(k.to_u32()) }
+}
+
+test "the beat is heard, however loud" {
+    for (bpm, loud) in [(90.0f64, 0.8f64), (120.0, 0.8), (128.0, 0.01), (150.0, 0.8)] {
+        let got = tempo(starts(knocks(bpm, loud)) ?? [])
+        assert std.f64.abs(got - bpm) <= 1.0
+    }
+}
+
+test "no tempo without a beat, no key without notes" {
+    let still = Vec.filled(200_000, 0.0f32)
+    assert starts(still).is_none() && key(still).is_none()
+    assert starts([]).is_none() && tempo([]) == 0.0 && key([]).is_none() && key([0.0, 1.0]).is_none()
+    // one long tone
+    let tone: Vec<f32> = [std.f64.sin(i.to_f64() * 0.05).to_f32() for i in 0u64..200_000]
+    assert tempo(starts(tone) ?? []) == 0.0
+    // shorter than 500 moments, about 6 seconds
+    assert tempo(starts(knocks(120.0, 0.8).view_of()[..100_000]) ?? []) == 0.0
+    assert frames(1023) == 0 && frames(1280) == 1 && frames(22050 * 60) == 5163
+}
+
+test "samples that are no numbers are left out" {
+    let x = song(3)
+    for i in [0u64, 5000, 100_000, x.len() - 1] { x[i] = std.f32.NAN }
+    assert key(x) == .Some(3)
+    x[70_000] = std.f32.INFINITY
+    assert key(x) == .Some(3) && tempo(starts(x) ?? []) == 0.0
+    assert key(Vec.filled(200_000, std.f32.NAN)).is_none()
+}

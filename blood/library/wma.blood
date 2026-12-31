@@ -1,0 +1,133 @@
+/// WMA (ASF): objects of a GUID, a size and what is in them; numbers are little-endian, text is UTF-16.
+namespace library.tags
+
+const HEADER: [u8; 16] = b"\x30\x26\xB2\x75\x8E\x66\xCF\x11\xA6\xD9\x00\xAA\x00\x62\xCE\x6C"
+const FILE: [u8; 16] = b"\xA1\xDC\xAB\x8C\x47\xA9\xCF\x11\x8E\xE4\x00\xC0\x0C\x20\x53\x65"
+const STREAM: [u8; 16] = b"\x91\x07\xDC\xB7\xB7\xA9\xCF\x11\x8E\xE6\x00\xC0\x0C\x20\x53\x65"
+/// What a stream is: sound.
+const AUDIO: [u8; 16] = b"\x40\x9E\x69\xF8\x4D\x5B\xCF\x11\xA8\xFD\x00\x80\x5F\x5C\x44\x2B"
+/// Title and artist.
+const CONTENT: [u8; 16] = b"\x33\x26\xB2\x75\x8E\x66\xCF\x11\xA6\xD9\x00\xAA\x00\x62\xCE\x6C"
+/// More objects.
+const EXTENSION: [u8; 16] = b"\xB5\x03\xBF\x5F\x2E\xA9\xCF\x11\x8E\xE3\x00\xC0\x0C\x20\x53\x65"
+/// Names and values.
+const NAMES: [u8; 16] = b"\x40\xA4\xD0\xD2\x07\xE3\xD2\x11\x97\xF0\x00\xA0\xC9\x5E\xA8\x50"
+/// The same, each with its language and stream: for big pictures.
+const LIBRARY: [u8; 16] = b"\xEA\xCB\xF8\xC5\xAF\x5B\x77\x48\x84\x67\xAA\x8C\x44\xFA\x4C\xCA"
+
+priv fn wma(mut f: Source, picture: bool, mut t: Tags) -> bool needs { std.sys.Fs } {
+    let h: [u8; 30] = [0; 30]
+    if !get(mut f, 0, mut h) || !h[..].starts_with(HEADER) { return false }
+    objects(mut f, 30, std.num.min(std.bytes.load_u64_le(h, 16), 1 << 40), false, picture, mut t)
+    t.sound.rate > 0
+}
+
+/// The objects from `from` to `end`. `deep`: within the extension.
+priv fn objects(mut f: Source, from: u64, end: u64, deep: bool, picture: bool, mut t: Tags) needs { std.sys.Fs } {
+    let next = from
+    for _ in 0u64..1000 {
+        let h: [u8; 24] = [0; 24]
+        let at = next
+        if end < at || end - at < 24 || !get(mut f, at, mut h) { return }
+        let size = std.bytes.load_u64_le(h, 16)
+        if size < 24 || size > end - at { return }
+        next = at + size
+        at += 24
+        size -= 24
+        let id = h[..16]
+        if id.eq(FILE) {
+            let b: [u8; 64] = [0; 64]
+            if size >= 64 && get(mut f, at, mut b) {
+                let s = std.bytes.load_u64_le(b, 40).to_f64() / 1e7 - std.bytes.load_u64_le(b, 56).to_f64() / 1e3
+                t.seconds = if s > 0.0 && s < 1e7 { s } else { 0.0 }
+            }
+        } else if id.eq(STREAM) {
+            let b: [u8; 70] = [0; 70]
+            if t.sound.rate == 0 && size >= 70 && get(mut f, at, mut b) && b[..].starts_with(AUDIO) { sound_stream(b, mut t) }
+        } else if id.eq(CONTENT) {
+            let b: [u8; 10] = [0; 10]
+            if size < 10 || !get(mut f, at, mut b) { continue }
+            let n = std.bytes.load_u16_le(b, 0).to_u64()
+            let m = std.bytes.load_u16_le(b, 2).to_u64()
+            if n + m > size - 10 { continue }
+            entry(mut f, "title", 0, at + 10, n, picture, mut t)
+            entry(mut f, "author", 0, at + 10 + n, m, picture, mut t)
+        } else if !deep && id.eq(EXTENSION) {
+            if size > 22 { objects(mut f, at + 22, next, true, picture, mut t) }
+        } else if id.eq(LIBRARY) || id.eq(NAMES) {
+            entries(mut f, at, next, id.eq(LIBRARY), picture, mut t)
+        }
+    }
+}
+
+priv fn sound_stream(b: [u8], mut t: Tags) {
+    let rate = std.bytes.load_u32_le(b, 58)
+    if rate == 0 || rate > 1_000_000 { return }
+    // WMA Lossless has bits
+    let bits = if std.bytes.load_u16_le(b, 54) == 0x163 { std.bytes.load_u16_le(b, 68).to_u32() } else { 0 }
+    t.sound = .{ kind: "WMA", rate, bits, channels: std.bytes.load_u16_le(b, 56).to_u32() }
+    if bits == 0 { t.kbps = ((std.bytes.load_u32_le(b, 62).to_u64() + 62) / 125 % 100_000).to_u32() }
+}
+
+/// Names and values, one after the other.
+priv fn entries(mut f: Source, at: u64, end: u64, library: bool, picture: bool, mut t: Tags) needs { std.sys.Fs } {
+    let h: [u8; 2] = [0; 2]
+    if !get(mut f, at, mut h) { return }
+    let a = at + 2
+    for _ in 0..std.bytes.load_u16_le(h, 0) {
+        let e: [u8; 12] = [0; 12]
+        let w: [u8; 78] = [0; 78]
+        if !get(mut f, a, mut e[..(if library { 12 } else { 2 })]) { return }
+        let l = std.bytes.load_u16_le(e, if library { 4 } else { 0 }).to_u64()
+        let name = a + (if library { 12 } else { 2 })
+        let value = name + l + (if library { 0 } else { 4 })
+        if value > end || !get(mut f, name, mut w[..std.num.min(l, 78)]) || !library && !get(mut f, name + l, mut e[..4]) { return }
+        let what = std.bytes.load_u16_le(e, if library { 6 } else { 0 })
+        let n = if library { std.bytes.load_u32_le(e, 8).to_u64() } else { std.bytes.load_u16_le(e, 2).to_u64() }
+        if n > end - value { return }
+        entry(mut f, std.text.ascii_lower_str(std.text.from_utf8_lossy(text(w, .Little))), what, value, n, picture, mut t)
+        a = value + n
+    }
+}
+
+/// One entry. `what`: 0 text, 1 bytes, 2 yes or no, 3 to 5 numbers of 4, 8 and 2 bytes.
+priv fn entry(mut f: Source, name: str, what: u16, at: u64, n: u64, picture: bool, mut t: Tags) needs { std.sys.Fs } {
+    if name == "wm/picture" {
+        if picture && what == 1 && n > 9 && part(mut f, at, n) is .Some(b) { wma_picture(b, mut t) }
+        return
+    }
+    let key = match name {
+        "wm/albumtitle" => "album"
+        "wm/albumartist" => "albumartist"
+        "wm/composer" => "composer"
+        "wm/year" => "date"
+        "wm/originalreleaseyear" => "originalyear"
+        "wm/originalreleasetime" => "originaldate"
+        "wm/tracknumber" => "tracknumber"
+        "wm/beatsperminute" => "bpm"
+        "title" => "title"
+        "author" => "artist"
+        "wm/genre" => "genre"
+        _ => return
+    }
+    if n == 0 || n > 65536 { return }
+    let .Some(b) = part(mut f, at, n) else { return }
+    let v: Vec<u8> = []
+    if what == 0 { v = text(b, .Little) } else if what >= 3 && what <= 5 {
+        let number: u64 = 0
+        for i in 0..std.num.min(n, 8) { number |= b[i].to_u64() << (8 * i) }
+        v = std.bytes.of_str("$number")
+    } else { return }
+    if key == "genre" { set_genre(mut t, v) } else { comment(mut t, key, v) }
+}
+
+priv fn wma_picture(b: [u8], mut t: Tags) {
+    let i: u64 = 5
+    // its type and a remark
+    for _ in 0u64..2 {
+        while i + 2 <= b.len() && (b[i] != 0 || b[i + 1] != 0) { i += 2 }
+        i += 2
+    }
+    let l = std.bytes.load_u32_le(b, 1).to_u64()
+    if i < b.len() && l <= b.len() - i { set_picture(mut t, b[i..i + l], b[0] == 3) }
+}

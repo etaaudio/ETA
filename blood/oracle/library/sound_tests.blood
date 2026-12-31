@@ -1,0 +1,71 @@
+/// Formats and keys by name, against 2.8.1's.
+namespace oracle.library.sound
+
+extern service C {
+    fn sound(kind: [u8], rate: i32, bits: i32, mut worth: [f64], mut out: [u8]) -> u64 = "c_sound"
+    fn fits(kind: [u8], rate: i32, bits: i32, typed: [u8]) -> i32 = "c_fits"
+    fn suggests(name: [u8], typed: [u8]) -> i32 = "c_suggests"
+    fn typed(word: [u8]) -> i32 = "c_typed"
+    fn rank(name: [u8]) -> f64 = "c_rank"
+    fn tint(section: [u8], mut out: [f32]) -> i32 = "c_tint"
+    fn key(key: i32, mut name: [u8], mut tint: [f32]) -> u64 = "c_key_name"
+}
+
+priv const KINDS: [str; 12] = ["", "FLAC", "ALAC", "WAV", "AIFF", "CAF", "DSF", "DFF", "AAC", "MP3", "WMA", "X"]
+/// The last is the largest the C can add 50 to: above, its names have a minus sign.
+priv const RATES: [u32; 26] = [
+    0, 1, 49, 50, 999, 8000, 11025, 22050, 32000, 44100, 48000, 48001, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 2822400, 3072000, 5644800, 11289600, 22579200, 2147483597,
+]
+priv const TYPED: [str; 62] = [
+    "", " ", "4", "44", "44.", "44.1", "44.1k", "44.1 k", "44.1 kHz", "44.1khz", "44.10", "44,1", "48", "48.0", "48khz", "048", "88", "88.2", "96", "96 kh", "96 khzz", "9", "1", "17", "176", "176.4", "192", "19", "3gp", "3", "384",
+    "2822.4", "2822400", "11289.6", ".5", "4..1", "hi", "Hi-Res", "hires", "hi res", "HI-", "cd", "c", "caf", "other", "o", "dsd", "DSD2", "dsd256", "dsd 64", "flac", "FL", "f", "alac", "wav", "aiff", "aac", "mp3", "m p 3", "wma", "d\u{E9}", "-",
+]
+
+test "names of formats, and what is typed" {
+    provide { C } {
+        let r = std.rand.seeded(41)
+        let buffer = Vec.filled(200, 0u8)
+        let worth: [f64; 1] = [0.0]
+        let names: Vec<str> = ["", "x", "Hi-Res", "CD", "Other", "DSD", "DSDx", "DSD0", "DSD-5", "DSD 3.072 MHz", "kHz", "5 MHz"]
+        for kind in KINDS {
+            for i in 0u64..600 {
+                let rate = if i < 26 { RATES[i] } else { r.below(if i % 2 == 0 { 400_000 } else { 30_000_000 }).to_u32() }
+                for bits in [0u32, 1, 8, 16, 17, 20, 24, 32] {
+                    let s = library.sound.Sound { kind: kind.clone(), rate, bits, channels: 2 }
+                    let n = C.sound(kind, rate.to_i32(), bits.to_i32(), mut worth, mut buffer)
+                    let theirs = std.bytes.Bytes.new()
+                    let ours: Vec<str> = [s.label(), s.section(), s.quality(), s.rate_name()]
+                    for t in ours {
+                        theirs.push_u32_le(t.len().to_u32())
+                        theirs.push_str(t)
+                        if i < 26 && !names.contains(t) { names.push(t.clone()) }
+                    }
+                    assert theirs.view_of() == buffer.view_of()[..n]
+                    assert s.worth().to_bits() == worth[0].to_bits()
+                    for t in if i < 26 { TYPED[..] } else { [TYPED[r.below(62)].clone()][..] } { assert s.fits(t) == (C.fits(kind, rate.to_i32(), bits.to_i32(), t) != 0) }
+                }
+            }
+        }
+        assert names.len() > 60
+        let colour: [f32; 3] = [0.0; 3]
+        for n in names {
+            for t in TYPED { assert library.sound.suggests(n, t) == (C.suggests(n, t) != 0) }
+            assert (library.sound.rank(n) ?? std.f64.INFINITY).to_bits() == C.rank(n).to_bits()
+            let there = C.tint(n, mut colour) != 0
+            assert library.sound.tint(n) == (if there { .Some(colour) } else { .None })
+        }
+        for t in TYPED { assert library.sound.is_enough(t) == (C.typed(t) != 0) }
+    }
+}
+
+test "names and colours of keys" {
+    provide { C } {
+        for k in 0u32..24 {
+            let name: [u8; 8] = [0; 8]
+            let tint: [f32; 3] = [0.0; 3]
+            let n = C.key(k.to_i32(), mut name, mut tint)
+            assert std.bytes.of_str(library.sound.key_name(k)).view_of() == name[..n]
+            assert library.sound.key_tint(k) == tint
+        }
+    }
+}

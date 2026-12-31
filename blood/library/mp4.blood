@@ -1,0 +1,108 @@
+/// M4A: boxes in boxes.
+namespace library.tags
+
+priv fn m4a(mut f: Source, picture: bool, mut t: Tags) -> bool needs { std.sys.Fs } {
+    let h: [u8; 16] = [0; 16]
+    let at: u64 = 0
+    for n in 0u64..100 {
+        if !get(mut f, at, mut h[..8]) { return false }
+        let len = std.bytes.load_u32_be(h, 0).to_u64()
+        let head: u64 = 8
+        if len == 1 {
+            if !get(mut f, at, mut h) { return false }
+            len = std.bytes.load_u64_be(h, 8)
+            head = 16
+        }
+        let id = h[4..8]
+        if n == 0 && !id.starts_with("ftyp") || len < head || len > 1 << 48 { return false }
+        if id.starts_with("moov") {
+            if part(mut f, at + head, len - head) is .Some(b) {
+                boxes(b, 0, picture, mut t)
+                // the picture is in this box, too
+                if t.sound.bits == 0 && t.seconds > 0.0 { t.kbps = average(f.size - len, t.seconds) }
+            }
+            return t.sound.rate > 0
+        }
+        at += len
+    }
+    false
+}
+
+/// Calls `each` with the name and the inside of each box in `b`, until one says something impossible or `each` says no.
+priv fn each_box(b: [u8], each: ([u8], [u8]) -> bool) {
+    let i: u64 = 0
+    while i + 8 <= b.len() {
+        let len = std.bytes.load_u32_be(b, i).to_u64()
+        if len < 8 || len > b.len() - i || !each(b[i + 4..i + 8], b[i + 8..i + len]) { return }
+        i += len
+    }
+}
+
+/// `deep`: a file can have boxes in boxes without end, but no real one has more than a few.
+priv fn boxes(b: [u8], deep: u32, picture: bool, mut t: Tags) {
+    each_box(b, { id, x =>
+        match std.text.from_utf8_lossy(id) {
+            "ilst" => each_box(x, { id, x =>
+                tag(id, x, picture, mut t)
+                true
+            })
+            "meta" => { if deep < 8 && x.len() > 4 { boxes(x[4..], deep + 1, picture, mut t) } }
+            "trak" | "mdia" | "minf" | "stbl" | "udta" => { if deep < 8 { boxes(x, deep + 1, picture, mut t) } }
+            "mvhd" => { if x.len() >= 32 { length(x, mut t) } }
+            "stsd" => { if x.len() >= 44 { sound_entry(x[8..], mut t) } }
+            _ => {}
+        }
+        true
+    })
+}
+
+priv fn length(x: [u8], mut t: Tags) {
+    let wide = x[0] == 1
+    let per = std.bytes.load_u32_be(x, if wide { 20 } else { 12 })
+    let all = if wide { std.bytes.load_u64_be(x, 24) } else { std.bytes.load_u32_be(x, 16).to_u64() }
+    if per > 0 { t.seconds = all.to_f64() / per.to_f64() }
+}
+
+priv fn sound_entry(e: [u8], mut t: Tags) {
+    let alac = e[4..].starts_with("alac")
+    if !alac && !e[4..].starts_with("mp4a") { return }
+    t.sound = .{
+        kind: if alac { "ALAC" } else { "AAC" }, rate: std.bytes.load_u16_be(e, 32).to_u32(), bits: 0,
+        channels: std.bytes.load_u16_be(e, 24).to_u32(),
+    }
+    // its own box says it better: above 65 kHz the entry can't
+    if alac && e.len() >= 72 {
+        t.sound.bits = e[53].to_u32()
+        t.sound.channels = e[57].to_u32()
+        t.sound.rate = believable(std.bytes.load_u32_be(e, 68))
+    }
+}
+
+/// One of iTunes' tags; its value is in a "data". A free one ("----") has "mean" and "name" before.
+priv fn tag(id: [u8], x: [u8], picture: bool, mut t: Tags) {
+    each_box(x, { what, x =>
+        if !what.starts_with("data") || x.len() < 8 { return true }
+        let v = x[8..]
+        let s = library.text.until_zero(v)
+        let number = if v.len() >= 2 { std.bytes.load_u16_be(v, 0).to_u32() } else { 0 }
+        // © is one byte here
+        match (id[0], std.text.from_utf8_lossy(id[1..])) {
+            (0xA9, "nam") => set(mut t.title, s)
+            (0xA9, "ART") => set(mut t.artist, s)
+            (0xA9, "alb") => set(mut t.album, s)
+            ('a', "ART") => set(mut t.album_artist, s)
+            (0xA9, "gen") => set(mut t.genre, s)
+            (0xA9, "wrt") => set(mut t.composer, s)
+            (0xA9, "day") => set_date(mut t, s)
+            ('g', "nre") => { if number > 0 { set_numbered(mut t, number.to_u64() - 1) } }
+            ('t', "rkn") => { if v.len() >= 4 { t.track = std.bytes.load_u16_be(v, 2).to_u32() } }
+            ('t', "mpo") => {
+                let d = match v.len() { 2 => number, 3 => std.bytes.load_u24_be(v, 0), 4 => std.bytes.load_u32_be(v, 0), _ => 0 }
+                if d >= 20 && d <= 400 { t.bpm = d.to_f64() }
+            }
+            ('c', "ovr") => { if picture { set_picture(mut t, v, true) } }
+            _ => {}
+        }
+        false
+    })
+}

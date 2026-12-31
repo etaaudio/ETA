@@ -1,0 +1,7 @@
+Package {
+    name: "library"
+    version: "2.8.1"
+    caps: [.Fs]
+    test_caps: [.Scheduler, .Env]
+    test_deps: [Dep { name: "eta" }, Dep { name: "eta.decode", caps: [.Fs, .Scheduler] }]
+}

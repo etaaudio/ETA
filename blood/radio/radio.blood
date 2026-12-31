@@ -1,0 +1,143 @@
+/// Internet radio: the song titles in a station's sound, when a lost station is asked again, and what ETA's player is told first.
+namespace radio
+
+/// The song titles that a station mixes into its sound (Icecast and SHOUTcast, "Icy-MetaData: 1"): after every `every` bytes of sound one byte says how
+/// long the title's text is, in 16 bytes.
+pub struct Titles {
+    priv every: u64
+    /// Since the last title.
+    priv sound: u64 = 0
+    /// Of the text that is being read.
+    priv left: u64 = 0
+    priv text: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// "Artist - Song", or "" for no song. Stations send it as UTF-8 or as Latin-1.
+    pub title: str = ""
+}
+
+/// `every`: from the answer's icy-metaint, 0 if it has none.
+pub fn titles(every: u32) -> Titles { Titles { every: every.to_u64() } }
+
+/// Takes the titles out of bytes that may begin and end anywhere: how many bytes of sound are left, moved to the front, and whether there was a title,
+/// maybe an empty one.
+pub fn Titles.take(mut t: Titles, mut bytes: [u8]) -> (u64, bool) {
+    if t.every == 0 { return (bytes.len(), false) }
+    let kept: u64 = 0
+    let news = false
+    let i: u64 = 0
+    while i < bytes.len() {
+        let n = bytes.len() - i
+        if t.left > 0 {
+            n = std.num.min(n, t.left)
+            t.text.push_bytes(bytes[i..i + n])
+            t.left -= n
+            if t.left == 0 && song(t.text) is .Some(s) {
+                t.title = s
+                news = true
+            }
+        } else if t.sound < t.every {
+            n = std.num.min(n, t.every - t.sound)
+            bytes.copy_within(kept, i, n)
+            kept += n
+            t.sound += n
+        } else {
+            n = 1
+            // at most 4080
+            t.left = bytes[i].to_u64() * 16
+            t.sound = 0
+            t.text.clear()
+        }
+        i += n
+    }
+    (kept, news)
+}
+
+/// StreamTitle='...'; the title may have a ' of its own, so it ends at '; None: another text.
+priv fn song(text: [u8]) -> Option<str> {
+    let said = text[..std.bytes.find_byte_opt(text, 0) ?? text.len()]
+    let at = find(said, 0, "StreamTitle='") ?? return .None
+    let rest = said[at + 13..]
+    let end = find(rest, 0, "';") ?? (rest.len() - (if rest.ends_with("'") { 1 } else { 0 }))
+    let title = read_list(rest[..end])
+    .Some(std.text.from_utf8_slice(title) catch { std.Malformed { .. } => latin1(title) })
+}
+
+priv fn latin1(b: [u8]) -> str {
+    let s = ""
+    for c in b { s.push_char(std.text.Char(c.to_u32())) }
+    s
+}
+
+priv fn find(b: [u8], from: u64, what: str) -> Option<u64> {
+    let at = std.bytes.find(b, from, b.len(), std.bytes.of_str(what))
+    if at < b.len() { .Some(at) } else { .None }
+}
+
+/// How many bytes from `at` on are one of these.
+priv fn span(b: [u8], at: u64, of: str) -> u64 {
+    let n: u64 = 0
+    while at + n < b.len() && std.bytes.of_str(of).contains(b[at + n]) { n += 1 }
+    n
+}
+
+priv const LETTERS: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+
+/// Where in a list such as text="Blue Shift" song_spot="M" length="00:03:34" the value for a key begins and ends. A value may have a " of its own, so it
+/// ends where the next word=" begins, or the list.
+priv fn value(list: [u8], key: str) -> Option<(u64, u64)> {
+    let at: u64 = 0
+    while find(list, at, key) is .Some(v) {
+        at = v + 1
+        let from = v + key.len() + 2
+        if v > 0 && !(list[v - 1] is ' ' | ',' | '"') || !list[v + key.len()..].starts_with("=\"") { continue }
+        let q = from
+        while find(list, q, "\"") is .Some(end) {
+            q = end + 1
+            let word = q + span(list, q, " ,\"")
+            let after = word + span(list, word, "${LETTERS}0123456789")
+            if word == list.len() || word > q && after > word && list[after..].starts_with("=\"") { return .Some((from, end)) }
+        }
+        return .None
+    }
+    .None
+}
+
+/// iHeart's stations send such lists, in two forms: Copper Fable - text="Blue Shift" song_spot="M" ... and title="Blue Shift",artist="Copper Fable",
+/// url="song_spot="F" ... song_spot is T for advertisements, talk and the names of the station's own files: then, and without an artist, there is no song
+/// to show.
+priv fn read_list(a: [u8]) -> Vec<u8> {
+    let artist = (0u64, 0u64)
+    let song = value(a, "text")
+    if song is .Some(s) {
+        // what stands before text="
+        artist.1 = s.0 - 6
+        while artist.1 > 0 && a[artist.1 - 1] is ' ' | '-' | '*' { artist.1 -= 1 }
+    } else if a.starts_with("title=\"") {
+        song = value(a, "title")
+        artist = value(a, "artist") ?? (0, 0)
+    }
+    let .Some(s) = song else {
+        // adContext="...": nothing for people
+        let w = span(a, 0, LETTERS)
+        return if w > 0 && a[w..].starts_with("=\"") { [] } else { a.to_vec() }
+    }
+    let by = a[artist.0..artist.1]
+    if s.0 == s.1 || by.is_empty() || by == b"null" || (value(a, "song_spot") is .Some(k) && a[k.0..k.1] == b"T") { return [] }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(by)
+    out.push_str(" - ")
+    out.push_bytes(a[s.0..s.1])
+    out.into_vec()
+}
+
+/// Milliseconds before a lost station is asked again, the tries-th time (from 0): 1 second, then twice as long each time up to 30, and a tenth more.
+pub fn wait(tries: u32) -> u32 { if tries < 5 { 1100 << tries } else { 33000 } }
+
+/// What goes to ETA's player ahead of the samples: their rate and bits, and whether they are the station's own bits.
+pub fn head(rate: u32, bits: u8, exact: bool) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    let _ = out.copy_bytes(b"ETALIVE1")
+    std.bytes.store_u32_le_slice(mut out, 8, rate)
+    out[12] = bits
+    out[13] = if exact { 1 } else { 0 }
+    out
+}

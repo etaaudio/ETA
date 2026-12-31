@@ -1,0 +1,138 @@
+/// How a song's sound is stored, as people say it, and keys as DJs number them.
+namespace library.sound
+
+/// Nothing in it: the file can't be understood.
+@derive(Eq)
+pub struct Sound {
+    /// "FLAC", "ALAC", "WAV", "AIFF", "CAF", "DSF", "DFF", "AAC", "MP3", "WMA".
+    pub kind: str = ""
+    /// Samples a second: 96000, and 11289600 for DSD256. 0: not known.
+    pub rate: u32 = 0
+    /// Of a sample as it was made. 1: DSD. 0: MP3 and the like, which have none.
+    pub bits: u32 = 0
+    pub channels: u32 = 0
+}
+
+priv fn Sound.is_known(f: Sound) -> bool { !f.kind.is_empty() && f.rate > 0 }
+
+priv fn khz(rate: u32) -> str {
+    let n = (rate.to_u64() + 50) / 100
+    if n % 10 == 0 { "${n / 10} kHz" } else { "${n / 10}.${n % 10} kHz" }
+}
+
+/// "DSD256", "96 kHz / 24-bit" or "AAC 44.1 kHz"; "" for not known.
+pub fn Sound.label(f: Sound) -> str {
+    if f.bits == 1 {
+        return if f.rate == 0 { "DSD" } else if f.rate % 2822400 == 0 { "DSD${f.rate / 44100}" } else { "DSD ${std.text.fmt_f64_fixed_ties_even(f.rate.to_f64() / 1e6, 3)} MHz" }
+    }
+    if !f.is_known() { "" } else if f.bits > 0 { "${khz(f.rate)} / ${f.bits}-bit" } else { "${f.kind} ${khz(f.rate)}" }
+}
+
+/// Where it stands in the library: "DSD256", "96 kHz", "MP3" or "AAC" for what has no bits, "" for not known.
+pub fn Sound.section(f: Sound) -> str { if f.bits == 1 { f.label() } else if !f.is_known() { "" } else if f.bits == 0 { f.kind.clone() } else { khz(f.rate) } }
+
+/// What format: calls it: "DSD256", "Hi-Res" for lossless above 48 kHz or 16 bits, "CD", "Other"; "" for not known.
+pub fn Sound.quality(f: Sound) -> str {
+    if f.bits == 1 { return f.label() }
+    if !f.is_known() { "" } else if f.bits > 0 && (f.rate > 48000 || f.bits > 16) { "Hi-Res" } else if f.bits == 16 && f.rate >= 44100 { "CD" } else { "Other" }
+}
+
+/// "44.1 kHz", also of MP3 and the like; "" for DSD, which has its own names, and for not known.
+pub fn Sound.rate_name(f: Sound) -> str { if f.bits == 1 || !f.is_known() { "" } else { khz(f.rate) } }
+
+/// Higher comes first: DSD, then lossless, then MP3 and the like; in each by sample rate, then type, bits last.
+pub fn Sound.worth(f: Sound) -> f64 {
+    let rate = f.rate.to_f64()
+    if f.bits == 0 {
+        // type by type, as they stand in sections: AAC, MP3
+        if f.kind.is_empty() { return if f.rate < 4_000_000 { rate } else { 0.0 } }
+        let n: f64 = 0.0
+        for i in 0u64..3 { n = n * 128.0 + (127 - (if i < f.kind.len() { f.kind.byte(i) & 127 } else { 0 })).to_f64() }
+        return n * 4e6 + (if f.rate < 4_000_000 { rate } else { 0.0 })
+    }
+    let kinds: [str; 7] = ["DSF", "DFF", "FLAC", "ALAC", "WAV", "AIFF", "CAF"]
+    let place = kinds.find_index({ k => k == f.kind }) ?? 7
+    (if f.bits == 1 { 2e13 } else { 1e13 }) + rate * 1e4 + ((7 - place) * 100).to_f64() + f.bits.to_f64()
+}
+
+/// Red, green and blue for the sample rate of a [[Sound.section]], as on some DACs. None: MP3 and the like.
+pub fn tint(section: str) -> Option<[f32; 3]> {
+    if section.starts_with("DSD") { return .Some([0.86, 0.87, 0.87]) }
+    match section {
+        "44.1 kHz" => .Some([0.90, 0.28, 0.21])
+        "48 kHz" => .Some([0.93, 0.61, 0.22])
+        "88.2 kHz" => .Some([0.92, 0.86, 0.27])
+        "96 kHz" => .Some([0.46, 0.75, 0.32])
+        "176.4 kHz" => .Some([0.45, 0.78, 0.82])
+        "192 kHz" => .Some([0.29, 0.45, 0.76])
+        "352.8 kHz" => .Some([0.72, 0.31, 0.65])
+        "384 kHz" => .Some([0.52, 0.41, 0.73])
+        "705.6 kHz" | "768 kHz" => .Some([0.80, 0.68, 0.79])
+        _ => .None
+    }
+}
+
+// ---- what is typed after format: ----
+
+/// Only letters and digits, in small letters.
+priv fn bare(s: str) -> Vec<u8> { [std.text.ascii_lower(c) for c in std.bytes.of_str(s) if library.text.is_letter(c) || c >= 128] }
+
+/// The number in "44.1", "44.1k", "44.1 kHz", or in "44." while it is typed. None: something else, such as "3gp".
+priv fn rate_in(typed: str) -> Option<view str> from { typed } {
+    let n = library.text.span(typed, "0123456789.")
+    if n == 0 || n > 7 || typed.byte(0) == '.' { return .None }
+    let unit = typed[n + library.text.span(typed[n..], " ")..]
+    if unit.len() > 3 || !library.text.begins("khz", unit) { return .None }
+    .Some(typed[..(if typed.byte(n - 1) == '.' { n - 1 } else { n })])
+}
+
+/// Does format: with this find it? The start of its quality or its type, or exactly its rate: "44.1", "44.1khz", also "44".
+pub fn Sound.fits(f: Sound, typed: str) -> bool {
+    // a rate is exact: 48 isn't 384. Without its fraction too, as people say it: 44, 88, 176
+    let rate = f.rate_name()
+    if rate_in(typed) is .Some(r) && !rate.is_empty() {
+        if std.f64.abs(library.text.number(r).0 * 1000.0 - f.rate.to_f64()) < 1.0 || rate.starts_with(r) && (rate.byte(r.len()) is ' ' | '.') { return true }
+    }
+    let word = bare(typed)
+    bare(f.quality()).view_of().starts_with(word) || bare(f.kind).view_of().starts_with(word)
+}
+
+/// format: lists a quality, a rate or a type; does it still, with this typed after it? "4": "44.1 kHz" and "48 kHz".
+pub fn suggests(name: str, typed: str) -> bool {
+    if !typed.is_empty() && library.text.digits(name) > 0 { return if rate_in(typed) is .Some(r) { name.starts_with(r) } else { false } }
+    bare(name).view_of().starts_with(bare(typed))
+}
+
+/// Is a word without a field enough to suggest formats?
+pub fn is_enough(word: str) -> bool { word.len() >= 3 || (word is "cd" | "44" | "48" | "88" | "96") }
+
+/// The order of what format: lists, the smallest first. None: not one of them.
+pub fn rank(name: str) -> Option<f64> {
+    if library.text.digits(name) > 0 && name.contains(" kHz") { return .Some(2.0 - library.text.number(name).0 / 1e7) }
+    let names: [str; 7] = ["Hi-Res", "CD", "FLAC", "ALAC", "WAV", "AIFF", "CAF"]
+    if names.find_index({ n => n == name }) is .Some(i) { return .Some(i.to_f64()) }
+    if !name.starts_with("DSD") { return .None }
+    let n = library.text.number(name[3..]).0
+    .Some(if n > 0.0 { -n } else { -1.0 })
+}
+
+// ---- keys ----
+
+/// "8A" for A minor, on the Camelot wheel. Keys: 0 is C major, 11 B major, 12 C minor, 23 B minor.
+pub fn key_name(key: u32) -> str {
+    let p = library.order.key_place(key)
+    "${p / 2 + 1}${if p % 2 == 1 { "B" } else { "A" }}"
+}
+
+pub fn key_tint(key: u32) -> [f32; 3] {
+    let minor: [[f32; 3]; 12] = [
+        [0.71, 1.0, 0.88], [0.77, 1.0, 0.74], [0.82, 0.97, 0.66], [0.88, 0.89, 0.65], [0.96, 0.77, 0.67], [0.99, 0.69, 0.72], [0.96, 0.68, 0.80], [0.89, 0.68, 0.91],
+        [0.82, 0.69, 0.98], [0.76, 0.77, 0.99], [0.71, 0.90, 0.99], [0.69, 0.99, 0.98],
+    ]
+    let major: [[f32; 3]; 12] = [
+        [0.55, 1.0, 0.82], [0.63, 1.0, 0.61], [0.71, 0.96, 0.46], [0.82, 0.81, 0.45], [0.94, 0.63, 0.47], [0.99, 0.50, 0.55], [0.94, 0.49, 0.69], [0.82, 0.49, 0.86],
+        [0.70, 0.50, 0.99], [0.63, 0.62, 1.0], [0.55, 0.83, 0.99], [0.50, 0.99, 0.97],
+    ]
+    let p = library.order.key_place(key).to_u64()
+    if p % 2 == 1 { major[p / 2] } else { minor[p / 2] }
+}

@@ -1,0 +1,236 @@
+/// The same promises as test_tags in 2.8.1's tests/core_test.c. oracle/library/tags_tests.blood compares with 2.8.1 itself.
+namespace library.tags
+
+/// The tags of a file with this ending.
+priv fn read_it(file: [u8], ending: str, picture: bool) -> Tags fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/song.$ending", file.to_vec())?
+        read("/song.$ending", picture)?
+    }
+}
+
+priv fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+/// A text frame of an ID3 tag.
+priv fn latin(id: str, s: str) -> (str, Vec<u8>) { (id.clone(), bytes("\0$s")) }
+
+priv fn genre_of(tag: str) -> str fails { std.sys.IoError } { read_it(library.make.mp3(library.make.id3(3, [latin("TCON", tag)])), "mp3", false)?.genre }
+
+test "genres that old programs write as a number" {
+    assert genre_of("(17)")? == "Rock" && genre_of("(79)")? == "Hard Rock" && genre_of("(80)")? == "Folk" && genre_of("111")? == "Slow Jam"
+    assert genre_of("(191)")? == "Psybient" && genre_of("(80)Folk Songs")? == "Folk Songs" && genre_of("(192)")? == "" && genre_of("(Folk")? == "(Folk"
+    assert genre_of("1980")? == "1980" && genre_of("(1980)")? == "(1980)" && genre_of("")? == ""
+}
+
+test "FLAC" {
+    let list: Vec<str> = ["TITLE=North Window", "artist=Odalys Verne", "ALBUM=Harbour of Blue", "GENRE=Jazz; Modal", "DATE=1959-08-17", "TRACKNUMBER=1/5", "BPM=136"]
+    let file = library.make.flac(96000, 24, 96000 * 90, [(4u8, library.make.comments(list)), (6, library.make.picture(3, "image/png", b"\x89PNG"))])
+    let t = read_it(file, "flac", true)?
+    assert t.understood && t.title == "North Window" && t.artist == "Odalys Verne" && t.album == "Harbour of Blue" && t.genre == "Jazz; Modal"
+    assert t.year == 1959 && t.day == 817 && t.track == 1 && t.bpm == 136.0 && t.seconds == 90.0
+    assert t.sound.kind == "FLAC" && t.sound.rate == 96000 && t.sound.bits == 24 && t.sound.channels == 2 && t.kbps == 0
+    assert t.picture.view_of().eq(b"\x89PNG") && t.front
+    assert read_it(file, "flac", false)?.picture.is_empty()
+    // another tag in front: it has what is missing
+    let both = library.make.id3(4, [latin("TIT2", "Another"), latin("TCOM", "Hana Orlov")])
+    both.append_copy(file)
+    let t = read_it(both, "FLAC", false)?
+    assert t.understood && t.title == "North Window" && t.composer == "Hana Orlov" && t.seconds == 90.0
+}
+
+test "a DSF, with a title in UTF-16 at its end" {
+    let file = eta.decode.make.dsf(11289600, true, 4, b"\x69\x69\x69\x69", b"\x69\x69\x69\x69")
+    let at = file.len()
+    std.bytes.store_u64_le_slice(mut file, 20, at)
+    std.bytes.store_u64_le_slice(mut file, 64, 112_896_000)
+    file.append_copy(library.make.id3(3, [("TIT2", b"\x01\xFF\xFE\xC9\x00t\x00\xE9\x00"), ("TBPM", b"\x0098\x00xxx")]))
+    let t = read_it(file, "dsf", false)?
+    assert t.understood && t.title == "Été" && t.bpm == 98.0 && t.seconds == 10.0
+    assert t.sound.kind == "DSF" && t.sound.rate == 11289600 && t.sound.bits == 1 && t.sound.channels == 2
+}
+
+test "WAV, AIFF and DFF, with their own tags" {
+    let sound = Vec.filled(48000, 0u8)
+    let wav = eta.decode.make.wav(8000, 16, sound)
+    let info = bytes("INFO")
+    for (id, s) in [("INAM", "Tone\0"), ("IART", "Odalys"), ("ICRD", "1997-09"), ("ITRK", "7")] { info.append_copy(library.make.chunk(id, bytes(s), false)) }
+    wav.append_copy(library.make.chunk("LIST", info, false))
+    let t = read_it(wav, "wav", false)?
+    assert t.understood && t.title == "Tone" && t.artist == "Odalys" && (t.year, t.day, t.track) == (1997, 900, 7)
+    assert t.seconds == 1.5 && t.sound.kind == "WAV" && t.sound.bits == 16 && t.sound.rate == 8000 && t.sound.channels == 2
+
+    let aiff = eta.decode.make.aiff(192000, 24, "", sound)
+    aiff.append_copy(library.make.chunk("NAME", bytes("Slow Traffic"), true))
+    aiff.append_copy(library.make.chunk("id3 ", library.make.id3(4, [latin("TALB", "Best of 1974"), latin("TIT2", "Another")]), true))
+    let t = read_it(aiff, "aif", false)?
+    assert t.understood && t.title == "Slow Traffic" && t.album == "Best of 1974" && t.sound.kind == "AIFF" && t.sound.rate == 192000 && t.sound.bits == 24
+    assert t.seconds == 8000.0 / 192000.0
+
+    let dff = eta.decode.make.dff(2822400, Vec.filled(352800, 0x69u8), Vec.filled(352800, 0x69u8))
+    let own = library.make.chunk("DIAR", bytes("\0\0\0\u{6}Odalys"), true)
+    // its lengths have 8 bytes
+    dff.append_copy(b"DIIN\x00\x00\x00\x00\x00\x00\x00\x16DIAR\x00\x00\x00\x00")
+    dff.append_copy(own.view_of()[4..].to_vec())
+    let t = read_it(dff, "dff", false)?
+    assert t.understood && t.artist == "Odalys" && t.seconds == 1.0 && t.sound.kind == "DFF" && t.sound.rate == 2822400 && t.sound.bits == 1
+}
+
+test "MP3, with and without its number of frames" {
+    let file = library.make.mp3(library.make.id3(2, [latin("TT2", "The Lamplighter's Room"), latin("TRK", "3/9")]))
+    let t = read_it(file, "mp3", false)?
+    assert t.understood && t.title == "The Lamplighter's Room" && t.track == 3 && t.kbps == 128 && t.sound.kind == "MP3" && t.sound.rate == 44100
+    assert t.sound.bits == 0 && t.sound.channels == 2 && t.seconds == 834.0 * 8.0 / 128_000.0
+    let i = file.len() - 834 + 36
+    let _ = std.slice.copy_bytes(mut file.slice_mut(i, i + 12), b"Xing\x00\x00\x00\x01\x00\x00\x00\x64")
+    let t = read_it(file, "mp3", false)?
+    assert t.seconds == 100.0 * 1152.0 / 44100.0 && t.kbps == 3
+}
+
+test "ALAC and AAC" {
+    let tags: Vec<([u8; 4], Vec<u8>)> = [(b"\xA9nam", b"Hello"), (b"trkn", b"\x00\x00\x00\x04\x00\x09\x00\x00"), (b"tmpo", b"\x00\x80"), (b"gnre", b"\x00\x12"), (b"covr", b"\xFF\xD8")]
+    let t = read_it(library.make.m4a(192000, 24, 61500, tags), "m4a", true)?
+    assert t.understood && t.title == "Hello" && t.seconds == 61.5 && t.sound.kind == "ALAC" && t.sound.bits == 24 && t.sound.rate == 192000
+    assert t.track == 4 && t.bpm == 128.0 && t.genre == "Rock" && t.picture.view_of().eq(b"\xFF\xD8") && t.kbps == 0
+    let file = library.make.m4a(44100, 0, 1000, [])
+    file.append_copy(Vec.filled(16000, 0u8))
+    let t = read_it(file, "m4a", true)?
+    assert t.understood && t.sound.kind == "AAC" && t.sound.bits == 0 && t.sound.rate == 44100 && t.kbps == 128
+}
+
+/// One of WMA's named values, a text.
+priv fn wma_text(name: str, s: str) -> Vec<u8> { library.make.named(name, 0, library.make.wide(s), false) }
+
+test "WMA" {
+    let values: Vec<Vec<u8>> = [
+        wma_text("WM/AlbumTitle", "Harbour of Blue"), wma_text("WM/Genre", "(8)"), wma_text("WM/Year", "1959"), wma_text("WM/AlbumArtist", "Odalys Verne"),
+        library.make.named("WM/TrackNumber", 3, b"\x07\x00\x00\x00", false), wma_text("WM/Composer", "\u{73FE}\u{4EE3}"),
+    ]
+    let cover = b"\x03\x04\x00\x00\x00".to_vec()
+    cover.append_copy(library.make.wide("image/jpeg"))
+    cover.append_copy(b"\x00\x00\xFF\xD8\xFF\xE0")
+    let file = library.make.wma(44100, 0, 120_000, "North Window", "Odalys", values, [library.make.named("WM/Picture", 1, cover, true)])
+    let t = read_it(file, "wma", true)?
+    assert t.understood && (t.title.clone(), t.artist.clone(), t.album.clone()) == ("North Window", "Odalys", "Harbour of Blue")
+    assert t.album_artist == "Odalys Verne" && t.genre == "Jazz"
+    assert t.composer == "\u{73FE}\u{4EE3}" && t.year == 1959 && t.track == 7 && t.kbps == 128 && (t.seconds - 120.0).abs() < 1e-9
+    assert t.picture.view_of().eq(b"\xFF\xD8\xFF\xE0") && t.front && t.sound.kind == "WMA" && t.sound.rate == 44100 && t.sound.bits == 0
+    assert read_it(library.make.wma(96000, 24, 1000, "", "", [], []), "wma", false)?.sound.bits == 24
+}
+
+test "a later edition, and when it first came out" {
+    // date, original date, year and what the library goes by
+    let cases: Vec<(str, str, u32, u32)> = [
+        ("2004-03-02", "1977-05-01", 2004, 19770501), ("2004-03-02", "1977", 2004, 19770000), ("", "1977", 1977, 19770000),
+        ("1977-05-01", "1977", 1977, 19770501), ("2004-03-02", "", 2004, 20040302), ("2004", "77", 2004, 20040000), ("2004", "unknown", 2004, 20040000),
+        ("2004", "0000", 2004, 20040000),
+    ]
+    for (date, first, year, out) in cases {
+        for (a, b) in [("DATE", "originaldate"), ("YEAR", "ORIGINALYEAR")] {
+            let t = read_it(library.make.flac(44100, 16, 1, [(4u8, library.make.comments(["$a=$date", "$b=$first"]))]), "flac", false)?
+            assert t.year == year && t.first_out() == out
+        }
+        for (version, a, b) in [(4u8, "TDRC", "TDOR"), (3, "TYER", "TORY"), (2, "TYE", "TOR")] {
+            let t = read_it(library.make.mp3(library.make.id3(version, [latin(a, date), latin(b, first)])), "mp3", false)?
+            assert t.year == year && t.first_out() == out
+        }
+    }
+}
+
+test "another date of that year may know the day" {
+    let t = Tags { year: 1959, others: [19600101, 19590817, 0] }
+    settle_dates(mut t)
+    assert (t.year, t.day) == (1959, 817)
+    let t = Tags { others: [19590817, 19970325, 0] }
+    settle_dates(mut t)
+    assert (t.year, t.day) == (1959, 817)
+    let t = Tags { year: 1997, others: [19590817, 0, 325] }
+    settle_dates(mut t)
+    assert (t.year, t.day) == (1997, 325)
+    let t = read_it(library.make.mp3(library.make.id3(3, [latin("TYER", "1959"), latin("TDAT", "1708")])), "mp3", false)?
+    assert (t.year, t.day) == (1959, 817)
+}
+
+test "dates" {
+    for (s, d) in [("1959-08-17", 19590817u32), ("1959-08-17T07:00:00Z", 19590817), ("19590817", 19590817), ("1959/08", 19590800), ("1959", 19590000), ("1959-13-01", 19590000), ("1959-08-32", 19590800), ("1959-01-01", 19590000), ("1959-01-02", 19590102), ("", 0), ("x", 0), ("0000", 0), ("90", 0), ("0193", 0), ("999", 0), ("1000", 10000000)] {
+        assert date(s) == d
+    }
+    assert date_name(1959, 817) == "Aug 17, 1959" && date_name(1959, 800) == "Aug 1959" && date_name(1959, 0) == "1959" && date_name(1959, 1300) == "1959"
+}
+
+/// Title, artist and album.
+priv fn named(path: str) -> (str, str, str) {
+    let t = Tags {}
+    t.fill_from_name(path)
+    (t.title.clone(), t.artist.clone(), t.album.clone())
+}
+
+test "what a file's name says" {
+    assert named("C:\\Music\\Paper Comets - Lattice [DSD64]\\02 - Undertow_DSD64.dsf") == ("Undertow", "Paper Comets", "Lattice")
+    assert named("/music/x/Downloads/Artist - Song (DSD256).dsf") == ("Song", "Artist", "")
+    assert named("/music/X/05 - Odalys Verne - Harbour of Blue - North Window.flac") == ("North Window", "Odalys Verne", "Harbour of Blue")
+    assert named("/x/1-05 Tide.mp3") == ("Tide", "", "x") && named("99 Paper Boats") == ("Paper Boats", "", "") && named("") == ("", "", "") && named("/") == ("", "", "")
+    assert named("/a/(DSD).dsf") == ("(DSD)", "", "a") && named("/a/.dsf") == (".dsf", "", "a")
+    // only what is missing
+    let t = Tags { title: "Tide" }
+    t.fill_from_name("/Sol Aveline - Red Clay/01 - Other.flac")
+    assert (t.title.clone(), t.artist.clone(), t.album.clone()) == ("Tide", "Sol Aveline", "Red Clay")
+    assert clean("_a__b_[SACD 64] - ") == "a b" && clean("DSD128 x DSD 64") == "x" && clean("DSD Sampler") == "DSD Sampler" && clean("(DSD") == "(DSD"
+}
+
+test "a cover that was chosen says so at its start" {
+    let jpeg = b"\xFF\xD8\xFF\xFE\x00\x12".to_vec()
+    jpeg.append_copy(bytes(MARK))
+    let png = b"\x89PNG".to_vec()
+    png.append_copy(Vec.filled(33, 0u8))
+    png.append_copy(b"tEXtComment\x00ETA chosen cover")
+    assert is_chosen_cover(jpeg) && is_chosen_cover(png) && !is_chosen_cover(jpeg.view_of()[..21]) && !is_chosen_cover(png.view_of()[..64]) && !is_chosen_cover([])
+    jpeg[21] = 'x'
+    png[0] = 0
+    assert !is_chosen_cover(jpeg) && !is_chosen_cover(png)
+}
+
+test "boxes in boxes without end" {
+    // as many as fit in the largest box that is read
+    let nest: u64 = 2_000_000
+    let file = b"\x00\x00\x00\x08ftyp".to_vec()
+    for i in 0..=nest {
+        // the innermost has only its head
+        let left = if i == 0 { 4 + 12 * nest } else { 8 + 12 * (nest - i) }
+        for k in 0u64..4 { file.push((left >> (24 - 8 * k)).to_u8()) }
+        file.append_copy(std.bytes.of_str(if i == 0 { "moov" } else { "meta" }))
+        if i > 0 && i < nest { file.append_copy(b"\x00\x00\x00\x00") }
+    }
+    assert std.bytes.load_u32_be(file, 8).to_u64() == file.len() - 8 && !read_it(file, "m4a", true)?.understood
+}
+
+test "a tag is found in a few boxes, not in very many" {
+    for (deep, title) in [(3u64, "Tide"), (30, "")] {
+        let x = library.make.boxed(b"ilst", library.make.boxed(b"\xA9nam", library.make.boxed(b"data", b"\0\0\0\x01\0\0\0\0Tide")))
+        for _ in 0..deep { x = library.make.boxed(b"udta", x) }
+        let file = b"\0\0\0\x08ftyp".to_vec()
+        file.append_copy(library.make.boxed(b"moov", x))
+        assert read_it(file, "m4a", true)?.title == title
+    }
+}
+
+test "a FLAC of nothing but empty blocks is left soon" {
+    for (n, title) in [(900u64, "Tide"), (1100, "")] {
+        let blocks: Vec<(u8, Vec<u8>)> = [(1u8, []) for _ in 0..n]
+        blocks.push((4, library.make.comments(["TITLE=Tide"])))
+        assert read_it(library.make.flac(44100, 16, 44100, blocks), "flac", true)?.title == title
+    }
+}
+
+test "a file on a disk, and one that isn't there" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("library")?
+        defer { std.test.TempDir.close_quiet(move dir) }
+        let path = "${dir.path()}/05 - Tide.flac"
+        let cover = Vec.filled(100_000, 9u8)
+        std.sys.Fs.write(path, library.make.flac(44100, 16, 44100, [(6u8, library.make.picture(3, "image/png", cover)), (4, library.make.comments(["ARTIST=Sol Aveline"]))]))?
+        let t = read(path, true)?
+        t.fill_from_name(path)
+        assert t.understood && t.picture == cover && t.artist == "Sol Aveline" && t.title == "Tide"
+        assert (try read("${dir.path()}/no.flac", true)).is_err()
+    }
+}

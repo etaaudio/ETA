@@ -1,0 +1,110 @@
+/// Titles in a station's sound against 2.8.1's.
+namespace oracle.library.radio
+
+extern service C {
+    fn take(every: u32, mut all: [u8], cuts: [u32], mut pieces: [u32], mut titles: [u8], mut sound: [u64]) -> u64 = "c_radio"
+    fn wait(tries: u32) -> u32 = "c_wait"
+    fn head(rate: u32, bits: u8, exact: i32, mut out: [u8]) -> () = "c_head"
+}
+
+priv const PIECES: [str; 42] = [
+    "StreamTitle='", "StreamTitle=", "';", "'", ";", "\"", "=\"", " ", ",", "-", " - ", "*", "text=\"", "text", "title=\"", "title=\"B\",artist=\"A\"", "artist=\"", "null", "song_spot=\"T\"", "song_spot=\"M\"", "song_spot=\"",
+    "Copper Fable", "Blue Shift", "text=\"Blue Shift\" song_spot=\"M\"", "adContext=\"x\"", "A", "B", "\u{E9}", "\u{6E2F}", "length=\"00:03:34\"", "url=\"song_spot=\"F\" x=\"0\"\"", "StreamUrl='x';", "0", "_", "%s", "\n", "context=\"", "Text=\"",
+    "mytitle=\"", "\" a=\"", "\",b=\"", "\"c=\"",
+]
+
+/// A station's sound with titles: mostly good ones, some made of pieces without sense, some bytes with no text in them.
+priv fn station(mut r: std.rand.Rng, every: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..1 + r.below(5) {
+        for _ in 0..every { b.push_byte(r.next().to_u8()) }
+        let t = std.bytes.Bytes.new()
+        if r.below(4) > 0 { t.push_str("StreamTitle='") }
+        for _ in 0..r.below(9) {
+            t.push_str(PIECES[r.below(42)])
+            if r.below(20) == 0 { t.push_byte(r.next().to_u8()) }
+        }
+        if r.below(3) > 0 { t.push_str("';") }
+        if r.below(60) == 0 { for _ in 0u64..r.below(4000) { t.push_byte(97) } }
+        let len = std.num.min((t.len() + 15) / 16, 255)
+        // at times it lies
+        b.push_byte(if r.below(25) == 0 { r.next().to_u8() } else { len.to_u8() })
+        for i in 0..len * 16 { b.push_byte(if i < t.len() { t.view_of()[i] } else { 0 }) }
+    }
+    b.into_vec()
+}
+
+test "titles and sound" {
+    provide { C } {
+        let r = std.rand.seeded(71)
+        let titles = Vec.filled(100_000, 0u8)
+        let shown: u64 = 0
+        for i in 0u64..40_000 {
+            let every = [1u64, 2, 16, 100][r.below(4)]
+            let all = station(mut r, every)
+            if i % 10 == 0 { all.truncate(r.below(all.len())) }
+            let cuts: Vec<u32> = []
+            let at: u64 = 0
+            while at < all.len() {
+                let n = std.num.min(r.below([3u64, 40, 5000][r.below(3)]), all.len() - at)
+                cuts.push(n.to_u32())
+                at += n
+            }
+            let theirs = all.clone()
+            let pieces = Vec.filled(cuts.len() * 2, 0u32)
+            let sound: [u64; 1] = [0]
+            let end = C.take(every.to_u32(), mut theirs, cuts, mut pieces, mut titles, mut sound)
+            let t = radio.titles(every.to_u32())
+            let (at, kept, got) = (0u64, 0u64, 0u64)
+            for k in 0..cuts.len() {
+                let piece = all.view_of()[at..at + cuts[k].to_u64()].to_vec()
+                let (n, news) = t.take(mut piece)
+                assert (n, news) == (pieces[2 * k].to_u64(), pieces[2 * k + 1] != 0)
+                assert piece.view_of()[..n] == theirs.view_of()[kept..kept + n]
+                at += cuts[k].to_u64()
+                kept += n
+                if news {
+                    let long = std.bytes.load_u32_le(titles, got).to_u64()
+                    let said = titles.view_of()[got + 4..got + 4 + long]
+                    if long == 511 {
+                        // the C has no room for more
+                        assert std.bytes.of_str(t.title).len() >= 511
+                    } else { assert_shown(t.title, said) }
+                    if long > 0 { shown += 1 }
+                    got += 4 + long
+                }
+            }
+            assert kept == sound[0] && got == end
+        }
+        assert shown > 20_000
+    }
+}
+
+/// UTF-8, or else each byte one character.
+priv fn assert_shown(title: str, said: [u8]) {
+    if std.bytes.of_str(title).view_of() == said { return }
+    assert (try std.bytes.validate_utf8(said)).is_err()
+    let i: u64 = 0
+    for c in title.chars() {
+        let u: u32 = c
+        assert u == said[i].to_u32()
+        i += 1
+    }
+    assert i == said.len()
+}
+
+test "waiting, and the head" {
+    provide { C } {
+        for n in 0u32..70 { assert radio.wait(n) == C.wait(n) }
+        assert radio.wait(std.u32.MAX) == C.wait(std.u32.MAX)
+        for rate in [0u32, 44100, 192000, 11289600, std.u32.MAX] {
+            for bits in [0u8, 16, 24, 32, 255] {
+                for exact in [false, true] {
+                    let out: [u8; 16] = [9; 16]
+                    C.head(rate, bits, if exact { 1 } else { 0 }, mut out)
+                    assert radio.head(rate, bits, exact) == out
+                }
+            }
+        }
+    }
+}

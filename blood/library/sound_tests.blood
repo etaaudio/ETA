@@ -1,0 +1,62 @@
+namespace library.sound
+
+priv fn made(kind: str, rate: u32, bits: u32) -> Sound { Sound { kind: kind.clone(), rate, bits, channels: 2 } }
+
+test "formats by name" {
+    let all: [(str, u32, u32, str, str, str); 13] = [
+        ("FLAC", 96000, 24, "96 kHz / 24-bit", "96 kHz", "Hi-Res"), ("FLAC", 44100, 16, "44.1 kHz / 16-bit", "44.1 kHz", "CD"), ("WAV", 48000, 16, "48 kHz / 16-bit", "48 kHz", "CD"),
+        ("WAV", 22050, 16, "22.1 kHz / 16-bit", "22.1 kHz", "Other"), ("ALAC", 44100, 24, "44.1 kHz / 24-bit", "44.1 kHz", "Hi-Res"), ("DSF", 11289600, 1, "DSD256", "DSD256", "DSD256"),
+        ("DFF", 3072000, 1, "DSD 3.072 MHz", "DSD 3.072 MHz", "DSD 3.072 MHz"), ("DSF", 0, 1, "DSD", "DSD", "DSD"), ("AAC", 44100, 0, "AAC 44.1 kHz", "AAC", "Other"), ("MP3", 48000, 0, "MP3 48 kHz", "MP3", "Other"),
+        ("WMA", 44100, 0, "WMA 44.1 kHz", "WMA", "Other"), ("", 44100, 16, "", "", ""), ("FLAC", 0, 16, "", "", ""),
+    ]
+    for (kind, rate, bits, label, section, quality) in all {
+        let s = made(kind, rate, bits)
+        assert (s.label(), s.section(), s.quality()) == (label.clone(), section.clone(), quality.clone())
+    }
+    assert made("MP3", 44100, 0).rate_name() == "44.1 kHz" && made("DSF", 2822400, 1).rate_name() == "" && Sound {}.rate_name() == ""
+}
+
+test "DSD first, then by rate, then by type, and the bits last" {
+    let all = [
+        made("DSF", 2822400, 1), made("DSF", 0, 1), made("PCM", 5644800, 32), made("WAV", 48000, 16), made("FLAC", 44100, 24), made("FLAC", 44100, 16), made("WAV", 44100, 24), made("FLAC", 8000, 16), made("AAC", 48000, 0),
+        made("AAC", 44100, 0), made("MP3", 48000, 0), made("MP3", 44100, 0), Sound {},
+    ]
+    for i in 1..all.len() { assert all[i - 1].worth() > all[i].worth() }
+}
+
+test "a colour for each rate and one for DSD" {
+    let rates: [u32; 9] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 768000]
+    let seen: Vec<[f32; 3]> = []
+    for r in rates {
+        let c = tint(made("FLAC", r, 24).section()) ?? [0.0; 3]
+        assert c[0] > 0.0 && !seen.view_of().any({ s => s == c })
+        seen.push(c)
+    }
+    assert tint("DSD64") == tint("DSD256") && tint("DSD64").is_some() && tint("MP3") == .None && tint("") == .None
+}
+
+test "what is typed after format:" {
+    let cd = made("FLAC", 44100, 16)
+    let low = made("MP3", 22050, 0)
+    let dsd = made("DSF", 2822400, 1)
+    let high = made("WAV", 384000, 32)
+    for t in ["44.1", "44.1k", "44.1 kHz", "44", "44.", "cd", "fl", ""] { assert cd.fits(t) }
+    for t in ["4", "441", "44.2", "44.1x", "48", "hi", "3gp"] { assert !cd.fits(t) }
+    assert high.fits("384") && !high.fits("48") && !high.fits("38") && high.fits("hires") && high.fits("Hi-Res")
+    assert low.fits("22.05") && low.fits("22") && !dsd.fits("2822.4") && dsd.fits("dsd64") && dsd.fits("DSF") && !Sound {}.fits("0")
+    assert suggests("48 kHz", "") && suggests("48 kHz", "4") && !suggests("384 kHz", "48") && !suggests("192 kHz", "19.2") && suggests("Hi-Res", "hires")
+    assert is_enough("44") && is_enough("cd") && is_enough("dsd") && !is_enough("19") && !is_enough("4") && !is_enough("")
+}
+
+test "the order of what format: lists" {
+    let all: [str; 14] = ["DSD1024", "DSD64", "DSD", "Hi-Res", "CD", "768 kHz", "192 kHz", "48 kHz", "44.1 kHz", "8 kHz", "FLAC", "ALAC", "WAV", "CAF"]
+    for i in 1..all.len() { assert (rank(all[i - 1]) ?? 99.0) < (rank(all[i]) ?? -99.0) }
+    assert rank("3GP").is_none() && rank("Other").is_none() && rank("").is_none()
+}
+
+test "keys as DJs number them" {
+    let all: [(u32, str); 6] = [(0, "8B"), (21, "8A"), (7, "9B"), (4, "12B"), (19, "6A"), (5, "7B")]
+    for (k, name) in all { assert key_name(k) == name }
+    // the same number: near in colour, but not the same
+    assert key_tint(0) == [0.82, 0.49, 0.86] && key_tint(21) == [0.89, 0.68, 0.91]
+}

@@ -1,0 +1,53 @@
+/// The part of 2.8.1's tests/answers.txt that this package decides: the order of the same six albums, and the sections they stand in. What an album's
+/// tempo, key, genre and colour are the apps work out from its songs: here it is given.
+namespace library.answers
+
+priv struct Album {
+    of: library.order.Sortable
+    sound: library.sound.Sound
+    hue: f64
+    light: f64
+}
+
+priv fn album(title: str, artist: str, genre: str, bpm: f64, key: Option<u32>, date: (u32, u32), sound: library.sound.Sound, look: Option<(f64, f64)>) -> Album {
+    let (hue, light) = look ?? (0.0, 0.0)
+    Album {
+        of: library.order.Sortable {
+            artist: artist.clone(), title: title.clone(), id: title.clone(), genre: genre.clone(), bpm, worth: sound.worth(), place: if look.is_some() { library.order.place(hue, light) } else { std.f64.INFINITY }, key, year: date.0,
+            day: date.1,
+        }, sound: sound.clone(), hue, light,
+    }
+}
+
+priv fn albums() -> Vec<Album> {
+    [
+        album("harbour of blue", "odalys verne", "jazz", 136.0, .Some(2), (1959, 817), library.sound.Sound { kind: "FLAC", rate: 96000, bits: 24, channels: 2 }, .Some((-1.0, 0.1))),
+        album("ultramarine", "copper fable", "house", 123.0, .Some(9), (2001, 0), library.sound.Sound { kind: "FLAC", rate: 44100, bits: 16, channels: 2 }, .Some((0.6, 0.4))),
+        album("kaleido", "bloma", "electronic", 90.0, .Some(21), (1997, 900), library.sound.Sound { kind: "DSF", rate: 2822400, bits: 1, channels: 2 }, .Some((0.0, 0.5))),
+        album("paper moonrise", "arlo", "electronic", 125.0, .Some(4), (1998, 0), library.sound.Sound { kind: "MP3", rate: 44100, bits: 0, channels: 2 }, .Some((0.1, 0.6))),
+        album("red clay & radio", "marlow finch trio", "folk", 0.0, .None, (1969, 0), library.sound.Sound { kind: "WAV", rate: 192000, bits: 24, channels: 2 }, .None),
+        album("best of 1974", "various artists", "hip-hop", 128.0, .Some(12), (1974, 0), library.sound.Sound { kind: "ALAC", rate: 48000, bits: 24, channels: 2 }, .Some((0.35, 0.5))),
+    ]
+}
+
+test "the same albums in every order" {
+    let want: [(library.order.Order, str); 8] = [
+        (.Colour, "kaleido/paper moonrise/best of 1974/ultramarine/harbour of blue/red clay & radio"), (.Tempo, "kaleido/best of 1974/ultramarine/paper moonrise/harbour of blue/red clay & radio"),
+        (.Key, "best of 1974/kaleido/harbour of blue/ultramarine/paper moonrise/red clay & radio"), (.Genre, "kaleido/paper moonrise/red clay & radio/best of 1974/ultramarine/harbour of blue"),
+        (.Format, "kaleido/red clay & radio/harbour of blue/best of 1974/ultramarine/paper moonrise"), (.Both, "kaleido/paper moonrise/red clay & radio/best of 1974/ultramarine/harbour of blue"),
+        (.Artist, "paper moonrise/kaleido/ultramarine/red clay & radio/harbour of blue/best of 1974"), (.Date, "harbour of blue/red clay & radio/best of 1974/kaleido/paper moonrise/ultramarine"),
+    ]
+    for (order, row) in want {
+        let all = albums()
+        all.sort_by({ a, b => library.order.compare(order, a.of, b.of) })
+        assert std.text.join([a.of.title.clone() for a in all], "/") == row
+    }
+}
+
+test "where they stand" {
+    let all = albums()
+    assert library.sound.key_name(all[2].of.key ?? 0) == "8A" && library.sound.key_name(all[1].of.key ?? 0) == "11B"
+    assert all[3].sound.section() == "MP3" && all[0].sound.section() == "96 kHz"
+    assert library.order.initial(library.order.filed(all[2].of.artist)) == "B"
+    assert library.order.colour(all[3].hue, all[3].light) == "Orange" && library.order.colour(all[0].hue, all[0].light) == "Black"
+}
