@@ -27,8 +27,10 @@ Blood 0.0.28 and Clang 16 or newer, on Linux or a Mac:
 ```sh
 cd blood
 blood check && blood lint && blood test
-blood build rx/main --release -o eta-rx
+BLOOD_CPU=generic blood build rx/main --release -o eta-rx
 ```
+
+`BLOOD_CPU=generic` is for programs that others run: without it they need a processor with AVX2, which small PCs may not have.
 
 On Linux the receiver needs `libasound2-dev`. A Mac runs everything but the receiver's tests.
 

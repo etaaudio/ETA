@@ -45,7 +45,8 @@ jobs:
         run: |
           make -C linux
           cd blood
-          blood build rx/main --release -o "$RUNNER_TEMP/eta-rx"
+          # for any PC, as 2.8.1: Blood's own default needs AVX2, and won't start without it
+          BLOOD_CPU=generic blood build rx/main --release -o "$RUNNER_TEMP/eta-rx"
           cc -shared -fPIC -std=gnu11 -O2 -Wall -Wextra -DPRELOAD -Ioracle/c -o "$RUNNER_TEMP/cards.so" oracle/c/rx_pretend_alsa.c
       - name: Random conversations with both receivers
         run: sudo unshare -n python3 blood/oracle/talk.py eta-receiver/linux/eta-rx/eta-rx "$RUNNER_TEMP/eta-rx" "$RUNNER_TEMP/cards.so"
