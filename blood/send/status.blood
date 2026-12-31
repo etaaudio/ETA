@@ -1,0 +1,333 @@
+/// The replies the status socket gives for `status`, `peers` and `interfaces` (docs/status-socket.md, sender role): other programs read them.
+namespace send.session
+
+/// "key": and then the value and a comma.
+priv fn key(mut o: std.bytes.Bytes, k: str) {
+    o.push_byte('"')
+    o.push_str(k)
+    o.push_str("\":")
+}
+
+priv fn raw(mut o: std.bytes.Bytes, k: str, v: str) {
+    key(mut o, k)
+    o.push_str(v)
+    o.push_byte(',')
+}
+
+priv fn num(mut o: std.bytes.Bytes, k: str, v: u64) {
+    key(mut o, k)
+    o.push_u64(v)
+    o.push_byte(',')
+}
+
+priv fn flag(mut o: std.bytes.Bytes, k: str, v: bool) { raw(mut o, k, yes(v)) }
+
+priv fn yes(v: bool) -> str { if v { "true" } else { "false" } }
+
+/// A word of ours: nothing in it to escape.
+priv fn word(mut o: std.bytes.Bytes, k: str, v: str) {
+    key(mut o, k)
+    o.push_byte('"')
+    o.push_str(v)
+    o.push_str("\",")
+}
+
+priv fn text(mut o: std.bytes.Bytes, k: str, cap: u64, v: str) {
+    key(mut o, k)
+    send.text.quote(mut o, cap, v)
+    o.push_byte(',')
+}
+
+/// An error, or null.
+priv fn error(mut o: std.bytes.Bytes, k: str, cap: u64, v: str) { if v == "" { raw(mut o, k, "null") } else { text(mut o, k, cap, v) } }
+
+/// The last comma becomes the end of what is open.
+priv fn close(mut o: std.bytes.Bytes, end: str) {
+    if o.len() > 0 && o.byte(o.len() - 1) == ',' { o.truncate(o.len() - 1) }
+    o.push_str(end)
+}
+
+priv fn phys_name(p: eta.format.Phys) -> str {
+    match p { .S16 => "S16", .S24Packed => "S24_3", .S24 => "S24_4", .S32 => "S32", .F32 => "float", .Dsd32 => "DSD" }
+}
+
+/// The member at the top level of `status`: the leader, else the first that answers.
+priv fn Sender.shown(s: Sender) -> u64 {
+    if s.leader is .Some(l) { return l }
+    for i in 0..s.g.len() {
+        if s.g[i].answers() { return i }
+    }
+    0
+}
+
+priv fn Sender.source(s: Sender, runs: bool) -> str {
+    if s.playing { return "ETA player" }
+    if s.cfg.driver { return if runs { "Linux (ETA driver)" } else { "idle (ETA driver)" } }
+    if s.cfg.file { "file" } else { "test signal" }
+}
+
+/// Every 200 ms.
+pub fn Sender.publish(mut s: Sender, now: u64) needs { Player, Device, Board } {
+    let i = s.shown()
+    let d = if s.cfg.driver { s.device_format() } else { DeviceFormat { rate: 0, phys: .S16, known: false, running: false } }
+    Player.json(mut s.track)
+    if s.rx_said != s.g[i].last_error {
+        // the newest counts: why a command was refused, or what the receiver says since
+        s.rx_said = s.g[i].last_error.clone()
+        if s.rx_said != "" { s.last_error = "" }
+    }
+    let o = std.mem.replace(mut s.json, std.bytes.Bytes.new())
+    o.clear()
+    s.put_status(mut o, i, d, now)
+    let p = std.mem.replace(mut s.peers, std.bytes.Bytes.new())
+    p.clear()
+    s.put_peers(mut p, i, now)
+    s.offer()
+    let n = std.bytes.Bytes.with_capacity(512)
+    s.put_interfaces(mut n)
+    Board.publish(o, p, n)
+    s.json = o
+    s.peers = p
+}
+
+/// What the player says of a track that crossfeed changes.
+const EXACT: str = "\"bit_perfect\":true"
+
+priv fn Sender.put_status(s: Sender, mut o: std.bytes.Bytes, i: u64, d: DeviceFormat, now: u64) needs { Device, Player } {
+    let m = s.g[i]
+    let streaming = s.streaming && m.st == .Streaming
+    let fed = s.shape.cross.feed.is_some() && !(s.playing && (s.pfmt == .Dsd32 || has_text(s.track, "\"dop\":true")))
+    let mark = std.bytes.find(s.track, 0, s.track.len(), EXACT)
+    // as the player's own outputs say it
+    let altered = fed && mark < s.track.len()
+    let exact = if s.playing {
+        // false: DSD made into PCM
+        !altered && !has_text(s.track, "\"bit_perfect\":false")
+    } else {
+        s.cfg.driver && d.known && d.phys != .F32 && !s.fmt_wait && !fed
+    }
+    o.push_str("{\"ok\":true,\"version\":1,\"role\":\"sender\",")
+    word(mut o, "state", m.st.name())
+    text(mut o, "interface", 160, s.cfg.iface)
+    if s.if_auto { word(mut o, "interface_mode", "auto") } else { text(mut o, "interface_mode", 160, s.cfg.iface) }
+    flag(mut o, "paired", m.paired)
+    text(mut o, "peer", 160, if m.paired { m.peer.text() } else { "" })
+    text(mut o, "receiver", 200, m.name)
+    text(mut o, "dac", 160, m.dac)
+    word(mut o, "device_format", if s.playing { phys_name(s.pfmt) } else if d.known { phys_name(d.phys) } else { "?" })
+    num(mut o, "rate", s.cfg.rate.to_u64())
+    word(mut o, "sender_mode", mode_name(s.mode))
+    flag(mut o, "auto_switch", !s.no_switch)
+    flag(mut o, "io_running", s.playing || d.running)
+    flag(mut o, "playing", s.playing && streaming)
+    flag(mut o, "bit_perfect", exact)
+    word(mut o, "source", s.source(d.running))
+    num(mut o, "cycle_us", s.cycle_us().to_u64())
+    num(mut o, "cycle_setting_us", s.cfg.cycle_set.to_u64())
+    word(mut o, "dsd", dsd_name(s.cfg.dsd))
+    word(mut o, "dither", dither_name(s.shape.dither))
+    word(mut o, "crossfeed", if s.cfg.feed == "" { "off" } else { s.cfg.feed })
+    flag(mut o, "album_queue", Player.album_queue())
+    if streaming { word(mut o, "wire_format", format_name(s.cfg.fmt)) } else { raw(mut o, "wire_format", "null") }
+    num(mut o, "max_packet", m.max_packet.to_u64())
+    num(mut o, "packets_per_cycle", if streaming { m.ppc.to_u64() } else { 0 })
+    num(mut o, "generation", m.gen.to_u64())
+    raw(mut o, "ppm", send.text.fixed(s.clk.ppb.to_f64() / 1000.0, 2))
+    raw(mut o, "level_ms", send.text.fixed(if streaming && !s.songs.on { s.clk.level_ms() } else { 0.0 }, 2))
+    raw(mut o, "buffer_ms", ms(s.group_buffer_us()))
+    raw(mut o, "buffer_min_ms", ms(s.group_min_us()))
+    raw(mut o, "usb_block_ms", ms(s.g[0].block_us))
+    flag(mut o, "usb_block_auto", s.g[0].block_auto)
+    raw(mut o, "usb_block_max_ms", ms(s.g[0].block_most))
+    num(mut o, "gaps", m.counters[0].to_u64())
+    num(mut o, "late_cycles", s.late_cycles)
+    num(mut o, "underruns", m.counters[3].to_u64())
+    num(mut o, "packets", s.packets)
+    o.push_str("\"overwrites\":0,\"late_io\":0,")
+    num(mut o, "dropped", s.dropped)
+    let no = s.songs_not()
+    flag(mut o, "ahead", s.ahead)
+    flag(mut o, "ahead_can", no.is_none())
+    error(mut o, "ahead_why", 160, no ?? "")
+    raw(mut o, "stored_s", send.text.fixed(s.songs.stored(now), 1))
+    s.put_update(mut o)
+    let e = if s.last_error != "" { s.last_error } else { m.last_error }
+    if e != "" { text(mut o, "last_error", 160, e) }
+    if s.switched_from != "" && since(now, s.switched_at) < send.switch.SHOWN { text(mut o, "switched_from", 160, s.switched_from) }
+    if s.notice != "" && since(now, s.notice_at) < send.switch.SHOWN { text(mut o, "notice", 160, s.notice) }
+    if s.cfg.driver {
+        let q = Device.stats()
+        o.push_str("\"driver\":{")
+        raw(mut o, "level_ms", send.text.fixed(q.level_ms, 2))
+        num(mut o, "silent", q.silent)
+        num(mut o, "resyncs", q.resyncs)
+        close(mut o, "},")
+    }
+    key(mut o, "player")
+    if altered {
+        o.push_bytes(s.track.view_range(0, mark))
+        let bits = if s.cfg.fmt == .S16 { "16" } else { "24" }
+        o.push_str("\"bit_perfect\":false,\"crossfeed\":true,\"to_rate\":${s.cfg.rate},\"to_bits\":$bits")
+        o.push_bytes(s.track.view_range(mark + EXACT.len(), s.track.len()))
+    } else {
+        o.push_bytes(s.track)
+    }
+    o.push_byte(',')
+    s.put_receivers(mut o, now)
+    o.push_str("\"rx\":{")
+    num(mut o, "state", m.rstate.to_u64())
+    flag(mut o, "output_running", m.rx_running)
+    num(mut o, "gaps", m.counters[0].to_u64())
+    num(mut o, "late", m.counters[1].to_u64())
+    num(mut o, "too_far", m.counters[2].to_u64())
+    num(mut o, "underruns", m.counters[3].to_u64())
+    close(mut o, "}}")
+}
+
+/// Updates [SPEC 7.5].
+priv fn Sender.put_update(s: Sender, mut o: std.bytes.Bytes) {
+    word(mut o, "rx_system", s.rx_system)
+    word(mut o, "rx_version", s.rx_version)
+    flag(mut o, "rx_no_way_back", s.rx_no_way_back)
+    if s.upd.stage == .None {
+        raw(mut o, "update", "null")
+    } else {
+        o.push_str("\"update\":{")
+        word(mut o, "state", s.upd.stage.name())
+        word(mut o, "system", s.upd.u.system)
+        word(mut o, "version", s.upd.u.version)
+        num(mut o, "percent", s.upd.percent().to_u64())
+        error(mut o, "error", 200, if s.upd.stage == .Failed { s.upd.error } else { "" })
+        close(mut o, "},")
+    }
+    word(mut o, "rx_other", s.rx_other)
+    if s.osw.phase == .None {
+        raw(mut o, "switch", "null")
+    } else {
+        o.push_str("\"switch\":{")
+        word(mut o, "state", s.osw.phase.name())
+        word(mut o, "system", s.osw.to)
+        error(mut o, "error", 200, if s.osw.phase == .Failed { s.osw.error } else { "" })
+        close(mut o, "},")
+    }
+}
+
+/// The first receiver's outputs and the senders that wait there: `rx output` and `rx pair` go to it. And every member of a group.
+priv fn Sender.put_receivers(s: Sender, mut o: std.bytes.Bytes, now: u64) {
+    o.push_str("\"rx_waiting\":[")
+    for w in s.g[0].waiting {
+        o.push_byte('{')
+        word(mut o, "id", send.text.hex(w.id))
+        text(mut o, "name", 200, w.name)
+        close(mut o, "},")
+    }
+    close(mut o, "],\"rx_outputs\":[")
+    for x in s.g[0].outputs {
+        o.push_byte('{')
+        text(mut o, "id", 160, x.id)
+        text(mut o, "name", 200, x.name)
+        flag(mut o, "current", x.flags & 1 != 0)
+        flag(mut o, "leader", x.flags & 2 != 0)
+        close(mut o, "},")
+    }
+    close(mut o, "],")
+    if s.g.len() == 1 {
+        raw(mut o, "group", "null")
+        return
+    }
+    o.push_str("\"group\":[")
+    let lead: Option<i32> = if s.leader is .Some(l) { s.g[l].lag(now) } else { .None }
+    for i in 0..s.g.len() {
+        let x = s.g[i]
+        let leads = s.leader == .Some(i)
+        o.push_byte('{')
+        text(mut o, "select", 160, x.sel)
+        if x.paired { text(mut o, "id", 160, x.identity()) } else { raw(mut o, "id", "null") }
+        text(mut o, "name", 160, x.name)
+        text(mut o, "dac", 200, x.dac)
+        word(mut o, "state", x.st.name())
+        word(mut o, "role", if leads { "leader" } else if x.st == .Streaming { "follower" } else { "waiting" })
+        let lag = x.lag(now)
+        raw(mut o, "lag_ms", if lag is .Some(n) { send.text.fixed(n.to_f64() * 1e-6, 3) } else { "null" })
+        raw(mut o, "sync_error_us", if leads && lag.is_some() {
+            "0"
+        } else if lag is .Some(n) && lead is .Some(l) {
+            send.text.fixed((n.to_i64() - l.to_i64()).to_f64() * 1e-3, 1)
+        } else {
+            "null"
+        })
+        num(mut o, "slips", x.slips.to_u64())
+        num(mut o, "gaps", x.counters[0].to_u64())
+        num(mut o, "underruns", x.counters[3].to_u64())
+        let silent = x.gone_since != 0 && since(now, x.gone_since) >= send.switch.GONE_NOW
+        error(mut o, "last_error", 160, if x.last_error == "" && silent { "not answering" } else { x.last_error })
+        close(mut o, "},")
+    }
+    close(mut o, "],")
+}
+
+/// How far behind it plays, if it said so lately.
+priv fn Member.lag(m: Member, now: u64) -> Option<i32> {
+    if m.have_lag && since(now, m.lag_at) < 500 * MS { .Some(m.lag_ns) } else { .None }
+}
+
+/// DEVICE_ID, else its address.
+priv fn Member.identity(m: Member) -> str { if m.id is .Some(id) { send.text.hex(id) } else { m.peer.text() } }
+
+/// The paired receivers, and those heard that aren't members: pick them with `group`.
+priv fn Sender.put_peers(mut s: Sender, mut o: std.bytes.Bytes, i: u64, now: u64) {
+    o.push_str("{\"ok\":true,")
+    if s.g[i].paired {
+        o.push_str("\"paired\":{")
+        text(mut o, "id", 160, s.g[i].peer.text())
+        word(mut o, "mac", "")
+        text(mut o, "name", 160, s.g[i].name)
+        close(mut o, "},")
+    } else {
+        raw(mut o, "paired", "null")
+    }
+    o.push_str("\"group\":[")
+    for k in 0..s.g.len() {
+        if !s.g[k].paired { continue }
+        o.push_byte('{')
+        text(mut o, "id", 160, s.g[k].identity())
+        text(mut o, "name", 160, s.g[k].name)
+        close(mut o, "},")
+    }
+    close(mut o, "],\"seen\":[")
+    let _ = s.gone.any(now)
+    for g in s.gone.all {
+        if g.at == 0 { continue }
+        put_seen(mut o, if g.id == send.switch.NO_ID { g.name.clone() } else { send.text.hex(g.id) }, g.name, ("", "not answering"), since(now, g.at))
+    }
+    for x in s.seen {
+        if since(now, x.at) > 60_000 * MS || (x.id is .Some(id) && s.gone.has(id)) { continue }
+        let detail = if x.id is .Some(id) && s.failed.find(id).is_some() { "couldn't stay in sync" } else { "" }
+        put_seen(mut o, x.text, x.name, (detail, "available"), since(now, x.at))
+    }
+    close(mut o, "]}")
+}
+
+/// `how`: a word more about it, and "available" or "not answering".
+priv fn put_seen(mut o: std.bytes.Bytes, id: str, name: str, how: (str, str), ago: u64) {
+    let (detail, status) = how
+    o.push_byte('{')
+    text(mut o, "id", 160, id)
+    word(mut o, "mac", "")
+    text(mut o, "name", 160, name)
+    word(mut o, "detail", detail)
+    word(mut o, "status", status)
+    raw(mut o, "last_seen_s", send.text.fixed(ago.to_f64() * 1e-9, 1))
+    close(mut o, "},")
+}
+
+priv fn Sender.put_interfaces(s: Sender, mut o: std.bytes.Bytes) {
+    o.push_str("{\"ok\":true,")
+    if s.if_auto { word(mut o, "mode", "auto") } else { text(mut o, "mode", 160, s.cfg.iface) }
+    o.push_str("\"interfaces\":[{")
+    text(mut o, "name", 160, s.cfg.iface)
+    word(mut o, "kind", if s.wifi { "wifi" } else { "ethernet" })
+    text(mut o, "label", 160, s.cfg.iface)
+    num(mut o, "mtu", s.net.mtu.to_u64())
+    o.push_str("\"link\":true,\"selected\":true}]}")
+}

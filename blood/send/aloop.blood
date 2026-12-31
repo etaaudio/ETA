@@ -1,0 +1,225 @@
+/// The ETA loopback card as the sender's source. Apps play to the "eta" ALSA device: device 0 of the kernel's snd-aloop card loaded with id=ETA.
+/// This captures device 1, which carries exactly what was played, and sets the card's rate shift so that both ends run at the DAC's pace:
+/// nothing dropped, repeated or resampled. Integer formats arrive bit-perfect; float (a desktop mix) is converted.
+namespace send.aloop
+
+/// libasound. A handle is an address; 0: none. Only the main loop calls it.
+pub extern service Alsa {
+    fn ctl_open(mut ctl: u64, @ptr name: [u8], mode: i32) -> i32 = "snd_ctl_open"
+    fn ctl_close(ctl: u64) -> i32 = "snd_ctl_close"
+    fn value_new(mut v: u64) -> i32 = "snd_ctl_elem_value_malloc"
+    fn value_free(v: u64) -> () = "snd_ctl_elem_value_free"
+    fn value_interface(v: u64, i: i32) -> () = "snd_ctl_elem_value_set_interface"
+    fn value_name(v: u64, @ptr name: [u8]) -> () = "snd_ctl_elem_value_set_name"
+    fn value_device(v: u64, n: u32) -> () = "snd_ctl_elem_value_set_device"
+    fn value_subdevice(v: u64, n: u32) -> () = "snd_ctl_elem_value_set_subdevice"
+    fn value_get(v: u64, i: u32) -> i64 = "snd_ctl_elem_value_get_integer"
+    fn value_set(v: u64, i: u32, to: i64) -> () = "snd_ctl_elem_value_set_integer"
+    fn elem_read(ctl: u64, v: u64) -> i32 = "snd_ctl_elem_read"
+    fn elem_write(ctl: u64, v: u64) -> i32 = "snd_ctl_elem_write"
+
+    fn open(mut pcm: u64, @ptr name: [u8], stream: i32, mode: i32) -> i32 = "snd_pcm_open"
+    fn close(pcm: u64) -> i32 = "snd_pcm_close"
+    fn set_params(pcm: u64, format: i32, access: i32, channels: u32, rate: u32, resample: i32, latency_us: u32) -> i32 = "snd_pcm_set_params"
+    fn prepare(pcm: u64) -> i32 = "snd_pcm_prepare"
+    fn start(pcm: u64) -> i32 = "snd_pcm_start"
+    fn avail(pcm: u64) -> i64 = "snd_pcm_avail"
+    fn forward(pcm: u64, frames: u64) -> i64 = "snd_pcm_forward"
+    fn readi(pcm: u64, @ptr mut to: [u8], frames: u64) -> i64 = "snd_pcm_readi"
+}
+
+const CARD: str = "hw:ETA"
+/// SND_CTL_ELEM_IFACE_PCM.
+const IFACE_PCM: i32 = 3
+const CAPTURE: i32 = 1
+const NONBLOCK: i32 = 1
+const RW_INTERLEAVED: i32 = 3
+const EPIPE: i64 = 32
+/// The capture queue we keep: aloop's timer moves in steps of up to 10 ms (HZ=100).
+const MARGIN_MS: f64 = 12.0
+/// Frames one read can ask for.
+const MOST: u64 = 16384
+
+pub struct Cable {
+    priv ctl: u64
+    // the other end of the cable: what apps play
+    priv active: u64
+    priv format: u64
+    priv rate: u64
+    priv channels: u64
+    /// Of either end.
+    priv shift: [u64; 2]
+    priv shift_now: i64
+    priv pcm: u64
+    priv last: send.session.DeviceFormat
+    priv open_as: send.session.DeviceFormat
+    /// The capture queue, smoothed over about 1 s, as aloop's timer moves it in steps.
+    priv avg_ms: f64
+    /// It has held the margin once: reading has begun.
+    priv primed: bool
+    priv stats: send.session.DeviceStats
+    priv buf: Vec<u8>
+    // each said once
+    priv said_none: bool
+    priv said_format: bool
+}
+
+pub fn Cable.new() -> Cable {
+    let none = send.session.DeviceFormat { rate: 0, phys: .S16, known: false, running: false }
+    Cable {
+        ctl: 0, active: 0, format: 0, rate: 0, channels: 0, shift: [0, 0], shift_now: 100_000, pcm: 0, last: none, open_as: none, avg_ms: 0.0, primed: false
+        stats: .{ silent: 0, resyncs: 0, level_ms: 0.0 }, buf: Vec.filled(MOST * 8, 0), said_none: false, said_format: false
+    }
+}
+
+priv fn c_text(s: str) -> Vec<u8> {
+    let z = std.bytes.of_str(s)
+    z.push(0)
+    z
+}
+
+/// 0: the card has no such control.
+priv fn Cable.control(c: Cable, name: str, device: u32) -> u64 needs { Alsa } {
+    let v: u64 = 0
+    if Alsa.value_new(mut v) != 0 { return 0 }
+    Alsa.value_interface(v, IFACE_PCM)
+    Alsa.value_name(v, c_text(name))
+    Alsa.value_device(v, device)
+    Alsa.value_subdevice(v, 0)
+    if Alsa.elem_read(c.ctl, v) >= 0 { return v }
+    Alsa.value_free(v)
+    0
+}
+
+/// False: the card isn't there (yet), which is said.
+pub fn Cable.open(mut c: Cable) -> bool needs { Alsa, send.session.World } {
+    if Alsa.ctl_open(mut c.ctl, c_text(CARD), 0) < 0 {
+        c.ctl = 0
+        if !c.said_none { send.session.World.line("eta-send: no ETA loopback card: sudo modprobe snd-aloop id=ETA pcm_substreams=1 (packaging sets this up)") }
+        c.said_none = true
+        return false
+    }
+    c.active = c.control("PCM Slave Active", 1)
+    c.format = c.control("PCM Slave Format", 1)
+    c.rate = c.control("PCM Slave Rate", 1)
+    c.channels = c.control("PCM Slave Channels", 1)
+    c.shift = [c.control("PCM Rate Shift 100000", 0), c.control("PCM Rate Shift 100000", 1)]
+    let all: Vec<u64> = [c.active, c.format, c.rate, c.channels, c.shift[0], c.shift[1]]
+    if !all.contains(0) { return true }
+    send.session.World.line("eta-send: $CARD isn't an snd-aloop card")
+    for v in all { if v != 0 { Alsa.value_free(v) } }
+    let _ = Alsa.ctl_close(c.ctl)
+    c.ctl = 0
+    false
+}
+
+priv fn Cable.get(c: Cable, v: u64) -> i64 needs { Alsa } { if Alsa.elem_read(c.ctl, v) < 0 { -1 } else { Alsa.value_get(v, 0) } }
+
+/// ALSA's number for it.
+priv fn number_of(p: eta.format.Phys) -> i32 { match p { .S16 => 2, .S24Packed => 32, .S24 => 6, .S32 => 10, .F32 | .Dsd32 => 14 } }
+
+pub fn Cable.look(mut c: Cable) -> send.session.DeviceFormat needs { Alsa, send.session.World } {
+    let f = c.last
+    f.running = c.get(c.active) == 1
+    if !f.running { return f }
+    let (format, rate, channels) = (c.get(c.format), c.get(c.rate), c.get(c.channels))
+    let phys: Option<eta.format.Phys> = match format { 2 => .Some(.S16), 32 => .Some(.S24Packed), 6 => .Some(.S24), 10 => .Some(.S32), 14 => .Some(.F32), _ => .None }
+    if (phys.is_none() || channels != 2) && !c.said_format {
+        send.session.World.line("eta-send: an app plays $channels channels, ALSA format $format: ETA takes stereo S16/S24/S32/float")
+        c.said_format = true
+    }
+    f.phys = phys ?? f.phys
+    if phys.is_some() && channels == 2 && rate > 0 && rate <= std.u32.MAX.to_i64() {
+        f.rate = rate.to_u32()
+        f.known = true
+        c.last = f
+    }
+    f
+}
+
+priv fn Cable.close_pcm(mut c: Cable) needs { Alsa } {
+    if c.pcm != 0 { let _ = Alsa.close(c.pcm) }
+    c.pcm = 0
+}
+
+priv fn Cable.open_pcm(mut c: Cable, f: send.session.DeviceFormat) needs { Alsa, send.session.World } {
+    c.close_pcm()
+    if Alsa.open(mut c.pcm, c_text("$CARD,1,0"), CAPTURE, NONBLOCK) < 0 {
+        c.pcm = 0
+        return
+    }
+    if Alsa.set_params(c.pcm, number_of(f.phys), RW_INTERLEAVED, 2, f.rate, 0, 200_000) < 0 || Alsa.start(c.pcm) < 0 {
+        send.session.World.line("eta-send: can't capture the ETA loopback at ${f.rate} Hz")
+        c.close_pcm()
+        return
+    }
+    c.open_as = f
+    c.primed = false
+    c.avg_ms = MARGIN_MS
+}
+
+/// As [[send.session.Device]]'s; what isn't there, or comes too late, is silence.
+pub fn Cable.read(mut c: Cable, w: eta.proto.Format, mut shape: eta.feed.Shape, mut out: Vec<u8>, frames: u32, owed: u32) needs { Alsa, send.session.World } {
+    let f = c.last
+    if f.known && (c.pcm == 0 || f.rate != c.open_as.rate || f.phys != c.open_as.phys) { c.open_pcm(f) }
+    let got: u64 = 0
+    if c.pcm != 0 && frames.to_u64() <= MOST { got = c.capture(w, mut shape, mut out, frames.to_u64(), owed.to_i64()) }
+    std.slice.fill(mut out[got * w.frame_bytes()..frames.to_u64() * w.frame_bytes()], 0)
+    c.stats.silent += frames.to_u64() - got
+}
+
+/// The frames that were there.
+priv fn Cable.capture(mut c: Cable, w: eta.proto.Format, mut shape: eta.feed.Shape, mut out: [u8], frames: u64, owed: i64) -> u64 needs { Alsa } {
+    let (phys, rate) = (c.open_as.phys, c.open_as.rate)
+    let queued = Alsa.avail(c.pcm)
+    if queued == -EPIPE {
+        let _ = Alsa.prepare(c.pcm)
+        let _ = Alsa.start(c.pcm)
+        c.primed = false
+        c.stats.resyncs += 1
+        queued = 0
+    }
+    let margin = rate.to_i64() * 12 / 1000
+    if queued >= margin { c.primed = true }
+    // far ahead of what is still due: back to the margin
+    if c.primed && queued > margin * 4 + owed {
+        let _ = Alsa.forward(c.pcm, (queued - margin - owed).to_u64())
+        c.stats.resyncs += 1
+    }
+    let got: u64 = 0
+    if c.primed {
+        got = std.num.min(std.num.max(Alsa.readi(c.pcm, mut c.buf, frames), 0).to_u64(), frames)
+        // an app that has just changed to a wider format: the stream is about to be opened anew, and as in C the frames stay as they were
+        if got != 0 { let _ = (try shape.run(phys, w, rate, c.buf[..got * phys.frame_bytes()], mut out, got)).is_ok() }
+    }
+    c.stats.level_ms = std.num.max(Alsa.avail(c.pcm), 0).to_f64() * 1000.0 / rate.to_f64()
+    c.avg_ms += (c.stats.level_ms - c.avg_ms) * 0.002
+    got
+}
+
+/// Both ends of the cable run at nominal * shift / 100000, in steps of 10 ppm. The DAC's offset sets it; the capture queue's distance from
+/// the margin trims it, so that the steps average out instead of moving the queue.
+pub fn Cable.set_ppb(mut c: Cable, ppb: i64) needs { Alsa } {
+    if c.ctl == 0 { return }
+    // 1 ms too much queued: 10 steps, 100 ppm, which corrects it over about 10 s
+    let trim = if c.pcm != 0 && c.primed { std.num.clamp((MARGIN_MS - c.avg_ms) * 10.0, -200.0, 200.0) } else { 0.0 }
+    // measured on a Pi 4 (kernel 6.18): a larger shift slows the cable, so both go in negated
+    let u = -ppb.to_f64() / 1e4 - trim
+    let v = 100_000 + (u + (if u >= 0.0 { 0.5 } else { -0.5 })).to_i64()
+    if v == c.shift_now { return }
+    c.shift_now = v
+    for i in 0u64..2 {
+        Alsa.value_set(c.shift[i], 0, v)
+        let _ = Alsa.elem_write(c.ctl, c.shift[i])
+    }
+}
+
+/// The main loop's side.
+pub layer Main(c: view std.sync.Shared<std.sync.Mutex<Cable>>): send.session.Device needs { Alsa, send.session.World } {
+    fn format() -> send.session.DeviceFormat { c.with_mutex { x => x.look() } }
+    fn read(w: eta.proto.Format, mut shape: eta.feed.Shape, mut out: Vec<u8>, frames: u32, owed: u32) {
+        c.with_mutex { x => x.read(w, mut shape, mut out, frames, owed) }
+    }
+    fn set_ppb(ppb: i64) { c.with_mutex { x => x.set_ppb(ppb) } }
+    fn stats() -> send.session.DeviceStats { c.with_mutex { x => x.stats } }
+}

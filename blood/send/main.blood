@@ -1,0 +1,158 @@
+/// eta-send, ETA's Linux sender: the command line, what was saved, the threads, and the main loop, which sends every cycle on time.
+namespace send
+
+/// A small state file for the keeper to write.
+priv struct Save {
+    path: str
+    text: Vec<u8>
+}
+
+priv fn fatal(code: u8, why: str) -> u8 needs { send.os.Libc } {
+    send.os.say("eta-send: $why")
+    code
+}
+
+/// The whole program; its exit code. In the package send.program is `main`: Blood lets no package that another one uses start as a program.
+pub fn run() -> u8 needs { send.os.Libc, send.os.Files, send.aloop.Alsa, std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let args: Vec<str> = []
+    for a in std.os.args_bytes() { args.push(send.text.cut(a, a.len() + 1)) }
+    let o = send.options.parse(args) catch {
+        send.options.Refused { text } => {
+            send.os.print(text)
+            return 2
+        }
+    }
+    let id = match send.start.device_id(o.device_id_file) {
+        .Ok(id) => id
+        .Err((path, e)) => {
+            send.os.say("eta-send: $path: ${send.os.strerror(e)}")
+            return fatal(1, "can't read or save this sender's DEVICE_ID (--device-id-file sets where)")
+        }
+    }
+    let src: Vec<u8> = []
+    if o.file is .Some(path) {
+        src = std.sys.Fs.read(path) catch {
+            std.sys.IoError { kind, .. } => {
+                send.os.say("$path: ${send.os.strerror(send.os.code(kind))}")
+                return 1
+            }
+        }
+    }
+    let .Ok(epoch) = try send.os.entropy_u16() else { return fatal(1, "no randomness") }
+    let .Ok(next_gen) = try send.os.entropy_u16() else { return fatal(1, "no randomness") }
+    let saves = std.sync.Channel.new<Save>(64)
+    let sink = saves.sink()
+    let dir = send.start.state_dir()
+    let code = provide { Live(dir.clone(), send.start.host_id(), sink) } {
+        let s = send.start.sender(o, move src, id, epoch, next_gen) catch {
+            send.session.Quit { code } => {
+                saves.release()
+                sink.release()
+                return code
+            }
+        }
+        let cable = send.aloop.Cable.new()
+        // when the computer starts, the card may not be there yet
+        while o.driver && !cable.open() { send.os.wait_until(send.os.mono() + 1_000_000_000, false) }
+        let open: Option<bool> = .None
+        loop {
+            open = send.start.interface(dir, mut s)
+            if open.is_some() { break }
+            send.os.wait_until(send.os.mono() + 1_000_000_000, false)
+        }
+        if open == .Some(true) { with_threads(mut s, o, dir, move cable, move saves, sink) } else {
+            saves.release()
+            1
+        }
+    }
+    sink.release()
+    code
+}
+
+/// The helper thread that writes the state files, so that the main loop never waits for the disk.
+priv fn keep(move saves: std.sync.Channel<Save>) needs { std.sys.Fs } {
+    while (try saves.recv()) is .Ok(x) {
+        // without it the choice only lasts until the next start
+        let _ = (try std.sys.Fs.write(x.path, x.text)).is_ok()
+    }
+    saves.release()
+}
+
+/// Enough for each thread but the main one; mlockall keeps all of it in memory.
+const STACK: std.sys.Thread.Options = .{ stack_bytes: .Some(262_144) }
+
+/// The world as it is.
+priv layer Live(dir: str, host: Option<[u8; 16]>, saves: view std.sync.Sink<Save>): send.session.World needs { send.os.Libc, std.sys.Fs } {
+    fn line(text: str) { send.os.say(text) }
+    fn errno(e: i32) -> str { send.os.strerror(e) }
+    fn hostname() -> str { send.os.hostname() }
+    fn host_id() -> Option<[u8; 16]> { host }
+    fn send(n: send.net.Net, to: send.net.Addr, b: [u8]) -> i32 { send.os.send(n, to, b) }
+    fn recv(n: send.net.Net, mut from: send.net.Addr, mut b: [u8]) -> send.session.Got { send.os.recv(n, mut from, mut b) }
+    fn open_net(udp: bool, name: str) -> Result<send.net.Net, i32> { send.os.open(udp, name) }
+    fn close_net(n: send.net.Net) { let _ = send.os.Libc.close(n.fd) }
+    fn is_wifi(name: str) -> bool { send.interfaces.is_wifi(name) }
+    fn has_link(name: str) -> bool { send.interfaces.has_link(name) }
+    fn interfaces() -> Vec<send.net.Interface> { send.interfaces.all() }
+    // full only while the disk hangs: then the choice only lasts until the next start
+    fn save(name: str, text: [u8]) { let _ = saves.try_send(.{ path: "$dir/$name", text: text.to_vec() }).is_ok() }
+}
+
+priv fn with_threads(mut s: send.session.Sender, o: send.options.Options, dir: str, move cable: send.aloop.Cable, move saves: std.sync.Channel<Save>, sink: std.sync.Sink<Save>) -> u8
+    needs { send.session.World, send.aloop.Alsa, send.os.Libc, send.os.Files, std.sys.Threads, std.sys.Env, std.sys.Fs } {
+    s.wifi = send.session.World.is_wifi(s.cfg.iface)
+    send.start.settings(dir, mut s, o.cycle_us)
+    let stop = std.sync.Shared.new_atomic(false)
+    // for the threads too
+    send.os.hold_signals()
+    let keeper = std.sys.Thread.spawn(move saves, STACK, { move x => keep(move x) })
+    let signals = std.sys.Thread.spawn(stop.share(), STACK, { move x => wait_stop(move x) })
+    let board = std.sync.Shared.new_mutex(send.socket.Board.new())
+    let player = std.sync.Shared.new_mutex(send.player.Player.new(send.start.album_queue(dir)))
+    let loader = std.sys.Thread.spawn(player.share(), STACK, { move p => send.player.run(move p) })
+    if loader is .Err(_) { send.os.say("eta-send: player: no loader thread; playing files won't work") }
+    let fd = send.socket.listen(o.status_socket ?? send.socket.default_path())
+    let served = std.sys.Thread.spawn(send.socket.Serve.new(fd, board.share(), player.share()), STACK, { move x => send.socket.serve(move x) })
+    let device = std.sync.Shared.new_mutex(move cable)
+    let code = provide { send.aloop.Main(device), send.player.Main(player), send.socket.Main(board) } { play(mut s, o, dir, stop) }
+    // what was chosen last is on the disk before the program ends; the threads that wait for a client or a signal end with it
+    sink.close()
+    match move keeper { .Ok(t) => t.join(), .Err(e) => e.arg.release() }
+    send.os.Libc.exit(code.to_i32())
+    match move signals { .Ok(t) => t.join(), .Err(e) => e.arg.release_atomic() }
+    match move loader { .Ok(t) => t.join(), .Err(e) => e.arg.release_mutex_with { move p => p.end() } }
+    match move served { .Ok(t) => t.join(), .Err(e) => e.arg.end() }
+    device.release_mutex()
+    board.release_mutex()
+    player.release_mutex_with { move p => p.end() }
+    stop.release_atomic()
+    code
+}
+
+priv fn wait_stop(move stop: std.sync.Shared<std.sync.Atomic<bool>>) needs { send.os.Libc } {
+    send.os.wait_signal()
+    stop.with { x => x.store(true, .Relaxed) }
+    stop.release_atomic()
+}
+
+/// The main loop.
+priv fn play(mut s: send.session.Sender, o: send.options.Options, dir: str, stop: std.sync.Shared<std.sync.Atomic<bool>>) -> u8
+    needs { send.session.World, send.session.Device, send.session.Player, send.session.Board, send.os.Libc, std.sys.Fs } {
+    send.start.begin(dir, mut s, o, send.os.mono()) catch { send.session.Quit { code } => return code }
+    if send.os.realtime() is .Some(e) {
+        send.os.say("eta-send: warning: no real-time priority (${send.os.strerror(e)}); timing may be jittery")
+    }
+    let deadline = send.os.mono()
+    send.start.ready(mut s, o.seconds, deadline)
+    let packet: Vec<u8> = Vec.filled(eta.proto.MAX_PACKET, 0)
+    let idle = false
+    loop {
+        send.os.wait_until(deadline, !idle)
+        let now = send.os.mono()
+        deadline = s.catch_up(deadline, now)
+        s.stop = stop.with { x => x.load(.Relaxed) }
+        let t = s.turn(mut packet, now) catch { send.session.Quit { code } => return code }
+        deadline += t.after
+        idle = t.idle
+    }
+}

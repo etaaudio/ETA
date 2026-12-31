@@ -1,0 +1,397 @@
+/// Everything asked of the C library directly: sockets, the clock, real-time priority, signals. Linux only.
+namespace send.os
+
+/// For raw Ethernet.
+@repr(C)
+@derive(Copy)
+pub struct SockaddrLl {
+    pub family: u16
+    /// Big-endian.
+    pub protocol: u16
+    pub ifindex: i32
+    pub hatype: u16
+    pub pkttype: u8
+    pub halen: u8
+    pub addr: [u8; 8]
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SockaddrIn6 {
+    pub family: u16
+    /// Big-endian, as `addr`.
+    pub port: u16
+    pub flowinfo: u32
+    pub addr: [u8; 16]
+    pub scope: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Timespec {
+    pub sec: i64
+    pub nsec: i64
+}
+
+/// SIOCGIFINDEX and SIOCGIFMTU: the answer is where the union begins.
+@repr(C)
+@derive(Copy)
+pub struct Ifreq {
+    pub name: [u8; 16]
+    pub value: i32
+    pub rest: [u8; 20]
+}
+
+@repr(C)
+pub struct SockaddrUn {
+    pub family: u16
+    pub path: [u8; 108]
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Timeval {
+    pub sec: i64
+    pub usec: i64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Ucred {
+    pub pid: i32
+    pub uid: u32
+    pub gid: u32
+}
+
+pub shareable extern service Libc {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket"
+    fn bind_ll(fd: i32, a: SockaddrLl, len: u32) -> i32 fails { std.os.Errno } = "bind"
+    fn bind_in6(fd: i32, a: SockaddrIn6, len: u32) -> i32 fails { std.os.Errno } = "bind"
+    fn ioctl(fd: i32, request: u64, mut r: Ifreq) -> i32 fails { std.os.Errno } = "ioctl"
+    fn set_int(fd: i32, level: i32, name: i32, mut v: i32, len: u32) -> i32 fails { std.os.Errno } = "setsockopt"
+    fn set_name(fd: i32, level: i32, name: i32, @ptr v: [u8], len: u32) -> i32 fails { std.os.Errno } = "setsockopt"
+    fn send_ll(fd: i32, b: [u8], flags: i32, to: SockaddrLl, len: u32) -> i64 fails { std.os.Errno } = "sendto"
+    fn send_in6(fd: i32, b: [u8], flags: i32, to: SockaddrIn6, len: u32) -> i64 fails { std.os.Errno } = "sendto"
+    fn recv_ll(fd: i32, mut b: [u8], flags: i32, mut from: SockaddrLl, mut len: u32) -> i64 fails { std.os.Errno } = "recvfrom"
+    fn recv_in6(fd: i32, mut b: [u8], flags: i32, mut from: SockaddrIn6, mut len: u32) -> i64 fails { std.os.Errno } = "recvfrom"
+    fn bind_un(fd: i32, a: SockaddrUn, len: u32) -> i32 fails { std.os.Errno } = "bind"
+    fn listen(fd: i32, backlog: i32) -> i32 fails { std.os.Errno } = "listen"
+    fn accept(fd: i32, @ptr from: Option<[u8]>, @ptr len: Option<[u8]>) -> i32 fails { std.os.Errno } = "accept"
+    fn set_time(fd: i32, level: i32, name: i32, mut v: Timeval, len: u32) -> i32 fails { std.os.Errno } = "setsockopt"
+    fn get_ucred(fd: i32, level: i32, name: i32, mut v: Ucred, mut len: u32) -> i32 fails { std.os.Errno } = "getsockopt"
+    fn recv(fd: i32, mut b: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
+    fn send(fd: i32, b: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"
+    fn shutdown(fd: i32, how: i32) -> i32 = "shutdown"
+    fn geteuid() -> u32 = "geteuid"
+    fn close(fd: i32) -> i32 = "close"
+    fn clock_gettime(clock: i32, mut t: Timespec) -> i32 = "clock_gettime"
+    fn clock_nanosleep(clock: i32, flags: i32, t: Timespec, @ptr rest: Option<[u8]>) -> i32 = "clock_nanosleep"
+    fn mlockall(flags: i32) -> i32 fails { std.os.Errno } = "mlockall"
+    fn sched_setscheduler(pid: i32, policy: i32, mut priority: i32) -> i32 fails { std.os.Errno } = "sched_setscheduler"
+    fn gethostname(mut b: [u8]) -> i32 fails { std.os.Errno } = "gethostname"
+    fn getentropy(mut b: [u8]) -> i32 fails { std.os.Errno } = "getentropy"
+    fn strerror(e: i32) -> std.ffi.CStr = "strerror"
+    fn write(fd: i32, b: [u8]) -> i64 fails { std.os.Errno } = "write"
+    fn sigmask(how: i32, @ptr set: [u64], @ptr old: Option<[u8]>) -> i32 = "pthread_sigmask"
+    fn sigwait(@ptr set: [u64], mut sig: i32) -> i32 = "sigwait"
+    fn exit(code: i32) -> () = "_exit"
+}
+
+/// files.c.
+pub shareable extern service Files {
+    fn open_as(path: std.ffi.CStr, known: i32, uid: u32, gid: u32) -> i32 = "eta_send_open_as"
+    fn socket_mode(path: std.ffi.CStr) -> i32 = "eta_send_socket_mode"
+}
+
+const AF_UNIX: i32 = 1
+const SOCK_STREAM: i32 = 1
+const SO_PEERCRED: i32 = 17
+const SO_RCVTIMEO: i32 = 20
+const SO_SNDTIMEO: i32 = 21
+const MSG_NOSIGNAL: i32 = 0x4000
+const AF_PACKET: i32 = 17
+const AF_INET6: i32 = 10
+const SOCK_DGRAM: i32 = 2
+const CLOEXEC: i32 = 0o2000000
+const DONTWAIT: i32 = 0x40
+const SIOCGIFMTU: u64 = 0x8921
+const SIOCGIFINDEX: u64 = 0x8933
+const SOL_SOCKET: i32 = 1
+const SO_BINDTODEVICE: i32 = 25
+const IPPROTO_IPV6: i32 = 41
+const MULTICAST_IF: i32 = 17
+const MULTICAST_HOPS: i32 = 18
+const MULTICAST_LOOP: i32 = 19
+const DONTFRAG: i32 = 62
+const PACKET_OTHERHOST: u8 = 3
+const PACKET_OUTGOING: u8 = 4
+const EPERM: i32 = 1
+const EINTR: i32 = 4
+const EAGAIN: i32 = 11
+const ENAMETOOLONG: i32 = 36
+const ENOBUFS: i32 = 105
+
+pub fn strerror(e: i32) -> str needs { Libc } { (try Libc.strerror(e).to_str()).ok() ?? "?" }
+
+/// An errno again, for what std says of a file.
+pub fn code(k: std.sys.IoKind) -> i32 {
+    match k {
+        .NotFound => 2, .Denied => 13, .Exists => 17, .NotDir => 20, .IsDir => 21, .Invalid => 22, .Other { code } => code
+        .NotEmpty => 39, .TimedOut => 110, .BrokenPipe => 32, .UnexpectedEof => 5, .WouldBlock => 11, .NotPermitted => 1
+    }
+}
+
+/// To stderr. Nobody hears why it can't be said.
+pub fn print(text: str) needs { Libc } { let _ = Libc.write(2, text) catch { std.os.Errno { .. } => 0 } }
+
+/// One line of the log, in one piece.
+pub fn say(text: str) needs { Libc } { print("$text\n") }
+
+pub fn mono() -> u64 needs { Libc } {
+    let t = Timespec { sec: 0, nsec: 0 }
+    let _ = Libc.clock_gettime(1, mut t)
+    t.sec.to_u64() * 1_000_000_000 + t.nsec.to_u64()
+}
+
+/// About so many nanoseconds, under a second.
+pub fn nap(ns: i64) needs { Libc } { let _ = Libc.clock_nanosleep(1, 0, .{ sec: 0, nsec: ns }, .None) }
+
+/// Sleeps to just before `t`, then spins: wake-up jitter stays out of the cycle. `spin` false: a little early is fine.
+pub fn wait_until(t: u64, spin: bool) needs { Libc } {
+    let w = t.saturating_sub(eta.tuning.SEND_EARLY_WAKE_NS)
+    let to = Timespec { sec: (w / 1_000_000_000).to_i64(), nsec: (w % 1_000_000_000).to_i64() }
+    while Libc.clock_nanosleep(1, 1, to, .None) == EINTR {}
+    if spin {
+        while mono() < t {}
+    }
+}
+
+/// Best effort: steadier cycles. Without privileges it still runs. The error, if any.
+pub fn realtime() -> Option<i32> needs { Libc } {
+    let priority: i32 = 80
+    let done = try {
+        let _ = Libc.mlockall(3)?
+        let _ = Libc.sched_setscheduler(0, 1, mut priority)?
+    }
+    match done { .Ok(_) => .None, .Err(e) => .Some(e.code) }
+}
+
+pub fn entropy_u16() -> u16 needs { Libc } fails { std.os.Errno } {
+    let b: [u8; 2] = [0; 2]
+    let _ = Libc.getentropy(mut b)?
+    std.bytes.load_u16_le(b, 0)
+}
+
+pub fn hostname() -> str needs { Libc } {
+    let b: [u8; 64] = [0; 64]
+    let ok = (try Libc.gethostname(mut b[..63])).is_ok()
+    if ok { send.text.cut(b, 64) } else { "eta-send" }
+}
+
+/// SIGINT and SIGTERM, for this thread and those it starts, are left for [[wait_signal]]; SIGPIPE is not asked for: a client of the status
+/// socket may close before its reply.
+pub fn hold_signals() needs { Libc } {
+    let set = held()
+    set[0] = set[0] | 1 << 12
+    let _ = Libc.sigmask(0, set, .None)
+}
+
+priv fn held() -> [u64; 16] {
+    let set: [u64; 16] = [0; 16]
+    set[0] = 1 << 1 | 1 << 14
+    set
+}
+
+pub fn wait_signal() needs { Libc } {
+    let set = held()
+    let sig: i32 = 0
+    let _ = Libc.sigwait(set, mut sig)
+}
+
+/// `.Err`: an errno.
+pub fn listen_unix(path: str) -> Result<i32, i32> needs { Libc } {
+    let a = SockaddrUn { family: AF_UNIX.to_u16(), path: [0; 108] }
+    let _ = std.slice.copy_from(mut a.path[..107], path)
+    let fd = match (try Libc.socket(AF_UNIX, SOCK_STREAM | CLOEXEC, 0)) { .Ok(fd) => fd, .Err(e) => return .Err(e.code) }
+    let done = try {
+        let _ = Libc.bind_un(fd, a, 110)?
+        let _ = Libc.listen(fd, 8)?
+    }
+    if done is .Err(e) {
+        let _ = Libc.close(fd)
+        return .Err(e.code)
+    }
+    .Ok(fd)
+}
+
+/// Who may use it.
+pub fn socket_mode(path: str) -> i32 needs { Files } {
+    provide { std.mem.Arena } {
+        let .Ok(p) = try std.ffi.CStr.from_str(path) else { return 0 }
+        Files.socket_mode(p)
+    }
+}
+
+/// A client; it gets 2 s for each step.
+pub fn accept(fd: i32) -> Option<i32> needs { Libc } {
+    let .Ok(c) = try Libc.accept(fd, .None, .None) else { return .None }
+    for option in [SO_RCVTIMEO, SO_SNDTIMEO] {
+        let t = Timeval { sec: 2, usec: 0 }
+        let _ = Libc.set_time(c, SOL_SOCKET, option, mut t, 16) catch { std.os.Errno { .. } => 0 }
+    }
+    .Some(c)
+}
+
+pub fn client(c: i32) -> Option<send.player.Who> needs { Libc } {
+    let u = Ucred { pid: 0, uid: 0, gid: 0 }
+    let len: u32 = 12
+    if (try Libc.get_ucred(c, SOL_SOCKET, SO_PEERCRED, mut u, mut len)).is_err() { return .None }
+    .Some(.{ uid: u.uid, gid: u.gid })
+}
+
+/// Up to the newline, which isn't kept, or `most` - 1 bytes, or until the client ends or says nothing for 2 s.
+pub fn read_line(c: i32, mut line: std.bytes.Bytes, most: u64) needs { Libc } {
+    let b: Vec<u8> = Vec.filled(65536, 0)
+    while line.len() < most - 1 {
+        let n = Libc.recv(c, mut b[..std.num.min(b.len(), most - 1 - line.len())], 0) catch { std.os.Errno { .. } => 0 }
+        if n == 0 { return }
+        let got = n.to_u64()
+        let end = std.bytes.find_byte(b, 0, got, '\n')
+        line.push_bytes(b[..end])
+        if end < got { return }
+    }
+}
+
+pub fn answer(c: i32, reply: [u8]) needs { Libc } {
+    // a client may close before its reply
+    let _ = Libc.send(c, reply, MSG_NOSIGNAL) catch { std.os.Errno { .. } => 0 }
+    let _ = Libc.shutdown(c, 1)
+    let _ = Libc.close(c)
+}
+
+priv fn be(v: u16) -> u16 { v >> 8 | v << 8 }
+
+priv fn ifreq(name: str) -> Ifreq {
+    let r = Ifreq { name: [0; 16], value: 0, rest: [0; 20] }
+    let _ = std.slice.copy_from(mut r.name, name)
+    r
+}
+
+/// The interface's number and MTU.
+priv fn interface(fd: i32, name: str) -> (i32, u32) needs { Libc } fails { std.os.Errno } {
+    let r = ifreq(name)
+    let _ = Libc.ioctl(fd, SIOCGIFINDEX, mut r)?
+    let index = r.value
+    let _ = Libc.ioctl(fd, SIOCGIFMTU, mut r)?
+    (index, r.value.to_u32())
+}
+
+/// Why is said here, as it always was.
+pub fn open(udp: bool, name: str) -> Result<send.net.Net, i32> needs { Libc } {
+    if name.len() >= 16 { return .Err(ENAMETOOLONG) }
+    if udp { open_udp(name) } else { open_raw(name) }
+}
+
+priv fn open_raw(name: str) -> Result<send.net.Net, i32> needs { Libc } {
+    let fd = match (try Libc.socket(AF_PACKET, SOCK_DGRAM | CLOEXEC, be(eta.proto.ETHERTYPE).to_i32())) {
+        .Ok(fd) => fd
+        .Err(e) => {
+            say("eta-send: raw socket: ${strerror(e.code)}${if e.code == EPERM { " (run as root or give CAP_NET_RAW)" } else { "" }}")
+            return .Err(e.code)
+        }
+    }
+    let (index, mtu) = match (try interface(fd, name)) {
+        .Ok(x) => x
+        .Err(e) => return refused(fd, "interface $name", e.code)
+    }
+    if (try Libc.bind_ll(fd, ll(index, [0; 6]), 20)) is .Err(e) { return refused(fd, "bind $name", e.code) }
+    .Ok(.{ fd, index, udp: false, mtu, max_packet: mtu })
+}
+
+priv fn refused(fd: i32, what: str, e: i32) -> Result<send.net.Net, i32> needs { Libc } {
+    say("eta-send: $what: ${strerror(e)}")
+    if fd >= 0 { let _ = Libc.close(fd) }
+    .Err(e)
+}
+
+priv fn open_udp(name: str) -> Result<send.net.Net, i32> needs { Libc } {
+    let fd = match (try Libc.socket(AF_INET6, SOCK_DGRAM | CLOEXEC, 0)) {
+        .Ok(fd) => fd
+        .Err(e) => return refused(-1, "UDP socket", e.code)
+    }
+    let (index, mtu) = match (try interface(fd, name)) {
+        .Ok(x) => x
+        .Err(e) => return refused(fd, "UDP $name", e.code)
+    }
+    // best effort: the scope already keeps to this interface
+    Libc.set_name(fd, SOL_SOCKET, SO_BINDTODEVICE, name, name.len().to_u32()) catch { std.os.Errno { .. } => 0 }
+    // DONTFRAG: so that PROBE finds the real limit [SPEC 2.5]
+    for (what, option, value, must) in [("IPV6_MULTICAST_IF", MULTICAST_IF, index, true), ("", MULTICAST_HOPS, 1, false), ("", MULTICAST_LOOP, 0, false), ("IPV6_DONTFRAG", DONTFRAG, 1, true)] {
+        let v = value
+        if (try Libc.set_int(fd, IPPROTO_IPV6, option, mut v, 4)) is .Err(e) && must { return refused(fd, "UDP $what", e.code) }
+    }
+    // any address, a port of its own
+    if (try Libc.bind_in6(fd, in6([0; 16], 0, 0), 28)) is .Err(e) { return refused(fd, "UDP bind", e.code) }
+    .Ok(.{ fd, index, udp: true, mtu, max_packet: mtu.saturating_sub(send.net.UDP_HEADERS) })
+}
+
+priv fn ll(index: i32, mac: [u8; 6]) -> SockaddrLl {
+    SockaddrLl {
+        family: AF_PACKET.to_u16(), protocol: be(eta.proto.ETHERTYPE), ifindex: index, hatype: 0, pkttype: 0, halen: 6
+        addr: [mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], 0, 0]
+    }
+}
+
+priv fn in6(ip: [u8; 16], port: u16, scope: u32) -> SockaddrIn6 {
+    SockaddrIn6 { family: AF_INET6.to_u16(), port: be(port), flowinfo: 0, addr: ip, scope }
+}
+
+/// 0, or an errno.
+pub fn send(n: send.net.Net, to: send.net.Addr, b: [u8]) -> i32 needs { Libc } {
+    loop {
+        let r = match to {
+            .Raw { mac } => try Libc.send_ll(n.fd, b, 0, ll(n.index, mac), 20)
+            .Udp { ip, scope, port } => try Libc.send_in6(n.fd, b, DONTWAIT, in6(ip, port, scope), 28)
+        }
+        let .Err(e) = r else { return 0 }
+        // on UDP a full queue drops this packet, as a wire would
+        if n.udp && (e.code == ENOBUFS || e.code == EAGAIN) { return 0 }
+        if e.code != EINTR { return e.code }
+    }
+}
+
+/// Never waits.
+pub fn recv(n: send.net.Net, mut from: send.net.Addr, mut b: [u8]) -> send.session.Got needs { Libc } {
+    loop {
+        let r: Option<u64> = .None
+        let got = try {
+            r = if n.udp { recv_in6(n, mut from, mut b)? } else { recv_ll(n, mut from, mut b)? }
+        }
+        if got is .Err(e) {
+            if e.code == EINTR { continue }
+            return if e.code == EAGAIN { .Nothing } else { .Failed { errno: e.code } }
+        }
+        // `.None`: not for us
+        if r is .Some(len) { return .Packet { len } }
+    }
+}
+
+priv fn recv_ll(n: send.net.Net, mut from: send.net.Addr, mut b: [u8]) -> Option<u64> needs { Libc } fails { std.os.Errno } {
+    let a = ll(0, [0; 6])
+    let len: u32 = 20
+    let r = Libc.recv_ll(n.fd, mut b, DONTWAIT, mut a, mut len)?
+    // our own packets loop back; other hosts' come in promiscuous mode, a macvlan's on our interface always
+    if a.pkttype == PACKET_OUTGOING || a.pkttype == PACKET_OTHERHOST || a.ifindex != n.index { return .None }
+    from = .Raw { mac: [a.addr[0], a.addr[1], a.addr[2], a.addr[3], a.addr[4], a.addr[5]] }
+    .Some(r.to_u64())
+}
+
+priv fn recv_in6(n: send.net.Net, mut from: send.net.Addr, mut b: [u8]) -> Option<u64> needs { Libc } fails { std.os.Errno } {
+    let a = in6([0; 16], 0, 0)
+    let len: u32 = 28
+    let r = Libc.recv_in6(n.fd, mut b, DONTWAIT, mut a, mut len)?
+    // link-local only
+    if a.family != AF_INET6.to_u16() || a.addr[0] != 0xFE || a.addr[1] & 0xC0 != 0x80 { return .None }
+    from = .Udp { ip: a.addr, scope: if a.scope != 0 { a.scope } else { n.index.to_u32() }, port: be(a.port) }
+    .Some(r.to_u64())
+}

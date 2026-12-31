@@ -1,0 +1,14 @@
+Package {
+    name: "send"
+    version: "2.8.1"
+    caps: [.Scheduler, .Fs, .Env, .Stdio, .Random]
+    deps: [Dep { name: "eta" }, Dep { name: "eta.decode", caps: [.Fs, .Scheduler] }, Dep { name: "eta.disk", caps: [.Fs, .Random] }]
+    ffi: Ffi {
+        symbols: [
+            "socket", "bind", "ioctl", "setsockopt", "sendto", "recvfrom", "close", "clock_gettime", "clock_nanosleep", "mlockall"
+            "sched_setscheduler", "gethostname", "getentropy", "strerror", "write", "pthread_sigmask", "sigwait", "_exit", "eta_send_*"
+            "listen", "accept", "getsockopt", "recv", "send", "shutdown", "geteuid", "snd_*"
+        ]
+        linux: Link { c_sources: ["files.c"], c_flags: ["-std=gnu11", "-O2"], libs: ["asound"] }
+    }
+}

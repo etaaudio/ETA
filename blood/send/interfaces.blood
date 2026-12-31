@@ -1,0 +1,26 @@
+/// This computer's own network interfaces, from /sys.
+namespace send.interfaces
+
+pub fn is_wifi(name: str) -> bool needs { std.sys.Fs } { there(name, "wireless") }
+
+priv fn there(name: str, what: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.exists("/sys/class/net/$name/$what")).ok() ?? false }
+
+priv fn word(name: str, what: str) -> str needs { std.sys.Fs } {
+    let .Ok(b) = try std.sys.Fs.read("/sys/class/net/$name/$what") else { return "" }
+    send.text.cut(b, 32).trim()
+}
+
+/// Unreadable while it is switched off.
+pub fn has_link(name: str) -> bool needs { std.sys.Fs } { word(name, "carrier").starts_with("1") }
+
+/// Ethernet and Wi-Fi with an adapter behind them, 23 at most.
+pub fn all() -> Vec<send.net.Interface> needs { std.sys.Fs } {
+    let out: Vec<send.net.Interface> = []
+    let .Ok(l) = try std.sys.Fs.list("/sys/class/net") else { return out }
+    for e in l {
+        if out.len() == 23 { break }
+        if e.name.starts_with(".") || !there(e.name, "device") || word(e.name, "type") != "1" { continue }
+        out.push(.{ name: e.name.clone(), wifi: is_wifi(e.name), link: has_link(e.name), mtu: send.options.word(word(e.name, "mtu")) })
+    }
+    out
+}

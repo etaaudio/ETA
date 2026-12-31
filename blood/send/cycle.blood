@@ -1,0 +1,171 @@
+/// The audio: one cycle of the live stream, one round of songs sent ahead, and listening to the device between streams. Nothing here
+/// allocates or waits.
+namespace send.session
+
+pub fn Sender.heard(mut s: Sender, now: u64) {
+    if s.last_sound == 0 || since(now, s.last_sound) > 300 * MS { s.sound_since = now }
+    s.last_sound = now
+}
+
+priv fn has_sound(b: [u8]) -> bool {
+    for x in b {
+        if x != 0 { return true }
+    }
+    false
+}
+
+/// Between streams: reads what the device played since the last call and notes any sound.
+/// ponytail: reads (and so drops) it; the stream that opens starts at the device's present anyway.
+pub fn Sender.listen_source(mut s: Sender, now: u64) needs { Device } {
+    if s.peek_last == 0 || since(now, s.peek_last) > 200 * MS {
+        // not listened (no receiver answered): that isn't quiet, so the same music isn't new audio after it
+        if s.last_sound != 0 && s.last_sound + QUIET_ANEW > s.peek_last && since(now, s.last_sound) > 301 * MS { s.last_sound = now - 301 * MS }
+        s.peek_last = now
+        return
+    }
+    let rate = s.cfg.rate.to_u64()
+    let left = since(now, s.peek_last) * rate / 1_000_000_000
+    if left == 0 { return }
+    s.peek_last += left * 1_000_000_000 / rate
+    while left > 0 {
+        let k = std.num.min(left, 4096)
+        left -= k
+        s.device_read(k.to_u32(), left.to_u32())
+        if has_sound(s.gbuf[..k * s.bpf]) { s.heard(now) }
+    }
+}
+
+/// `frames` of the source into gbuf, in the stream's format; how many there were, and whether that is its end.
+priv fn Sender.read_source(mut s: Sender, frames: u32, owed: u32, now: u64) -> (u32, bool) needs { Device, Player } {
+    let n = frames.to_u64()
+    if s.playing {
+        // decoded samples in their own format; the wire's is at least as wide
+        let got = Player.read(mut s.pbuf, frames)
+        let out = got.to_u64()
+        let r = try s.shape.run(s.pfmt, s.cfg.fmt, s.cfg.rate, s.pbuf[..out * s.pfmt.frame_bytes()], mut s.gbuf[..out * s.bpf], out)
+        // the queue's end or a change of format: the timers open anew or close
+        return (if r.is_ok() { got } else { 0 }, got < frames)
+    }
+    if s.cfg.file {
+        let got = std.num.min(n, (s.src.len() - s.src_at) / s.bpf)
+        let _ = std.slice.copy_from(mut s.gbuf[..got * s.bpf], s.src[s.src_at..s.src_at + got * s.bpf])
+        s.src_at += got * s.bpf
+        return (got.to_u32(), got < n)
+    }
+    if s.cfg.driver {
+        s.device_read(frames, owed)
+        if has_sound(s.gbuf[..n * s.bpf]) { s.heard(now) }
+    } else {
+        // after a song in a narrower format it doesn't fit: gbuf goes out as it is, as in C
+        let _ = (try s.signal.fill(s.cfg.fmt, s.pos, n, mut s.gbuf[..n * s.bpf])).is_ok()
+    }
+    (frames, false)
+}
+
+/// One cycle: the frames due by the timeline, read once from the source, then split over each member's packets. Members take turns going first,
+/// and their packets interleave, so no member's cycle-start packet is always later than another's [SPEC 11.4].
+pub fn Sender.send_cycle(mut s: Sender, now: u64) needs { World, Device, Player } {
+    let ppb = s.clk.tick(now)
+    while now >= s.next.host {
+        // a new lap takes the current offset
+        s.cur = s.next
+        s.cur_ppb = ppb
+        s.next.advance(ppb)
+    }
+    // the device plays at the DAC's pace: the ring level holds
+    if s.cfg.driver { Device.set_ppb(s.cur_ppb) }
+    let mark = eta.timeline.Mark { sample: s.cur.sample, host: s.cur.host, ppb: s.cur_ppb }
+    let all = std.num.max(mark.at(now, s.cfg.rate, s.cur.tb).saturating_sub(s.pos.to_i64()), 0).to_u64()
+    if s.limit != 0 { all = std.num.min(all, s.limit - s.pos) }
+    // what every member can carry this cycle; the rest waits for the next
+    let due = all
+    for i in 0..s.g.len() {
+        if s.g[i].st == .Streaming { due = std.num.min(due, s.g[i].ppc.to_u64() * s.g[i].cap_frames.to_u64()) }
+    }
+    let f = due.to_u32()
+    let eof = false
+    if f != 0 {
+        // after a late wake-up: the backlog the next cycles send
+        let owed = std.num.min(all - due, s.cfg.rate.to_u64()).to_u32()
+        let (got, end) = s.read_source(f, owed, now)
+        f = got
+        eof = end
+    }
+    s.send_frames(f)
+    s.cycles += 1
+    s.pos += f.to_u64()
+    s.sent_ns = now
+    if (eof && !s.playing) || (s.limit != 0 && s.pos >= s.limit) || s.stop {
+        s.finished = true
+        s.stop_group(now, true)
+    }
+}
+
+/// gbuf's first `f` frames to every member that streams.
+priv fn Sender.send_frames(mut s: Sender, f: u32) needs { World } {
+    let count = s.g.len()
+    let n: [[u32; 255]; 8] = [[0; 255]; 8]
+    let off: [u64; 8] = [0; 8]
+    let most: u64 = 0
+    for i in 0..count {
+        if s.g[i].st != .Streaming { continue }
+        let ppc = s.g[i].ppc.to_u64()
+        let _ = eta.timeline.split(f, s.g[i].cap_frames, mut n[i][..ppc])
+        most = std.num.max(most, ppc)
+    }
+    for p in 0..most {
+        for k in 0..count {
+            let i = (s.cycles + k) % count
+            if s.g[i].st != .Streaming || p >= s.g[i].ppc.to_u64() { continue }
+            let frames = n[i][p]
+            let from = off[i] * s.bpf
+            let end = eta.proto.AUDIO_HEADER + frames.to_u64() * s.bpf
+            let _ = std.slice.copy_from(mut s.abuf[eta.proto.AUDIO_HEADER..end], s.gbuf[from..])
+            let h = eta.proto.Audio {
+                generation: s.g[i].gen, frames: frames.to_u16(), seq: s.g[i].seq, flags: if p == 0 { eta.proto.CYCLE_START } else { 0 }
+                pos: (s.pos + s.lead).wrapping_sub(s.g[i].base).wrapping_add(off[i])
+            }
+            h.write(mut s.abuf)
+            s.g[i].seq = s.g[i].seq.wrapping_add(1)
+            let e = World.send(s.net, s.g[i].peer, s.abuf[..end])
+            if e != 0 { World.line("${s.who(i)}: audio send failed: ${World.errno(e)}") }
+            off[i] += frames.to_u64()
+            s.packets += 1
+        }
+    }
+}
+
+/// Frames decoded in one go for songs sent ahead.
+const PIECE: u32 = 8192
+
+/// One round of a stream of songs sent ahead: decode, and send what is due. The receiver's DAC keeps the time.
+pub fn Sender.songs_send(mut s: Sender, now: u64) needs { World, Player } {
+    if s.stop || (s.limit != 0 && s.songs.end >= s.limit && s.songs.played_out()) {
+        s.finished = true
+        s.stop_group(now, true)
+        return
+    }
+    if s.songs.over { return }
+    let room = s.songs.room()
+    if s.limit != 0 { room = std.num.min(room.to_u64(), s.limit.saturating_sub(s.songs.end)).to_u32() }
+    // another format waits until this stream has played
+    while room > 0 && Player.want() == .Some((s.songs.s.phys, s.songs.s.rate)) {
+        let k = std.num.min(room, PIECE)
+        let got = Player.read(mut s.pbuf, k)
+        let put = try s.songs.put(mut s.shape, s.pbuf, got)
+        room -= got
+        if got < k || put.is_err() { break }
+    }
+    s.songs.round(now)
+    loop {
+        let n = s.songs.packet(mut s.abuf, now)
+        if n == 0 { break }
+        let e = World.send(s.net, s.g[0].peer, s.abuf[..n])
+        if e != 0 {
+            // it is asked for again
+            World.line("eta-send: audio send failed: ${World.errno(e)}")
+            break
+        }
+        s.packets += 1
+    }
+}

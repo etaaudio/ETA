@@ -1,0 +1,360 @@
+/// The sender's side of the protocol: the SPEC 12.1 state machine for each receiver, the group they form [SPEC 11.4], the cycle and the clock
+/// loop. One thread runs it. Its files: state (what it holds), out (packets it sends), group, cycle (audio), in (packets it hears),
+/// change (receivers that come and go), settings, status (JSON), timers.
+namespace send.session
+
+const MS: u64 = 1_000_000
+const MEMBERS: u64 = 8
+/// Receivers remembered that aren't members.
+const SEEN: u64 = 16
+/// Packets in a cycle.
+const PACKETS: u64 = 255
+/// Sound after this much silence is new audio (TAKEOVER again).
+const QUIET_ANEW: u64 = 2000 * MS
+
+@derive(Copy, Eq, Show)
+pub enum St { Discovering, Ready, Probing, Opening, Streaming, Closing, Fault }
+
+pub fn St.name(s: St) -> str {
+    match s {
+        .Discovering => "DISCOVERING", .Ready => "READY", .Probing => "PROBING", .Opening => "OPENING"
+        .Streaming => "STREAMING", .Closing => "CLOSING", .Fault => "FAULT"
+    }
+}
+
+/// The program ends with this code; it has said why.
+@derive(Copy, Eq, Show)
+pub struct Quit {
+    pub code: u8
+}
+
+pub struct Settings {
+    pub iface: str
+    /// `--iface`.
+    pub given: str
+    pub udp: bool
+    pub fmt: eta.proto.Format
+    pub rate: u32
+    /// 0: what the interface carries.
+    pub max_packet: u32
+    /// For the next stream; the running one's is [[Sender.cycle_us]].
+    pub cycle_us: u32
+    /// The chosen one; `cycle_us` is another while ETA's defaults are tried [SPEC 11.7].
+    pub cycle_set: u32
+    pub dsd: eta.format.Dsd
+    /// As it was given; "": off.
+    pub feed: str
+    pub file: bool
+    pub driver: bool
+    pub player_only: bool
+    /// `--receivers`: the command line's choice.
+    pub receivers: bool
+}
+
+pub struct Output {
+    pub id: str
+    pub name: str
+    /// Bit 0: in use; bit 1: it leads.
+    pub flags: u8
+}
+
+pub struct Waiting {
+    pub id: [u8; 16]
+    pub name: str
+}
+
+/// One receiver the sender streams to: its own session. The group shares one source, one cycle and one clock.
+pub struct Member {
+    /// A receiver's NAME, or DEVICE_ID in hex; "": whoever answers first.
+    pub sel: str
+    pub st: St
+    pub paired: bool
+    /// It takes the format we send.
+    pub pair_ok: bool
+    pub ew: send.switch.EpochWatch
+    pub peer: send.net.Addr
+    pub epoch: Option<u16>
+    pub gen: u16
+    /// Recognise it by that, not by its address [SPEC 11.1].
+    pub id: Option<[u8; 16]>
+    pub caps_max_packet: u32
+    /// 0: not agreed.
+    pub max_packet: u32
+    pub probe_size: u32
+    /// It refused another cycle: from before revision 1.6 [SPEC 9.1].
+    pub only_500: bool
+    pub tries: u32
+    pub timer: u64
+    pub next_hello: u64
+    pub last_status: u64
+    pub retry_at: u64
+    pub status_armed: bool
+    pub busy_said: bool
+    /// It has had our audio, or another sender's took it: no TAKEOVER until ours starts anew.
+    pub yielded: bool
+    pub ppc: u32
+    pub cap_frames: u32
+    pub seq: u32
+    /// What its OPEN said.
+    pub rate: u32
+    pub fmt: eta.proto.Format
+    /// The group position at its OPEN_OK: its wire position 0.
+    pub base: u64
+    pub join_at: u64
+    /// Of its last STATUS: the state, the stream it plays, and its counters: gaps, late, too far, underruns, two more.
+    pub rstate: u8
+    pub rgen: u16
+    pub counters: [u32; 6]
+    pub underruns_seen: u32
+    pub rx_running: bool
+    /// SYNC_LAG [SPEC 10.3].
+    pub have_lag: bool
+    pub lag_ns: i32
+    pub slips: u32
+    pub lag_at: u64
+    pub caps: Vec<eta.format.Cap>
+    /// Those its DAC didn't open with since [SPEC 9.1].
+    pub refused: Vec<eta.format.Cap>
+    /// Its USB block; 0: it doesn't say.
+    pub block_us: u32
+    pub block_auto: bool
+    pub block_most: u32
+    /// What it can store [SPEC 10.4].
+    pub ahead_bytes: u64
+    /// The level it asks for, and the smallest it can do; 0: 50 ms.
+    pub buffer_us: u32
+    pub buffer_min_us: u32
+    pub name: str
+    pub dac: str
+    pub last_error: str
+    pub outputs: Vec<Output>
+    /// Senders that wait to pair.
+    pub waiting: Vec<Waiting>
+    /// 0 while it answers [SPEC 11.6].
+    pub gone_since: u64
+    /// Seconds it didn't while another member did.
+    pub silent: u32
+    /// It joined by itself [SPEC 11.8]; and we said so.
+    pub aut: bool
+    pub told: bool
+    pub w: send.switch.SyncWatch
+    pub f: send.switch.FailLog
+}
+
+pub fn Member.new(sel: str) -> Member {
+    Member {
+        sel: sel.clone(), st: .Discovering, paired: false, pair_ok: false, ew: send.switch.EpochWatch.new(), peer: send.net.NOBODY
+        epoch: .None, gen: 0, id: .None, caps_max_packet: 0, max_packet: 0, probe_size: 0, only_500: false, tries: 0, timer: 0
+        next_hello: 0, last_status: 0, retry_at: 0, status_armed: false, busy_said: false, yielded: false, ppc: 0, cap_frames: 0
+        seq: 0, rate: 0, fmt: .S16, base: 0, join_at: 0, rstate: 0, rgen: 0, counters: [0; 6], underruns_seen: 0, rx_running: false
+        have_lag: false, lag_ns: 0, slips: 0, lag_at: 0, caps: [], refused: [], block_us: 0, block_auto: false, block_most: 0
+        ahead_bytes: 0, buffer_us: 0, buffer_min_us: 0, name: "", dac: "", last_error: "", outputs: [], waiting: [], gone_since: 0
+        silent: 0, aut: false, told: false, w: send.switch.SyncWatch.new(), f: send.switch.FailLog.new()
+    }
+}
+
+/// A receiver that answered HELLO but isn't a member.
+pub struct Seen {
+    /// DEVICE_ID in hex, else its address.
+    pub text: str
+    pub id: Option<[u8; 16]>
+    pub name: str
+    pub at: u64
+    pub since: u64
+    pub busy: bool
+    pub busy_at: u64
+    pub addr: send.net.Addr
+}
+
+pub struct Sender {
+    pub cfg: Settings
+    pub g: Vec<Member>
+    pub net: send.net.Net
+    pub shape: eta.feed.Shape
+    pub signal: eta.testsignal.Signal
+    /// `--file`: all of it, and how far it is read.
+    pub src: Vec<u8>
+    pub src_at: u64
+    /// SIGINT or SIGTERM.
+    pub stop: bool
+    pub epoch: u16
+    pub next_gen: u16
+    pub finished: bool
+    pub id: [u8; 16]
+    pub next_hello: u64
+    pub next_report: u64
+    /// 0: never.
+    pub give_up: u64
+    pub next_sync: u64
+    /// The cycle runs.
+    pub streaming: bool
+    /// What the OPENs said: the same for all, and fixed until they end [SPEC 8.2].
+    pub cycle: u32
+    pub mode: Mode
+    /// A member's OPEN_OK while the group waits for the others; 0: none yet.
+    pub first_ok: u64
+    /// Turns the send order [SPEC 11.4].
+    pub cycles: u64
+    /// Bytes in a frame.
+    pub bpf: u64
+    /// Group positions; `limit` 0: no end.
+    pub pos: u64
+    pub limit: u64
+    /// The wire positions run this far ahead of `pos`: a larger buffer at the receivers [SPEC 11.8].
+    pub lead: u64
+    /// The buffer this stream was started at, or grown to.
+    pub level_us: u32
+    /// The leader's lag follows a growth slowly: until [[GROW_HOLD]] after it the others get `hold_ns`.
+    pub grown_at: u64
+    pub hold_ns: i32
+    /// When the frames before `pos` left.
+    pub sent_ns: u64
+    pub cur: eta.timeline.Lap
+    pub next: eta.timeline.Lap
+    pub cur_ppb: i64
+    pub saved_ppb: i64
+    pub saved_integral: f64
+    pub clk: eta.clock.Clock
+    /// The member whose DAC the clock follows.
+    pub leader: Option<u64>
+    pub packets: u64
+    pub late_cycles: u64
+    pub dropped: u64
+    /// Formats every member with a DAC lists, but for those they all refused.
+    pub caps: Vec<eta.format.Cap>
+    /// They list any at all.
+    pub listed: bool
+    /// The device plays in another format: open anew.
+    pub reformat: bool
+    pub drv_playing: bool
+    /// The device plays at a rate the DAC doesn't take.
+    pub fmt_wait: bool
+    /// The device's at the last look; 0: not known.
+    pub drv_rate: u32
+    pub drv_check_at: u64
+    pub drv_idle_since: u64
+    /// When the source last had sound (0: not since it started), and the start of this run of it.
+    pub last_sound: u64
+    pub sound_since: u64
+    /// Between streams: the source is read up to here.
+    pub peek_last: u64
+    pub last_error: str
+    /// The first member's last_error at the last status.
+    pub rx_said: str
+    pub next_publish: u64
+    pub seen: Vec<Seen>
+    /// HELLO rounds without ours, and since when; 0 while it answers [SPEC 11.5].
+    pub lost_rounds: u32
+    pub lost_at: u64
+    /// The receivers played to.
+    pub known: send.switch.Known
+    /// Not joined again until chosen: taken out by hand; fell out of sync.
+    pub out: send.switch.Known
+    pub failed: send.switch.Known
+    /// Told last: this one didn't join, at this rate; 1: the playing one can't be followed.
+    pub cant: [u8; 16]
+    pub cant_rate: u32
+    pub wifi: bool
+    /// How the receiver was reached last.
+    pub on_wifi: send.switch.Path
+    /// The receiver this one took the place of.
+    pub switched_from: str
+    pub switched_at: u64
+    /// `autoswitch off`.
+    pub no_switch: bool
+    pub gone: send.switch.GoneList
+    pub next_gone: u64
+    pub next_ask: u64
+    /// The user chose the receivers.
+    pub chosen: bool
+    pub trial: send.switch.Trial
+    /// What we did by ourselves, for the apps.
+    pub notice: str
+    pub notice_at: u64
+    /// The stream carries the file player's audio, in this decoded format.
+    pub playing: bool
+    pub pfmt: eta.format.Phys
+    /// Songs sent ahead [SPEC 10.4]: one receiver, the file player.
+    pub ahead: bool
+    /// Frames the last OPEN asked for.
+    pub ahead_ask: u32
+    pub songs: send.songs.Songs
+    /// READY since, not knowing yet where the DAC stopped.
+    pub songs_wait: u64
+    /// `interface auto`.
+    pub if_auto: bool
+    /// A receiver answered last; the next look; the cable was asked last.
+    pub if_heard: u64
+    pub if_next: u64
+    pub if_ask: u64
+    /// On Wi-Fi: is the receiver there?
+    pub cable: Option<send.net.Net>
+    pub cable_name: str
+    pub cable_turn: u64
+    /// An update file on its way to the receiver, or its switch to the other system.
+    pub upd: send.update.Run
+    pub upd_was: send.update.Stage
+    pub osw: send.update.Other
+    pub osw_was: send.update.Phase
+    pub next_look: u64
+    /// From its CAPS, checked; "": it can't be updated.
+    pub rx_system: str
+    pub rx_version: str
+    pub rx_no_way_back: bool
+    pub rx_other: str
+    /// `play album-queue`, as logged and saved last.
+    pub queue: bool
+    /// Songs in the receiver are sent again for a new crossfeed then; 0: no.
+    pub again: u64
+    pub asked: Requests
+    /// Packets being made, a list of a CAPS, a cycle's sound, and that before it is shaped.
+    priv cbuf: Vec<u8>
+    priv abuf: Vec<u8>
+    priv list: Vec<u8>
+    priv gbuf: Vec<u8>
+    priv pbuf: Vec<u8>
+    priv json: std.bytes.Bytes
+    priv peers: std.bytes.Bytes
+    priv track: std.bytes.Bytes
+}
+
+/// Formats a CAPS can list.
+const CAPS_MAX: u64 = 64
+
+pub fn Sender.new(move cfg: Settings, seed: u64, id: [u8; 16], epoch: u16, next_gen: u16) -> Sender {
+    let bits = match cfg.fmt { .S16 => 16, .S32 => 32, _ => 24 }
+    let lap = eta.timeline.Lap.start(0, 1, 1, .{ numer: 1, denom: 1 })
+    let g: Vec<Member> = Vec.with_capacity(MEMBERS)
+    g.push(Member.new(""))
+    Sender {
+        bpf: cfg.fmt.frame_bytes()
+        cycle: 0
+        clk: eta.clock.Clock.new(cfg.rate, 0, 0.0)
+        cfg, g, id, epoch, next_gen, net: send.net.Net.none(false), shape: eta.feed.Shape.new(), signal: .{ seed, start: 0, bits }
+        src: [], src_at: 0, stop: false, finished: false, next_hello: 0, next_report: 0, give_up: 0, next_sync: 0, streaming: false
+        mode: .Normal, first_ok: 0, cycles: 0, pos: 0, limit: 0, lead: 0, level_us: 0, grown_at: 0, hold_ns: 0, sent_ns: 0
+        cur: lap, next: lap, cur_ppb: 0, saved_ppb: 0, saved_integral: 0.0, leader: .None, packets: 0, late_cycles: 0, dropped: 0
+        caps: Vec.with_capacity(CAPS_MAX), listed: false, reformat: false, drv_playing: false, fmt_wait: false, drv_rate: 0, drv_check_at: 0
+        drv_idle_since: 0, last_sound: 0, sound_since: 0, peek_last: 0, last_error: "", rx_said: "", next_publish: 0
+        seen: Vec.with_capacity(SEEN), lost_rounds: 0, lost_at: 0, known: send.switch.Known.new(), out: send.switch.Known.new()
+        failed: send.switch.Known.new(), cant: [0; 16], cant_rate: 0, wifi: false, on_wifi: .Unknown, switched_from: "", switched_at: 0
+        no_switch: false, gone: send.switch.GoneList.new(), next_gone: 0, next_ask: 0, chosen: false, trial: .Off, notice: "", notice_at: 0
+        playing: false, pfmt: .S16, ahead: false, ahead_ask: 0, songs: send.songs.Songs.new(), songs_wait: 0, if_auto: false, if_heard: 0
+        if_next: 0, if_ask: 0, cable: .None, cable_name: "", cable_turn: 0, upd: send.update.Run.new(), upd_was: .None
+        osw: send.update.Other.new(), osw_was: .None, next_look: 0, rx_system: "", rx_version: "", rx_no_way_back: false, rx_other: ""
+        queue: true, again: 0, asked: Requests.new()
+        cbuf: Vec.filled(eta.proto.MAX_PACKET, 0), abuf: Vec.filled(eta.proto.MAX_PACKET, 0), list: Vec.filled(eta.proto.MAX_PACKET, 0)
+        // one cycle at most, or a piece of a song sent ahead
+        gbuf: Vec.filled(PACKETS * eta.proto.MAX_PACKET, 0), pbuf: Vec.filled(2 * PACKETS * eta.proto.MAX_PACKET, 0)
+        json: std.bytes.Bytes.with_capacity(16384), peers: std.bytes.Bytes.with_capacity(8192), track: std.bytes.Bytes.with_capacity(2048)
+    }
+}
+
+/// A clock's distance; 0 if `then` is ahead.
+priv fn since(now: u64, then: u64) -> u64 { now.saturating_sub(then) }
+
+/// The program ends, saying why.
+pub fn quit(code: u8, why: str) -> Quit needs { World } {
+    World.line("eta-send: $why")
+    Quit { code }
+}

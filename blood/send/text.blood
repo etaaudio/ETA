@@ -1,0 +1,80 @@
+/// Texts as they come from the network or a user, and as they go into a log line or JSON.
+namespace send.text
+
+/// `b` up to its first NUL and `cap` - 1 bytes at most, as a C string of that size kept it. '?' for what isn't UTF-8, also a letter cut in half.
+pub fn cut(b: [u8], cap: u64) -> str {
+    let out = ""
+    let n = std.num.min(b.len(), cap - 1)
+    let i: u64 = 0
+    while i < n && b[i] != 0 {
+        let k = if b[i] >= 0x80 { eta.proto.utf8_len(b[..n], i) } else { 1 }
+        out.push(if k == 0 { "?" } else { std.text.from_utf8_slice(b[i..i + k]) ?? "?" })
+        i += std.num.max(k, 1)
+    }
+    out
+}
+
+/// A JSON string of `cap` - 1 bytes at most. UTF-8 is kept; '?' for control characters and what isn't UTF-8.
+pub fn quote(mut out: std.bytes.Bytes, cap: u64, b: [u8]) {
+    out.push_byte('"')
+    let k: u64 = 1
+    let i: u64 = 0
+    while i < b.len() && k + 3 < cap {
+        let c = b[i]
+        let n = if c >= 0x80 { eta.proto.utf8_len(b, i) } else { 0 }
+        if c == '"' || c == '\\' {
+            out.push_byte('\\')
+            out.push_byte(c)
+            k += 2
+        } else if n != 0 && k + n + 2 < cap {
+            out.push_bytes(b[i..i + n])
+            k += n
+            i += n - 1
+        } else {
+            out.push_byte(if c >= 0x20 && c < 0x7F { c } else { '?' })
+            k += 1
+        }
+        i += 1
+    }
+    out.push_byte('"')
+}
+
+/// With `d` decimals, as C's %.*f.
+pub fn fixed(x: f64, d: u8) -> str {
+    let s = ""
+    std.text.push_f64_ties_even(mut s, x, d)
+    s
+}
+
+/// The same with its sign, as C's %+.*f.
+pub fn signed(x: f64, d: u8) -> str {
+    let s = fixed(x, d)
+    if s.starts_with("-") { s } else { "+$s" }
+}
+
+/// Six digits at the most, as C's %g.
+pub fn short(x: f64) -> str {
+    let s = ""
+    std.text.push_f64_sci(mut s, x, 5)
+    let parts = s.split("e")
+    if parts.len() != 2 { return s }
+    let power = (try std.num.parse_i64(parts[1].replace("+", ""))).ok() ?? 0
+    if power < -4 || power > 5 {
+        let p = if power < 0 { -power } else { power }
+        return "${cut_zeros(parts[0])}${if power < 0 { "e-" } else { "e+" }}${if p < 10 { "0" } else { "" }}$p"
+    }
+    cut_zeros(fixed(x, (5 - power).to_u8()))
+}
+
+priv fn cut_zeros(s: str) -> str {
+    if !s.contains(".") { return s.clone() }
+    let n = s.len()
+    while n > 0 && s.byte(n - 1) == '0' { n -= 1 }
+    if s.byte(n - 1) == '.' { n -= 1 }
+    s[..n].clone()
+}
+
+/// 32 hex digits.
+pub fn hex(id: [u8; 16]) -> str { std.enc.hex_str(id) }
+
+pub fn on_off(on: bool) -> str { if on { "on" } else { "off" } }

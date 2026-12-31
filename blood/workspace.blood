@@ -1,4 +1,4 @@
 Workspace {
-    members: ["eta", "eta/disk", "eta/decode", "eta/wma", "rx", "rx/main", "library", "radio", "oracle", "oracle/library", "oracle/wma"]
+    members: ["eta", "eta/disk", "eta/decode", "eta/wma", "rx", "rx/main", "send", "send/program", "library", "radio", "oracle", "oracle/library", "oracle/wma"]
     toolchain: "0.0.28"
 }

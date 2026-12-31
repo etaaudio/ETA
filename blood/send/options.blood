@@ -1,0 +1,206 @@
+/// The command line: long options as C's getopt_long reads them, so also `--opt=value` and any beginning of a name that fits only one.
+namespace send.options
+
+pub struct Options {
+    pub iface: str
+    pub file: Option<str>
+    pub fmt: Option<eta.proto.Format>
+    pub rate: u32
+    /// 0: what the interface carries.
+    pub max_packet: u32
+    /// `--cycle`; `.None`: the one saved, else 500 us.
+    pub cycle_us: Option<u32>
+    /// 0: no end.
+    pub seconds: f64
+    pub seed: u64
+    pub udp: bool
+    pub driver: bool
+    pub device_id_file: Option<str>
+    pub status_socket: Option<str>
+    pub player_only: bool
+    pub receivers: Option<str>
+}
+
+/// For stderr; the exit code is 2.
+pub struct Refused {
+    pub text: str
+}
+
+priv struct Known {
+    name: str
+    value: bool
+}
+
+/// The last three are Windows': known here too, so that they make other names ambiguous as they always did, and then refused.
+const KNOWN: [Known; 17] = [
+    .{ name: "iface", value: true }, .{ name: "format", value: true }, .{ name: "rate", value: true }
+    .{ name: "max-packet", value: true }, .{ name: "cycle", value: true }, .{ name: "seconds", value: true }
+    .{ name: "testsignal", value: true }, .{ name: "file", value: true }, .{ name: "udp", value: false }
+    .{ name: "loopback", value: true }, .{ name: "list-outputs", value: false }, .{ name: "list-interfaces", value: false }
+    .{ name: "driver", value: false }, .{ name: "device-id-file", value: true }, .{ name: "status-socket", value: true }
+    .{ name: "player", value: false }, .{ name: "receivers", value: true }
+]
+
+pub const USAGE: str = """
+    usage: eta-send --iface <if> --format S16_LE|S24_3LE|S24_LE|S32_LE --rate <Hz> [--cycle <us>]
+                    [--udp] [--max-packet <bytes>] [--seconds <n>] [--testsignal <seed> | --file <raw>]
+      --udp:  the IPv6 link-local UDP binding (SPEC 2.5; no privileges) instead of raw Ethernet.
+      --receivers <name|id>,...: play to these receivers in sync (SPEC 11.4), the first leading
+              the clock; a NAME, or 8+ hex digits of a DEVICE_ID. Default: the first to answer.
+      --file: a stereo PCM WAV (format and rate come from it), or headerless interleaved
+              stereo in the --format given. Default source: test signal, seed 1.
+      --device-id-file <path>: where this sender keeps its DEVICE_ID (SPEC 11.1); made on first
+              use. Default $$XDG_STATE_HOME/eta/device_id (~/.local/state/eta/device_id).
+      --driver: send what apps play to the "eta" ALSA device (the ETA loopback card,
+              snd-aloop id=ETA), bit-perfect for integer formats.
+      --status-socket <path>: where eta-tui finds this sender (default: the service's
+              /run/eta-send/eta-send.sock, %LOCALAPPDATA%\\ETA\\eta-send.sock on Windows).
+              eta-tui plays files through it: eta-tui play <files or folders>.
+      --player: no other source: send only what eta-tui plays (no --format or --rate).
+      --iface auto: the connected network the system uses; another when no receiver answers there.
+    """
+
+priv fn refuse(text: str) -> Refused { Refused { text: "$text\n" } }
+
+/// `text`, then how to use it.
+priv fn misused(text: str) -> Refused { Refused { text: "eta-send: $text\n$USAGE\n" } }
+
+/// C's strtoull: what a number begins with, 0 if there is none; too large: the largest.
+pub fn number(s: str, any_base: bool) -> u64 {
+    let i: u64 = 0
+    while i < s.len() && (s.byte(i) == ' ' || (s.byte(i) >= 9 && s.byte(i) <= 13)) { i += 1 }
+    let minus = i < s.len() && s.byte(i) == '-'
+    if i < s.len() && (minus || s.byte(i) == '+') { i += 1 }
+    let base: u64 = 10
+    if any_base && i < s.len() && s.byte(i) == '0' {
+        base = 8
+        if i + 2 < s.len() && (s.byte(i + 1) == 'x' || s.byte(i + 1) == 'X') && std.enc.hex_nibble(s.byte(i + 2)).is_some() {
+            base = 16
+            i += 2
+        }
+    }
+    let v: u64 = 0
+    while i < s.len() {
+        let .Some(d) = std.enc.hex_nibble(s.byte(i)) else { break }
+        if d.to_u64() >= base { break }
+        if v > (std.u64.MAX - d.to_u64()) / base { return std.u64.MAX }
+        v = v * base + d.to_u64()
+        i += 1
+    }
+    if minus { v.wrapping_neg() } else { v }
+}
+
+/// Its low 32 bits, as C keeps them.
+pub fn word(s: str) -> u32 { (number(s, false) & 0xFFFF_FFFF).to_u32() }
+
+/// C's strtod for a decimal number: what `s` begins with, 0 if it is none.
+/// ponytail: no hex, "inf" or "nan"; nobody writes seconds that way.
+pub fn real(s: str) -> f64 {
+    let t = s.trim()
+    let n = t.len()
+    while n > 0 {
+        if t.is_char_boundary(n) && t.byte(n - 1) <= '9' && (try std.num.parse_f64(t[..n])) is .Ok(v) { return v }
+        n -= 1
+    }
+    0.0
+}
+
+priv fn format_of(s: str) -> Option<eta.proto.Format> {
+    match s { "S16_LE" => .Some(.S16), "S24_3LE" => .Some(.S24Packed), "S24_LE" => .Some(.S24), "S32_LE" => .Some(.S32), _ => .None }
+}
+
+/// The one option that `name` is, or begins. `typed`: with its dashes and what follows a "=".
+priv fn find(name: str, typed: str) -> u64 fails { Refused } {
+    let fit: Vec<u64> = []
+    for i in 0..KNOWN.len() {
+        if KNOWN[i].name == name { return i }
+        if KNOWN[i].name.starts_with(name) { fit.push(i) }
+    }
+    if fit.is_empty() { fail misused("unrecognized option '$typed'") }
+    if fit.len() > 1 {
+        let all = ""
+        for i in fit { all.push(" '--${KNOWN[i].name}'") }
+        fail misused("option '$typed' is ambiguous; possibilities:$all")
+    }
+    fit[0]
+}
+
+/// `args`: without the program's name.
+pub fn parse(args: [str]) -> Options fails { Refused } {
+    let o = Options {
+        iface: "", file: .None, fmt: .None, rate: 0, max_packet: 0, cycle_us: .None, seconds: 0.0, seed: 1, udp: false, driver: false
+        device_id_file: .None, status_socket: .None, player_only: false, receivers: .None
+    }
+    let usage = false
+    // also with an empty name, which then can't be opened
+    let named = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a == "--" {
+            usage = usage || i < args.len()
+            break
+        }
+        // no such thing here; said after what else is wrong
+        if !a.starts_with("-") || a == "-" {
+            usage = true
+            continue
+        }
+        if !a.starts_with("--") { fail misused("invalid option -- '${if a.is_char_boundary(2) { a[1..2] } else { "?" }}'") }
+        let at = (try a.find("=")).ok()
+        let name = if at is .Some(e) { a[2..e] } else { a[2..] }
+        let k = find(name, a)?
+        let full = KNOWN[k].name
+        let v = ""
+        if at is .Some(e) {
+            if !KNOWN[k].value { fail misused("option '--$full' doesn't allow an argument") }
+            v = a[e + 1..].clone()
+        } else if KNOWN[k].value {
+            if i == args.len() { fail misused("option '--$full' requires an argument") }
+            v = args[i].clone()
+            i += 1
+        }
+        match full {
+            "iface" => {
+                o.iface = v
+                named = true
+            }
+            "rate" => o.rate = word(v)
+            "max-packet" => o.max_packet = word(v)
+            "cycle" => {
+                let us = word(v)
+                if !eta.proto.cycle_ok(us) { fail refuse("eta-send: --cycle must be 125 us, or 250..4000 in steps of 250") }
+                o.cycle_us = .Some(us)
+            }
+            "seconds" => o.seconds = real(v)
+            "testsignal" => o.seed = number(v, true)
+            "file" => o.file = .Some(v)
+            "udp" => o.udp = true
+            "receivers" => o.receivers = .Some(v)
+            "device-id-file" => o.device_id_file = .Some(v)
+            "driver" => o.driver = true
+            "status-socket" => o.status_socket = .Some(v)
+            "player" => o.player_only = true
+            "format" => {
+                if format_of(v) is .Some(f) { o.fmt = .Some(f) }
+                if o.fmt.is_none() {
+                    let what = if v.contains("DSD") || v.contains("DOP") { "comes with DSD support (M6)" } else { "unknown" }
+                    fail refuse("eta-send: format $v $what")
+                }
+            }
+            _ => fail Refused { text: "$USAGE\n" }
+        }
+    }
+    let source = (o.fmt.is_some() && o.rate != 0) || o.file.is_some() || o.driver || o.player_only
+    if usage || !named || !source { fail Refused { text: "$USAGE\n" } }
+    if o.player_only && o.fmt.is_none() {
+        // until a track sets them
+        o.fmt = .Some(.S16)
+        o.rate = 44100
+    }
+    if o.max_packet != 0 && (o.max_packet < 64 || o.max_packet.to_u64() > eta.proto.MAX_PACKET) {
+        fail refuse("eta-send: --max-packet must be 64..${eta.proto.MAX_PACKET}")
+    }
+    o
+}

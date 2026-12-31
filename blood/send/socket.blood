@@ -1,0 +1,314 @@
+/// The status socket: eta-tui, ETA Player and scripts ask what this sender does and tell it what to do, one line for each connection.
+/// Commands for the main loop wait in [[Board]] until it looks.
+namespace send.socket
+
+/// `play files` with 200 long paths.
+const LINE_MAX: u64 = 1 << 20
+/// The largest update file.
+const UPDATE_MAX: u64 = 256 << 20
+const NOT_READY: str = "{\"ok\":false,\"error\":\"not ready\"}"
+const OK: str = "{\"ok\":true}"
+const WAIT: str = "{\"ok\":false,\"error\":\"the receiver is being updated: wait until that is done\"}"
+
+/// Between the main loop and the socket's thread.
+pub struct Board {
+    /// Replies, ready to send.
+    priv status: std.bytes.Bytes
+    priv peers: std.bytes.Bytes
+    priv interfaces: std.bytes.Bytes
+    priv asked: send.session.Requests
+    /// `interface` as chosen and the one in use; "": none.
+    priv mode: str
+    priv name: str
+    priv offer: send.session.Offer
+}
+
+pub fn Board.new() -> Board {
+    let nobody = send.update.Target { system: "", version: "", dac: false, epoch: 0, room: 0 }
+    Board {
+        status: std.bytes.Bytes.with_capacity(16384), peers: std.bytes.Bytes.with_capacity(8192), interfaces: std.bytes.Bytes.with_capacity(1024)
+        asked: send.session.Requests.new(), mode: "", name: ""
+        offer: .{ no: .Some("No receiver is connected."), to: nobody, other: "", running: false, switching: false }
+    }
+}
+
+/// The main loop's side.
+pub layer Main(b: view std.sync.Shared<std.sync.Mutex<Board>>): send.session.Board {
+    fn publish(status: [u8], peers: [u8], interfaces: [u8]) {
+        b.with_mutex { x =>
+            put(mut x.status, status)
+            put(mut x.peers, peers)
+            put(mut x.interfaces, interfaces)
+        }
+    }
+    fn take(mut r: send.session.Requests) {
+        b.with_mutex { x =>
+            // until the next offer says so
+            if x.asked.update.is_some() || x.asked.start.is_some() { x.offer.running = true }
+            r = std.mem.replace(mut x.asked, send.session.Requests.new())
+        }
+    }
+    fn interface(mode: str, name: str) {
+        b.with_mutex { x =>
+            x.mode = mode.clone()
+            x.name = name.clone()
+        }
+    }
+    fn offer(move o: send.session.Offer) { b.with_mutex { x => x.offer = move o } }
+}
+
+priv fn put(mut to: std.bytes.Bytes, from: [u8]) {
+    to.clear()
+    to.push_bytes(from)
+}
+
+priv fn refused(why: str) -> str { "{\"ok\":false,\"error\":\"$why\"}" }
+
+/// Where eta-tui finds this sender.
+pub fn default_path() -> str needs { send.os.Libc, std.sys.Env } {
+    let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if send.os.Libc.geteuid() == 0 || dir == "" { "/run/eta-send/eta-send.sock" } else { "$dir/eta-send.sock" }
+}
+
+/// The socket; -1: there is none, and why is said. It works without it.
+pub fn listen(path: str) -> i32 needs { send.os.Libc, send.os.Files, std.sys.Fs } {
+    if path.len() >= 108 {
+        send.os.say("eta-send: status socket path too long")
+        return -1
+    }
+    let slash: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { slash = i }
+    }
+    // /run/eta-send outside the service
+    if slash > 0 { let _ = (try std.sys.Fs.create_dir_mode(path[..slash], 0o755)).is_ok() }
+    // of a previous run
+    let _ = (try std.sys.Fs.remove(path)).is_ok()
+    match send.os.listen_unix(path) {
+        .Ok(fd) => {
+            let e = send.os.socket_mode(path)
+            if e != 0 { send.os.say("chown status socket: ${send.os.strerror(e)}") }
+            fd
+        }
+        .Err(e) => {
+            send.os.say("eta-send: status socket $path: ${send.os.strerror(e)} (eta-tui won't connect)")
+            -1
+        }
+    }
+}
+
+pub linear struct Serve {
+    priv fd: i32
+    priv board: std.sync.Shared<std.sync.Mutex<Board>>
+    priv player: std.sync.Shared<std.sync.Mutex<send.player.Player>>
+}
+
+/// The thread: one client after the other.
+pub fn serve(move a: Serve) needs { send.os.Libc, send.os.Files, std.sys.Fs } {
+    let line = std.bytes.Bytes.with_capacity(65536)
+    // for as long as the program runs
+    while a.fd >= 0 {
+        let .Some(c) = send.os.accept(a.fd) else {
+            send.os.nap(100_000_000)
+            continue
+        }
+        let who = send.os.client(c)
+        line.clear()
+        send.os.read_line(c, mut line, LINE_MAX)
+        let reply = a.reply(send.text.cut(line, LINE_MAX), who)
+        send.os.answer(c, "$reply\n")
+    }
+    a.end()
+}
+
+pub fn Serve.new(fd: i32, move board: std.sync.Shared<std.sync.Mutex<Board>>, move player: std.sync.Shared<std.sync.Mutex<send.player.Player>>) -> Serve {
+    Serve { fd, board, player }
+}
+
+pub fn Serve.end(move a: Serve) {
+    let Serve { board, player, .. } = move a
+    board.release_mutex()
+    player.release_mutex_with { move p => p.end() }
+}
+
+/// Every command, byte for byte as docs/status-socket.md has it.
+pub fn Serve.reply(a: Serve, cmd: str, who: Option<send.player.Who>) -> str needs { send.os.Libc, send.os.Files, std.sys.Fs } {
+    match cmd {
+        "status" => return a.board.with_mutex { b => ready(b.status) }
+        "peers" => return a.board.with_mutex { b => ready(b.peers) }
+        "interfaces" => {
+            let (mode, name) = a.board.with_mutex { b => (b.mode.clone(), b.name.clone()) }
+            return if mode == "" { a.board.with_mutex { b => ready(b.interfaces) } } else { interfaces_json(mode, name) }
+        }
+        _ => {}
+    }
+    if cmd.starts_with("rx update ") || cmd.starts_with("rx update-check ") || cmd.starts_with("rx switch ") { return a.upgrade(cmd, who) }
+    if a.board.with_mutex({ b => b.updating() }) { return WAIT }
+    if cmd.starts_with("play ") && !cmd.starts_with("play feed ") { return a.player.with_mutex { p => p.command(cmd, who) } }
+    // looked for before the lock: the main loop never waits for that
+    let there = !cmd.starts_with("interface ") || a.has_interface(cmd[10..])
+    let why = a.board.with_mutex { b => ask(mut b.asked, cmd, there) }
+    if why is .Some(w) { refused(w) } else { OK }
+}
+
+priv fn Board.updating(b: Board) -> bool { b.offer.running || b.asked.update.is_some() || b.asked.start.is_some() }
+
+priv fn ready(b: std.bytes.Bytes) -> str { if b.is_empty() { NOT_READY } else { b.clone().into_str_lossy() } }
+
+/// Into the requests; or why not. `there`: the interface it names exists.
+priv fn ask(mut r: send.session.Requests, cmd: str, there: bool) -> Option<str> {
+    if after(cmd, "play feed ") is .Some(v) {
+        let .Ok(f) = try eta.feed.parse(v) else { return .Some("crossfeed: off, or dB, Hz and microseconds") }
+        r.feed = .Some(if f is .Some(x) { "${send.text.short(x.db)} ${send.text.short(x.hz)} ${send.text.short(x.us)}" } else { "off" })
+        return .None
+    }
+    if after(cmd, "cycle ") is .Some(v) {
+        let us = send.options.word(v)
+        if !eta.proto.cycle_ok(us) { return .Some("cycle must be 125 us, or 250..4000 in steps of 250") }
+        r.cycle_us = .Some(us)
+        return .None
+    }
+    if after(cmd, "rx ") is .Some(v) { return ask_receiver(mut r, v) }
+    if cmd == "group" || cmd.starts_with("group ") {
+        let l = after(cmd, "group ") ?? ""
+        if l.len() >= 528 || l.split(",").len() > 8 { return .Some("group: at most 8 receivers, comma-separated") }
+        r.group = .Some(l)
+        return .None
+    }
+    if after(cmd, "dsd ") is .Some(v) {
+        let d: Option<eta.format.Dsd> = match v { "auto" => .Some(.Auto), "native" => .Some(.Native), "dop" => .Some(.Dop), "pcm" => .Some(.Pcm), _ => .None }
+        if d.is_none() { return .Some("dsd takes auto, native, dop or pcm") }
+        r.dsd = d
+        return .None
+    }
+    if after(cmd, "dither ") is .Some(v) {
+        let d: Option<eta.feed.DitherMode> = match v { "auto" => .Some(.Auto), "on" => .Some(.On), "off" => .Some(.Off), _ => .None }
+        if d.is_none() { return .Some("dither takes auto, on or off") }
+        r.dither = d
+        return .None
+    }
+    if after(cmd, "interface ") is .Some(v) {
+        if !there { return .Some("no network interface of that name (interfaces lists them)") }
+        r.interface = .Some(v)
+        return .None
+    }
+    match cmd {
+        "unpair" => r.unpair = true
+        "sender normal" => r.mode = .Some(.Normal)
+        "sender priority" => r.mode = .Some(.Priority)
+        "sender standby" => r.mode = .Some(.Standby)
+        "autoswitch on" => r.auto_switch = .Some(true)
+        "autoswitch off" => r.auto_switch = .Some(false)
+        "ahead on" => r.ahead = .Some(true)
+        "ahead off" => r.ahead = .Some(false)
+        _ => return .Some(if cmd.starts_with("pair ") { "pair from the receiver: eta-tui there, key p" } else { "unknown command" })
+    }
+    .None
+}
+
+/// `rx <what>`: what the receiver is asked to do.
+priv fn ask_receiver(mut r: send.session.Requests, cmd: str) -> Option<str> {
+    if after(cmd, "buffer ") is .Some(v) {
+        let us = eta.proto.buffer_parse(v)
+        if us.is_none() { return .Some("buffer must be 10..500 ms, or less if the receiver can (1.5)") }
+        r.buffer_us = us
+        return .None
+    }
+    if after(cmd, "usb ") is .Some(v) {
+        let us = eta.proto.block_parse(v)
+        if us.is_none() { return .Some("rx usb takes auto, 0.125, 0.25, 0.5, 1, 2, 5 or 10 (ms)") }
+        r.block_us = us
+        return .None
+    }
+    if after(cmd, "output ") is .Some(v) {
+        // several DACs in sync
+        let n: u64 = 0
+        let ok = v.len() < 264
+        for id in v.split(" ") {
+            if id == "" { continue }
+            ok = ok && id.len() <= 64
+            n += 1
+        }
+        if !ok || n < 1 || n > 4 { return .Some("rx output: 1 to 4 ids from rx_outputs, space-separated") }
+        r.outputs = .Some(v)
+        return .None
+    }
+    if after(cmd, "pair ") is .Some(v) {
+        let id: [u8; 16] = [0; 16]
+        if v.len() != 32 || (try std.enc.hex_decode(v, mut id)).is_err() { return .Some("bad sender id") }
+        r.pair = .Some(id)
+        return .None
+    }
+    .Some("unknown command")
+}
+
+/// What follows `word`.
+priv fn after(cmd: str, word: str) -> Option<str> { if cmd.starts_with(word) { .Some(cmd[word.len()..].clone()) } else { .None } }
+
+/// `rx update <file>`, `rx update-check <file>` and `rx switch <system>`.
+priv fn Serve.upgrade(a: Serve, cmd: str, who: Option<send.player.Who>) -> str needs { send.os.Files, std.sys.Fs } {
+    let (busy, no, to, other, switching) = a.board.with_mutex { b =>
+        (b.updating(), b.offer.no.clone(), b.offer.to.clone(), b.offer.other.clone(), b.offer.switching)
+    }
+    if busy { return refused(if switching { send.update.OTHER_BUSY } else { send.update.BUSY }) }
+    if no is .Some(why) { return refused(why) }
+    if after(cmd, "rx switch ") is .Some(system) {
+        if send.update.Other.new().cant(system, other) is .Some(why) { return refused(why) }
+        a.board.with_mutex { b => b.asked.start = .Some(system) }
+        return OK
+    }
+    let check = after(cmd, "rx update-check ")
+    let path = check ?? after(cmd, "rx update ") ?? ""
+    let file = match send.player.read_file(path, who, UPDATE_MAX) { .Ok(b) => b, .Err(why) => return refused(why) }
+    if check.is_some() {
+        return match send.update.check(file, to.system, to.version) {
+            .Ok(u) => "{\"ok\":true,\"system\":\"${u.system}\",\"version\":\"${u.version}\"}"
+            .Err(why) => refused(why)
+        }
+    }
+    match send.update.prepare(move file, to) {
+        // this is the only thread that starts one
+        .Ok(run) => a.board.with_mutex { b => b.asked.update = .Some(run) }
+        .Err(why) => return refused(why)
+    }
+    OK
+}
+
+/// The computer's interfaces, the one in use first, also if it is of another kind (given with --iface).
+priv fn listed(name: str) -> Vec<send.net.Interface> needs { std.sys.Fs } {
+    let l = send.interfaces.all()
+    if name == "" { return l }
+    let i: u64 = 0
+    while i < l.len() && l[i].name != name { i += 1 }
+    if i == l.len() { l.push(.{ name: name.clone(), wifi: send.interfaces.is_wifi(name), link: true, mtu: 0 }) }
+    l.swap(0, i)
+    l
+}
+
+priv fn Serve.has_interface(a: Serve, name: str) -> bool needs { std.sys.Fs } {
+    let now = a.board.with_mutex { b => b.name.clone() }
+    if name == "auto" { return true }
+    for x in listed(now) {
+        if x.name == name { return true }
+    }
+    false
+}
+
+/// Asked of the system here, not in the main loop: it takes milliseconds, and music may be playing.
+priv fn interfaces_json(mode: str, name: str) -> str needs { std.sys.Fs } {
+    let o = std.bytes.Bytes.new()
+    o.push_str("{\"ok\":true,\"mode\":")
+    send.text.quote(mut o, 200, mode)
+    o.push_str(",\"interfaces\":[")
+    let first = true
+    for x in listed(name) {
+        o.push_str(if first { "{\"name\":" } else { ",{\"name\":" })
+        send.text.quote(mut o, 200, x.name)
+        o.push_str(",\"kind\":\"${if x.wifi { "wifi" } else { "ethernet" }}\",\"label\":")
+        send.text.quote(mut o, 300, if x.mtu == 0 && x.name == name { x.name } else if x.wifi { "Wi-Fi" } else { "Ethernet" })
+        o.push_str(",\"mtu\":${x.mtu},\"link\":${x.link},\"selected\":${first && name != ""}}")
+        first = false
+    }
+    o.push_str("]}")
+    o.into_str_lossy()
+}

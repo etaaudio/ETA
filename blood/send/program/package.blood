@@ -1,0 +1,7 @@
+Package {
+    name: "send.program"
+    version: "2.8.1"
+    entry: "send.program.main"
+    caps: [.Scheduler, .Fs, .Env, .Stdio, .Random]
+    deps: [Dep { name: "send", caps: [.Scheduler, .Fs, .Env, .Stdio, .Random], allow_ffi: true }]
+}
