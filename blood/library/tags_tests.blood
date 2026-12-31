@@ -166,7 +166,7 @@ priv fn named(path: str) -> (str, str, str) {
 
 test "what a file's name says" {
     assert named("C:\\Music\\Paper Comets - Lattice [DSD64]\\02 - Undertow_DSD64.dsf") == ("Undertow", "Paper Comets", "Lattice")
-    assert named("/home/x/Downloads/Artist - Song (DSD256).dsf") == ("Song", "Artist", "")
+    assert named("/music/x/Downloads/Artist - Song (DSD256).dsf") == ("Song", "Artist", "")
     assert named("/music/X/05 - Odalys Verne - Harbour of Blue - North Window.flac") == ("North Window", "Odalys Verne", "Harbour of Blue")
     assert named("/x/1-05 Tide.mp3") == ("Tide", "", "x") && named("99 Paper Boats") == ("Paper Boats", "", "") && named("") == ("", "", "") && named("/") == ("", "", "")
     assert named("/a/(DSD).dsf") == ("(DSD)", "", "a") && named("/a/.dsf") == (".dsf", "", "a")
