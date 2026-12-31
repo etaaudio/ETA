@@ -1,11 +1,11 @@
 Package {
     name: "oracle"
-    caps: []
-    deps: [Dep { name: "eta" }]
+    caps: [.Fs, .Scheduler]
+    deps: [Dep { name: "eta" }, Dep { name: "eta.decode", caps: [.Fs, .Scheduler] }]
     ffi: Ffi {
         symbols: ["eta_*", "c_*"]
         common: Link {
-            c_sources: ["c/eta_proto.c", "c/eta_timeline.c", "c/eta_sync.c", "c/eta_clock.c", "c/eta_format.c", "c/eta_testsignal.c", "c/eta_histo.c", "c/eta_conf.c", "c/eta_update.c", "c/monocypher.c", "c/monocypher-ed25519.c", "c/sha-256.c", "shim.c"]
+            c_sources: ["c/eta_proto.c", "c/eta_timeline.c", "c/eta_sync.c", "c/eta_clock.c", "c/eta_format.c", "c/eta_testsignal.c", "c/eta_histo.c", "c/eta_conf.c", "c/eta_update.c", "c/monocypher.c", "c/monocypher-ed25519.c", "c/sha-256.c", "c/eta_flac.c", "c/eta_decode.c", "shim.c", "shim_decode.c"]
             include_dirs: ["c"]
             c_flags: ["-std=gnu11", "-O2", "-ffp-contract=off"]
         }

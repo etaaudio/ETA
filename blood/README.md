@@ -15,6 +15,7 @@ One folder, without submodules or links:
 |---|---|
 | `eta/` | what every part shares: packets, timeline, clock and group sync, formats, dither, crossfeed, songs sent ahead, settings, signed updates. No access to files, network or threads |
 | `eta/disk/` | settings and saved state on the disk |
+| `eta/decode/` | music files: FLAC, WAV, AIFF, DSF and DFF; long DSD files are loaded while they play |
 | `oracle/` | runs 2.8.1's own C and the Blood code on the same inputs. `oracle/c/` is a copy of that C; never change it |
 
 ## Testing
@@ -36,3 +37,5 @@ The comparisons in `oracle/` want the same answer to the last bit, also from the
   its last number (`9.5 700 300us`). The C takes both.
 - **Settings:** a value that isn't UTF-8 is ignored, with a line in the log; 2.8.1 passes it on. The file must be a real one, not `/dev/null`.
 - **Crossfeed:** sound that would lose bits in the format asked for is refused, as it is without crossfeed. No sender asks for that.
+- **Music files:** a WAV, AIFF or DSD file whose header claims more than DSD2048's rate is refused; no real file does. Free memory is known on Linux
+  only, so elsewhere a long DSD file is loaded whole unless the program says how much there is.

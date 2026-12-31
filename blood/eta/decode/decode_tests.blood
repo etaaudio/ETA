@@ -1,0 +1,313 @@
+/// The same promises as 2.8.1's tests/test_decode.c. oracle/decode_tests.blood compares with 2.8.1 itself.
+namespace eta.decode
+
+priv fn noise(seed: u64, n: u64) -> Vec<u8> {
+    let r = std.rand.seeded(seed)
+    [r.next().to_u8() for _ in 0..n]
+}
+
+priv fn end(move d: Decoder) { if move Decoder.close(move d) is .Some(t) { std.sys.Thread.join(move t) } }
+
+/// Why it isn't played; "" when it is.
+priv fn why(b: [u8]) -> str {
+    match move (try open(b.to_vec())) {
+        .Err(e) => e.why.clone()
+        .Ok(d) => {
+            end(move d)
+            ""
+        }
+    }
+}
+
+priv fn read_all(mut d: Decoder) -> Vec<u8> {
+    let size = d.phys.frame_bytes()
+    let out = Vec.filled((d.frames + 9) * size, 0u8)
+    let n = d.read(mut out, (d.frames + 9).to_u32())
+    assert n.to_u64() == d.frames
+    out.truncate(d.frames * size)
+    out
+}
+
+test "WAV and AIFF: every sample, in the size that holds it" {
+    // as a file has them, and as they come out: 8 bits have no sign in a WAV and one in an AIFF
+    let little: Vec<u8> = [0x01, 0x82, 0x03, 0x84, 0x05, 0x86, 0x07, 0x88, 0x09, 0x8A, 0x0B, 0x8C, 0x0D, 0x8E, 0x0F, 0x90]
+    let phys: [eta.format.Phys; 4] = [.S16, .S16, .S24Packed, .S32]
+    for bytes in 1u64..5 {
+        let n = 16 / (2 * bytes) * 2 * bytes
+        for form in 0u64..4 {
+            let swapped = [little[i / bytes * bytes + bytes - 1 - i % bytes] for i in 0..n]
+            let bits = (8 * bytes).to_u16()
+            let b = match form {
+                0 => make.wav(48000, bits, little[..n])
+                1 => make.aiff(48000, bits, "", swapped)
+                2 => make.aiff(48000, bits, "sowt", little[..n])
+                _ => make.aiff(48000, bits - 3, "NONE", swapped)
+            }
+            let d = open(move b)?
+            assert d.phys == phys[bytes - 1] && d.rate == 48000 && d.frames == n / (2 * bytes)
+            let flip: u8 = if form == 0 { 0x80 } else { 0 }
+            let want = if bytes > 1 { little.slice(0, n) } else { [if i % 2 == 0 { 0 } else { little[i / 2] ^ flip } for i in 0..2 * n] }
+            assert read_all(mut d) == want
+            let one = Vec.filled(d.phys.frame_bytes(), 0u8)
+            assert d.seek(1) && d.read(mut one, 1) == 1 && one.view_of().eq(want.view_of()[one.len()..2 * one.len()])
+            assert d.seek(d.frames) && d.read(mut one, 1) == 0 && !d.seek(d.frames + 1)
+            end(move d)
+        }
+    }
+}
+
+test "what can't be bit-perfect is refused, and why" {
+    let sound = noise(1, 960)
+    let wav = make.wav(44100, 16, sound)
+    assert why(wav) == ""
+    let bad: Vec<(u64, u8, str)> = [
+        (20, 3, "float WAV: it can't play bit-perfect"), (20, 85, "compressed WAV: not supported"), (22, 1, "not stereo"), (34, 20, "unusual WAV"),
+        (16, 15, "damaged WAV"), (36, 0, "WAV without sound data"), (0, 0, "not FLAC, WAV, AIFF, DSF or DFF"),
+    ]
+    for (at, v, says) in bad {
+        let b = wav.clone()
+        b[at] = v
+        assert why(b) == says
+    }
+    assert why(make.aiff(44100, 16, "fl32", sound)) == "float AIFF: it can't play bit-perfect"
+    assert why(make.aiff(44100, 16, "ima4", sound)) == "compressed AIFF: not supported"
+    assert why(make.aiff(44100, 33, "", sound)) == "unusual AIFF"
+    // a sample count that wraps, and a length that would
+    for (at, v) in [(64u64, 0xFFFF_FFFF_FFFF_FFF9u64), (64, 0x8000_0000_0000_0000), (32, 0xFFFF_FFFF_FFFF_FFF0)] {
+        let b = make.dsf(2822400, true, 4096, sound, sound)
+        std.bytes.store_u64_le_slice(mut b, at, v)
+        assert why(b) == (if at == 64 { "DSF shorter than its header says" } else { "damaged DSF header" })
+    }
+    let dff = make.dff(2822400, sound, sound)
+    assert why(dff) == ""
+    dff[79] = 'T'
+    assert why(dff) == "DST-compressed DFF: not supported"
+}
+
+/// A channel's byte, the oldest bit on top.
+priv fn oldest(x: u8, lsb_first: bool) -> u8 { if lsb_first { x.reverse_bits() } else { x } }
+
+test "DSF and DFF: the file's bits as words, and as DoP" {
+    let left = noise(2, 50_000)
+    let right = noise(3, 50_000)
+    for form in 0u64..4 {
+        let lsb_first = form < 2
+        let b = if form == 3 { make.dff(5644800, left, right) } else { make.dsf(5644800, lsb_first, if form == 0 { 4096 } else { 12 }, left, right) }
+        let d = open(move b)?
+        assert d.phys == .Dsd32 && d.rate == 176400 && d.frames == 12500
+        let words = read_all(mut d)
+        for i in 0..words.len() {
+            let k = i / 8 * 4 + i % 4
+            assert words[i] == oldest(if i / 4 % 2 == 0 { left[k] } else { right[k] }, lsb_first)
+        }
+        assert d.seek(5000)
+        d.set_dop()
+        assert d.phys == .S24Packed && d.rate == 352800 && d.frames == 25000
+        // from the same place on
+        let one = Vec.filled(6, 0u8)
+        assert d.read(mut one, 1) == 1 && one.view_of().eq([words[40001], words[40000], 0x05, words[40005], words[40004], 0x05])
+        assert d.seek(0)
+        let dop = read_all(mut d)
+        for f in 0u64..25000 {
+            let mark: u8 = if f % 2 == 0 { 0x05 } else { 0xFA }
+            for c in 0u64..2 {
+                let w = f / 2 * 8 + 4 * c + f % 2 * 2
+                assert dop.view_of()[6 * f + 3 * c..6 * f + 3 * c + 3].eq([words[w + 1], words[w], mark])
+            }
+        }
+        end(move d)
+    }
+}
+
+/// How loud `hz` is in one channel, in dB of full scale.
+priv fn level(sound: [u8], phys: eta.format.Phys, channel: u64, hz: f64, rate: u32) -> f64 {
+    let (a, b, sum) = (0.0f64, 0.0f64, 0.0f64)
+    let n = sound.len() / phys.frame_bytes()
+    let w = if phys == .S16 { eta.proto.Format.S16 } else { eta.proto.Format.S24Packed }
+    for i in 0..n {
+        let x = eta.format.take(w, sound, 2 * i + channel).to_i32().to_f64() / 2147483648.0
+        let t = 2.0 * std.f64.PI * hz * i.to_f64() / rate.to_f64()
+        let h = 0.5 - 0.5 * (2.0 * std.f64.PI * (i.to_f64() + 0.5) / n.to_f64()).cos()
+        a += h * x * t.cos()
+        b += h * x * t.sin()
+        sum += h
+    }
+    20.0 * (2.0 * (a * a + b * b).sqrt() / sum + 1e-12).log10()
+}
+
+/// Tones as DSD: a plain modulator of the second order. The oldest bit is on top.
+priv fn modulate(fs: u32, bytes: u64, tones: [(f64, f64)]) -> Vec<u8> {
+    let out = Vec.filled(bytes, 0u8)
+    let (i1, i2) = (0.0f64, 0.0f64)
+    for i in 0..bytes * 8 {
+        let x = 0.0f64
+        for (level, hz) in tones { x += level * (2.0 * std.f64.PI * i.to_f64() / fs.to_f64() * hz).sin() }
+        let y = if i2 >= 0.0 { 1.0f64 } else { -1.0 }
+        i1 += x - y
+        i2 += i1 - y
+        if y > 0.0 { out[i / 8] |= 0x80 >> (i % 8).to_u8() }
+    }
+    out
+}
+
+test "DSD to PCM: as loud, nothing folded back, and from anywhere the same" {
+    for fs in [2822400u32, 11289600, 12288000] {
+        // left: 1 kHz at -12 dB and 30 kHz at -20, which 44.1 kHz can't hold; right: 19 kHz at -12 dB
+        let bytes = fs.to_u64() / 8 / 8 / 4096 * 4096
+        let left = modulate(fs, bytes, [(0.25, 1000.0), (0.1, 30000.0)])
+        let right = modulate(fs, bytes, [(0.25, 19000.0)])
+        let base = if fs % 48000 != 0 { 44100u32 } else { 48000 }
+        for kind in 0u64..3 {
+            let turned = [oldest(x, true) for x in left]
+            let turned_right = [oldest(x, true) for x in right]
+            let file = match kind {
+                0 => make.dsf(fs, true, 4096, turned, turned_right)
+                1 => make.dsf(fs, false, 4096, left, right)
+                _ => make.dff(fs, left, right)
+            }
+            for form in 0u64..4 {
+                let rate = if form % 2 == 0 { 2 * base } else { base }
+                let phys: eta.format.Phys = if form < 2 { .S24Packed } else { .S16 }
+                let d = open(file.clone())?
+                assert !d.set_pcm(phys, 32000, false) && !d.set_pcm(.S32, rate, false) && d.phys == .Dsd32
+                assert d.set_pcm(phys, rate, form == 2) && d.phys == phys && d.rate == rate
+                assert d.frames == bytes * 8 / (fs / rate).to_u64() && !d.set_pcm(phys, rate, false)
+                let sound = read_all(mut d)
+                let size = phys.frame_bytes()
+                let m = sound.view_of()[512 * size..sound.len() - 512 * size]
+                assert (level(m, phys, 0, 1000.0, rate) + 12.04).abs() < 0.02
+                assert (level(m, phys, 1, 19000.0, rate) + 12.04).abs() < 0.02
+                if rate != base { assert (level(m, phys, 0, 30000.0, rate) + 20.0).abs() < 3.0 }
+                // 30 kHz would come back at 14.1 (18)
+                for hz in [2500.0f64, 4000.0, 7000.0, 10000.0, 14100.0, 17000.0, 18000.0, 19900.0] { assert level(m, phys, 0, hz, rate) < -95.0 }
+                if form != 2 {
+                    let r = std.rand.seeded(4)
+                    let some = Vec.filled(100 * size, 0u8)
+                    for _ in 0u64..40 {
+                        let at = r.below(d.frames - 100)
+                        assert d.seek(at) && d.read(mut some, 100) == 100 && some.view_of().eq(sound.view_of()[at * size..(at + 100) * size])
+                    }
+                }
+                end(move d)
+            }
+        }
+    }
+}
+
+/// `n` bytes of `v` at `at`, in either order.
+priv fn poke(mut b: Vec<u8>, at: u64, n: u64, v: u64, big: bool) {
+    for i in 0..n { if at + i < b.len() { b[at + i] = (v >> (8 * (if big { n - 1 - i } else { i }))).to_u8() } }
+}
+
+test "no wild number from a header gets into the player" {
+    let sound = noise(5, 5000)
+    // the DAC takes the wildest there can be
+    let caps: Vec<eta.format.Cap> = []
+    for rate in [1u32, 44100, 88200, MOST, 2 * MOST] {
+        for format in [eta.proto.Format.S16, .S24Packed, .DsdBe] { caps.push(.{ format, rate }) }
+    }
+    let wild: Vec<u64> = [0, 1, 3, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFE0, 0xFFFF_FFFF, 0x7FFF_FFFF_FFFF_FFFF, 0x8000_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFF8, std.u64.MAX]
+    let out = Vec.filled(3000 * 8, 0u8)
+    let (played, refused) = (0u64, 0u64)
+    for kind in 0u64..6 {
+        let good = match kind {
+            0 => make.wav(44100, 16, sound)
+            1 => make.aiff(44100, 16, "", sound)
+            2 => make.aiff(44100, 24, "sowt", sound)
+            3 => make.dsf(2822400, true, 4096, sound, sound)
+            4 => make.dff(2822400, sound, sound)
+            _ => std.enc.base64_decode_vec(std.bytes.of_str(eta.decode.flac.S16.replace("\n", "")), .Standard)?
+        }
+        // every place in the header, every size of number, either order
+        for at in 0u64..128 {
+            for n in [2u64, 4, 8] {
+                for k in 0..2 * wild.len() {
+                    let b = good.clone()
+                    poke(mut b, at, n, wild[k / 2], k % 2 == 0)
+                    match move (try open(move b)) {
+                        .Err(e) => {
+                            assert !e.why.is_empty()
+                            refused += 1
+                        }
+                        .Ok(d) => {
+                            assert d.rate >= 1 && d.rate <= MOST && d.frames < (if kind == 5 { 1 << 36 } else { good.len() })
+                            if d.phys == .Dsd32 {
+                                assert d.rate >= 88200
+                                for asked in [eta.format.Dsd.Auto, .Native, .Dop, .Pcm] { let _ = eta.format.dsd_way(asked, d.rate, caps) }
+                                if k % 8 == 0 { let _ = d.set_pcm(.S24Packed, 44100, false) } else { d.set_dop() }
+                            } else {
+                                let _ = eta.format.choose(d.phys, d.rate, caps)
+                            }
+                            let _ = d.read(mut out, 3000)
+                            let _ = d.seek(d.frames)
+                            assert d.seek(0) || kind == 5
+                            let _ = d.read(mut out, 3000)
+                            end(move d)
+                            played += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert played > 1000 && refused > 1000
+    // what 2.8.1 lets through
+    for rate in [MOST + 1, 0x7FFF_FFFF, 0x8000_0000, std.u32.MAX] {
+        let wav = make.wav(44100, 16, sound)
+        poke(mut wav, 24, 4, rate.to_u64(), false)
+        assert why(wav) == "unusual sample rate" && why(make.aiff(rate, 16, "", sound)) == "unusual sample rate"
+    }
+    for rate in [32 * (MOST + 1), 0xFFFF_FFE0u32] {
+        assert why(make.dsf(rate, true, 4096, sound, sound)) == "unusual sample rate" && why(make.dff(rate, sound, sound)) == "unusual sample rate"
+    }
+    assert why(make.dsf(32 * MOST, true, 4096, sound, sound)) == "" && why(make.wav(MOST, 16, sound)) == ""
+}
+
+test "a header that says more than there is, and chunks of an odd length" {
+    let sound = noise(5, 9600)
+    let wav = make.wav(44100, 16, sound)
+    poke(mut wav, 40, 4, 0xFFFF_FFFF, false)
+    let odd = std.bytes.Bytes.new()
+    odd.push_bytes(wav.view_of()[..36])
+    odd.push_str("LIST")
+    odd.push_u32_le(5)
+    odd.push_str("12345\0")
+    odd.push_bytes(wav.view_of()[36..])
+    let aiff = make.aiff(44100, 16, "sowt", sound)
+    poke(mut aiff, 22, 4, 0xFFFF_FFFF, true)
+    let short = wav.len() - 1200
+    for b in [wav.slice(0, short), move wav, std.bytes.Bytes.into_vec(move odd), aiff] {
+        let d = open(b.clone())?
+        let n = if b.len() == short { 8400u64 } else { 9600 }
+        assert read_all(mut d).view_of().eq(sound.view_of()[..n])
+        end(move d)
+    }
+    let dsf = make.dsf(2822400, true, 4096, sound, sound)
+    assert why(dsf) == "" && why(dsf.view_of()[..dsf.len() - 1]) == "DSF shorter than its header says"
+    let dff = make.dff(2822400, sound, sound)
+    assert why(dff) == "" && why(dff.view_of()[..dff.len() - 1]) == "damaged DFF"
+}
+
+test "reading and seeking allocate nothing" {
+    let sound = noise(5, 600_000)
+    let out = Vec.filled(9000 * 8, 0u8)
+    for form in 0u64..7 {
+        let b = match form {
+            0 => std.enc.base64_decode_vec(std.bytes.of_str(eta.decode.flac.S24.replace("\n", "")), .Standard)?
+            1 => make.wav(96000, 24, sound)
+            2 => make.aiff(96000, 24, "", sound)
+            3 => make.dff(2822400, sound, sound)
+            _ => make.dsf(2822400, true, 4096, sound, sound)
+        }
+        let d = open(move b)?
+        if form == 5 { d.set_dop() }
+        if form == 6 { assert d.set_pcm(.S24Packed, 44100, true) }
+        let before = std.perf.heap_allocs()
+        for k in 0u64..50 {
+            let _ = d.seek(k * 7919 % d.frames)
+            let _ = d.read(mut out, 9000)
+        }
+        assert std.perf.heap_allocs() == before
+        end(move d)
+    }
+}

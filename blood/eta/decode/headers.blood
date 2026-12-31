@@ -1,0 +1,183 @@
+/// Where the sound is in each kind of file, and what it is.
+namespace eta.decode
+
+/// What kind of file this is, from its first bytes.
+pub fn sniff(b: [u8]) -> Option<Kind> {
+    // a tag in front of a FLAC file: [[eta.decode.flac.Flac.open]] looks at what is behind it
+    if b.starts_with("fLaC") || b.len() >= 10 && b.starts_with("ID3") { return .Some(.Flac) }
+    if b.starts_with("DSD ") { return .Some(.Dsf) }
+    if b.len() >= 16 && b.starts_with("FRM8") { return .Some(.Dff) }
+    if b.len() < 12 { return .None }
+    if b.starts_with("RIFF") && b[8..].starts_with("WAVE") { return .Some(.Wav) }
+    if b.starts_with("FORM") && (b[8..].starts_with("AIFF") || b[8..].starts_with("AIFC")) { return .Some(.Aiff) }
+    .None
+}
+
+@derive(Copy)
+priv struct Found {
+    body: Body
+    phys: eta.format.Phys
+    rate: u32
+    frames: u64
+}
+
+/// The most frames, or words of DSD, a second: DSD at 2048 times 48 kHz. 2.8.1 takes any number from a header, but no file has more, and
+/// what is made of a rate (twice as much for DoP, a table for PCM) stays small.
+const MOST: u32 = 3_072_000
+
+/// What the header says. Whatever is in it: 2 channels, a rate from 1 to MOST, and no more frames than the file has bytes. `b` is the file's
+/// beginning, or all of its `size`. Not for FLAC: [[eta.decode.flac.Flac.open]].
+priv fn parse(kind: Kind, b: [u8], size: u64) -> Found fails { Refused } {
+    let x = match kind { .Wav => wav(b)?, .Aiff => aiff(b)?, .Dsf => dsf(b, size)?, _ => dff(b, size)? }
+    if x.rate > MOST { fail Refused { why: "unusual sample rate" } }
+    x
+}
+
+/// The format that holds samples of so many bytes.
+priv fn container(bytes: u64) -> eta.format.Phys { match bytes { 0 | 1 | 2 => .S16, 3 => .S24Packed, _ => .S32 } }
+
+priv fn wav(b: [u8]) -> Found fails { Refused } {
+    let (bits, channels, align, rate) = (0u64, 0u64, 0u64, 0u32)
+    let p: u64 = 12
+    while p + 8 <= b.len() {
+        let body = b[p + 8..]
+        let len = std.bytes.load_u32_le(b, p + 4).to_u64()
+        if b[p..].starts_with("fmt ") {
+            if len < 16 || len > body.len() { fail Refused { why: "damaged WAV" } }
+            let tag = std.bytes.load_u16_le(body, 0)
+            // WAVE_FORMAT_EXTENSIBLE: the subformat
+            if tag == 0xFFFE && len >= 26 { tag = std.bytes.load_u16_le(body, 24) }
+            if tag == 3 { fail Refused { why: "float WAV: it can't play bit-perfect" } }
+            if tag != 1 { fail Refused { why: "compressed WAV: not supported" } }
+            channels = std.bytes.load_u16_le(body, 2).to_u64()
+            rate = std.bytes.load_u32_le(body, 4)
+            align = std.bytes.load_u16_le(body, 12).to_u64()
+            bits = std.bytes.load_u16_le(body, 14).to_u64()
+        } else if b[p..].starts_with("data") {
+            if bits == 0 { fail Refused { why: "damaged WAV" } }
+            if channels != 2 { fail Refused { why: "not stereo" } }
+            if !(bits is 8 | 16 | 24 | 32) || align != bits / 4 || rate == 0 { fail Refused { why: "unusual WAV" } }
+            let bytes = bits / 8
+            // a header left at 0 or too long: what is there
+            let frames = std.num.min(len, body.len()) / align
+            let order = if bytes == 1 { Order.Unsigned } else { Order.Little }
+            return .{ body: .Samples(.{ at: p + 8, bytes, order }), phys: container(bytes), rate, frames }
+        }
+        if len > body.len() { break }
+        p += 8 + len + (len & 1)
+    }
+    fail Refused { why: "WAV without sound data" }
+}
+
+priv fn aiff(b: [u8]) -> Found fails { Refused } {
+    let packed = b[8..].starts_with("AIFC")
+    let (bits, channels, frames, rate) = (0u64, 0u64, 0u64, 0u32)
+    let order = Order.Big
+    let p: u64 = 12
+    while p + 8 <= b.len() {
+        let body = b[p + 8..]
+        let len = std.bytes.load_u32_be(b, p + 4).to_u64()
+        if len > body.len() { fail Refused { why: "damaged AIFF" } }
+        if b[p..].starts_with("COMM") {
+            if len < (if packed { 22 } else { 18 }) { fail Refused { why: "damaged AIFF" } }
+            channels = std.bytes.load_u16_be(body, 0).to_u64()
+            frames = std.bytes.load_u32_be(body, 2).to_u64()
+            bits = std.bytes.load_u16_be(body, 6).to_u64()
+            // the rate: an 80-bit extended float
+            let e = std.bytes.load_u16_be(body, 8).to_u64()
+            if e < 16383 || e > 16383 + 31 { fail Refused { why: "unusual AIFF rate" } }
+            rate = (std.bytes.load_u64_be(body, 10) >> (63 - (e - 16383))).to_u32()
+            if packed {
+                let how = body[18..22]
+                if how.starts_with("sowt") {
+                    order = .Little
+                } else if how.starts_with("fl32") || how.starts_with("fl64") {
+                    fail Refused { why: "float AIFF: it can't play bit-perfect" }
+                } else if !how.starts_with("NONE") && !how.starts_with("twos") {
+                    fail Refused { why: "compressed AIFF: not supported" }
+                }
+            }
+        } else if b[p..].starts_with("SSND") {
+            if bits == 0 || len < 8 { fail Refused { why: "damaged AIFF" } }
+            if channels != 2 { fail Refused { why: "not stereo" } }
+            if bits > 32 || rate == 0 { fail Refused { why: "unusual AIFF" } }
+            let off = std.bytes.load_u32_be(body, 0).to_u64()
+            if off > len - 8 { fail Refused { why: "damaged AIFF" } }
+            // left-justified in whole bytes
+            let bytes = (bits + 7) / 8
+            return .{
+                body: .Samples(.{ at: p + 16 + off, bytes, order }), phys: container(bytes), rate,
+                frames: std.num.min(frames, (len - 8 - off) / (2 * bytes)),
+            }
+        }
+        p += 8 + len + (len & 1)
+    }
+    fail Refused { why: "AIFF without sound data" }
+}
+
+/// The least DSD there is: 64 times 44.1 kHz.
+const DSD64: u32 = 2822400
+
+/// Sony's: blocks of a channel, in turn. `b` as [[parse]] has it.
+priv fn dsf(b: [u8], size: u64) -> Found fails { Refused } {
+    if b.len() < 92 || std.bytes.load_u64_le(b, 4) != 28 || !b[28..].starts_with("fmt ") {
+        fail Refused { why: "not a DSF file ETA can read" }
+    }
+    let len = std.bytes.load_u64_le(b, 32)
+    if len < 52 || len > b.len() - 40 { fail Refused { why: "damaged DSF header" } }
+    if std.bytes.load_u32_le(b, 44) != 0 { fail Refused { why: "DSF that isn't plain DSD" } }
+    if std.bytes.load_u32_le(b, 52) != 2 { fail Refused { why: "not stereo" } }
+    let rate = std.bytes.load_u32_le(b, 56)
+    let bits = std.bytes.load_u32_le(b, 60)
+    let samples = std.bytes.load_u64_le(b, 64)
+    let block = std.bytes.load_u32_le(b, 72).to_u64()
+    let data = 28 + len
+    if !b[data..].starts_with("data") || block == 0 || block % 4 != 0 || rate % 32 != 0 || rate < DSD64 || !(bits is 1 | 8) {
+        fail Refused { why: "unusual DSF" }
+    }
+    let blocks = samples / (8 * block) + (if samples % (8 * block) != 0 { 1 } else { 0 })
+    if blocks > size / 2 / block || data + 12 + blocks * block * 2 > size { fail Refused { why: "DSF shorter than its header says" } }
+    // ponytail: a last word that isn't whole (under 32 bits, about 11 us) is dropped
+    let frames = samples / 32
+    let x = Dsd { at: data + 12, block, lsb_first: bits == 1, words: rate / 32, bytes: 4 * frames }
+    .{ body: .Dsd(x, .Native), phys: .Dsd32, rate: x.words, frames }
+}
+
+/// Philips's DSDIFF: a byte of each channel in turn, and big-endian lengths. As [[dsf]].
+priv fn dff(b: [u8], size: u64) -> Found fails { Refused } {
+    if b.len() < 16 || !b[12..].starts_with("DSD ") { fail Refused { why: "not a DSDIFF file" } }
+    let (rate, channels, plain) = (0u32, 0u16, false)
+    let p: u64 = 16
+    while p + 12 <= b.len() {
+        let len = std.bytes.load_u64_be(b, p + 4)
+        p += 12
+        if len > size - p { fail Refused { why: "damaged DFF" } }
+        let name = b[p - 12..p - 8]
+        if name.starts_with("PROP") {
+            if len > b.len() - p { fail Refused { why: "unusual DFF" } }
+            let props = b[p..p + len]
+            if props.starts_with("SND ") {
+                let q: u64 = 4
+                while q + 12 <= props.len() {
+                    let n = std.bytes.load_u64_be(props, q + 4)
+                    let name = props[q..]
+                    q += 12
+                    if n > props.len() - q { fail Refused { why: "damaged DFF" } }
+                    if name.starts_with("FS  ") && n >= 4 { rate = std.bytes.load_u32_be(props, q) }
+                    if name.starts_with("CHNL") && n >= 2 { channels = std.bytes.load_u16_be(props, q) }
+                    if name.starts_with("CMPR") && n >= 4 { plain = props[q..].starts_with("DSD ") }
+                    q += n + (n & 1)
+                }
+            }
+        } else if name.starts_with("DSD ") {
+            if !plain { fail Refused { why: "DST-compressed DFF: not supported" } }
+            if channels != 2 { fail Refused { why: "not stereo" } }
+            if rate % 32 != 0 || rate < DSD64 { fail Refused { why: "unusual DFF rate" } }
+            let frames = len / 8
+            let x = Dsd { at: p, block: 1, lsb_first: false, words: rate / 32, bytes: 4 * frames }
+            return .{ body: .Dsd(x, .Native), phys: .Dsd32, rate: x.words, frames }
+        }
+        p += len + (len & 1)
+    }
+    fail Refused { why: "DFF without sound data" }
+}

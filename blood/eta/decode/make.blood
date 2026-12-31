@@ -1,0 +1,105 @@
+/// Small whole files, for the tests of what plays them. `sound` is as the file has it.
+namespace eta.decode.make
+
+pub fn wav(rate: u32, bits: u16, sound: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(sound.len() + 44)
+    b.push_str("RIFF")
+    b.push_u32_le((sound.len() + 36).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)
+    b.push_u16_le(2)
+    b.push_u32_le(rate)
+    b.push_u32_le(rate * (bits / 4).to_u32())
+    b.push_u16_le(bits / 4)
+    b.push_u16_le(bits)
+    b.push_str("data")
+    b.push_u32_le(sound.len().to_u32())
+    b.push_bytes(sound)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// `how`: AIFC's name for how the samples are stored, or nothing for an AIFF.
+pub fn aiff(rate: u32, bits: u16, how: str, sound: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(sound.len() + 60)
+    let packed = !how.is_empty()
+    b.push_str("FORM")
+    b.push_u32_be((sound.len() + (if packed { 52 } else { 46 })).to_u32())
+    b.push_str(if packed { "AIFC" } else { "AIFF" })
+    b.push_str("COMM")
+    b.push_u32_be(if packed { 24 } else { 18 })
+    b.push_u16_be(2)
+    b.push_u32_be((sound.len() / (2 * ((bits + 7) / 8).to_u64())).to_u32())
+    b.push_u16_be(bits)
+    // the rate: an 80-bit extended float
+    let zeros = rate.to_u64().leading_zeros()
+    b.push_u16_be((16383 + 63 - zeros).to_u16())
+    b.push_u64_be(rate.to_u64() << zeros)
+    if packed {
+        b.push_str(how)
+        b.push_u16_be(0)
+    }
+    b.push_str("SSND")
+    b.push_u32_be((sound.len() + 8).to_u32())
+    b.push_u64_be(0)
+    b.push_bytes(sound)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// `rate`: bits a second of one channel. The channels are as long as each other; what is missing in the last block is zeros.
+pub fn dsf(rate: u32, lsb_first: bool, block: u64, left: [u8], right: [u8]) -> Vec<u8> {
+    let blocks = (left.len() + block - 1) / block
+    let b = std.bytes.Bytes.with_capacity(92 + 2 * blocks * block)
+    b.push_str("DSD ")
+    b.push_u64_le(28)
+    b.push_u64_le(92 + 2 * blocks * block)
+    b.push_u64_le(0)
+    b.push_str("fmt ")
+    b.push_u64_le(52)
+    b.push_u32_le(1)
+    b.push_u32_le(0)
+    b.push_u32_le(2)
+    b.push_u32_le(2)
+    b.push_u32_le(rate)
+    b.push_u32_le(if lsb_first { 1 } else { 8 })
+    b.push_u64_le(left.len() * 8)
+    b.push_u32_le(block.to_u32())
+    b.push_u32_le(0)
+    b.push_str("data")
+    b.push_u64_le(12 + 2 * blocks * block)
+    for i in 0..blocks {
+        for c in 0u64..2 {
+            let from = if c == 0 { left } else { right }
+            let part = from[i * block..std.num.min((i + 1) * block, from.len())]
+            b.push_bytes(part)
+            for _ in part.len()..block { b.push_byte(0) }
+        }
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// As [[dsf]]. The oldest bit is always on top.
+pub fn dff(rate: u32, left: [u8], right: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(104 + 2 * left.len())
+    b.push_str("FRM8")
+    b.push_u64_be(92 + 2 * left.len())
+    b.push_str("DSD PROP")
+    b.push_u64_be(60)
+    b.push_str("SND FS  ")
+    b.push_u64_be(4)
+    b.push_u32_be(rate)
+    b.push_str("CHNL")
+    b.push_u64_be(4)
+    b.push_u32_be(0x20000)
+    b.push_str("CMPR")
+    b.push_u64_be(12)
+    b.push_str("DSD ")
+    b.push_u64_be(0)
+    b.push_str("DSD ")
+    b.push_u64_be(2 * left.len())
+    for i in 0..left.len() {
+        b.push_byte(left[i])
+        b.push_byte(right[i])
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
