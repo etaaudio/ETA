@@ -1,0 +1,194 @@
+/// The receive ring. Samples are placed by their position on the wire [SPEC 4.3]; a mark for each frame says what arrived, so anything
+/// missing plays as silence and is counted as a gap. The poll thread's alone. Positions come from the network, so they may wrap; nothing
+/// here can trap on one.
+namespace rx
+
+/// DACs playing at once (revision 1.10); the first leads [SPEC 10.1].
+pub const MAX_DACS: u64 = 4
+/// DSD1024's word rate.
+pub const MAX_RATE: u32 = 1_411_200
+pub const MAX_FRAME: u64 = 8
+const RING_FRAMES: u64 = (MAX_RATE / 1000 * eta.tuning.RX_RING_MS).to_u64()
+
+/// What became of a packet's frames.
+@derive(Copy, Eq, Show)
+pub enum Put { Ok, Late, Far }
+
+pub struct Ring {
+    priv buf: Vec<u8>
+    /// 1: arrived. Once every DAC has taken a frame it is freed: 2 if it held sound, else 0. A DAC that steps back (a repeat, a follower
+    /// that starts behind) gets the 2s back as sound, so a frame that never arrived, or is from an earlier stream, still plays as silence.
+    priv have: Vec<u8>
+    priv cap: u64
+    pub frame_bytes: u64
+    pub format: eta.proto.Format
+    /// The next position for the leader DAC: committed_pos.
+    pub base: u64
+    /// Just past the highest position received.
+    pub hi: u64
+    /// The lowest position a DAC still needs.
+    priv tail: u64
+    /// Where each follower DAC reads; [0] isn't used, the leader's is `base`.
+    pub cur: [u64; 4]
+    /// The followers that hold the ring.
+    priv live: [bool; 4]
+    /// Silent frames a follower gives before it reads again: a start.
+    pub mute: [u32; 4]
+    pub gaps: u32
+    priv in_gap: bool
+}
+
+pub fn Ring.new() -> Ring {
+    Ring {
+        buf: Vec.filled(RING_FRAMES * MAX_FRAME, 0), have: Vec.filled(RING_FRAMES, 0), cap: RING_FRAMES, frame_bytes: MAX_FRAME, format: .S32
+        base: 0, hi: 0, tail: 0, cur: [0; 4], live: [false; 4], mute: [0; 4], gaps: 0, in_gap: false
+    }
+}
+
+/// A new stream: empty, at position 0.
+pub fn Ring.reset(mut r: Ring, f: eta.proto.Format, rate: u32) {
+    r.format = f
+    r.frame_bytes = f.frame_bytes()
+    r.cap = std.num.min(rate.to_u64() * eta.tuning.RX_RING_MS.to_u64() / 1000, RING_FRAMES)
+    std.slice.fill(mut r.have.slice_mut(0, r.cap), 0)
+    r.base = 0
+    r.hi = 0
+    r.tail = 0
+    r.cur = [0; 4]
+    r.live = [false; 4]
+    r.mute = [0; 4]
+    r.gaps = 0
+    r.in_gap = false
+}
+
+/// `s` holds `count` frames from `first` on.
+@overflow(wrap)
+pub fn Ring.put(mut r: Ring, first: u64, s: [u8], count: u64) -> Put {
+    let end = first + count
+    // no frames, right at base: on time
+    if end <= r.base { return if count != 0 { .Late } else { .Ok } }
+    // a follower DAC may still need what is behind base
+    if end > r.tail + r.cap { return .Far }
+    let pos = first
+    let frames = count
+    let from: u64 = 0
+    if pos < r.base {
+        // partly played: keep the rest
+        from = r.base - pos
+        frames -= from
+        pos = r.base
+    }
+    while frames != 0 {
+        let i = pos % r.cap
+        let n = std.num.min(r.cap - i, frames)
+        let _ = std.slice.copy_bytes(mut r.buf.slice_mut(i * r.frame_bytes, (i + n) * r.frame_bytes), s[from * r.frame_bytes..(from + n) * r.frame_bytes])
+        std.slice.fill(mut r.have.slice_mut(i, i + n), 1)
+        from += n
+        pos += n
+        frames -= n
+    }
+    r.hi = std.num.max(r.hi, end)
+    .Ok
+}
+
+/// Frees what every DAC has taken, and takes back what one stepped back to.
+@overflow(wrap)
+priv fn Ring.free(mut r: Ring) {
+    let t = r.base
+    for d in 1..MAX_DACS { if r.live[d] { t = std.num.min(t, r.cur[d]) } }
+    let i = r.tail % r.cap
+    for _ in 0..std.num.min(t.saturating_sub(r.tail), r.cap) {
+        // a 2 here is from the lap before: this frame never arrived
+        r.have[i] = if r.have[i] == 1 { 2 } else { 0 }
+        i = if i + 1 == r.cap { 0 } else { i + 1 }
+    }
+    let q = t
+    while q < r.tail {
+        r.have[q % r.cap] = if r.have[q % r.cap] == 2 { 1 } else { 0 }
+        q += 1
+    }
+    r.tail = t
+}
+
+/// The next frames for DAC `d`: silence for positions that didn't arrive. The leader, 0, counts the gaps. A follower first gets its `mute`
+/// frames, and its cursor stays where it is.
+pub fn Ring.take(mut r: Ring, d: u64, mut out: [u8]) { r.advance(d, out.len() / r.frame_bytes, true, mut out) }
+
+/// The same without the sound: a slip, or a late start.
+pub fn Ring.skip(mut r: Ring, d: u64, frames: u64) {
+    let none: [u8; 0] = []
+    r.advance(d, frames, false, mut none)
+}
+
+@overflow(wrap)
+priv fn Ring.advance(mut r: Ring, d: u64, frames: u64, sound: bool, mut out: [u8]) {
+    let b = r.frame_bytes
+    let at = if d == 0 { r.base } else { r.cur[d] }
+    let k: u64 = 0
+    if d != 0 && r.mute[d] != 0 {
+        k = std.num.min(frames, r.mute[d].to_u64())
+        if sound { std.slice.fill(mut out[..k * b], r.format.silence()) }
+        r.mute[d] -= k.to_u32()
+    }
+    while k < frames {
+        // a run at a time: frames that arrived, or a gap
+        let i = at % r.cap
+        let left = std.num.min(frames - k, r.cap - i)
+        let got = r.have[i] == 1
+        let n: u64 = 1
+        while n < left && (r.have[i + n] == 1) == got { n += 1 }
+        if sound && got {
+            let _ = std.slice.copy_bytes(mut out[k * b..(k + n) * b], r.buf[i * b..(i + n) * b])
+        } else if sound {
+            std.slice.fill(mut out[k * b..(k + n) * b], r.format.silence())
+        }
+        if d == 0 {
+            if !got && !r.in_gap { r.gaps += 1 }
+            r.in_gap = !got
+        }
+        k += n
+        at += n
+    }
+    if d == 0 { r.base = at } else { r.cur[d] = at }
+    r.hi = std.num.max(r.hi, r.base)
+    r.free()
+}
+
+/// Group sync: the leader DAC plays its last `n` frames again [SPEC 10.3]. They are still in their places: the ring holds 600 ms, and what
+/// arrives is at most 200 ms ahead.
+pub fn Ring.repeat(mut r: Ring, n: u64) {
+    r.base = r.base.saturating_sub(n)
+    r.free()
+}
+
+/// Follower DAC `d` reads from `pos` on, and holds the ring.
+pub fn Ring.seek(mut r: Ring, d: u64, pos: u64) {
+    r.cur[d] = pos
+    r.live[d] = true
+    r.free()
+}
+
+/// Follower DAC `d` stopped.
+pub fn Ring.release(mut r: Ring, d: u64) {
+    r.live[d] = false
+    r.mute[d] = 0
+    r.free()
+}
+
+/// A sample's highest byte; DSD has none.
+pub fn top_byte(f: eta.proto.Format) -> Option<u64> {
+    match f { .S16 => .Some(1), .S24Packed | .S24 => .Some(2), .S32 => .Some(3), .DsdBe | .DsdLe => .None }
+}
+
+/// DSD over PCM's markers: the top byte of every sample takes turns between these two.
+pub fn dop_pair(a: u8, b: u8) -> bool { (a == 0x05 && b == 0xFA) || (a == 0xFA && b == 0x05) }
+
+/// Whether the stream carries DoP, by the last two frames taken: they are still in their places.
+pub fn Ring.dop(r: Ring) -> bool {
+    let .Some(top) = top_byte(r.format) else { return false }
+    if top < 2 || r.base < 2 { return false }
+    dop_pair(r.buf[(r.base - 2) % r.cap * r.frame_bytes + top], r.buf[(r.base - 1) % r.cap * r.frame_bytes + top])
+}
+
+/// Frames there for the leader DAC, holes included.
+pub fn Ring.ahead(r: Ring) -> i64 { r.hi.wrapping_sub(r.base).to_i64() }

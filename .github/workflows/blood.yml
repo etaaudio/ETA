@@ -1,6 +1,6 @@
 name: 2.B (Blood)
 
-# The fork of 2.8.1 in Blood: its own tests, and its code against 2.8.1's C on the same inputs.
+# The fork of 2.8.1 in Blood: its own tests, its code against 2.8.1's C on the same inputs, and its programs playing with 2.8.1's.
 on:
   pull_request:
     paths: ['blood/**', '.github/workflows/blood.yml']
@@ -27,6 +27,8 @@ jobs:
       SUM: 29e42b571c5a519500dd65a94a285d20ade25f9a953f78c935f139309b526251
     steps:
       - uses: actions/checkout@v5
+        with: { submodules: recursive }   # 2.8.1's programs, to play with
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libavahi-compat-libdnssd-dev flac
       - name: Install Blood
         run: |
           curl -fsSL -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/$COMMIT/tools/install/install.sh"
@@ -39,3 +41,27 @@ jobs:
         working-directory: blood
       - run: blood test
         working-directory: blood
+      - name: Build 2.8.1's receiver and sender, and 2.B's receiver
+        run: |
+          make -C linux
+          cd blood
+          blood build rx/main --release -o "$RUNNER_TEMP/eta-rx"
+          cc -shared -fPIC -std=gnu11 -O2 -Wall -Wextra -DPRELOAD -Ioracle/c -o "$RUNNER_TEMP/cards.so" oracle/c/rx_pretend_alsa.c
+      - name: Random conversations with both receivers
+        run: sudo unshare -n python3 blood/oracle/talk.py eta-receiver/linux/eta-rx/eta-rx "$RUNNER_TEMP/eta-rx" "$RUNNER_TEMP/cards.so"
+      # 2.8.1's own test, with 2.B's receiver in the place of its own. Three parts at once, as in ci.yml.
+      - name: 2.8.1's sender plays to 2.B's receiver, every sample checked
+        run: |
+          cp "$RUNNER_TEMP/eta-rx" eta-receiver/linux/eta-rx/eta-rx
+          i=0
+          for b in "raw auto" "udp multi pair move buffer set cycle identity" "player group dacs reopen idle rate refuse join"; do
+            i=$((i + 1))
+            sudo unshare -n env SECS=5 BINDINGS="$b" sh tests/ci_loopback.sh > "$RUNNER_TEMP/loopback$i.log" 2>&1 &
+            eval "pid$i=$!"
+          done
+          rc=0
+          for i in 1 2 3; do
+            eval "wait \$pid$i" || rc=1
+            echo "::group::Part $i of 3"; cat "$RUNNER_TEMP/loopback$i.log"; echo "::endgroup::"
+          done
+          exit $rc

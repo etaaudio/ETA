@@ -1,0 +1,95 @@
+/// What std doesn't have: libc's own, and linux.c's.
+namespace rx
+
+pub const MS: u64 = 1_000_000
+
+@repr(C) @derive(Copy)
+pub struct Timespec {
+    pub sec: i64
+    pub nsec: i64
+}
+
+/// linux.c's etarx_arrived: `addr` has a MAC address's 6 bytes, or an IPv6 address's 16.
+@repr(C) @derive(Copy)
+pub struct Arrived {
+    pub at: u64
+    pub len: u32
+    pub scope: u32
+    pub port: u16
+    pub udp: u8
+    pub hardware: u8
+    pub addr: [u8; 16]
+}
+
+/// linux.c's etarx_to.
+@repr(C) @derive(Copy)
+pub struct To {
+    pub scope: u32
+    pub port: u16
+    pub udp: u8
+    pub unused: u8
+    pub addr: [u8; 16]
+}
+
+pub shareable extern service Linux {
+    fn clock_gettime(id: i32, mut t: Timespec) -> i32 = "clock_gettime"
+    fn nanosleep(mut t: Timespec, left: u64) -> i32 = "nanosleep"
+    fn if_indextoname(index: u32, @ptr mut name: [u8]) -> std.ffi.Ptr<u8> = "if_indextoname"
+    fn if_nametoindex(@ptr name: [u8]) -> u32 = "if_nametoindex"
+
+    // linux.c
+    fn net_open(@ptr interface: [u8]) -> i32 = "etarx_net_open"
+    fn net_mtu() -> u32 = "etarx_net_mtu"
+    fn net_index() -> u32 = "etarx_net_index"
+    fn net_udp() -> i32 = "etarx_net_udp"
+    fn net_next(@ptr mut b: [u8], cap: u64, mut p: Arrived) -> i32 = "etarx_net_next"
+    fn net_wait(until: u64) -> () = "etarx_net_wait"
+    fn net_send(mut to: To, @ptr b: [u8], n: u64) -> i32 = "etarx_net_send"
+    fn collect(@ptr interface: [u8], later: i32) -> i32 = "etarx_collect"
+    fn collects() -> i32 = "etarx_collects"
+    fn collect_end() -> () = "etarx_collect_end"
+    fn drop_admin() -> () = "etarx_drop_admin"
+    fn realtime(cpu: i32) -> i32 = "etarx_realtime"
+    fn lock_memory() -> i32 = "etarx_lock_memory"
+    fn give_to_group(@ptr path: [u8]) -> () = "etarx_give_to_group"
+    fn client_timeout(fd: i32, us: u64) -> () = "etarx_client_timeout"
+    fn beside(cpu: i32) -> i32 = "etarx_beside"
+
+    fn sysconf(name: i32) -> i64 = "sysconf"
+    fn mmap(at: u64, size: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap"
+    fn munmap(at: u64, size: u64) -> i32 = "munmap"
+    fn mprotect(at: u64, size: u64, prot: i32) -> i32 = "mprotect"
+    fn madvise(at: u64, size: u64, advice: i32) -> i32 = "madvise"
+    fn mlock2(at: u64, size: u64, flags: u32) -> i32 = "mlock2"
+    fn munlock(at: u64, size: u64) -> i32 = "munlock"
+    /// For strings that C lends or gives us.
+    fn text_len(at: u64, most: u64) -> u64 = "strnlen"
+    fn free(at: u64) -> () = "free"
+
+    fn create(@ptr path: [u8]) -> i32 = "etarx_create"
+    fn write(fd: i32, b: [u8]) -> i64 fails { std.os.Errno } = "write"
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
+    fn start(@ptr command: [u8], mut pid: i32) -> i32 = "etarx_start"
+    fn ended(pid: i32) -> i32 = "etarx_ended"
+    fn group_left(group: i32) -> i32 = "etarx_group_left"
+    fn kill(pid: i32, signal: i32) -> i32 = "kill"
+    /// `what`: 1, ignore it.
+    fn signal(n: i32, what: u64) -> u64 = "signal"
+    /// Between sound and memory that isn't Blood's: a song's, or a DAC's.
+    fn memory_write(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy"
+    fn memory_read(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
+}
+
+const SIGPIPE: i32 = 13
+const SC_PAGESIZE: i32 = 30
+const SC_PHYS_PAGES: i32 = 85
+const MAP_FAILED: u64 = std.u64.MAX
+const MAP_PRIVATE: i32 = 0x02
+const MAP_ANONYMOUS: i32 = 0x20
+const MAP_NORESERVE: i32 = 0x4000
+const PROT_NONE: i32 = 0
+const PROT_READ: i32 = 1
+const PROT_WRITE: i32 = 2
+const MLOCK_ONFAULT: u32 = 1
+const MADV_DONTNEED: i32 = 4
+const MADV_NOHUGEPAGE: i32 = 15

@@ -1,0 +1,143 @@
+/// The DACs. The helper thread opens and closes them, the poll thread plays them: see state.blood.
+namespace rx
+
+/// CLOCK_MONOTONIC, CLOCK_MONOTONIC_RAW and CLOCK_REALTIME, ns. The oracle's tests have their own.
+pub shareable service Time {
+    fn mono() -> u64
+    fn raw() -> u64
+    fn real() -> u64
+    /// The helper's naps.
+    fn sleep(ns: u64)
+}
+
+priv fn clock(id: i32) -> u64 needs { Linux } {
+    let t = Timespec { sec: 0, nsec: 0 }
+    let _ = Linux.clock_gettime(id, mut t)
+    t.sec.to_u64() * 1_000_000_000 + t.nsec.to_u64()
+}
+
+pub layer Time.Live: Time needs { Linux } {
+    fn mono() -> u64 { clock(1) }
+    fn raw() -> u64 { clock(4) }
+    fn real() -> u64 { clock(0) }
+    fn sleep(ns: u64) {
+        let t = Timespec { sec: (ns / 1_000_000_000).to_i64(), nsec: (ns % 1_000_000_000).to_i64() }
+        let _ = Linux.nanosleep(mut t, 0)
+    }
+}
+
+/// What the DACs play: the ring, or a song sent ahead. The poll thread's alone.
+pub struct Source {
+    pub ring: Ring
+    pub song: Song
+    pub ahead: bool
+    pub verify: Verify
+    /// --verify.
+    pub check: bool
+}
+
+pub fn Source.new(check: bool) -> Source { Source { ring: Ring.new(), song: Song.new(), ahead: false, verify: Verify.new(), check } }
+
+/// The next frames for DAC `d`.
+pub fn Source.take(mut s: Source, d: u64, mut out: [u8]) needs { Linux } {
+    if s.ahead { s.song.take(mut out, mut s.ring.gaps, mut s.verify, s.check) } else { s.ring.take(d, mut out) }
+}
+
+/// Frames in the scratch buffer: more than any DAC is given at once, as a rule.
+const SCRATCH: u64 = (MAX_RATE / 1000 * eta.tuning.ALSA_FILL_MS + 1024).to_u64()
+
+pub fn scratch() -> Vec<u8> { Vec.filled(SCRATCH * MAX_FRAME, 0) }
+
+/// A DAC's queue.
+@derive(Copy)
+pub struct Queued {
+    /// Frames; `.None`: it ran dry.
+    pub frames: Option<i64>
+    /// When that was so, CLOCK_MONOTONIC.
+    pub at: u64
+    /// It was unplugged.
+    pub gone: bool
+}
+
+/// How much of a buffer level sits in the DAC driver's queue, us.
+pub fn Rx.queue_us(rx: Rx, level: u32) -> u32 { if rx.usb.direct.load(.Relaxed) { rx.usb.fill_us.load(.Relaxed) } else { eta.tuning.alsa_fill_us(level) } }
+
+/// What playing a DAC takes.
+pub bundle Play = { Time.Live, Linux, Alsa, Usb }
+
+pub struct Dac {
+    priv sink: Sink
+    pub sim: Sim
+    priv pcm: Pcm
+    /// The leader's, with [[Sink.Usb]].
+    pub usb: UsbOut
+}
+
+pub fn Dac.new(sink: Sink) -> Dac { Dac { sink, sim: Sim.new(0.0), pcm: Pcm.none(), usb: UsbOut.new("/proc/asound", "/dev/bus/usb") } }
+
+/// The helper: `.None`, or the ERROR code to send. `level`: the buffer level, us.
+pub fn Dac.open(mut o: Dac, id: str, format: eta.proto.Format, rate: u32, level: u32) -> Option<u16> needs { Play, std.sys.Stdio } {
+    match o.sink {
+        .Sim => {
+            o.sim.rate = rate
+            .None
+        }
+        .Usb if o.usb.direct => o.usb.open(format, rate, level)
+        .Alsa | .Usb => o.pcm.open(id, format, rate, level)
+    }
+}
+
+/// The helper: lets go of the device.
+pub fn Dac.close(mut o: Dac) needs { Play } { if o.usb.direct { o.usb.close() } else { o.pcm.close() } }
+
+/// The poll thread, at a new stream: nothing queued.
+pub fn Dac.reset(mut o: Dac) needs { Play } {
+    match o.sink {
+        .Sim => o.sim.reset()
+        .Usb if o.usb.direct => o.usb.stop()
+        .Alsa | .Usb => o.pcm.stop()
+    }
+}
+
+/// What DAC `d` has queued, asked under its lock; the other thread hears how a DAC of ETA's own does.
+pub fn Rx.hear(rx: Rx, mut o: Dac, d: u64) -> Queued needs { Play } {
+    let q = o.delay()
+    if d == 0 && rx.sink == .Usb { rx.usb.tell(o.usb) }
+    q
+}
+
+/// Poll.
+pub fn Dac.delay(mut o: Dac) -> Queued needs { Play } {
+    match o.sink {
+        .Sim => o.sim.delay()
+        .Usb if o.usb.direct => o.usb.delay()
+        .Alsa | .Usb => o.pcm.delay()
+    }
+}
+
+/// Poll: the next `frames` go from the source to the DAC. `buf`: [[scratch]].
+pub fn Dac.fill(mut o: Dac, mut s: Source, d: u64, frames: u64, mut buf: Vec<u8>) needs { Play } {
+    match o.sink {
+        .Sim => o.sim.fill(mut s, d, frames, mut buf)
+        .Usb if o.usb.direct => o.usb.fill(mut s, frames, mut buf)
+        .Alsa | .Usb => o.pcm.fill(mut s, d, frames, mut buf)
+    }
+}
+
+/// Poll.
+pub fn Dac.start(mut o: Dac) needs { Play } {
+    match o.sink {
+        .Sim => o.sim.start()
+        .Usb if o.usb.direct => o.usb.start()
+        .Alsa | .Usb => o.pcm.start()
+    }
+}
+
+/// Poll: after an underrun, or once it has played out.
+pub fn Dac.stop(mut o: Dac) needs { Play } {
+    match o.sink {
+        .Sim => o.sim.stop()
+        .Usb if o.usb.direct => o.usb.stop()
+        .Alsa | .Usb => o.pcm.stop()
+    }
+}

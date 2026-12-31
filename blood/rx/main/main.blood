@@ -1,0 +1,6 @@
+/// The program eta-rx. It is its own package because the oracle depends on `rx`, and then `rx` can't have a `main` that is given the machine.
+namespace rx.main
+
+pub fn main() -> u8 {
+    provide { rx.Linux, rx.Alsa, rx.Avahi, rx.Usb, rx.Time.Live, rx.Wire.Live, std.sys.SystemProcess, rx.Machine } { rx.run(std.os.args()) }
+}

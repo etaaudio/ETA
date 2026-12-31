@@ -2,3 +2,5 @@
 ^tools/pictures/etad\.py:[0-9]+:02:00:00:00:00:3f$
 # An author named in a license text, which has to stay as it is
 ^packaging/licenses/LICENSE-MinGW-w64-runtime\.txt:[0-9]+:Todd\.Miller@courtesan\.com$
+# The example address in a comment of 2.8.1's receiver, copied for 2.B's tests
+^blood/oracle/c/rx_peers\.c:[0-9]+:aa:bb:cc:dd:ee:ff$

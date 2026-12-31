@@ -16,6 +16,8 @@ One folder, without submodules or links:
 | `eta/` | what every part shares: packets, timeline, clock and group sync, formats, dither, crossfeed, songs sent ahead, settings, signed updates. No access to files, network or threads |
 | `eta/disk/` | settings and saved state on the disk |
 | `eta/decode/` | music files: FLAC, WAV, AIFF, DSF and DFF; long DSD files are loaded while they play |
+| `rx/` | the receiver for Linux: raw Ethernet and UDP, ALSA, direct USB, several DACs, groups, pairing, songs sent ahead, updates |
+| `rx/main/` | its program, `eta-rx` |
 | `oracle/` | runs 2.8.1's own C and the Blood code on the same inputs. `oracle/c/` is a copy of that C; never change it |
 
 ## Testing
@@ -25,9 +27,16 @@ Blood 0.0.28 and Clang 16 or newer, on Linux or a Mac:
 ```sh
 cd blood
 blood check && blood lint && blood test
+blood build rx/main --release -o eta-rx
 ```
 
+On Linux the receiver needs `libasound2-dev`. A Mac runs everything but the receiver's tests.
+
 The comparisons in `oracle/` want the same answer to the last bit, also from the clock's and the crossfeed's floating-point numbers.
+
+`oracle/talk.py` lets 2.8.1's receiver and 2.B's hear the same random conversation, broken packets included, and wants the same answers and the same
+log. And 2.8.1's own end-to-end test, `tests/ci_loopback.sh`, runs with 2.B's receiver in the place of its own. `.github/workflows/blood.yml` has the
+commands for both.
 
 ## What differs from 2.8.1
 
@@ -39,3 +48,10 @@ The comparisons in `oracle/` want the same answer to the last bit, also from the
 - **Crossfeed:** sound that would lose bits in the format asked for is refused, as it is without crossfeed. No sender asks for that.
 - **Music files:** a WAV, AIFF or DSD file whose header claims more than DSD2048's rate is refused; no real file does. Free memory is known on Linux
   only, so elsewhere a long DSD file is loaded whole unless the program says how much there is.
+- **The receiver, what is missing:** nothing of `eta-rx`. Two functions of the USB driver that only Lyte OS calls aren't here.
+- **The receiver, not tried yet:** a real sound card, a real USB DAC, a real Avahi, and busy mode on a kernel that allows it.
+- **Names from the network:** a byte that isn't text becomes `?` in the log, in the status and in the list of waiting senders. A waiting sender that
+  never said its name has none; 2.8.1 can give it the name of the one it pushed out of the list. Card names are cut at 63 bytes, not 79.
+- **An unplugged second DAC** is taken out of use first and closed then; 2.8.1 does it the other way round. A USB DAC that fails is noticed up to half a
+  millisecond later.
+- **Sound is copied once more** on its way: a packet leaves the network's buffer at once, and doesn't wait there until it is played.

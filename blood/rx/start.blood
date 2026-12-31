@@ -1,0 +1,454 @@
+/// eta-rx, the receiver: options, configuration and start.
+namespace rx
+
+/// The machine, as std has it, for [[run]].
+pub bundle Machine = { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Signals.Live, std.sys.Threads.Live }
+
+const USAGE: str = """
+    usage: eta-rx [--config <path>] [--no-alsa] [--verify] [--seconds <n>] [--status-socket <path>] [--foreground]
+           eta-rx --status | --unpair [--config <path>]
+    """
+
+/// The command line.
+priv struct Options {
+    config: str
+    socket: str
+    status: bool
+    unpair: bool
+    verify: bool
+    no_alsa: bool
+    seconds: f64
+}
+
+/// Those with a value come first.
+const OPTIONS: [str; 8] = ["config", "seconds", "status-socket", "status", "unpair", "verify", "no-alsa", "foreground"]
+const WITH_VALUE: u64 = 3
+
+/// As C's getopt_long: "--name value" or "--name=value", and a name may be cut short while only one begins so. `.Err`: what is wrong.
+priv fn Options.read(args: [str]) -> Result<Options, str> {
+    let o = Options { config: "/etc/eta-rx.conf", socket: "/run/eta-rx/eta-rx.sock", status: false, unpair: false, verify: false, no_alsa: false, seconds: 0.0 }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if !a.starts_with("--") || a == "--" { return .Err("") }
+        let eq = std.bytes.find_byte(a, 0, a.len(), '=')
+        let name = a[2..eq]
+        let which = OPTIONS.find_index { n => n == name }
+        if which.is_none() {
+            let begin = OPTIONS.to_vec().filter { n => n.starts_with(name) }
+            if begin.len() > 1 { return .Err("option '$a' is ambiguous") }
+            if begin.len() == 1 { which = OPTIONS.find_index { n => n == begin[0] } }
+        }
+        let .Some(k) = which else { return .Err("unrecognized option '$a'") }
+        let value = ""
+        if eq < a.len() {
+            if k >= WITH_VALUE { return .Err("option '--${OPTIONS[k]}' doesn't allow an argument") }
+            value = a[eq + 1..].clone()
+        } else if k < WITH_VALUE {
+            if i == args.len() { return .Err("option '--${OPTIONS[k]}' requires an argument") }
+            value = args[i].clone()
+            i += 1
+        }
+        match OPTIONS[k] {
+            "config" => o.config = value
+            "seconds" => o.seconds = number(value) ?? 0.0
+            "status-socket" => o.socket = value
+            "status" => o.status = true
+            "unpair" => o.unpair = true
+            "verify" => o.verify = true
+            "no-alsa" => o.no_alsa = true
+            // it always runs in the foreground; systemd supervises it
+            _ => {}
+        }
+    }
+    .Ok(o)
+}
+
+/// C's strtod: the number that `s` begins with, if any.
+priv fn number(s: str) -> Option<f64> {
+    let t = s.trim()
+    let n: u64 = 0
+    while n < t.len() && "0123456789+-.eE".contains(t[n..n + 1]) { n += 1 }
+    while n != 0 {
+        if (try std.num.parse_f64(t[..n])) is .Ok(v) { return .Some(v) }
+        n -= 1
+    }
+    .None
+}
+
+/// The configuration's keys and defaults. eta-tune reads irq_cpu.
+priv fn defaults() -> Vec<eta.conf.Key> {
+    let all = [
+        ("interface", ""), ("name", ""), ("alsa_device", "hw:0"), ("mode", "busy"), ("poll_cpu", "3"), ("irq_cpu", "2"), ("fair_server_ns", "")
+        ("sim_ppm", "0"), ("state_dir", "/var/lib/eta-rx"), ("dnssd", "on"), ("buffer_ms", "50"), ("remote_control", "on"), ("dac_latency_us", "0")
+        ("dac_label", ""), ("pair_all", "on"), ("hog", "off"), ("usb_direct", "off"), ("net_collect", "off"), ("update_system", ""), ("update_key", "")
+        ("update_file", ""), ("update_command", ""), ("dac_quiet_start", "on")
+    ]
+    [eta.conf.Key { name: k.0.clone(), value: k.1.clone() } for k in all]
+}
+
+priv fn get(keys: Vec<eta.conf.Key>, name: str) -> str {
+    let i = keys.find_index { k => k.name == name }
+    if i is .Some(at) { keys[at].value.clone() } else { "" }
+}
+
+/// "on" or "off"; anything else is said and stops the start: a mistyped "off" must not mean on.
+priv fn on_off(keys: Vec<eta.conf.Key>, name: str) -> Option<bool> needs { std.sys.Stdio } {
+    match get(keys, name) {
+        "on" => .Some(true)
+        "off" => .Some(false)
+        _ => {
+            log("$name must be on or off")
+            .None
+        }
+    }
+}
+
+/// C's strerror, for a file or socket.
+pub fn why(e: std.sys.IoError) -> str {
+    let code: i32 = match e.kind {
+        .NotFound => std.os.ENOENT
+        .Denied => std.os.EACCES
+        .Exists => std.os.EEXIST
+        .NotDir => std.os.ENOTDIR
+        .IsDir => std.os.EISDIR
+        .Invalid => std.os.EINVAL
+        .NotEmpty => std.os.ENOTEMPTY
+        .TimedOut => std.os.ETIMEDOUT
+        .BrokenPipe => std.os.EPIPE
+        .WouldBlock => std.os.EAGAIN
+        .NotPermitted => std.os.EPERM
+        .UnexpectedEof => std.os.EIO
+        .Other { code } => code
+    }
+    std.os.Errno.message(.{ code })
+}
+
+// ---- busy mode ----
+
+priv fn line_of(path: str) -> Option<str> needs { std.sys.Fs } {
+    let b = (try std.sys.Fs.read(path)).ok()?
+    .Some(first_line(std.text.from_utf8_lossy(b)))
+}
+
+/// Is `cpu` in a list like "2-3,5"?
+priv fn in_list(list: str, cpu: i64) -> bool {
+    for part in list.split(",") {
+        let (from, n) = whole(part)
+        if n == 0 { return false }
+        let to = if n < part.len() && part.byte(n) == '-' { whole(part[n + 1..]).0 } else { from }
+        if cpu >= from && cpu <= to { return true }
+    }
+    false
+}
+
+/// "cpu<N>", as eta-tune writes it, and what follows.
+priv fn cpu_of(line: str) -> Option<(i64, str)> {
+    if !line.starts_with("cpu") { return .None }
+    let (cpu, n) = whole(line[3..])
+    if n == 0 { .None } else { .Some((cpu, line[3 + n..].clone())) }
+}
+
+/// Busy mode needs the real-time setup. Every check that fails is logged; the first one's short name comes back, "" if none did.
+priv fn busy_checks(cpu: i64, fair: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    let failed: Vec<str> = []
+    let kernel = line_of("/proc/sys/kernel/version") ?? ""
+    if !kernel.contains("PREEMPT_RT") {
+        log("kernel is not PREEMPT_RT (uname -v: $kernel)")
+        failed.push("not PREEMPT_RT")
+    }
+    if line_of("/proc/sys/kernel/sched_rt_runtime_us") != .Some("-1") {
+        log("real-time throttling is on (kernel.sched_rt_runtime_us must be -1; eta-tune sets it)")
+        failed.push("rt throttling on")
+    }
+    if !in_list(line_of("/sys/devices/system/cpu/isolated") ?? "", cpu) {
+        log("poll_cpu $cpu is not isolated (add isolcpus=$cpu nohz_full=$cpu rcu_nocbs=$cpu to the boot line)")
+        failed.push("poll_cpu not isolated")
+    }
+    // The core's own kernel threads still need turns there, with nohz_full too; the poll thread at 80 would starve them and RCU would stall
+    // the system. eta-tune raises them above 80 and writes "cpu<N>" here.
+    let raised = cpu_of(line_of("/run/eta-rx/kthreads") ?? "")
+    if !(raised is .Some((k, _)) && k == cpu) {
+        log("poll_cpu $cpu's kernel threads weren't raised above the polling thread (eta-tune does it)")
+        failed.push("kernel threads")
+    }
+    let release = line_of("/proc/sys/kernel/osrelease") ?? ""
+    let (major, n) = whole(release)
+    let minor = if n < release.len() && release.byte(n) == '.' { whole(release[n + 1..]).0 } else { 0 }
+    if major > 6 || (major == 6 && minor >= 12) {
+        // debugfs is root's: eta-tune (root, ExecStartPre) writes "cpu<N> <runtime>" here
+        let path = "/run/eta-rx/fair_server"
+        let runtime = ""
+        let on: Option<i64> = .None
+        if cpu_of(line_of(path) ?? "") is .Some((c, rest)) && !rest.trim().is_empty() {
+            on = .Some(c)
+            runtime = rest.trim().split(" ")[0].clone()
+        }
+        if on is .Some(c) {
+            if c != cpu {
+                log("$path is for cpu$c, poll_cpu is $cpu (run eta-tune)")
+                failed.push("fair server")
+            } else if !fair.is_empty() && runtime != fair {
+                log("fair server runtime is $runtime, config wants $fair (run eta-tune)")
+                failed.push("fair server")
+            }
+        } else {
+            log("can't read $path (eta-tune writes it on kernel 6.12+)")
+            failed.push("fair server")
+        }
+    }
+    if failed.is_empty() { "" } else { failed[0].clone() }
+}
+
+// ---- the poll thread ----
+
+/// Until the program ends. It never allocates, waits for a lock or does file I/O. `cpu`: busy mode's core, for it alone.
+priv fn poll_loop(rx: Rx, cpu: Option<i32>) needs { Play } {
+    if cpu is .Some(c) { let _ = Linux.realtime(c) }
+    let p = Poll.new(rx.verify)
+    let k = Packet.new()
+    let next = Time.mono()
+    while !rx.quit.load(.Relaxed) {
+        let now = Time.mono()
+        if now >= next {
+            p.cycle(rx, now)
+            next += eta.tuning.CYCLE_NS
+            // fell behind: no burst
+            if next <= now { next = now + eta.tuning.CYCLE_NS }
+        }
+        // a flood must not keep the DAC waiting
+        let in_a_row: u64 = 0
+        while in_a_row < 64 && k.next() {
+            p.packet(rx, k, now)
+            in_a_row += 1
+        }
+        if !rx.busy && in_a_row < 64 { Linux.net_wait(next) }
+    }
+}
+
+// ---- start ----
+
+/// The program; `args` without its name. The exit code.
+pub fn run(args: [str]) -> u8 needs { Machine, Works } {
+    match Options.read(args) {
+        .Ok(o) => begin_with(o)
+        .Err(wrong) => {
+            if !wrong.is_empty() { std.sys.Stdio.eprintln("eta-rx: $wrong") }
+            std.sys.Stdio.eprintln(USAGE.trim())
+            2
+        }
+    }
+}
+
+priv fn begin_with(o: Options) -> u8 needs { Machine, Works } {
+    if o.status { return query(o.socket, "status") }
+    let keys = defaults()
+    let notes = eta.disk.settings(o.config, mut keys) catch { e => {
+        log("config ${o.config}: ${why(e)}")
+        return 1
+    } }
+    for n in notes { std.sys.Stdio.eprintln("${o.config}:${n.line}: ${n.fault.message()}") }
+    if notes.any({ n => n.fault is .ValueLong { .. } }) {
+        log("config ${o.config}: invalid")
+        return 1
+    }
+    let state_dir = get(keys, "state_dir")
+    if o.unpair {
+        if (try std.sys.Fs.remove("$state_dir/peer")) is .Err(e) && e.kind != .NotFound {
+            std.sys.Stdio.eprintln("$state_dir/peer: ${why(e)}")
+            return 1
+        }
+        let _ = try std.sys.Stdio.write_out("eta-rx: pairing cleared; the next sender to say HELLO pairs\n")
+        return 0
+    }
+    let interface = get(keys, "interface")
+    if interface.is_empty() {
+        log("set interface = <name> in ${o.config}")
+        return 1
+    }
+    let name = get(keys, "name")
+    if name.is_empty() { name = or(line_of("/proc/sys/kernel/hostname") ?? "", "eta-rx") }
+    let mode = get(keys, "mode")
+    if mode != "busy" && mode != "sleep" && mode != "auto" {
+        log("mode must be busy, sleep or auto")
+        return 1
+    }
+    let cpu = whole(get(keys, "poll_cpu")).0
+    let busy_reason = if mode == "sleep" { "" } else { busy_checks(cpu, get(keys, "fair_server_ns")) }
+    let busy = mode != "sleep" && busy_reason.is_empty()
+    if mode == "busy" && !busy {
+        log("refusing busy mode. For development, set mode = sleep in the config.")
+        return 1
+    }
+    if mode == "auto" && !busy { log("busy mode unavailable ($busy_reason); running sleep mode") }
+    // one simulated DAC for each value (revision 1.10)
+    let ppm: Vec<f64> = []
+    for w in get(keys, "sim_ppm").replace("\t", " ").split(" ") {
+        if w.is_empty() || ppm.len() == MAX_DACS { continue }
+        let .Some(v) = number(w) else { break }
+        ppm.push(v)
+    }
+    let .Some(quiet_start) = on_off(keys, "dac_quiet_start") else { return 2 }
+    let .Some(hog) = on_off(keys, "hog") else { return 2 }
+    let .Some(usb_direct) = on_off(keys, "usb_direct") else { return 2 }
+    let collect = get(keys, "net_collect")
+    if collect != "on" && collect != "off" && collect != "later" {
+        log("net_collect must be on, off or later")
+        return 2
+    }
+    if usb_direct && !hog { log("usb_direct needs hog = on (the DAC is ETA's alone then); playing through ALSA") }
+    let latency = whole(get(keys, "dac_latency_us")).0
+    if latency < -100_000 || latency > 100_000 {
+        log("dac_latency_us must be -100000..100000")
+        return 1
+    }
+    let dacs = device_ids(get(keys, "alsa_device")) ?? []
+    if dacs.is_empty() {
+        log("alsa_device: 1 to $MAX_DACS device ids, space-separated (the first leads)")
+        return 1
+    }
+    let configured = dacs[0].clone()
+    if o.no_alsa {
+        if ppm.is_empty() { ppm.push(0.0) }
+        dacs = ["sim${d + 1}" for d in 0..ppm.len()]
+    }
+    let .Some(pair_all) = on_off(keys, "pair_all") else { return 2 }
+    log(if pair_all { "pairs every sender that asks (pair_all = off: only the first)" } else { "pairs only the first sender by itself" })
+    let .Some(level) = buffer_level(get(keys, "buffer_ms")) else {
+        log("buffer_ms must be ${eta.tuning.BUFFER_MIN_MS}..${eta.tuning.BUFFER_MAX_MS}, or 1 to 10 in busy mode")
+        return 1
+    }
+    let sink: Sink = if o.no_alsa { .Sim } else if usb_direct && hog { .Usb } else { .Alsa }
+
+    // everything the poll thread needs is there and locked in memory before it runs, so it never waits for a page
+    let z = zero_ended(interface)
+    if Linux.net_open(z) != 0 { return 1 }
+    let locked = Linux.lock_memory()
+    if locked != 0 { log("warning: mlockall: ${std.os.Errno.message(.{ code: locked })}") }
+    let rx = Rx.new(sink, Store.open("/proc/meminfo"))
+    rx.busy = busy
+    rx.verify = o.verify
+    rx.quiet_start = quiet_start
+    rx.buffer_us.store(level, .Relaxed)
+    for d in 0..ppm.len() { rx.dac[d].with { mut x => x.sim = Sim.new(ppm[d]) } }
+    // a client of the status socket, or whoever reads the log, may go
+    let _ = Linux.signal(SIGPIPE, 1)
+    // before any other thread starts: they must not get these signals
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { e => {
+        log("signals: ${why(e)}")
+        rx.close()
+        return 1
+    } }
+    let on: Option<i32> = .None
+    if busy {
+        let e = Linux.beside(cpu.to_i32())
+        if e == 0 {
+            on = .Some(cpu.to_i32())
+        } else if mode == "auto" {
+            // no CAP_SYS_NICE, say
+            log("busy mode unavailable (SCHED_FIFO: ${std.os.Errno.message(.{ code: e })}); running sleep mode")
+            busy_reason = "SCHED_FIFO"
+            rx.busy = false
+        } else {
+            log("polling thread: ${std.os.Errno.message(.{ code: e })}${if e == std.os.EPERM { " (needs CAP_SYS_NICE)" } else { "" }}")
+            let _ = try std.sys.Signals.close(move signals)
+            rx.close()
+            return 1
+        }
+    }
+    let wants = collect != "off"
+    if wants && !(rx.busy && Linux.collect(z, if collect == "later" { 1 } else { 0 }) != 0) {
+        log("net_collect needs busy mode and UDP; the network keeps its interrupts")
+    }
+    // the threads from here on don't have it either
+    Linux.drop_admin()
+    let remote = get(keys, "remote_control") != "off"
+    let update = Updater.none()
+    if remote { update = Updater.new(get(keys, "update_system"), get(keys, "update_key"), get(keys, "update_file"), get(keys, "update_command")) }
+    let setup = Setup {
+        name, interface, state_dir, seconds: o.seconds, mode, busy_reason, hog, pair_all, remote_control: remote
+        dnssd: get(keys, "dnssd") != "off", dacs, configured, dac_label: get(keys, "dac_label"), dac_latency_ns: latency.to_i32() * 1000
+    }
+    let shared = std.sync.Shared.new(move rx)
+    let code: u8 = 1
+    match std.sys.Thread.spawn((shared.share(), on), .{}, { move a =>
+        let (r, cpu) = move a
+        r.with { x => poll_loop(x, cpu) }
+        r.release_with { move x => x.close() }
+    }) {
+        .Ok(poll) => {
+            code = shared.with { x => help(x, setup, update, o.socket, signals) }
+            shared.with { x => x.quit.store(true, .Relaxed) }
+            std.sys.Thread.join(move poll)
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            log("polling thread: ${why(error)}")
+            arg.0.release_with { move x => x.close() }
+        }
+    }
+    Linux.collect_end()
+    // the DAC goes back to snd-usb-audio
+    if sink == .Usb { shared.with { x => close_dac(x, 0) } }
+    let _ = remove(o.socket)
+    let _ = try std.sys.Signals.close(move signals)
+    shared.release_with { move x => x.close() }
+    code
+}
+
+/// SPEC 1.4, 1.12. Up to 0.4.8 "50ms", "20.5" and "50 # cable" meant 50, 20 and 50: an update must not stop the receiver.
+priv fn buffer_level(text: str) -> Option<u32> needs { std.sys.Stdio } {
+    if eta.proto.buffer_parse(text) is .Some(us) { return .Some(us) }
+    let ms = whole(text).0
+    if ms < eta.tuning.BUFFER_MIN_MS.to_i64() || ms > eta.tuning.BUFFER_MAX_MS.to_i64() { return .None }
+    log("buffer_ms: read \"$text\" as $ms")
+    .Some(ms.to_u32() * 1000)
+}
+
+/// The helper's life: until a signal, --seconds, or with --verify the sender's CLOSE. The exit code.
+priv fn help(rx: Rx, setup: Setup, update: Updater, socket: str, signals: std.sys.SignalWatcher) -> u8 needs { Machine, Works } {
+    let h = Helper.new(rx, setup, update)
+    let listener = open_socket(socket)
+    h.greet(rx)
+    while (try std.sys.Signals.try_recv(signals)) is .Ok(.None) {
+        let next = h.step(rx)
+        if listener is .Some(fd) { h.serve(rx, fd) }
+        match next {
+            .Again => {}
+            .Nap(ns) => Time.sleep(ns)
+            .Stop => break
+        }
+    }
+    Avahi.stop()
+    if move listener is .Some(fd) { let _ = try std.sys.Net.close(move fd) }
+    if rx.verify { summary(rx) } else { 0 }
+}
+
+/// --verify: says on stdout how it went. The exit code.
+priv fn summary(rx: Rx) -> u8 needs { std.sys.Stdio } {
+    let s = get_snap(rx)
+    let v = s.verify
+    let pass = v.signal.is_some() && v.checked != 0 && v.mismatches == 0 && v.missing == 0
+    let o = "verify: ${if pass { "PASS" } else { "FAIL" }}: ${v.checked} frames checked, ${v.mismatches} mismatched samples, ${v.missing} frames missing"
+    o.push(", ${s.counters.gaps} gaps, ${s.counters.underruns} underruns\n")
+    let a = rx.arrival.snapshot().summary()
+    o.push("arrival us: p50 ${a.p50} p99 ${a.p99} p99.9 ${a.p999} max ${a.max}\n")
+    if v.signal.is_none() { o.push("verify: never locked onto the test-signal preamble\n") }
+    if !pass {
+        // why: did sound arrive at all, and was it thrown away?
+        let x = s.drops
+        o.push("receive: ${s.packets} audio packets, ${s.counters.wrong_gen} wrong generation, drops stranger ${x.stranger} no_stream ${x.closed}")
+        o.push(" bad_header ${x.header} short ${x.short}\n")
+    }
+    if v.worst is .Some(m) {
+        let bytes = get_cfg(rx).format.frame_bytes() / 2
+        o.push("verify: first mismatch at signal frame ${m.index}, channel ${m.channel}: expected")
+        for i in 0..bytes { o.push(" ${std.enc.hex_str(m.expected[i..i + 1])}") }
+        o.push(", got")
+        for i in 0..bytes { o.push(" ${std.enc.hex_str(m.got[i..i + 1])}") }
+        o.push("\n")
+    }
+    let _ = try std.sys.Stdio.write_out(o)
+    if pass { 0 } else { 1 }
+}

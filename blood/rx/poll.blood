@@ -1,0 +1,522 @@
+/// The poll thread's work. Between two cycles it takes packets, checks them, puts sound in the receive ring at its position, and queues
+/// control packets for the helper. Every cycle, 500 us, it keeps the DACs' queues filled and publishes a snapshot. It never allocates,
+/// waits for a lock or does file I/O. Who may touch what: state.blood.
+namespace rx
+
+/// A follower DAC's filter and deadband. Measured with two USB DACs at 44.1 kHz: the 0.5 s filter of a group passed +-12 us of timestamp
+/// noise and hunted (as many drops as repeats, 2.5 a second) for some 4 ppm of real drift.
+const DAC_TAU_NS: u64 = 4_000 * MS
+const DAC_BAND_NS: u32 = 20_000
+/// A USB DAC starts a varying 0-1 ms late, so a follower starts on silence and, once its timestamps say where it plays, joins on the
+/// leader's frame.
+const DAC_PRIME_NS: u64 = 100 * MS
+
+pub struct Packet {
+    pub data: Vec<u8>
+    pub len: u64
+    pub from: Addr
+    /// When it arrived. `hardware`: by the network adapter's clock, else CLOCK_REALTIME.
+    pub at: u64
+    pub hardware: bool
+}
+
+pub fn Packet.new() -> Packet { Packet { data: Vec.filled(eta.proto.MAX_PACKET + 64, 0), len: 0, from: .Mac([0; 6]), at: 0, hardware: false } }
+
+/// A follower DAC, held to the leader DAC (revision 1.10) [SPEC 10.1].
+@derive(Copy)
+priv struct Follower {
+    running: bool
+    lag: eta.sync.Lag
+    underruns: u32
+    restarts: u32
+    drops: u32
+    repeats: u32
+    /// Started on silence, not yet aligned.
+    priming: bool
+    started: u64
+}
+
+priv fn Follower.new(rate: u32) -> Follower {
+    // two USB DACs' timestamps jitter by more than a frame: hold steadier
+    let lag = eta.sync.Lag { tau_ns: DAC_TAU_NS, band_ns: DAC_BAND_NS, ..eta.sync.Lag.new(rate) }
+    Follower { running: false, lag, underruns: 0, restarts: 0, drops: 0, repeats: 0, priming: false, started: 0 }
+}
+
+pub struct Poll {
+    priv cfg: Cfg
+    priv src: Source
+    priv buf: Vec<u8>
+    /// The output has started.
+    priv running: bool
+    /// Stopped by an underrun, not started again yet.
+    priv ran_dry: bool
+    /// A small buffer just started again: drop its backlog.
+    priv trim_until: u64
+    priv cant_follow: bool
+    /// A group follower's smaller fill ran dry in this stream: not again.
+    priv tight_dry: bool
+    /// Frames to keep queued to the DAC's driver.
+    priv fill: u32
+    priv counters: Counters
+    priv missing_cycles: u32
+    priv drops: Drops
+    priv packets: u64
+    priv bytes: u64
+    priv last_audio: u64
+    priv last_write: u64
+    /// The seq that comes next, and when the last cycle's first packet came.
+    priv next_seq: Option<u32>
+    priv last_cycle: Option<u64>
+    /// Group sync [SPEC 10.3]: the DAC's position at the last output cycle, to place each arrival against.
+    priv lag: eta.sync.Lag
+    priv delay_at: u64
+    /// committed - delay then.
+    priv played: f64
+    /// CLOCK_REALTIME - CLOCK_MONOTONIC: software stamps are realtime.
+    priv realtime: u64
+    priv f: [Follower; 4]
+}
+
+pub fn Poll.new(verify: bool) -> Poll {
+    let f = Follower.new(0)
+    let zero = Snap.new()
+    Poll {
+        cfg: Cfg.new(), src: Source.new(verify), buf: scratch(), running: false, ran_dry: false, trim_until: 0, cant_follow: false, tight_dry: false, fill: 0
+        counters: zero.counters, missing_cycles: 0, drops: zero.drops, packets: 0, bytes: 0, last_audio: 0, last_write: 0, next_seq: .None
+        last_cycle: .None, lag: eta.sync.Lag.new(0), delay_at: 0, played: 0.0, realtime: 0, f: [f, f, f, f]
+    }
+}
+
+// The DACs. The helper has a DAC only while it is closed for this stream, so `try_with` gets it; if not, it is as one that is closed.
+
+priv fn reset(rx: Rx, d: u64) needs { Play } { let _ = rx.dac[d].try_with { mut o => o.reset() } }
+priv fn start(rx: Rx, d: u64) needs { Play } { let _ = rx.dac[d].try_with { mut o => o.start() } }
+priv fn stop(rx: Rx, d: u64) needs { Play } { let _ = rx.dac[d].try_with { mut o => o.stop() } }
+priv fn queued(rx: Rx, d: u64) -> Queued needs { Play } {
+    let q = (rx.dac[d].try_with { mut o => rx.hear(mut o, d) }) ?? Queued { frames: .Some(0), at: Time.mono(), gone: false }
+    if q.gone { rx.gone[d].store(true, .Relaxed) }
+    q
+}
+
+priv fn Poll.write(mut p: Poll, rx: Rx, d: u64, frames: u64) needs { Play } {
+    let _ = rx.dac[d].try_with { mut o => o.fill(mut p.src, d, frames, mut p.buf) }
+}
+
+priv fn Poll.frames(p: Poll, us: u32) -> u32 { (p.cfg.rate.to_u64() * us.to_u64() / 1_000_000).to_u32() }
+
+/// How far `ns` is, in frames.
+priv fn Poll.span(p: Poll, ns: f64) -> f64 { ns * 1e-9 * p.cfg.rate.to_f64() }
+
+/// Takes over the helper's settings, if they changed.
+priv fn Poll.apply(mut p: Poll, rx: Rx) needs { Play } {
+    // the helper is writing: next cycle
+    let .Some(c) = rx.cfg.try_with { mut c => c } else { return }
+    if c.seq == p.cfg.seq { return }
+    if c.open && (!p.cfg.open || c.gen != p.cfg.gen) {
+        // SPEC 12.2: drop what is queued, start clean
+        p.src.ring.reset(c.format, c.rate)
+        for d in 0..rx.dacs.load(.Relaxed) { reset(rx, d) }
+        p.running = false
+        p.ran_dry = false
+        p.cant_follow = false
+        p.tight_dry = false
+        p.trim_until = 0
+        for d in 1..MAX_DACS { p.f[d] = Follower.new(c.rate) }
+        p.counters = Counters { gaps: 0, late: 0, far: 0, underruns: 0, software_stamps: 0, wrong_gen: 0 }
+        p.missing_cycles = 0
+        p.next_seq = .None
+        p.last_cycle = .None
+        p.last_audio = Time.mono()
+        rx.arrival.reset()
+        rx.write.reset()
+        p.src.verify = Verify.new()
+        p.lag = eta.sync.Lag.new(c.rate)
+        p.src.ahead = c.ahead != 0
+        if p.src.ahead { p.src.song.open(rx.store, c.format, c.rate, c.ahead, Time.mono()) }
+    }
+    if p.src.ahead && !c.accepting { p.src.song.end(p.running) }
+    if !c.open {
+        if p.running {
+            stop(rx, 0)
+            p.running = false
+        }
+        p.stop_followers(rx)
+    }
+    p.cfg = c
+}
+
+priv fn Poll.stop_followers(mut p: Poll, rx: Rx) needs { Play } { for d in 1..MAX_DACS { p.stop_follower(rx, d) } }
+
+priv fn Poll.stop_follower(mut p: Poll, rx: Rx, d: u64) needs { Play } {
+    if !p.f[d].running { return }
+    stop(rx, d)
+    reset(rx, d)
+    p.src.ring.release(d)
+    p.f[d].running = false
+}
+
+/// A position to read from.
+priv fn position(at: f64) -> u64 { if at > 0.0 { (at + 0.5).to_u64() } else { 0 } }
+
+/// Revision 1.10 [SPEC 10.1]. `lead`: where the leader DAC plays, with its fraction, at `lead_at`. Each follower plays, at every instant,
+/// the frame the leader plays plus its latency difference: held by the filter and slips of a group follower [SPEC 10.3], and started again,
+/// alone, when it is more than 2 ms off or ran dry.
+priv fn Poll.followers(mut p: Poll, rx: Rx, lead: f64, lead_at: u64) needs { Play } {
+    let on = p.running && p.cfg.accepting
+    for d in 1..rx.dacs.load(.Relaxed) {
+        if !on || !p.cfg.has_dac(d) {
+            // playing out after CLOSE: what is queued
+            if p.f[d].running && (on || (queued(rx, d).frames ?? 0) <= 0) { p.stop_follower(rx, d) }
+            continue
+        }
+        let off = p.span(rx.latency[d].load(.Relaxed).wrapping_sub(rx.latency[0].load(.Relaxed)).to_f64())
+        if !p.f[d].running {
+            if rx.quiet_start {
+                // on silence, holding the ring where the leader reads
+                p.src.ring.seek(d, p.src.ring.base)
+                p.src.ring.mute[d] = std.u32.MAX
+            } else {
+                // at once, from where the leader plays now; slips make up for the start's delay
+                p.src.ring.seek(d, position(lead + p.span(Time.mono().wrapping_sub(lead_at).to_f64()) + off))
+            }
+            p.write(rx, d, p.fill.to_u64())
+            start(rx, d)
+            p.f[d].running = true
+            p.f[d].priming = rx.quiet_start
+            p.f[d].started = Time.mono()
+            p.f[d].lag.n = 0
+            continue
+        }
+        let now = queued(rx, d)
+        let .Some(q) = now.frames else {
+            // its own underrun: only this DAC starts again
+            p.f[d].underruns = p.f[d].underruns.wrapping_add(1)
+            p.stop_follower(rx, d)
+            continue
+        }
+        let since = p.span(now.at.to_f64() - lead_at.to_f64())
+        let room = std.num.max(p.fill.to_i64() - q, 0).to_u64()
+        if p.f[d].priming {
+            if Time.mono().wrapping_sub(p.f[d].started) >= DAC_PRIME_NS {
+                // the next frame written plays after the q queued, silent ones: make it the frame the leader plays then, plus the latency
+                // difference
+                p.src.ring.seek(d, position(lead + since + off + q.to_f64()))
+                p.src.ring.mute[d] = 0
+                p.f[d].priming = false
+            } else {
+                // hold the ring only from here
+                p.src.ring.seek(d, p.src.ring.base)
+            }
+            if room != 0 { p.write(rx, d, room) }
+            continue
+        }
+        // how late it plays: the leader's position then, plus the latency difference, less its own
+        let late = lead + since + off - (p.src.ring.cur[d].to_f64() - q.to_f64())
+        p.f[d].lag.sample(p.src.ring.base, p.src.ring.base.to_f64() - late, now.at)
+        p.f[d].lag.step = if p.src.ring.dop() { 2 } else { 1 }
+        let step = p.f[d].lag.step.to_u64()
+        match p.f[d].lag.slip(0, 0) {
+            .Keep => {}
+            .Drop => {
+                p.src.ring.skip(d, step)
+                p.f[d].drops = p.f[d].drops.wrapping_add(1)
+            }
+            .Repeat => {
+                p.src.ring.seek(d, p.src.ring.cur[d].wrapping_sub(step))
+                p.f[d].repeats = p.f[d].repeats.wrapping_add(1)
+            }
+            .Realign => {
+                // again: it starts on silence and joins aligned
+                p.f[d].restarts = p.f[d].restarts.wrapping_add(1)
+                p.stop_follower(rx, d)
+                continue
+            }
+        }
+        if room != 0 { p.write(rx, d, room) }
+    }
+}
+
+@overflow(wrap)
+priv fn Poll.audio(mut p: Poll, rx: Rx, k: Packet, now: u64) needs { Play } {
+    if !p.cfg.open || !p.cfg.accepting {
+        p.drops.closed += 1
+        return
+    }
+    let b = k.data[..k.len]
+    let .Ok(h) = try eta.proto.Audio.read(b) else {
+        p.drops.header += 1
+        return
+    }
+    if h.generation != p.cfg.gen {
+        p.counters.wrong_gen += 1
+        return
+    }
+    // it claims more bytes than arrived
+    if (try eta.proto.check(b, p.src.ring.frame_bytes)).is_err() {
+        p.drops.short += 1
+        return
+    }
+    p.packets += 1
+    p.bytes += k.len
+    p.last_audio = now
+    if p.next_seq is .Some(seq) && h.seq != seq { p.missing_cycles += 1 }
+    p.next_seq = .Some(h.seq + 1)
+    if !k.hardware { p.counters.software_stamps += 1 }
+    if h.flags & eta.proto.CYCLE_START != 0 {
+        // how far apart the first packets of cycles arrive
+        if p.last_cycle is .Some(last) { rx.arrival.add(((k.at - last) / 1000).to_u32()) }
+        p.last_cycle = .Some(k.at)
+        if p.running {
+            // the lag: how far behind this arrival the DAC plays. Hardware stamps are the network adapter's clock
+            let t = if k.hardware { Time.mono() } else { k.at - p.realtime }
+            // not a realtime stamp
+            if t > now + 1000 * MS || t + 1000 * MS < now { t = Time.mono() }
+            p.lag.sample(h.pos, p.played + p.span(t.to_f64() - p.delay_at.to_f64()), t)
+        }
+    }
+    let s = b[eta.proto.AUDIO_HEADER..]
+    let frames = h.frames.to_u64()
+    let put = if p.src.ahead {
+        p.src.song.put(rx.store, h.pos, s, frames, now)
+    } else {
+        if p.src.check { p.src.verify.packet(p.cfg.format, h.pos, s, frames) }
+        p.src.ring.put(h.pos, s, frames)
+    }
+    match put {
+        .Ok => {}
+        .Late => p.counters.late += 1
+        .Far => p.counters.far += 1
+    }
+}
+
+/// Any packet that arrived.
+pub fn Poll.packet(mut p: Poll, rx: Rx, k: Packet, now: u64) needs { Play } {
+    if k.len < 4 || k.data[0] != eta.proto.MAGIC[0] || k.data[1] != eta.proto.MAGIC[1] { return }
+    if k.data[3] == eta.msg.AUDIO {
+        // from strangers: dropped before anything looks at it
+        if p.cfg.peer is .Some(peer) && !k.from.same(peer) { p.drops.stranger = p.drops.stranger.wrapping_add(1) } else { p.audio(rx, k, now) }
+        return
+    }
+    // the helper decides, NOT_PAIRED included. When its queue is full the sender asks again
+    let _ = rx.queue.put(k.data[..k.len], k.from)
+}
+
+priv fn Poll.note(mut p: Poll, now: u64, delay: i64) {
+    p.delay_at = now
+    p.played = p.src.ring.base.to_f64() - delay.to_f64()
+}
+
+/// A level under 10 ms holds two sends at least: a sender with a longer cycle would run it dry at every one.
+priv fn level_us(rx: Rx) -> u32 { std.num.max(rx.buffer_us.load(.Relaxed), rx.cycle_us.load(.Relaxed).saturating_mul(2)) }
+
+priv fn Poll.fill_for(p: Poll, rx: Rx, level: u32) -> u32 { p.frames(rx.queue_us(level)) }
+
+/// What a group follower keeps queued to the DAC to play `need` frames after they arrive: the usual fill, when at least one send fits
+/// beside it. Else, for small buffers (1 ms periods), half of `need` but at least 3 ms. 0: neither fits, it can't follow.
+priv fn Poll.follow_fill(p: Poll, rx: Rx, need: i64) -> u32 {
+    let level = level_us(rx)
+    let fill = p.fill_for(rx, level)
+    let send = p.frames(rx.cycle_us.load(.Relaxed)).to_i64()
+    if need >= fill.to_i64() + send { return fill }
+    if p.tight_dry || level >= eta.tuning.LOW_LATENCY_MS * 1000 || need < p.frames(6000).to_i64() { return 0 }
+    let less = p.fill_for(rx, (need * 1_000_000 / p.cfg.rate.to_i64()).to_u32())
+    if need >= less.to_i64() + send { less } else { 0 }
+}
+
+/// A song sent ahead [SPEC 10.4]. Once started the DAC never stops until the end: it gets silence while there is nothing to play.
+priv fn Poll.song_cycle(mut p: Poll, rx: Rx, now: u64) -> i64 needs { Play } {
+    let d: i64 = 0
+    if p.running {
+        if queued(rx, 0).frames is .Some(q) {
+            d = q
+        } else {
+            if p.cfg.accepting { p.counters.underruns = p.counters.underruns.wrapping_add(1) }
+            stop(rx, 0)
+            p.running = false
+            p.src.song.dry()
+        }
+    }
+    if !p.cfg.accepting {
+        if !p.running { return 0 }
+        let rest = p.src.song.fading()
+        if rest != 0 {
+            // as much as fits
+            p.write(rx, 0, rest)
+        } else if d <= 0 {
+            stop(rx, 0)
+            p.running = false
+        }
+        return d
+    }
+    if !p.running { p.fill = p.fill_for(rx, level_us(rx)) }
+    let fill = p.fill.to_i64()
+    let n = p.src.song.want(std.num.max(fill - d, 0).to_u64(), p.running, d <= fill / 2, now)
+    if n != 0 {
+        p.write(rx, 0, n)
+        if !p.running {
+            start(rx, 0)
+            p.running = true
+        }
+    }
+    d + n.to_i64()
+}
+
+/// Starts the output, once the buffer level has been received ahead of committed_pos [SPEC 8.1]: the clock loop starts on target.
+/// A group follower's lag is from here: `need` frames; the fill is taken from it, not added.
+priv fn Poll.begin(mut p: Poll, rx: Rx, now: u64, follow: u32, need: i64) -> i64 needs { Play } {
+    let level = level_us(rx)
+    let least = if follow != 0 { need } else { p.frames(level).to_i64() }
+    let have = p.src.ring.ahead()
+    if !p.cfg.accepting || have < least { return 0 }
+    // Revision 1.12: what came in during the stall that ran a small buffer dry would stay as latency for minutes (the clock closes 0.5 ms a
+    // second at most). The sound broke anyway: go on at the level. A sender that stalled sends the rest just after: trimmed for 100 ms.
+    let again = p.ran_dry && level < eta.tuning.BUFFER_MIN_MS * 1000
+    if have > least {
+        // a follower starts on the leader's lag; else an even number, for DoP's pairs
+        if follow != 0 { p.src.ring.skip(0, (have - least).to_u64()) } else if again { p.src.ring.skip(0, (have - least).to_u64() & ~1) }
+    }
+    p.trim_until = if follow == 0 && again { now.wrapping_add(100 * MS) } else { 0 }
+    p.ran_dry = false
+    p.fill = if follow != 0 { follow } else { p.fill_for(rx, level) }
+    p.write(rx, 0, p.fill.to_u64())
+    start(rx, 0)
+    p.running = true
+    // a new lag from here; slips keep counting
+    p.lag.n = 0
+    p.last_write = now
+    p.note(now, p.fill.to_i64())
+    p.fill.to_i64()
+}
+
+/// Once a cycle. Keeps the fill topped up; a position that hasn't arrived by then plays as silence. The leader DAC's delay comes back.
+priv fn Poll.output(mut p: Poll, rx: Rx, now: u64) -> i64 needs { Play } {
+    if !p.cfg.open { return 0 }
+    if p.src.ahead { return p.song_cycle(rx, now) }
+    let target: Option<i32> = if p.cfg.accepting { p.cfg.target } else { .None }
+    let need: i64 = 0
+    // 0: it doesn't follow, or can't: it would start later than the target every time, and so start over and over
+    let follow: u32 = 0
+    if target is .Some(ns) {
+        need = eta.sync.start_frames(p.cfg.rate, ns, rx.latency[0].load(.Relaxed))
+        follow = p.follow_fill(rx, need)
+    }
+    p.cant_follow = target.is_some() && follow == 0
+    if !p.running { return p.begin(rx, now, follow, need) }
+    let q = queued(rx, 0)
+    let lead = p.src.ring.base.to_f64() - (q.frames ?? -1).to_f64()
+    if !p.cfg.accepting {
+        // after CLOSE: play out, then stop. Running dry is expected
+        let d = std.num.max(q.frames ?? 0, 0)
+        if d == 0 {
+            stop(rx, 0)
+            p.running = false
+        }
+        p.followers(rx, lead, q.at)
+        return d
+    }
+    let .Some(d) = q.frames else {
+        // an underrun: filled again by the start rule, and the follower DACs start again with it
+        p.counters.underruns = p.counters.underruns.wrapping_add(1)
+        p.ran_dry = true
+        if follow != 0 && p.fill < p.fill_for(rx, level_us(rx)) { p.tight_dry = true }
+        stop(rx, 0)
+        p.running = false
+        p.stop_followers(rx)
+        return 0
+    }
+    // Every cycle, whether it writes or not: a USB DAC frees space only once a period, so most cycles write nothing.
+    rx.write.add((now.wrapping_sub(p.last_write) / 1000).to_u32())
+    p.last_write = now
+    if follow != 0 && target is .Some(ns) {
+        // SPEC 10.3: one frame (two for DoP) at a time to hold the leader's lag
+        p.lag.step = if p.src.ring.dop() { 2 } else { 1 }
+        match p.lag.slip(ns, rx.latency[0].load(.Relaxed)) {
+            .Keep => {}
+            .Drop => p.src.ring.skip(0, p.lag.step.to_u64())
+            .Repeat => p.src.ring.repeat(p.lag.step.to_u64())
+            .Realign => {
+                // start again on target
+                stop(rx, 0)
+                reset(rx, 0)
+                p.running = false
+                p.stop_followers(rx)
+                return 0
+            }
+        }
+    }
+    if now < p.trim_until {
+        let level = p.frames(level_us(rx)).to_i64()
+        let over = d + p.src.ring.ahead() - level
+        // more than one send's worth: the backlog
+        if over > level / 2 { p.src.ring.skip(0, over.to_u64() & ~1) }
+    }
+    let want = p.fill.to_i64() - d
+    if want > 0 {
+        p.write(rx, 0, want.to_u64())
+        d += want
+    }
+    p.note(now, d)
+    p.followers(rx, lead, q.at)
+    d
+}
+
+priv fn Follower.snap(f: Follower) -> DacSnap {
+    let known = f.lag.n != 0
+    DacSnap {
+        running: f.running, error_ns: if f.running && known { .Some(f.lag.ns(0)) } else { .None }, slips: f.lag.slips, underruns: f.underruns
+        restarts: f.restarts, drops: f.drops, repeats: f.repeats
+        // frames per ns to ppm
+        drift_ppm: if known && f.lag.rate != 0 { f.lag.drift * 1e15 / f.lag.rate.to_f64() } else { 0.0 }
+        playing: .{ raw_ns: 0, pos: 0.0 }
+    }
+}
+
+priv fn Poll.fill_snap(mut p: Poll, rx: Rx, delay: i64, mut s: Snap) needs { Time } {
+    s.cfg_seq = p.cfg.seq
+    s.committed = p.src.ring.base
+    s.delay = delay
+    s.ring_level = p.src.ring.ahead()
+    s.running = p.running
+    p.counters.gaps = p.src.ring.gaps
+    s.counters = p.counters
+    s.missing_cycles = p.missing_cycles
+    s.drops = p.drops
+    s.packets = p.packets
+    s.bytes = p.bytes
+    s.last_audio = p.last_audio
+    s.arrived = p.last_audio
+    s.ended = !p.cfg.accepting && !p.running
+    if p.src.ahead {
+        let v = p.src.song.view_at(delay)
+        s.committed = v.committed
+        s.ring_level = v.ring_level
+        s.last_audio = v.alive
+        s.arrived_to = v.arrived_to
+        s.song_base = v.base
+    }
+    s.lag_ns = if p.running && p.lag.n != 0 { .Some(p.lag.ns(rx.latency[0].load(.Relaxed))) } else { .None }
+    s.slips = p.lag.slips
+    s.cant_follow = p.cant_follow
+    s.dac[0].running = p.running
+    for d in 1..MAX_DACS { s.dac[d] = p.f[d].snap() }
+    if rx.sink == .Sim {
+        for d in 0..rx.dacs.load(.Relaxed) {
+            let next = if d == 0 { p.src.ring.base } else { p.src.ring.cur[d] }
+            if (rx.dac[d].try_with { mut o => o.sim.playing(next) }) is .Some(at) { s.dac[d].playing = at }
+        }
+    }
+    if p.src.check { s.verify = p.src.verify }
+}
+
+/// One cycle. `now`: CLOCK_MONOTONIC.
+pub fn Poll.cycle(mut p: Poll, rx: Rx, now: u64) needs { Play } {
+    p.realtime = Time.real().wrapping_sub(Time.mono())
+    p.apply(rx)
+    let delay = p.output(rx, now)
+    // the helper is reading: next cycle
+    let _ = rx.news.try_with { mut n =>
+        p.fill_snap(rx, delay, mut n.snap)
+        n.holes.clear()
+        if p.src.ahead { for h in p.src.song.holes() { n.holes.push(h) } }
+    }
+}

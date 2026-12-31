@@ -1,0 +1,53 @@
+/// Both bindings: raw Ethernet and UDP [SPEC 2.5]. The sockets are linux.c's, one pair for the whole program. The poll thread takes packets
+/// in, the helper sends.
+namespace rx
+
+/// IPv6 + UDP: off the largest packet there.
+const UDP_HEADERS: u32 = 48
+
+/// The helper's side. The oracle's tests have their own.
+pub service Wire {
+    /// 0, or an errno.
+    fn send(to: Addr, b: [u8]) -> i32
+    fn mtu() -> u32
+    /// The number the interface had when the sockets were opened.
+    fn index() -> u32
+    fn udp() -> bool
+}
+
+pub layer Wire.Live: Wire needs { Linux } {
+    fn send(to: Addr, b: [u8]) -> i32 {
+        let t = To { scope: 0, port: 0, udp: 0, unused: 0, addr: [0; 16] }
+        match to {
+            .Mac(m) => { let _ = std.slice.copy_bytes(mut t.addr, m) }
+            .Udp { ip, scope, port } => t = To { scope, port, udp: 1, unused: 0, addr: ip }
+        }
+        Linux.net_send(mut t, b, b.len())
+    }
+    fn mtu() -> u32 { Linux.net_mtu() }
+    fn index() -> u32 { Linux.net_index() }
+    fn udp() -> bool { Linux.net_udp() != 0 }
+}
+
+/// The largest packet to or from a peer there.
+pub fn max_packet(a: Addr) -> u32 needs { Wire } {
+    std.num.min(Wire.mtu().saturating_sub(if a.is_udp() { UDP_HEADERS } else { 0 }), eta.proto.MAX_PACKET.to_u32())
+}
+
+/// The next packet that arrived, if any. Poll.
+pub fn Packet.next(mut k: Packet) -> bool needs { Linux } {
+    let p = Arrived { at: 0, len: 0, scope: 0, port: 0, udp: 0, hardware: 0, addr: [0; 16] }
+    let room = k.data.len()
+    if Linux.net_next(mut k.data, room, mut p) == 0 { return false }
+    k.len = p.len.to_u64()
+    k.at = p.at
+    k.hardware = p.hardware != 0
+    if p.udp != 0 {
+        k.from = .Udp { ip: p.addr, scope: p.scope, port: p.port }
+    } else {
+        let mac: [u8; 6] = [0; 6]
+        let _ = std.slice.copy_bytes(mut mac, p.addr[..6])
+        k.from = .Mac(mac)
+    }
+    true
+}
