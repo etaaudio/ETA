@@ -1,0 +1,144 @@
+/// As list_tests.blood: the listening log, what it writes, and what each reads of the other's file.
+namespace oracle.player
+
+extern service Listening {
+    fn open(has: [u8], zone: [u8], paused: bool) -> () = "c_log_open"
+    fn close() -> () = "c_log_close"
+    fn hear(song: [u8], at: f64, long: f64, time: f64) -> () = "c_log_hear"
+    fn rest() -> () = "c_log_rest"
+    fn pause(on: bool) -> () = "c_log_pause"
+    fn clear() -> bool = "c_log_clear"
+    fn chose(song: [u8], skipped: bool, seconds: f64, time: f64) -> () = "c_log_chose"
+    fn state(mut out: [u8]) -> i32 = "c_log_state"
+    fn played(song: [u8], mut out: [u8]) -> i32 = "c_log_played"
+    fn file(mut out: [u8]) -> i32 = "c_log_file"
+}
+
+priv fn fixed(x: f64, n: u64) -> str { std.text.fmt_f64_fixed_ties_even(x, n) }
+priv fn log_state(l: player.log.Log) -> str {
+    let s = "${if l.speaks() { 1u64 } else { 0 }} ${l.changes}\n"
+    for p in l.plays { s.push("${p.key}|${p.title}|${p.artist}|${p.album}|${fixed(std.f64.floor(p.start), 0)}|${fixed(p.seconds, 2)}\n") }
+    for c in l.choices {
+        let seconds = if c.end is .Skip(x) { x } else { 0.0 }
+        s.push("${c.path} ${if c.end == .Listen { 0u64 } else { 1 }} ${fixed(std.f64.floor(c.time), 0)} ${fixed(seconds, 2)}\n")
+    }
+    s
+}
+priv fn tags(t: player.Track) -> Vec<u8> { zero_ended("${t.path}\n${t.title}\n${t.artist}\n${t.album}\n") }
+
+const ZONES: [str; 4] = ["EST5EDT,M3.2.0,M11.1.0", "<+0545>-5:45", "UTC0", "CST5CDT,M3.2.0/0,M11.1.0/1"]
+
+test "the listening log: songs, pauses, jumps, midnights and restarts" {
+    let r = std.rand.seeded(41)
+    let b = Vec.filled(1 << 20, 0u8)
+    let most: u64 = 0
+    provide { std.sys.MemFs, Listening } {
+        for round in 0u64..120 {
+            let rule = ZONES[round % 4].clone()
+            let zone = player.day.zone(rule)
+            let file = "/log$round"
+            let songs = [player.Track {
+                path: "/m/$i.flac", title: ["Paper Harbor", "PAPER harbor", "Études", "ÉTUDES", "Šíp", "\"01\"\t\\"][i % 6].clone(), artist: if i % 5 == 0 { "" } else { "Åsa ${i % 2}" }, album: if i % 3 == 0 { "" } else { "Ultramarine" }
+            } for i in 0u64..12]
+            let l = player.log.open(file, false)
+            Listening.open([], zero_ended(rule), false)
+            // near a day on which the clock changes
+            let t = [1772900000.0f64, 1793460000.0, 1767200000.0][r.below(3)] + r.below(100000).to_f64()
+            let song: u64 = 0
+            let at: f64 = 0.0
+            for _ in 0u64..400 {
+                match r.below(16) {
+                    0 => {
+                        song = r.below(12)
+                        at = if r.below(3) == 0 { r.below(300).to_f64() } else { 0.0 }
+                    }
+                    1 => {
+                        l.rest()
+                        Listening.rest()
+                        t += [1.0f64, 600.0, 40000.0][r.below(3)]
+                    }
+                    2 => at += r.range_i64(-20, 40).to_f64()
+                    3 => {
+                        let skip = r.below(2) == 0
+                        let long = r.below(400).to_f64() / 4.0
+                        l.chose(.{ path: songs[song].path.clone(), kind: if skip { .Skip(long) } else { .Listen } }, .{ track: songs[song].clone(), from: .Mix(.Calm) }, t)
+                        Listening.chose(tags(songs[song]), skip, long, t)
+                    }
+                    4 => if r.below(8) == 0 {
+                        let on = !l.paused
+                        l.pause(on)
+                        Listening.pause(on)
+                    }
+                    5 => if r.below(12) == 0 { assert l.clear() == Listening.clear() }
+                    6 => if r.below(4) == 0 {
+                        // a restart: each goes on with its own file
+                        l.pause(l.paused)
+                        Listening.pause(l.paused)
+                        let theirs = said(Listening.file(mut b), b)
+                        let paused = l.paused
+                        Listening.close()
+                        Listening.open(std.bytes.of_str(theirs), zero_ended(rule), paused)
+                        l = player.log.open(file, paused)
+                        // and each reads the other's
+                        std.sys.Fs.write("/theirs", std.bytes.of_str(theirs))?
+                        assert log_state(player.log.open("/theirs", paused)) == log_state(l)
+                    }
+                    _ => {
+                        let long = [0.0f64, 20.0, 200.0][song % 3]
+                        for _ in 0..r.below(12) {
+                            let step = r.below(12).to_f64() / 4.0
+                            at = std.f64.max(0.0, at + step)
+                            t += step
+                            l.hear(songs[song], at, long, t, zone)
+                            Listening.hear(tags(songs[song]), at, long, t)
+                        }
+                    }
+                }
+                assert log_state(l) == said(Listening.state(mut b), b)
+                let ask = songs[r.below(12)].clone()
+                let mine = l.played(ask) ?? (0u64, 0.0)
+                assert "${mine.0} ${fixed(std.f64.floor(mine.1), 0)}" == said(Listening.played(tags(ask), mut b), b)
+                most = std.num.max(most, l.plays.len())
+            }
+            // 2.8.1 reads what this one wrote
+            l.pause(false)
+            let whole = std.sys.Fs.read(file) ?? []
+            Listening.close()
+            Listening.open(whole, zero_ended(rule), false)
+            assert log_state(player.log.open(file, false)) == said(Listening.state(mut b), b)
+            Listening.close()
+        }
+    }
+    assert most > 15
+}
+
+test "the listening log: damaged files" {
+    let r = std.rand.seeded(42)
+    let b = Vec.filled(1 << 20, 0u8)
+    let good = [
+        r#"{"key":"k1","title":"A","artist":"B","album":"C","start":"2026-12-01T20:15:30Z","seconds":61}"#
+        r#"{"key":"k1","title":"A","artist":"B","album":"C","start":"2026-12-01T20:15:30Z","seconds":81.25}"#
+        r#"{"key":"k2","title":"\u00c9 \"x\"","artist":"B","album":"C","start":"2026-12-02T20:15:30Z","seconds":61}"#
+        r#"{"choice":"skipped","path":"\/m\/1.flac","title":"A","artist":"B","album":"C","mood":"calm","time":"2026-12-01T20:15:30Z","seconds":3}"#
+        r#"{"choice":"heard","path":"/m/2.flac","title":"A","artist":"B","album":"C","mood":"calm","time":"2026-12-01T20:15:30Z"}"#
+    ]
+    let some: u64 = 0
+    provide { std.sys.MemFs, Listening } {
+        for _ in 0u64..3000 {
+            let text = ""
+            for _ in 0..r.below(6) {
+                let line = good[r.below(5)].clone()
+                // cut off, as by a computer that lost power
+                if r.below(4) == 0 { line = line[..r.below(line.len())].clone() }
+                text.push("\n$line")
+            }
+            std.sys.Fs.write("/f", std.bytes.of_str(text))?
+            Listening.open(std.bytes.of_str(text), zero_ended("UTC0"), false)
+            let mine = log_state(player.log.open("/f", false))
+            assert mine == said(Listening.state(mut b), b)
+            some += mine.len()
+            Listening.close()
+        }
+    }
+    assert some > 100_000
+}

@@ -1,0 +1,141 @@
+/// The timeline and the sound: what runs on the host's real-time thread. Nothing here waits, allocates or can trap, whatever the numbers are; the
+/// audio service would die of it, and the sound of the whole Mac with it.
+namespace driver
+
+/// Where the lap began that is running, and how fast it runs.
+@repr(C)
+@derive(Copy)
+pub struct Timeline {
+    pub host: u64
+    pub sample: u64
+    pub rem: u64
+    pub ppb: i64
+    /// When the last app stopped, 0: never.
+    pub stopped_ns: u64
+    /// 0: no timeline yet.
+    pub lap_frames: u32
+    pub rate: u32
+}
+
+/// The most that the clock may be off, and may change in a second [2.8.1's eta_tuning.h].
+const MOST_PPB: i64 = 500_000
+const PPB_PER_S: f64 = 20000.0
+/// How long the timeline runs on after the last app stopped: longer than etad holds the stream (3 s).
+const KEEP_NS: u64 = 10_000_000_000
+
+priv fn Timeline.lap(t: Timeline, tb: eta.timeline.Timebase) -> eta.timeline.Lap {
+    .{ host: t.host, sample: t.sample, rem: t.rem, ring_frames: t.lap_frames, rate: t.rate, tb }
+}
+
+/// While ETA's own player fills the ring the mark is etad's; the first lap after that puts this one back.
+priv fn Timeline.mark(t: Timeline, s: Option<etad.shm.Shm>) needs { etad.shm.Region } {
+    let .Some(m) = s else { return }
+    if m.get(.SourceOverride) == 0 { m.mark(.{ sample: t.sample, host: t.host, ppb: t.ppb }) }
+}
+
+/// The laps that have passed. Each takes the speed that etad asks for, but moves at most 20 ppm in a second towards it.
+pub fn Driver.run_timeline(d: Driver, now: u64) -> Timeline needs { etad.shm.Region, Raw } {
+    let t = d.timeline()
+    if t.lap_frames == 0 || t.rate == 0 { return t }
+    let tb = d.timebase()
+    loop {
+        let next = t.lap(tb)
+        next.advance(t.ppb)
+        // not on: a clock without numbers
+        if now < next.host || next.host == t.host { break }
+        let s = d.shared()
+        let wanted = if s is .Some(m) { m.get(.RateOffset).to_i64() } else { t.ppb }
+        let seconds = next.host.wrapping_sub(t.host).to_f64() * tb.numer.to_f64() / tb.denom.to_f64() * 1e-9
+        let step = (PPB_PER_S * seconds).to_i64()
+        let by = std.num.min(std.num.max(wanted, -MOST_PPB), MOST_PPB).wrapping_sub(t.ppb)
+        t.ppb = t.ppb.wrapping_add(std.num.min(std.num.max(by, step.wrapping_neg()), step))
+        t.host = next.host
+        t.sample = next.sample
+        t.rem = next.rem
+        t.mark(s)
+        d.keep_timeline(t)
+    }
+    if d.swap(.NeedsMark, 0) != 0 { t.mark(d.shared()) }
+    t
+}
+
+/// The first app starts. After a short stop, as between two videos in a browser, the timeline has run on, and the stream that etad held goes on at
+/// the same place; otherwise it begins anew, at the speed it had. Behind the lock.
+pub fn Driver.start_timeline(d: Driver, desk: device.Desk) needs { etad.shm.Region, Raw, Mach } {
+    let now = Mach.ticks()
+    let lap_frames = d.small(.LapFrames)
+    let t = d.timeline()
+    if t.stopped_ns != 0 && d.ns_of(now).wrapping_sub(t.stopped_ns) < KEEP_NS && t.rate == desk.rate && t.lap_frames == lap_frames {
+        let _ = d.run_timeline(now)
+        return
+    }
+    if desk.rate == 0 { return }
+    let new = Timeline { host: now, sample: 0, rem: 0, lap_frames, rate: desk.rate, ppb: t.ppb, stopped_ns: t.stopped_ns }
+    d.keep_timeline(new)
+    new.mark(d.shared())
+}
+
+// Apple's AudioServerPlugInIOCycleInfo: where the times are that the cycle begins at, and that its sound is for
+const CYCLE_NOW: u64 = 16
+const CYCLE_OUTPUT: u64 = 144
+
+const STEP: u64 = 256
+
+/// The volume, on the float mix before the Mac turns it into the device's format. At full volume it isn't touched.
+pub fn Driver.scale(d: Driver, buffer: u64, frames: u32) needs { etad.shm.Region, Raw } {
+    let level = d.level()
+    if buffer == 0 || !(level < 1.0) { return }
+    let gain = level * level
+    let part: [f32; 256] = [0.0; 256]
+    let left = frames.to_u64() * 2
+    let at = buffer
+    while left > 0 {
+        let n = std.num.min(left, STEP)
+        let _ = Raw.samples(mut part, at, n * 4)
+        for i in 0..STEP { part[i] *= gain }
+        let _ = Raw.mixed(at, part, n * 4)
+        at = at.wrapping_add(n * 4)
+        left = left.wrapping_sub(n)
+    }
+}
+
+/// Frames in the device's format, for a moment that the host names: they go to that moment's place in the ring.
+pub fn Driver.fill(d: Driver, buffer: u64, frames: u32, cycle: u64) needs { etad.shm.Region, Raw } {
+    let _ = d.add(.Cycles, 1)
+    let .Some(s) = d.shared() else { return }
+    if cycle == 0 { return }
+    s.count(.PluginHeartbeat)
+    let output = std.f64.from_bits(etad.shm.Region.load8(cycle.wrapping_add(CYCLE_OUTPUT), RELAXED))
+    let now = std.f64.from_bits(etad.shm.Region.load8(cycle.wrapping_add(CYCLE_NOW), RELAXED))
+    // the host missed its own deadline: that is counted, and copied all the same
+    if now > output + frames.to_f64() { s.count(.LateIo) }
+    if d.get(.LinkDown) != 0 || s.get(.SourceOverride) != 0 || buffer == 0 || output < 0.0 { return }
+    let frame = d.get(.FrameBytes)
+    let lap = d.get(.LapFrames)
+    let n = frames.to_u64()
+    if lap == 0 || n > lap || lap > etad.shm.RING_BYTES || frame > 8 || lap.wrapping_mul(frame) > etad.shm.RING_BYTES { return }
+    let from = output.to_u64()
+    let end = from.wrapping_add(n)
+    let i = from % lap
+    let first = std.num.min(lap.wrapping_sub(i), n)
+    let ring = s.address().wrapping_add(etad.shm.SIZE - etad.shm.RING_BYTES)
+    let _ = Raw.copy(ring.wrapping_add(i.wrapping_mul(frame)), buffer, first.wrapping_mul(frame))
+    if first < n {
+        let _ = Raw.copy(ring, buffer.wrapping_add(first.wrapping_mul(frame)), n.wrapping_sub(first).wrapping_mul(frame))
+    }
+    // what etad hadn't read yet
+    let kept = s.get(.ReadPos).wrapping_add(lap)
+    if end > kept { s.set(.Overwrites, s.get(.Overwrites).wrapping_add(std.num.min(end.wrapping_sub(kept), n))) }
+    s.set(.WritePos, end)
+}
+
+/// What played before the stop must not be heard where new sound isn't there yet.
+pub fn clear(s: etad.shm.Shm, bytes: u64) needs { etad.shm.Region } {
+    let silence: [u8; 4096] = [0; 4096]
+    let at = 0u64
+    while at < bytes {
+        let n = std.num.min(bytes - at, 4096)
+        s.write(at, silence[..n])
+        at += n
+    }
+}

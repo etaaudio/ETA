@@ -1,0 +1,346 @@
+/// The app around the player, for tests: files, a library, and a service with a queue like etad's. Its time is made up, so an hour of clicks
+/// takes no time, and the same number gives the same hour.
+namespace player.stage
+
+pub enum Event {
+    Do(player.Do)
+    /// The service said this a while ago.
+    Said(player.Ticket, player.Status)
+    /// Once a second, or as often as the test says.
+    Timer
+    Soon
+}
+
+pub struct At {
+    pub t: f64
+    pub n: u64
+    pub what: Event
+}
+
+pub struct World {
+    pub p: player.Player
+    pub t: f64
+    n: u64
+    events: Vec<At>
+    /// When all that is in the line by now is done.
+    line: f64
+    pub every: f64
+
+    // The service. A song's place moves by itself only with `runs`.
+    pub queue: Vec<str>
+    pub at: Option<u64>
+    pub pos: f64
+    from: f64
+    pub state: str
+    pub link: str
+    pub runs: bool
+    pub log: Vec<str>
+    /// Seconds a song takes to hand over, and the next stops.
+    pub sending: f64
+    pub stops: Vec<f64>
+    /// Any command takes up to so long.
+    pub slow: f64
+    pub fails: bool
+    pub no_seek: bool
+    /// It passes over these.
+    pub mute: Set<str>
+    /// Starts that somebody asked for: any other that comes while a song plays cuts it off.
+    pub may: u64
+    pub cut: Vec<str>
+
+    // Files.
+    pub gone: Set<str>
+    /// They answer only from then on.
+    pub hangs: Map<str, f64>
+    pub bad: Set<str>
+
+    // Choosing.
+    pub library: Vec<player.Song>
+    pub lag: f64
+    pub reads: u64
+    /// The add-on's answer; none: it isn't installed.
+    pub engine: Option<Vec<player.Suggested>>
+    pub asked: Vec<player.Request>
+    pub outcomes: Vec<str>
+    /// What else it was told to do.
+    pub did: Vec<str>
+
+    pub settings: Map<str, str>
+    pub opened: i64
+    rng: std.rand.Rng
+}
+
+pub fn new(settings: Map<str, str>, seed: u64) -> World {
+    let p = player.Player.new({ k => settings.lookup(k.key()) }, move std.rand.seeded(seed))
+    p.watched = true
+    let w = World {
+        p, t: 0.0, n: 0, events: [], line: 0.0, every: 0.0
+        queue: [], at: .None, pos: 0.0, from: 0.0, state: "playing", link: "STREAMING", runs: false, log: [], sending: 0.0, stops: [], slow: 0.0, fails: false, no_seek: false
+        mute: Set.new(), may: 0, cut: [], gone: Set.new(), hangs: Map.new(), bad: Set.new(), library: [], lag: 0.0, reads: 0, engine: .None, asked: [], outcomes: [], did: []
+        settings: settings.clone(), opened: 0, rng: std.rand.seeded(seed + 1)
+    }
+    w.take()
+    w
+}
+
+fn World.add(mut w: World, t: f64, move what: Event) {
+    w.n += 1
+    w.events.push(.{ t, n: w.n, what })
+}
+
+fn World.nap(mut w: World) -> f64 { if w.slow > 0.0 { w.rng.range_f64(0.0, w.slow) } else { 0.0 } }
+
+/// What the player wants done begins.
+pub fn World.take(mut w: World) {
+    for d in move w.p.todo() {
+        let now = w.t
+        match d {
+            .Hand(_) => {
+                w.line = std.f64.max(now, w.line) + w.sending + w.nap()
+                w.add(w.line, .Do(d))
+            }
+            .Tell { cmd, line } => {
+                let long = w.nap()
+                if cmd == "play stop" && !w.stops.is_empty() { long += w.stops.remove(0) ?? 0.0 }
+                if line { w.line = std.f64.max(now, w.line) + long }
+                w.add(if line { w.line } else { now + long }, .Do(d))
+            }
+            .Switch { .. } => {
+                w.line = std.f64.max(now, w.line) + w.nap()
+                w.add(w.line, .Do(d))
+            }
+            .Look(_) => w.add(std.f64.max(now, w.line) + w.nap(), .Do(d))
+            .Open(way) => w.add(w.ready([x.path.clone() for x in way.songs], std.f64.max(now, w.line)), .Do(d))
+            .Read(r) => w.add(w.ready(r.paths, now), .Do(d))
+            .There(a) => w.add(w.ready([a.track.path.clone()], now), .Do(d))
+            .Reach(path) => w.add(w.ready([path.clone()], now), .Do(d))
+            .Find(_) => w.add(now + w.lag, .Do(d))
+            .Soon(s) => {
+                w.did.push("soon ${std.text.fmt_f64_fixed(s, 2)}")
+                w.add(now + s, .Soon)
+            }
+            .Keep(what) => w.settings.insert(what.key(), w.p.saved(what))
+            .Log(h, r) => w.outcomes.push("${if h.kind == .Listen { "heard" } else { "skipped" }} ${r.track.title}")
+            .Warm(path, s) => w.did.push("warm $path ${std.text.fmt_f64_fixed(s, 2)}")
+            .Awake(on) => w.did.push("awake $on")
+            .Station(s) => w.did.push("station ${s.name}")
+            .Beside(s, by) => w.did.push("station ${s.name} $by")
+            .Hush => w.did.push("hush")
+        }
+    }
+}
+priv fn World.ready(w: World, paths: [str], from: f64) -> f64 {
+    let t = from
+    for p in paths { if w.hangs.lookup(p) is .Some(h) { t = std.f64.max(t, h) } }
+    t
+}
+
+pub fn World.song(w: World, path: str) -> player.Track {
+    let t = player.Track { path: path.clone(), format: if w.bad.contains(path) { "MP3 not stereo" } else { "WAV 16/44.1" }, seconds: 100.0, playable: !w.bad.contains(path) && !w.gone.contains(path) }
+    t.title = t.file().replace(".wav", "")
+    t
+}
+pub fn World.songs(w: World, paths: [str]) -> Vec<player.Track> { [w.song(p) for p in paths] }
+
+// ---- the service ----
+
+pub fn World.long(w: World, name: str) -> f64 {
+    if !w.runs { return 100.0 }
+    let n: u64 = 7
+    for i in 0..name.len() { n = n * 31 + name.byte(i).to_u64() & 0xffff }
+    0.5 + (n % 8).to_f64() / 10.0
+}
+fn World.place(w: World) -> f64 { if w.runs && w.state == "playing" { w.pos + w.t - w.from } else { w.pos } }
+fn World.set(mut w: World, i: u64) {
+    w.at = if i < w.queue.len() && !w.mute.contains(w.queue[i]) { .Some(i) } else { .None }
+    w.pos = 0.0
+    w.from = w.t
+    w.state = "playing"
+}
+/// Songs that ended by now.
+fn World.run(mut w: World) {
+    while w.runs && w.at is .Some(i) && w.place() >= w.long(w.queue[i]) {
+        let over = w.place() - w.long(w.queue[i])
+        w.log.push("ends ${w.queue[i]}")
+        w.set(i + 1)
+        w.pos = over
+    }
+}
+/// The song ends by itself.
+pub fn World.ends(mut w: World) { if w.at is .Some(i) { w.set(i + 1) } }
+
+pub fn World.plays(mut w: World) -> Option<str> {
+    w.run()
+    if w.at is .Some(i) { .Some(w.queue[i].clone()) } else { .None }
+}
+
+fn World.told(mut w: World, cmd: str) -> Option<str> {
+    w.run()
+    w.log.push(cmd[5..].clone())
+    let .Some(i) = w.at else { return if cmd == "play stop" { .None } else { .Some("nothing is playing") } }
+    let here = w.place()
+    match cmd {
+        "play next" => w.set(i + 1)
+        "play prev" => w.set(i.saturating_sub(1))
+        "play stop" => w.at = .None
+        "play pause" | "play resume" | "play toggle" => {
+            w.pos = here
+            w.from = w.t
+            w.state = if cmd == "play pause" || cmd == "play toggle" && w.state == "playing" { "paused" } else { "playing" }
+        }
+        _ => {
+            if w.no_seek { return .Some("can't seek") }
+            w.pos = std.num.parse_f64(cmd[10..]) ?? 0.0
+            w.from = w.t
+        }
+    }
+    .None
+}
+
+fn World.gets(mut w: World, way: player.Way) -> Option<str> {
+    w.run()
+    let name = way.songs[way.start].title.clone()
+    if w.at is .Some(i) { if w.may > 0 { w.may -= 1 } else { w.cut.push("${w.queue[i]} by $name") } }
+    w.log.push("start $name")
+    if w.fails || w.gone.contains(way.songs[way.start].path) { return .Some("can't open this song") }
+    w.queue = [x.title.clone() for x in way.songs]
+    w.set(way.start)
+    if way.at > 0.0 { let _ = w.told("play seek ${way.at}") }
+    if way.held { let _ = w.told("play pause") }
+    .None
+}
+
+fn World.status(mut w: World) -> player.Status {
+    w.run()
+    let s = player.Status { state: w.link.clone(), player: .None }
+    if w.at is .Some(i) {
+        s.player = .Some(player.Plays {
+            state: w.state.clone(), index: i + 1, track: "${w.queue[i]}.wav", position_s: w.place(), duration_s: w.long(w.queue[i]), format: .None
+        })
+    }
+    s
+}
+
+// ---- time ----
+
+priv fn World.now(mut w: World, move e: Event) {
+    if e is .Said(k, s) {
+        let own: Option<player.Status> = if k.here.is_some() { .Some(s.clone()) } else { .None }
+        w.p.answered(k, .Some(s.clone()), own)
+        return
+    }
+    let .Do(d) = e else {
+        if e is .Soon { w.p.soon() } else {
+            w.p.look()
+            w.add(w.t + w.every, .Timer)
+        }
+        return
+    }
+    match d {
+        .Open(way) => {
+            if way.passes && w.gone.contains(way.songs[way.start].path) { w.p.gone(way) } else {
+                w.opened += way.songs.len().to_i64()
+                if !w.p.opened(way.clone()) { w.opened -= way.songs.len().to_i64() }
+            }
+        }
+        .Hand(way) => {
+            let error = w.gets(way)
+            w.opened -= way.songs.len().to_i64()
+            w.p.handed(way.clone(), error)
+        }
+        .Tell { cmd, .. } => {
+            let error = w.told(cmd)
+            w.p.told(cmd, error)
+        }
+        .Switch { stop, .. } => {
+            if stop { let _ = w.told("play stop") }
+            w.p.look()
+        }
+        .Look(k) => {
+            let s = w.status()
+            w.add(w.t + w.nap(), .Said(k.clone(), s))
+        }
+        .Read(r) => w.p.read(r, w.songs(r.paths))
+        .There(a) => w.p.there(a, !w.gone.contains(a.track.path))
+        .Reach(path) => w.p.reached(path, !w.gone.contains(path))
+        .Find(s) => w.finds(s)
+        _ => {}
+    }
+}
+
+priv fn World.finds(mut w: World, s: player.Search) {
+    if !s.own() {
+        let .Some(all) = w.engine.clone() else {
+            w.p.found(s, .Err(.Missing))
+            return
+        }
+        let ask = s.request()
+        w.asked.push(ask.clone())
+        let files: Map<str, player.Track> = Map.new()
+        for x in all { files.insert(x.path.clone(), w.song(x.path)) }
+        let songs = std.text.join(["{\"path\":\"${x.path}\",\"why\":[${if x.why.is_empty() { "" } else { "\"same_genre\",\"new\"" }}]}" for x in all], ",")
+        match (try ask.answer(.Some(0), "{\"version\":1,\"songs\":[$songs]}")) {
+            .Ok(new) => w.p.found(s, try player.suggested_rows(new, s.question.mood, files))
+            .Err(e) => w.p.found(s, .Err(e))
+        }
+        return
+    }
+    w.reads += 1
+    let r = std.rand.seeded(w.rng.below(1 << 40))
+    let gone = w.gone.clone()
+    let files: Map<str, player.Track> = Map.new()
+    for x in w.library { if !gone.contains(x.path) { files.insert(x.path.clone(), w.song(x.path)) } }
+    w.p.found(s, try player.shuffled(s, w.library, { => r.unit() }, { some =>
+        let m: Map<str, player.Track> = Map.new()
+        for x in some { if files.lookup(x) is .Some(t) { m.insert(x.clone(), t) } }
+        m
+    }, { => false }))
+}
+
+/// So many seconds go by.
+pub fn World.rest(mut w: World, long: f64) {
+    let end = w.t + long
+    w.take()
+    loop {
+        let next: Option<u64> = .None
+        for i in 0..w.events.len() {
+            let e = w.events[i].t
+            if e > end { continue }
+            if next is .Some(k) && (w.events[k].t < e || w.events[k].t == e && w.events[k].n < w.events[i].n) { continue }
+            next = .Some(i)
+        }
+        let .Some(i) = next else { break }
+        let .Ok(e) = try w.events.remove(i) else { break }
+        w.t = std.f64.max(w.t, e.t)
+        w.now(e.what)
+        w.take()
+    }
+    w.t = end
+}
+
+/// A look now, and its answer.
+pub fn World.look(mut w: World) {
+    w.p.look()
+    w.rest(0.0)
+}
+
+pub fn World.is_quiet(w: World) -> bool { w.p.starting.is_none() && w.p.list.question.is_none() && w.p.loading == 0 }
+/// Until nothing is on its way.
+pub fn World.quiet(mut w: World) {
+    for _ in 0u64..200 {
+        w.look()
+        w.rest(0.03)
+        if w.is_quiet() { return }
+    }
+}
+
+/// The song is at this place.
+pub fn World.goes(mut w: World, pos: f64, state: str = "playing") {
+    w.pos = pos
+    w.from = w.t
+    w.state = state.clone()
+    w.look()
+}
+
+pub fn World.names(w: World) -> Vec<str> { [r.track.title.clone() for r in w.p.list.rows] }
+pub fn World.playing(w: World) -> str { if w.p.playing() is .Some(t) { t.title } else { "-" } }

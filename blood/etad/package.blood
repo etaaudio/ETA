@@ -1,0 +1,13 @@
+Package {
+    name: "etad"
+    version: "2.8.1"
+    caps: [.Fs, .Stdio, .Random, .Env, .Scheduler]
+    deps: [
+        Dep { name: "eta" }
+        Dep { name: "eta.disk", caps: [.Fs, .Random] }
+        Dep { name: "eta.decode", caps: [.Fs, .Scheduler] }
+        Dep { name: "etad.shm", allow_ffi: true }
+    ]
+    // the files of `eta play` come as open descriptors
+    ffi: Ffi {}
+}

@@ -1,0 +1,316 @@
+/// The real XPC. XPC calls back on threads of its own; what it says goes through a pipe, so that whoever asks can wait for it or just look.
+namespace etad.xpc
+
+@derive(Copy)
+@repr(C)
+pub struct Known { priv _opaque: u8 }
+
+/// What C calls a block, as Apple's compiler lays it out: a function and what it knows. XPC makes itself a copy, bit by bit.
+@derive(Copy)
+@repr(C)
+pub struct Block {
+    priv class: u64
+    priv flags: i32 = 0
+    priv reserved: i32 = 0
+    priv function: u64
+    priv layout: u64
+    priv outbox: u64
+    priv from: u64
+}
+
+/// The size of a [[Block]] for whoever copies it, behind a reserved word. Never freed: blocks have its address for as long as they live.
+priv fn keep_layout() -> u64 needs { Lib } { Lib.give(Lib.room(1, 16), [0, 48], 16) }
+
+/// Objects are their addresses, 0 for none.
+pub shareable extern service Lib {
+    fn connection(@ptr service: [u8], queue: u64, flags: u64) -> u64 = "xpc_connection_create_mach_service"
+    fn on_event(c: u64, b: Block) = "xpc_connection_set_event_handler"
+    fn set_context(c: u64, v: u64) = "xpc_connection_set_context"
+    fn at_the_end(c: u64, f: std.ffi.Ptr<Known>) = "xpc_connection_set_finalizer_f"
+    @c_symbol("close") fn close() -> std.ffi.Ptr<Known>
+    fn resume(c: u64) = "xpc_connection_resume"
+    fn cancel(c: u64) = "xpc_connection_cancel"
+    fn send(c: u64, m: u64) = "xpc_connection_send_message"
+    fn send_and(c: u64, m: u64, queue: u64, b: Block) = "xpc_connection_send_message_with_reply"
+    fn ask(c: u64, m: u64) -> u64 = "xpc_connection_send_message_with_reply_sync"
+    fn user(c: u64) -> u32 = "xpc_connection_get_euid"
+    fn process(c: u64) -> i32 = "xpc_connection_get_pid"
+
+    fn dictionary(names: u64, values: u64, n: u64) -> u64 = "xpc_dictionary_create"
+    fn reply_to(m: u64) -> u64 = "xpc_dictionary_create_reply"
+    fn sender(m: u64) -> u64 = "xpc_dictionary_get_remote_connection"
+    fn set_text(m: u64, @ptr name: [u8], @ptr v: [u8]) = "xpc_dictionary_set_string"
+    fn set_number(m: u64, @ptr name: [u8], v: u64) = "xpc_dictionary_set_uint64"
+    fn set_real(m: u64, @ptr name: [u8], v: f64) = "xpc_dictionary_set_double"
+    fn set_flag(m: u64, @ptr name: [u8], v: bool) = "xpc_dictionary_set_bool"
+    fn set_file(m: u64, @ptr name: [u8], v: i32) = "xpc_dictionary_set_fd"
+    fn set(m: u64, @ptr name: [u8], v: u64) = "xpc_dictionary_set_value"
+    fn text(m: u64, @ptr name: [u8]) -> Option<std.ffi.CStr> = "xpc_dictionary_get_string"
+    fn number(m: u64, @ptr name: [u8]) -> u64 = "xpc_dictionary_get_uint64"
+    fn real(m: u64, @ptr name: [u8]) -> f64 = "xpc_dictionary_get_double"
+    fn flag(m: u64, @ptr name: [u8]) -> bool = "xpc_dictionary_get_bool"
+    fn file(m: u64, @ptr name: [u8]) -> i32 = "xpc_dictionary_dup_fd"
+    fn get(m: u64, @ptr name: [u8]) -> u64 = "xpc_dictionary_get_value"
+
+    fn list(values: u64, n: u64) -> u64 = "xpc_array_create"
+    fn push(l: u64, v: u64) = "xpc_array_append_value"
+    fn count(l: u64) -> u64 = "xpc_array_get_count"
+    fn at(l: u64, i: u64) -> u64 = "xpc_array_get_value"
+    fn share(at: u64, size: u64) -> u64 = "xpc_shmem_create"
+    fn map(m: u64, mut at: u64) -> u64 = "xpc_shmem_map"
+
+    fn retain(o: u64) -> u64 = "xpc_retain"
+    fn release(o: u64) = "xpc_release"
+    fn kind(o: u64) -> std.ffi.Ptr<Known> = "xpc_get_type"
+    @c_symbol("_xpc_type_dictionary") fn a_dictionary() -> std.ffi.Ptr<Known>
+    @c_symbol("_xpc_type_connection") fn a_connection() -> std.ffi.Ptr<Known>
+    @c_symbol("_xpc_type_array") fn an_array() -> std.ffi.Ptr<Known>
+    @c_symbol("_xpc_type_shmem") fn memory() -> std.ffi.Ptr<Known>
+    @c_symbol("_xpc_error_connection_invalid") fn invalid() -> std.ffi.Ptr<Known>
+    fn describe(o: u64) -> std.ffi.CStr = "xpc_copy_description"
+    fn free(text: std.ffi.CStr) = "free"
+
+    fn id_of_user(user: u32, @ptr mut id: [u8]) -> i32 = "mbr_uid_to_uuid"
+    fn id_of_group(group: u32, @ptr mut id: [u8]) -> i32 = "mbr_gid_to_uuid"
+    fn is_member(@ptr user: [u8], @ptr group: [u8], mut yes: i32) -> i32 = "mbr_check_membership"
+
+    @c_symbol("_NSConcreteStackBlock") fn on_the_stack() -> std.ffi.Ptr<Known>
+    @c_symbol("etad_xpc_said") fn said() -> std.ffi.Ptr<Known>
+    fn room(n: u64, size: u64) -> u64 = "calloc"
+    fn give(to: u64, @ptr b: [u64], bytes: u64) -> u64 = "memcpy"
+
+    fn pipe(@ptr mut ends: [i32]) -> i32 fails { std.os.Errno } = "pipe"
+    fn write(file: i32, @ptr b: [u64], bytes: u64) -> i64 = "write"
+    fn fcntl(file: i32, what: i32, ...v: i32) -> i32 = "fcntl"
+}
+
+/// What to provide.
+pub layer Mac = { Real, Lib, std.os.Libc }
+
+/// In place of a pipe, where nobody wants to know. No pipe has it: that is where programs read from.
+const NOWHERE: i32 = 0
+/// XPC_CONNECTION_MACH_SERVICE_LISTENER
+const LISTENER: u64 = 1
+/// F_SETNOSIGPIPE: who writes when nobody reads any more gets an error, not a signal.
+const NO_SIGNAL: i32 = 73
+
+// Which block put an object into the pipe: a connection's own, or one for the answers and the callers' messages.
+const FIRST: u64 = 0
+const SECOND: u64 = 1
+
+pub layer Real: Xpc needs { Lib, std.os.Libc } {
+    let layout: u64 = keep_layout()
+
+    fn ask(service: str, m: Message) -> Received fails { Gone } {
+        let c = Lib.connection(c_text(service), 0, 0)
+        // XPC wants to say what happens; the answer says it as well
+        Lib.on_event(c, to_pipe(layout, NOWHERE, FIRST))
+        Lib.resume(c)
+        let asked = object(m)
+        let r = Lib.ask(c, asked)
+        Lib.release(asked)
+        Lib.cancel(c)
+        Lib.release(c)
+        if !is_message(r) { fail gone(r) }
+        Received { raw: r }
+    }
+
+    fn call(service: str, m: Message) -> Connection fails { std.os.Errno } {
+        let c = open_pipe(layout, service, 0)?
+        std.os.fcntl_nonblocking(c.inbox, true)?
+        let asked = object(m)
+        Lib.send_and(c.raw, asked, 0, to_pipe(layout, c.outbox, SECOND))
+        Lib.release(asked)
+        Connection { raw: c.raw, inbox: c.inbox }
+    }
+
+    fn heard(c: Connection) -> Option<Heard> {
+        while next_object(c.inbox) is .Some((from, o)) {
+            if !is_message(o) { return .Some(.Gone(gone(o))) }
+            if from == SECOND { return .Some(.Answer(Received { raw: o })) }
+            // it isn't an answer to anything
+            Lib.release(o)
+        }
+        .None
+    }
+
+    fn hang_up(move c: Connection) {
+        let Connection { raw, inbox } = c
+        Lib.cancel(raw)
+        Lib.release(raw)
+        // what was still in it
+        while next_object(inbox) is .Some((_, o)) { Lib.release(o) }
+        let _ = try std.os.close(std.os.from_raw(inbox))
+    }
+
+    fn listen(service: str) -> Listener fails { std.os.Errno } {
+        let l = open_pipe(layout, service, LISTENER)?
+        Listener { raw: l.raw, inbox: l.inbox, outbox: l.outbox }
+    }
+
+    fn next(l: Listener) -> Received fails { Unheard } {
+        while next_object(l.inbox) is .Some((from, o)) {
+            if from == SECOND {
+                if is_message(o) { return Received { raw: o } }
+                // a caller hung up
+                Lib.release(o)
+                continue
+            }
+            if Lib.kind(o).raw() != Lib.a_connection().raw() {
+                let text = Lib.describe(o)
+                defer Lib.free(text)
+                fail Unheard { why: text.to_str() ?? "" }
+            }
+            // a caller: XPC keeps the connection for as long as it is open
+            Lib.on_event(o, to_pipe(layout, l.outbox, SECOND))
+            Lib.resume(o)
+            Lib.release(o)
+        }
+        fail Unheard { why: "the pipe was closed" }
+    }
+
+    fn caller(r: Received) -> Caller {
+        let c = Lib.sender(r.raw)
+        Caller { user: Lib.user(c), process: Lib.process(c) }
+    }
+
+    fn is_member(user: u32, group: u32) -> bool {
+        let a: [u8; 16] = [0; 16]
+        let b: [u8; 16] = [0; 16]
+        let yes = 0i32
+        Lib.id_of_user(user, mut a) == 0 && Lib.id_of_group(group, mut b) == 0 && Lib.is_member(a, b, mut yes) == 0 && yes != 0
+    }
+
+    fn answer(move r: Received, m: Message) {
+        let Received { raw } = r
+        let answer = Lib.reply_to(raw)
+        // it wants none
+        if answer != 0 {
+            fill(answer, m)
+            Lib.send(Lib.sender(raw), answer)
+            Lib.release(answer)
+        }
+        Lib.release(raw)
+    }
+
+    fn refuse(move r: Received) {
+        let Received { raw } = r
+        Lib.cancel(Lib.sender(raw))
+        Lib.release(raw)
+    }
+
+    fn text(r: Received, name: str) -> Option<str> { .Some(Lib.text(r.raw, c_text(name))?.to_str() ?? "") }
+    fn number(r: Received, name: str) -> u64 { Lib.number(r.raw, c_text(name)) }
+    fn real(r: Received, name: str) -> f64 { Lib.real(r.raw, c_text(name)) }
+    fn flag(r: Received, name: str) -> bool { Lib.flag(r.raw, c_text(name)) }
+
+    fn file(r: Received, name: str) -> Option<std.os.Fd> {
+        let file = Lib.file(r.raw, c_text(name))
+        if file < 0 { .None } else { .Some(std.os.from_raw(file)) }
+    }
+
+    fn memory(r: Received, name: str) -> Option<Memory> {
+        let m = Lib.get(r.raw, c_text(name))
+        if m == 0 || Lib.kind(m).raw() != Lib.memory().raw() { return .None }
+        let at = 0u64
+        let size = Lib.map(m, mut at)
+        if size == 0 { .None } else { .Some(.{ at, size }) }
+    }
+
+    fn item(r: Received, name: str, i: u64) -> Option<Received> {
+        let l = Lib.get(r.raw, c_text(name))
+        if l == 0 || Lib.kind(l).raw() != Lib.an_array().raw() || i >= Lib.count(l) { return .None }
+        .Some(Received { raw: Lib.retain(Lib.at(l, i)) })
+    }
+
+    fn free(move r: Received) {
+        let Received { raw } = r
+        Lib.release(raw)
+    }
+}
+
+/// C's text: up to a NUL.
+priv fn c_text(s: str) -> Vec<u8> {
+    let b = std.bytes.of_str(s)
+    b.push(0)
+    b
+}
+
+priv fn is_message(o: u64) -> bool needs { Lib } { Lib.kind(o).raw() == Lib.a_dictionary().raw() }
+
+priv fn gone(o: u64) -> Gone needs { Lib } { if o == Lib.invalid().raw() { .NoService } else { .Interrupted } }
+
+priv fn object(m: Message) -> u64 needs { Lib } {
+    let o = Lib.dictionary(0, 0, 0)
+    fill(o, m)
+    o
+}
+
+priv fn fill(o: u64, m: Message) needs { Lib } {
+    for (name, v) in m.fields {
+        let name = c_text(name)
+        match v {
+            .Text(s) => Lib.set_text(o, name, c_text(s))
+            .Number(n) => Lib.set_number(o, name, n)
+            .Real(x) => Lib.set_real(o, name, x)
+            .Flag(on) => Lib.set_flag(o, name, on)
+            .File(file) => Lib.set_file(o, name, file)
+            .Memory(m) => set(o, name, Lib.share(m.at, m.size))
+            .List(items) => {
+                let l = Lib.list(0, 0)
+                for m in items {
+                    let item = object(m)
+                    Lib.push(l, item)
+                    Lib.release(item)
+                }
+                set(o, name, l)
+            }
+        }
+    }
+}
+
+/// `v` is `o`'s from here on.
+priv fn set(o: u64, name: [u8], v: u64) needs { Lib } {
+    Lib.set(o, name, v)
+    Lib.release(v)
+}
+
+/// A connection whose events go into a pipe.
+@derive(Copy)
+priv struct Piped { raw: u64, inbox: i32, outbox: i32 }
+
+priv fn open_pipe(layout: u64, service: str, flags: u64) -> Piped needs { Lib } fails { std.os.Errno } {
+    let ends: [i32; 2] = [0; 2]
+    let _ = Lib.pipe(mut ends)?
+    let (inbox, outbox) = (ends[0], ends[1])
+    let _ = Lib.fcntl(outbox, NO_SIGNAL, 1)
+    let raw = Lib.connection(c_text(service), 0, flags)
+    Lib.on_event(raw, to_pipe(layout, outbox, FIRST))
+    // events still come after it is cancelled: XPC closes the pipe's end once the last one was there
+    Lib.set_context(raw, outbox.to_u64())
+    Lib.at_the_end(raw, Lib.close())
+    Lib.resume(raw)
+    Piped { raw, inbox, outbox }
+}
+
+/// A block that puts what XPC says into a pipe, with `from`.
+priv fn to_pipe(layout: u64, outbox: i32, from: u64) -> Block needs { Lib } {
+    Block { class: Lib.on_the_stack().raw(), function: Lib.said().raw(), layout, outbox: outbox.to_u64(), from }
+}
+
+/// Its function. XPC calls it on threads of its own.
+@c_fn("etad_xpc_said")
+pub fn said(b: Block, o: u64) needs { Lib } {
+    if b.outbox == NOWHERE.to_u64() { return }
+    let _ = Lib.retain(o)
+    let _ = Lib.write(b.outbox.to_i32(), [b.from, o], 16)
+}
+
+/// The next object in the pipe, and which block put it there. None: nothing is there now.
+priv fn next_object(inbox: i32) -> Option<(u64, u64)> needs { std.os.Libc } {
+    let b: [u8; 16] = [0; 16]
+    let fd = std.os.from_raw(inbox)
+    let n = try std.os.read(fd, mut b)
+    let _ = std.os.into_raw(move fd)
+    if n is .Ok(16) { .Some((std.bytes.load_u64_le(b, 0), std.bytes.load_u64_le(b, 8))) } else { .None }
+}

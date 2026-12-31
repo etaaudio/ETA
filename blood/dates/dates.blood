@@ -1,0 +1,526 @@
+/// Finds when each album first came out, and adds that date to the songs that the user ticks, beside the year they have. It has an ETA Meta of its
+/// own, which runs while this shows. Only [[Dates.search]] and [[Dates.search_for]] have it ask the internet, and only [[Dates.save]] has it write.
+namespace dates
+
+/// ETA Meta, a program of its own: it reads the songs, asks MusicBrainz and Discogs, and writes. What it says comes to [[Dates.hear]].
+pub service Engine {
+    /// Starts one. False: it didn't start.
+    fn start() -> bool;
+    /// An order and its fields. False: too long, or it is gone.
+    fn send(fields: [str]) -> bool;
+    /// It stops what it does and ends by itself: it may be moving a file. Nothing more is heard of it.
+    fn end();
+    /// It is made for another version of the player: what to tell the user.
+    fn mismatch() -> str;
+}
+
+/// An album.
+@derive(Eq, Show)
+pub struct Row {
+    /// The engine's number.
+    pub id: i64
+    pub year: str
+    pub artist: str
+    pub title: str
+    pub folder: str
+    pub find: Find
+}
+
+/// As the library names its albums.
+priv fn album_key(folder: str, title: str) -> str { "$folder\n${player.text.lower(title)}" }
+pub fn Row.key(r: Row) -> str { album_key(r.folder, r.title) }
+pub fn Row.name(r: Row) -> str { if r.title.is_empty() { last_part(r.folder) } else { r.title.clone() } }
+pub fn Row.to_check(r: Row) -> bool { r.find.asked == .Found && !r.find.look.is_empty() || !r.find.why.is_empty() }
+pub fn Row.can_tick(r: Row) -> bool { r.find.asked == .Found }
+
+priv fn last_part(path: str) -> str {
+    let all = [p.clone() for p in path.split("/") if !p.is_empty()]
+    if all.is_empty() { path.clone() } else { all[all.len() - 1].clone() }
+}
+
+@derive(Copy, Eq, Show)
+pub enum State { Off, Reading, Ready, Ended }
+@derive(Copy, Eq, Show)
+pub enum Job { Search, Save, Undo }
+
+@derive(Eq, Show)
+pub struct Progress {
+    pub done: u64
+    pub of: u64
+    /// "about 5 minutes"
+    pub left: str
+}
+
+pub struct Dates {
+    pub state: State
+    /// "20 of 300 songs read"
+    pub count: str
+    pub note: str
+    /// The note is about something that didn't work.
+    pub bad: bool
+    /// By artist and title, without those that have a date or can't get one.
+    pub rows: Vec<Row>
+    /// So many have one, and so many can't.
+    pub have: u64
+    pub cannot: u64
+    pub job: Option<Job>
+    /// The album it is busy with. -1: a change of before.
+    pub at: Option<i64>
+    pub stopping: bool
+    pub progress: Progress
+    /// The keys of each go of Save Dates: the last one is undone first.
+    pub saves: Vec<Vec<str>>
+    /// A change of before was cut off: Undo is offered.
+    pub cut: bool
+    /// Songs in these folders were written to; the library takes them ([[Dates.take_changed]]).
+    priv changed: Vec<str>
+    /// By [[Row.key]], of every folder that was open since the start.
+    priv kept: Map<str, Find>
+    priv file: str
+    priv stored: f64
+    /// An engine runs.
+    priv open: bool
+    priv folder: str
+    /// What it was told and didn't end yet.
+    priv orders: Vec<str>
+    priv coming: Vec<Row>
+    priv todo: Vec<i64>
+    /// Those where a service was busy: they had their second turn.
+    priv again: Set<i64>
+    /// Busy in a row.
+    priv busy: u64
+    priv began: f64
+    priv asked: u64
+    // of the album it is busy with
+    priv why: str
+    priv undone: i64
+    priv wrote: i64
+    priv not: u64
+    priv written: Vec<str>
+    priv failed: u64
+}
+
+/// About a second for each album at MusicBrainz, and some for the way.
+pub const PACE: f64 = 1.2
+/// Discogs' terms: hours older than its own isn't shown.
+const FRESH: f64 = 18_000.0
+/// The player may be closed at any time.
+const STORE_EVERY: f64 = 30.0
+
+/// `file`: where the finds are kept.
+pub fn Dates.new(file: str) -> Dates needs { std.sys.Fs, std.sys.Clock } {
+    let t = now()
+    .{
+        state: .Off, count: "", note: "", bad: false, rows: [], have: 0, cannot: 0, job: .None, at: .None, stopping: false
+        progress: .{ done: 0, of: 0, left: "" }, saves: [], cut: false, changed: [], kept: read(file), file: file.clone(), stored: t, open: false, folder: ""
+        orders: [], coming: [], todo: [], again: Set.new(), busy: 0, began: t, asked: 0, why: "", undone: 0, wrote: 0, not: 0, written: [], failed: 0
+    }
+}
+
+pub fn Dates.open_rows(d: Dates) -> Vec<i64> { [r.id for r in d.rows if r.find.asked == .No || r.find.asked == .Busy] }
+pub fn Dates.ticked(d: Dates) -> Vec<i64> { [r.id for r in d.rows if r.find.on && r.can_tick()] }
+pub fn Dates.take_changed(mut d: Dates) -> Vec<str> { std.mem.replace(mut d.changed, []) }
+
+// ---- buttons ----
+
+pub fn Dates.start(mut d: Dates, folder: str) needs { Engine, std.sys.Fs, std.sys.Clock } {
+    d.close()
+    d.folder = folder.clone()
+    d.state = .Reading
+    d.count = "Reading the folder"
+    d.open = Engine.start()
+    d.order(["open", folder.clone()])
+    d.order(["dated"])
+    if d.orders.len() < 2 { d.finish("ETA Meta didn't start.") }
+}
+
+pub fn Dates.close(mut d: Dates) needs { Engine, std.sys.Fs, std.sys.Clock } {
+    d.tell_changed()
+    if d.job.is_some() { d.store() }
+    if d.open { Engine.end() }
+    d.open = false
+    d.orders = []
+    d.rows = []
+    d.coming = []
+    d.todo = []
+    d.saves = []
+    d.job = .None
+    d.at = .None
+    d.cut = false
+    d.stopping = false
+    d.note = ""
+    d.state = .Off
+}
+
+pub fn Dates.tick(mut d: Dates, id: i64) {
+    if d.job == .Some(.Save) || d.job == .Some(.Undo) { return }
+    d.put(id) { mut f => if f.asked == .Found { f.on = !f.on } }
+}
+
+/// Those that weren't asked for yet; those where a service was busy get another turn at the end.
+pub fn Dates.search(mut d: Dates) needs { Engine, std.sys.Fs, std.sys.Clock } {
+    let all = d.open_rows()
+    if d.state == .Ready && d.job.is_none() && !all.is_empty() { d.begin(.Search, move all) }
+}
+
+/// One album, with other words. While all are searched, it is the next one.
+pub fn Dates.search_for(mut d: Dates, id: i64, artist: str, title: str) needs { Engine, std.sys.Fs, std.sys.Clock } {
+    if d.state != .Ready || d.stopping || d.job == .Some(.Save) || d.job == .Some(.Undo) { return }
+    d.put(id) { mut f =>
+        f.words = [artist.clone(), title.clone()]
+        f.asked = .No
+        f.on = false
+        f.why = ""
+        f.when = .None
+    }
+    if d.job.is_none() {
+        d.begin(.Search, [id])
+        return
+    }
+    let rest: Vec<i64> = [id]
+    for t in d.todo { if t != id { rest.push(t) } }
+    d.todo = rest
+    d.progress.of = std.num.max(d.progress.of, d.progress.done + 1 + d.todo.len())
+}
+
+pub fn Dates.save(mut d: Dates) needs { Engine, std.sys.Fs, std.sys.Clock } {
+    let all = d.ticked()
+    if d.state != .Ready || d.job.is_some() || all.is_empty() { return }
+    d.saves.push([])
+    d.failed = 0
+    d.begin(.Save, move all)
+}
+
+pub fn Dates.undo(mut d: Dates) needs { Engine, std.sys.Fs, std.sys.Clock } {
+    if d.state != .Ready || d.job.is_some() { return }
+    let n = d.saves.len()
+    if n == 0 {
+        if d.cut { d.begin(.Undo, [-1]) }
+        return
+    }
+    let known: Map<str, i64> = Map.new()
+    for r in d.rows {
+        let key = r.key()
+        if !known.contains(key) { known.insert(move key, r.id) }
+    }
+    let ids = [known.get_cloned(key) ?? -1 for key in d.saves[n - 1]]
+    ids.reverse()
+    d.begin(.Undo, move ids)
+}
+
+/// An undo ends the album it is at first.
+pub fn Dates.stop(mut d: Dates) needs { Engine } {
+    if d.job.is_none() || d.stopping { return }
+    d.stopping = true
+    if d.job != .Some(.Undo) { let _ = Engine.send(["stop"]) }
+}
+
+// ---- one album after the other ----
+
+priv fn Dates.begin(mut d: Dates, j: Job, move ids: Vec<i64>) needs { Engine, std.sys.Fs, std.sys.Clock } {
+    d.progress = .{ done: 0, of: ids.len(), left: "" }
+    d.job = .Some(j)
+    d.todo = ids
+    d.again = Set.new()
+    d.busy = 0
+    d.asked = 0
+    d.began = now()
+    d.stopping = false
+    d.say("", false)
+    d.next()
+}
+
+priv fn Dates.next(mut d: Dates) needs { Engine, std.sys.Fs, std.sys.Clock } {
+    let .Some(job) = d.job else { return }
+    loop {
+        if d.stopping || d.todo.is_empty() {
+            d.over(job, "")
+            return
+        }
+        let pace = if d.asked < 3 { PACE } else { (now() - d.began) / d.asked.to_f64() }
+        let n = d.todo.len()
+        d.progress = .{ done: d.progress.of.saturating_sub(n), of: d.progress.of, left: if job == .Search { time(pace * n.to_f64()) } else { "" } }
+        let id = d.todo.remove(0) ?? -1
+        d.at = .Some(id)
+        d.why = ""
+        d.undone = 0
+        d.wrote = 0
+        d.not = 0
+        d.asked += 1
+        if job == .Undo {
+            let folder = d.folder.clone()
+            d.order(["undo", folder])
+            return
+        }
+        // it isn't in the list any more
+        let .Some(i) = d.place(id) else { continue }
+        let f = d.rows[i].find.clone()
+        if job == .Save { d.order(["write-released", "$id", f.date]) } else if f.words.len() < 2 { d.order(["released", "$id"]) } else {
+            d.order(["released", "$id", f.words[0].clone(), f.words[1].clone()])
+        }
+        if d.orders.is_empty() { d.finish(STOPPED) }
+        return
+    }
+}
+
+const STOPPED: str = "ETA Meta stopped. There was a problem."
+
+/// `wrong`: why it ends early.
+priv fn Dates.over(mut d: Dates, j: Job, wrong: str) needs { Engine, std.sys.Fs, std.sys.Clock } {
+    let stopped = d.stopping
+    d.store()
+    d.job = .None
+    d.at = .None
+    d.stopping = false
+    d.todo = []
+    match j {
+        .Search => {
+            let late: u64 = 0
+            for r in d.rows { if r.find.asked == .Busy && d.again.contains(r.id) { late += 1 } }
+            if !wrong.is_empty() { d.say(wrong, true) } else if stopped { d.say("Stopped. Search Online goes on from here.", false) } else if late > 0 {
+                d.say("${albums(late)} couldn't be looked up. MusicBrainz or Discogs is busy. Try again later.", true)
+            } else if d.progress.of > 1 { d.say("Search finished. Check the dates, then save them.", false) }
+        }
+        .Save => {
+            let n = if d.saves.is_empty() { 0 } else { d.saves[d.saves.len() - 1].len() }
+            if n == 0 { let _ = try d.saves.pop() }
+            let said = ["${if stopped { "Stopped. " } else { "" }}${if n == 0 { "Nothing was saved." } else { "Saved ${albums(n)}." }}"
+                , if d.failed > 0 { "${albums(d.failed)} couldn't be saved. The list says why." } else { "" }, wrong.clone()]
+            d.say(std.text.join([s.clone() for s in said if !s.is_empty()], " "), d.failed > 0 || !wrong.is_empty())
+        }
+        .Undo => {
+            if !d.saves.is_empty() && d.saves[d.saves.len() - 1].is_empty() { let _ = try d.saves.pop() }
+            d.say(if !wrong.is_empty() { wrong } else if stopped { "Stopped. Undo goes on from here." } else { "Undone. Your songs are as they were before." }, !wrong.is_empty())
+            // the engine wants that after an undo
+            let folder = d.folder.clone()
+            d.order(["open", folder])
+            d.order(["dated"])
+        }
+    }
+    d.tell_changed()
+}
+
+priv fn Dates.tell_changed(mut d: Dates) { d.changed.append_move(std.mem.replace(mut d.written, [])) }
+
+// ---- the engine ----
+
+priv fn Dates.store(mut d: Dates) needs { std.sys.Fs, std.sys.Clock } {
+    d.stored = now()
+    // when the disk is full, they are lost with the player's end
+    let _ = write(d.kept, d.file)
+}
+priv fn Dates.order(mut d: Dates, fields: [str]) needs { Engine } { if d.open && Engine.send(fields) { d.orders.push(fields[0].clone()) } }
+priv fn Dates.say(mut d: Dates, s: str, bad: bool) {
+    d.bad = bad
+    d.note = s.clone()
+}
+priv fn Dates.finish(mut d: Dates, s: str) needs { Engine, std.sys.Fs, std.sys.Clock } {
+    d.close()
+    d.state = .Ended
+    d.say(s, true)
+}
+priv fn Dates.place(d: Dates, id: i64) -> Option<u64> { d.rows.find_index({ r => r.id == id }) }
+priv fn Dates.put(mut d: Dates, id: i64, change: (mut Find) -> ()) {
+    let .Some(i) = d.place(id) else { return }
+    change(mut d.rows[i].find)
+    d.kept.insert(d.rows[i].key(), d.rows[i].find.clone())
+}
+
+priv fn field(f: [str], i: u64) -> str { if i < f.len() { f[i].clone() } else { "" } }
+priv fn count(f: [str], i: u64) -> i64 { std.num.parse_i64(field(f, i)) ?? 0 }
+
+/// One answer's fields. None: the engine is gone.
+pub fn Dates.hear(mut d: Dates, f: [str]) needs { Engine, std.sys.Fs, std.sys.Clock } {
+    if !d.open { return }
+    if f.is_empty() {
+        d.finish(STOPPED)
+        return
+    }
+    match f[0] {
+        "eta-meta" => { if field(f, 1) != "1" { d.finish(Engine.mismatch()) } }
+        "at" => { if field(f, 1) == "songs" { d.count = "${field(f, 2)} of ${field(f, 3)} songs read" } }
+        "unfinished" => d.cut = true
+        "dated" => d.heard_of(f)
+        "first" => {
+            let t = now()
+            let id = count(f, 1)
+            let .Some(i) = d.place(id) else { return }
+            let r = d.rows[i].clone()
+            d.put(id) { mut g =>
+                g.date = field(f, 3)
+                g.by = field(f, 4)
+                g.look = [l.clone() for l in field(f, 5).split(",") if !l.is_empty()]
+                g.musicbrainz = field(f, 6)
+                g.discogs = field(f, 7)
+                g.name = field(f, 12)
+                g.page = .Some(field(f, 13))
+                g.asked = if g.date.is_empty() { .Nothing } else { .Found }
+                g.on = !g.date.is_empty() && g.look.is_empty()
+                g.why = ""
+                g.when = .Some(t)
+                g.tags = [r.artist.clone(), r.title.clone(), r.year.clone()]
+            }
+        }
+        "untagged" => {
+            d.not += 1
+            if d.not == 1 { d.why = "${last_part(field(f, 1))}: ${why(field(f, 2))}" }
+        }
+        "wrote" => d.wrote = count(f, 1)
+        "unmoved" => d.why = field(f, 1)
+        "undone" => d.undone = count(f, 1)
+        "done" | "failed" => {
+            let .Ok(what) = try d.orders.remove(0) else { return }
+            d.ended(what, if f[0] == "done" { "" } else { field(f, 2) })
+        }
+        _ => {}
+    }
+}
+
+/// "dated": an album, and whether it has the date.
+priv fn Dates.heard_of(mut d: Dates, f: [str]) needs { std.sys.Clock } {
+    let has = field(f, 3)
+    let year = if field(f, 2) == "0" { "" } else { field(f, 2) }
+    let r = Row { id: count(f, 1), year: year.clone(), artist: field(f, 5), title: field(f, 6), folder: field(f, 7), find: Find.new() }
+    let key = r.key()
+    let known = false
+    let t = now()
+    if d.kept.get_cloned(key) is .Some(old) && old.holds([r.artist.clone(), r.title.clone(), year], t) {
+        known = true
+        r.find = if t - (old.when ?? t) > FRESH { old.own() } else { old.clone() }
+    }
+    if !known { let _ = d.kept.remove(key) }
+    if has == "have" && r.find.asked != .Saved {
+        d.have += 1
+        return
+    }
+    if has == "no-format" {
+        d.cannot += 1
+        return
+    }
+    if has == "none" && r.find.asked == .Saved {
+        // another program took it out, or an undo
+        r.find.asked = .Found
+        r.find.on = true
+    }
+    if has == "no-title" && r.find.asked == .No && r.find.words.is_empty() {
+        r.find.asked = .Nothing
+        r.find.why = why("no-title")
+    }
+    d.coming.push(r)
+}
+
+/// An order's end. No reason: it is done.
+priv fn Dates.ended(mut d: Dates, what: str, wrong: str) needs { Engine, std.sys.Fs, std.sys.Clock } {
+    let id = d.at ?? -1
+    let i = d.place(id)
+    match what {
+        "open" => if wrong.is_empty() {
+            d.have = 0
+            d.cannot = 0
+            d.coming = []
+        } else { d.finish(why(wrong)) }
+        "dated" => {
+            if !wrong.is_empty() {
+                d.finish(if wrong == "unknown" { "Please update ETA: this version of ETA Meta has no release dates yet." } else { why(wrong) })
+                return
+            }
+            d.rows = std.mem.replace(mut d.coming, [])
+            d.rows.sort_by { a, b => dates.order.compare(a.artist, b.artist).then(dates.order.compare(a.title, b.title)) }
+            d.state = .Ready
+        }
+        "released" => if wrong != "stopped" {
+            if !d.looked(id, wrong) { return }
+            if now() - d.stored > STORE_EVERY { d.store() }
+            d.next()
+            return
+        }
+        "write-released" => if wrong != "stopped" && i is .Some(i) && !d.saved(i, wrong) { return }
+        "undo" => if !d.went_back(i, wrong) { return }
+        _ => {}
+    }
+    if d.job.is_some() && d.orders.is_empty() { d.next() }
+}
+
+/// False: the search is over.
+priv fn Dates.looked(mut d: Dates, id: i64, wrong: str) -> bool needs { Engine, std.sys.Fs, std.sys.Clock } {
+    let none = if d.place(id) is .Some(i) { d.rows[i].find.date.is_empty() } else { false }
+    if wrong != "busy" || !none {
+        d.busy = 0
+        if !wrong.is_empty() && wrong != "busy" {
+            d.put(id) { mut f =>
+                f.asked = .Nothing
+                f.date = ""
+                f.why = why(wrong)
+                f.when = .None
+            }
+        }
+        return true
+    }
+    d.put(id) { mut f => f.asked = .Busy }
+    d.busy += 1
+    let first = d.again.insert(id)
+    if d.busy == 5 {
+        d.over(.Search, "MusicBrainz or Discogs is busy, or there is no internet. What was found stays. Try again later.")
+        return false
+    }
+    if first { d.todo.push(id) }
+    true
+}
+
+/// False: saving is over.
+priv fn Dates.saved(mut d: Dates, i: u64, wrong: str) -> bool needs { Engine, std.sys.Fs, std.sys.Clock } {
+    let id = d.rows[i].id
+    if wrong.is_empty() && (d.wrote > 0 || d.not == 0) {
+        let some = if d.not == 0 { "" } else { "${d.not} song${if d.not == 1 { "" } else { "s" }} couldn't be changed. ${d.why}" }
+        d.put(id) { mut f =>
+            f.asked = .Saved
+            f.on = false
+            f.why = some.clone()
+        }
+        // also if every song had it: it is an undo as well
+        let n = d.saves.len()
+        if n > 0 { d.saves[n - 1].push(d.rows[i].key()) }
+        d.written.push(d.rows[i].folder.clone())
+        return true
+    }
+    let w = why(if d.why.is_empty() { wrong } else { d.why })
+    if wrong == "no-room" {
+        d.over(.Save, w)
+        return false
+    }
+    d.failed += 1
+    d.put(id) { mut f =>
+        f.on = false
+        f.why = w.clone()
+    }
+    true
+}
+
+/// False: undoing is over.
+priv fn Dates.went_back(mut d: Dates, i: Option<u64>, wrong: str) -> bool needs { Engine, std.sys.Fs, std.sys.Clock } {
+    if wrong.is_empty() && d.undone == 0 {
+        d.over(.Undo, "There was nothing to undo.")
+        return false
+    }
+    if !wrong.is_empty() {
+        let name = if i is .Some(i) { d.rows[i].name() } else { "the last change" }
+        d.over(.Undo, "Undo didn't work for “$name”, and stopped there. ${why(if d.why.is_empty() { wrong } else { d.why })}")
+        return false
+    }
+    let n = d.saves.len()
+    if n == 0 {
+        d.cut = false
+        d.written.push(d.folder.clone())
+        return true
+    }
+    let _ = try d.saves[n - 1].pop()
+    if i is .Some(i) {
+        d.put(d.rows[i].id) { mut f =>
+            f.asked = .Found
+            f.on = true
+            f.why = ""
+        }
+        d.written.push(d.rows[i].folder.clone())
+    }
+    true
+}

@@ -1,0 +1,193 @@
+/// A downloaded file counts only if it came whole, isn't too large, has GitHub's checksum and, for a receiver, ETA's signature. In that order, and
+/// nothing stays of one that doesn't.
+namespace oracle.player_net
+
+const URL: str = "https://github.com/etaaudio/beta-os/releases/download/v1.3.0/beta-os-1.3.0.update"
+const DIR: str = "/new"
+const OFF: str = "GitHub isn't answering. Try again later."
+
+priv fn seed(k: u8) -> [u8; 32] { [k; 32] }
+
+const SYSTEM: [u8; 5000] = [7; 5000]
+
+/// An update for version 1.3.0, signed by key `k`.
+pub fn update_file(k: u8, data: [u8]) -> Vec<u8> fails { eta.update.Refusal } {
+    let key = std.crypto.ed25519_public(seed(k))
+    let id: [u8; 8] = [0; 8]
+    let _ = std.slice.copy_bytes(mut id, key[..8])
+    let u = eta.update.Update { system: "beta-os", board: "pi4", version: "1.3.0", length: data.len().to_u32(), sha256: std.crypto.sha256(data), key_id: id }
+    let h = u.write()?
+    let s = std.crypto.ed25519_sign_bytes(seed(k), h[..eta.update.SIGNED])
+    let _ = std.slice.copy_bytes(mut h[eta.update.SIGNED..], s)
+    let out = h[..].to_vec()
+    for b in data { out.push(b) }
+    out
+}
+
+priv fn offered(file: [u8]) -> updates.File { .{ name: "beta-os-1.3.0.update", url: URL, sha256: std.crypto.sha256(file) } }
+
+/// GitHub sends a file on to another server.
+priv fn served(file: [u8]) -> Vec<Reply> {
+    let r = reply("https://objects.example.com/1", 200, file)
+    r.head.length = .Some(file.len())
+    [moved(URL, "https://objects.example.com/1"), r]
+}
+
+/// What it gives, or why not; and the folder is gone then.
+priv fn got(move replies: Vec<Reply>, f: updates.File, keys: [[u8; 32]], room: u64 = std.u64.MAX, takes: u64 = 1000) -> Result<Vec<u8>, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let net = std.sync.Shared.new_mutex(Net { takes, ..Net.new(move replies) })
+    defer net.release_mutex()
+    provide { Internet(net), Time(net.share()), Full(room) } {
+        let r = try updates.get_update(f, keys, DIR)
+        // the answer is closed in any case
+        assert net.with_mutex({ mut n => n.open.is_none() })
+        match r {
+            .Ok(path) => {
+                assert path == "/new/beta-os-1.3.0.update"
+                let b = std.sys.Fs.read(path)?
+                std.sys.Fs.remove_tree(DIR)?
+                .Ok(b)
+            }
+            .Err(e) => {
+                assert !std.sys.Fs.exists(DIR)?
+                .Err(e.why.clone())
+            }
+        }
+    }
+}
+
+test "get: a whole file with the right sum and signature" {
+    provide { std.sys.MemFs } {
+        let file = update_file(1, b"a system")?
+        let keys = [std.crypto.ed25519_public(seed(2)), std.crypto.ed25519_public(seed(1))]
+        assert got(served(file), offered(file), keys)? == .Ok(file.clone())
+        // in many pieces, and by a server that doesn't say how much it is
+        let r = served(file)
+        r[1].body = [[b] for b in file]
+        r[1].head.length = .None
+        assert got(move r, offered(file), keys)? == .Ok(file.clone())
+    }
+}
+
+test "get: ETA's signature, or nothing" {
+    provide { std.sys.MemFs } {
+        let file = update_file(1, b"a system")?
+        let us = [std.crypto.ed25519_public(seed(1))]
+        let no: Result<Vec<u8>, str> = .Err("The file isn't signed by ETA Audio. Nothing was changed.")
+        assert got(served(file), offered(file), [])? == no
+        assert got(served(file), offered(file), [[0; 32]])? == no
+        assert got(served(file), offered(file), [std.crypto.ed25519_public(seed(2))])? == no
+        // GitHub's own sum fits each of these: someone else put the file there
+        for at in [0u64, 9, 30, 45, 73, 80, 110, 116, 179] {
+            let bad = file.clone()
+            bad[at] = bad[at] ^ 1
+            assert got(served(bad), offered(bad), us)? == no
+        }
+        assert got(served(b""), offered(b""), us)? == no
+        assert got(served(file[..179]), offered(file[..179]), us)? == no
+    }
+}
+
+test "get: the sum comes before the signature, the size before the sum" {
+    provide { std.sys.MemFs } {
+        let file = update_file(1, b"a system")?
+        let bad = file.clone()
+        bad[185] = bad[185] ^ 1
+        let damaged: Result<Vec<u8>, str> = .Err("The download is damaged. Try again.")
+        assert got(served(bad), offered(file), [])? == damaged
+        let large = served(bad)
+        large[1].head.length = .Some((256 << 20) + 1)
+        let r = got(move large, offered(file), [])?
+        assert r == .Err("The file is too large to be an update.")
+        // 256 MB itself may be asked for: this one is cut, then
+        let most = served(bad)
+        most[1].head.length = .Some(256 << 20)
+        assert got(move most, offered(file), [])? == .Err("No internet connection.")
+        // an error page has no size
+        let page = served(file)
+        page[1].head = .{ length: .Some(std.u64.MAX), ..head(503) }
+        assert got(move page, offered(file), [])? == .Err("Couldn't download the file (GitHub error 503). Try again later.")
+        assert got([], offered(file), [])? == .Err("Couldn't download the file (GitHub error 404). Try again later.")
+    }
+}
+
+test "get: cut, late, endless or stopped in the middle" {
+    provide { std.sys.MemFs } {
+        let file = update_file(1, SYSTEM)?
+        let us = [std.crypto.ed25519_public(seed(1))]
+        for n in [0u64, 1, 179, 180, 4000] {
+            let r = served(file)
+            r[1].body = [file[..n].to_vec()]
+            assert got(r.clone(), offered(file), us)? == .Err("No internet connection.")
+            r[1].end = .Breaks(.NoAnswer)
+            assert got(r.clone(), offered(file), us)? == .Err(OFF)
+            // nobody says how much is missing: the sum does
+            r[1].end = .Whole
+            r[1].head.length = .None
+            assert got(r.clone(), offered(file), us)? == .Err("The download is damaged. Try again.")
+            r[1].end = .Breaks(.NoInternet)
+            assert got(move r, offered(file), us)? == .Err("No internet connection.")
+        }
+        // more than it said
+        let more = served(file)
+        more[1].body.push(b"more")
+        assert got(move more, offered(file), us)? == .Err("No internet connection.")
+        // a byte now and then, for more than a day
+        let slow = served(file)
+        slow[1].head.length = .None
+        slow[1].end = .Never
+        assert got(move slow, offered(file), us, std.u64.MAX, 3_600_000_000_000)? == .Err(OFF)
+        let dead = served(file)
+        dead[1].dead = .Some(.NoAnswer)
+        assert got(move dead, offered(file), us)? == .Err(OFF)
+        let http = served(file)
+        http[0] = moved(URL, "http://objects.example.com/1")
+        assert got(move http, offered(file), us)? == .Err(OFF)
+    }
+}
+
+/// A disk that forgets: for a file that would fill the memory.
+layer Nowhere: std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } {}
+    ..
+}
+
+test "get: a file without end stops at 256 MB" {
+    let r = served(b"x")
+    r[1].head.length = .None
+    r[1].end = .Never
+    let net = std.sync.Shared.new_mutex(Net.new(move r))
+    defer net.release_mutex()
+    provide { Internet(net), Time(net.share()), std.sys.MemFs, Nowhere } {
+        assert (try updates.get_update(offered(b"x"), [], DIR)).err() == .Some(updates.Wrong { why: "The file is too large to be an update." })
+        assert !std.sys.Fs.exists(DIR)?
+        // 1 byte, 4095 pieces, and the one that is too much
+        assert net.with_mutex({ mut n => n.now - 5 }) == 4097 * 1000
+    }
+}
+
+test "get: a full disk, and a folder that is there already" {
+    let file = update_file(1, SYSTEM)?
+    let us = [std.crypto.ed25519_public(seed(1))]
+    provide { std.sys.MemFs } {
+        for room in [0u64, 100, 5179] { assert got(served(file), offered(file), us, room)? == .Err("Couldn't save the file on this Mac.") }
+        assert got(served(file), offered(file), us, 5180)?.is_ok()
+    }
+    let net = std.sync.Shared.new_mutex(Net.new(served(file)))
+    defer net.release_mutex()
+    provide { Internet(net), Time(net.share()), std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(DIR)?
+        std.sys.Fs.write("/new/mine", b"mine")?
+        assert (try updates.get_update(offered(file), us, DIR)).err() == .Some(updates.Wrong { why: "Couldn't save the file on this Mac." })
+        assert std.sys.Fs.read_text("/new/mine")? == "mine"
+    }
+}
+
+test "get: ETA's own installer needs no signature of ours" {
+    let net = std.sync.Shared.new_mutex(Net.new(served(b"xar!")))
+    defer net.release_mutex()
+    provide { Internet(net), Time(net.share()), std.sys.MemFs } {
+        assert updates.get_installer(offered(b"xar!"), DIR)? == "/new/beta-os-1.3.0.update"
+        assert (try updates.get_installer(offered(b"xar?"), "/other")).is_err() && !std.sys.Fs.exists("/other")?
+    }
+}

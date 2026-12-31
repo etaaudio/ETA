@@ -1,0 +1,13 @@
+namespace driver
+
+test "what lies in the driver's memory doesn't overlap" {
+    assert Cell.Denom.place() + 8 <= TABLE
+    assert TABLE + 23 * 8 <= LOCK
+    // the Mac's pthread_mutex_t has 64 bytes
+    assert LOCK + 64 <= TIMELINE
+    assert TIMELINE + TIMELINE_BYTES <= WATCH
+    assert WATCH + WATCH_BYTES <= LITERAL
+    assert LITERAL + 16 <= DESK
+    assert DESK + DESK_BYTES <= BYTES
+    assert std.mem.size_of<Block>() == BLOCK_BYTES
+}

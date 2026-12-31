@@ -1,0 +1,91 @@
+/// Apple's XPC, to etad: the driver asks "attach", and etad's answer holds its memory. etad lets only root and the audio service's user do that.
+namespace driver
+
+/// Asked by its address only.
+pub shareable extern service Xpc {
+    fn create(@ptr name: [u8], queue: u64, flags: u64) -> u64 = "xpc_connection_create_mach_service"
+    fn on_event(connection: u64, handler: Block) -> () = "xpc_connection_set_event_handler"
+    fn resume(connection: u64) -> () = "xpc_connection_resume"
+    fn cancel(connection: u64) -> () = "xpc_connection_cancel"
+    fn send(connection: u64, message: u64, queue: u64, reply: Block) -> () = "xpc_connection_send_message_with_reply"
+    fn dictionary(keys: u64, values: u64, count: u64) -> u64 = "xpc_dictionary_create"
+    fn set_text(message: u64, @ptr key: [u8], @ptr text: [u8]) -> () = "xpc_dictionary_set_string"
+    fn value(message: u64, @ptr key: [u8]) -> u64 = "xpc_dictionary_get_value"
+    fn kind(object: u64) -> u64 = "xpc_get_type"
+    fn map(memory: u64, mut at: u64) -> u64 = "xpc_shmem_map"
+    fn release(object: u64) -> () = "xpc_release"
+    @c_symbol("_xpc_type_error")
+    fn an_error() -> std.ffi.CFn<fn()>
+    @c_symbol("_xpc_type_dictionary")
+    fn a_dictionary() -> std.ffi.CFn<fn()>
+    @c_symbol("_xpc_type_shmem")
+    fn a_memory() -> std.ffi.CFn<fn()>
+    @c_symbol("_NSConcreteStackBlock")
+    fn on_stack() -> std.ffi.CFn<fn()>
+    @c_symbol("eta_driver_event")
+    fn event() -> std.ffi.CFn<fn(Block, u64)>
+    @c_symbol("eta_driver_reply")
+    fn reply() -> std.ffi.CFn<fn(Block, u64)>
+}
+
+/// A block of Apple's with two values of its own, laid out by hand as C's compiler does it: XPC copies it from here. Blood's `@objc_block` exists for
+/// Apple only, so with it none of this could run in a test elsewhere.
+@repr(C)
+@derive(Copy)
+pub struct Block {
+    pub class: u64
+    pub flags: u32
+    pub spare: u32
+    pub run: u64
+    pub about: u64
+    pub driver: u64
+    pub connection: u64
+}
+pub const BLOCK_BYTES: u64 = 48
+
+const SERVICE: [u8; 18] = b"com.etaaudio.etad\0"
+
+pub fn Watch.reconnect(mut w: Watch) needs { Xpc } {
+    if w.connection != 0 {
+        Xpc.cancel(w.connection)
+        Xpc.release(w.connection)
+    }
+    w.connection = Xpc.create(SERVICE, w.queue, 0)
+}
+
+/// The answer comes to `on_reply`, on the queue.
+pub fn Driver.ask_etad(d: Driver, w: Watch) needs { Xpc } {
+    let now = w.connection
+    let b = Block { class: Xpc.on_stack().raw(), flags: 0, spare: 0, run: Xpc.event().raw(), about: d.literal(), driver: d.address(), connection: now }
+    Xpc.on_event(now, b)
+    Xpc.resume(now)
+    let message = Xpc.dictionary(0, 0, 0)
+    Xpc.set_text(message, b"type\0", b"attach\0")
+    b.run = Xpc.reply().raw()
+    Xpc.send(now, message, w.queue, b)
+    Xpc.release(message)
+}
+
+/// Something happened to a connection: when it is this one, and an error, then etad is gone.
+pub fn Block.on_event(b: Block, what: u64) needs { etad.shm.Region, Raw, Mach, Xpc } {
+    let d = Driver.at(b.driver)
+    if b.connection == d.watch().connection && Xpc.kind(what) == Xpc.an_error().raw() { d.lost() }
+}
+
+const PAGE: u64 = 4096
+
+pub fn Block.on_reply(b: Block, answer: u64) needs { etad.shm.Region, Raw, Lock, Mach, Xpc } {
+    let d = Driver.at(b.driver)
+    if b.connection != d.watch().connection { return }
+    if Xpc.kind(answer) != Xpc.a_dictionary().raw() { return d.lost() }
+    let memory = Xpc.value(answer, b"shmem\0")
+    let at = 0u64
+    let bytes = if memory != 0 && Xpc.kind(memory) == Xpc.a_memory().raw() { Xpc.map(memory, mut at) } else { 0 }
+    let .Some(s) = etad.shm.Shm.of(at, bytes) else {
+        if bytes != 0 { let _ = etad.shm.Region.unmap(at, bytes) }
+        return d.lost()
+    }
+    // every page once, so that the real-time thread never waits for one
+    for i in 0..bytes / PAGE { let _ = etad.shm.Region.load4(at + i * PAGE, RELAXED) }
+    d.adopt(s, bytes)
+}

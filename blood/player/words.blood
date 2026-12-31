@@ -1,0 +1,95 @@
+/// Every different word of the library once, and the songs it is in, and the place of every album in each order: with it a search costs little,
+/// however large the library.
+namespace player.words
+
+pub struct Words {
+    pub albums: u64
+    /// For each album the number of its first song, counted through all albums, and how many there are.
+    pub first: Vec<u64>
+    /// The words one after the other, and where each begins.
+    priv text: Vec<u8>
+    priv starts: Vec<u32>
+    /// The same for the songs of each word.
+    priv songs: Vec<u32>
+    priv from: Vec<u32>
+    /// For each order the place of every album.
+    priv places: Vec<Vec<u64>>
+}
+
+pub fn Words.of(s: player.album.Songs, albums: [player.album.Album]) -> Words {
+    let known: Map<str, u32> = Map.new()
+    let text: Vec<u8> = []
+    let starts: Vec<u32> = [0]
+    // the song each word was last in
+    let last: Vec<u32> = []
+    let pairs: Vec<(u32, u32)> = []
+    let first: Vec<u64> = [0]
+    let song: u32 = 0
+    for a in albums {
+        for n in a.songs {
+            let t = s.text(n)
+            let from: u64 = 0
+            for i in 0..=t.len() {
+                if i < t.len() && !(t.byte(i) is ' ' | '\n' | '\t') { continue }
+                if i > from {
+                    let word = t[from..i]
+                    let id = known.lookup(word) ?? {
+                        let id = last.len().to_u32()
+                        known.insert(word.clone(), id)
+                        text.append_copy(std.bytes.of_str(word))
+                        starts.push(text.len().to_u32())
+                        last.push(std.u32.MAX)
+                        id
+                    }
+                    if last[id.to_u64()] != song {
+                        last[id.to_u64()] = song
+                        pairs.push((id, song))
+                    }
+                }
+                from = i + 1
+            }
+            song += 1
+        }
+        first.push(song.to_u64())
+    }
+    let from = Vec.filled(last.len() + 1, 0u32)
+    for p in pairs { from[p.0.to_u64() + 1] += 1 }
+    for i in 0..last.len() { from[i + 1] += from[i] }
+    let next = from.clone()
+    let songs = Vec.filled(pairs.len(), 0u32)
+    for p in pairs {
+        let w = p.0.to_u64()
+        songs[next[w].to_u64()] = p.1
+        next[w] += 1
+    }
+    let places: Vec<Vec<u64>> = []
+    for o in player.order.ALL {
+        let place = Vec.filled(albums.len(), 0u64)
+        let row = player.order.sort(o, albums)
+        for i in 0..row.len() { place[row[i]] = i }
+        places.push(move place)
+    }
+    Words { albums: albums.len(), first: move first, text: move text, starts: move starts, songs: move songs, from: move from, places: move places }
+}
+
+pub fn Words.len(w: Words) -> u64 { w.starts.len() - 1 }
+
+/// How many letters each song is away from having this word: 0, 1, 2, or 3 for more. None: not a word for this, such as one with a space or an accent.
+pub fn Words.away(w: Words, word: str) -> Option<Vec<u8>> {
+    if word.is_empty() || word.len() > 32 || !std.bytes.of_str(word).all({ c => c > 32 && c < 127 }) { return .None }
+    let near = Vec.filled(w.len(), 3u8)
+    library.search.words_away(w.text, w.starts, word, mut near)
+    let out = Vec.filled(w.first[w.albums], 3u8)
+    for i in 0..w.len() {
+        if near[i] == 3 { continue }
+        for s in w.songs[w.from[i].to_u64()..w.from[i + 1].to_u64()] { out[s.to_u64()] = std.num.min(out[s.to_u64()], near[i]) }
+    }
+    .Some(out)
+}
+
+/// The place of each album in this order.
+pub fn Words.places(w: Words, o: library.order.Order) -> [u64] from { w } {
+    let i: u64 = 0
+    while player.order.ALL[i] != o { i += 1 }
+    w.places[i]
+}

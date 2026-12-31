@@ -1,0 +1,88 @@
+/// A made-up internet: what each address answers, how it fails, and what was asked.
+namespace oracle.player_net
+
+/// How an answer ends.
+@derive(Copy, Eq, Show)
+pub enum End {
+    Whole
+    Breaks(web.Broken)
+    /// It never does.
+    Never
+}
+
+pub struct Reply {
+    pub url: str
+    pub head: web.Head
+    pub body: Vec<Vec<u8>>
+    pub end: End
+    /// It doesn't even begin.
+    pub dead: Option<web.Broken>
+}
+
+pub struct Net {
+    pub replies: Vec<Reply>
+    /// "HEAD https://..." or "GET https://...", in order.
+    pub asked: Vec<str>
+    /// The answer that is open, and how many pieces of it were read.
+    pub open: Option<(u64, u64)>
+    /// Nanoseconds, and how long each piece takes.
+    pub now: u64
+    pub takes: u64
+    /// Seconds since 1970.
+    pub wall: i64
+}
+
+pub fn head(code: u32) -> web.Head { .{ code, length: .None, location: .None, reset: .None, after: .None } }
+
+pub fn reply(url: str, code: u32, body: [u8]) -> Reply {
+    .{ url: url.clone(), head: head(code), body: [body.to_vec()], end: .Whole, dead: .None }
+}
+pub fn moved(url: str, to: str) -> Reply { .{ url: url.clone(), head: .{ location: .Some(to.clone()), ..head(302) }, body: [], end: .Whole, dead: .None } }
+
+pub fn Net.new(move replies: Vec<Reply>) -> Net { .{ replies: move replies, asked: [], open: .None, now: 5, takes: 1000, wall: 1_800_000_000 } }
+
+/// The internet and the clock of a test.
+pub layer Internet(n: view std.sync.Shared<std.sync.Mutex<Net>>): web.Web {
+    fn ask(url: str, what: web.What) -> web.Head fails { web.Broken } { n.with_mutex { mut n => n.answer(url, what)? } }
+    fn read() -> Vec<u8> fails { web.Broken } { n.with_mutex { mut n => n.piece()? } }
+    fn close() { n.with_mutex { mut n => n.open = .None } }
+}
+
+pub layer Time(move n: std.sync.Shared<std.sync.Mutex<Net>>): std.sys.Clock {
+    fn now() -> u64 { n.with_mutex { mut n => n.now } }
+    fn wall() -> std.time.Timestamp { n.with_mutex { mut n => std.time.Timestamp { ns: n.wall * 1_000_000_000 } } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 3600 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+pub fn Net.answer(mut n: Net, url: str, what: web.What) -> web.Head fails { web.Broken } {
+    n.asked.push("${if what == .Head { "HEAD" } else { "GET" }} $url")
+    n.open = .None
+    for i in 0..n.replies.len() {
+        if n.replies[i].url != url { continue }
+        if n.replies[i].dead is .Some(b) { fail b }
+        n.open = .Some((i, 0))
+        return n.replies[i].head.clone()
+    }
+    n.open = .Some((n.replies.len(), 0))
+    head(404)
+}
+
+pub fn Net.piece(mut n: Net) -> Vec<u8> fails { web.Broken } {
+    let .Some(o) = n.open else { return [] }
+    n.now += n.takes
+    n.open = .Some((o.0, o.1 + 1))
+    if o.0 == n.replies.len() { return [] }
+    let r = n.replies[o.0].clone()
+    if o.1 < r.body.len() && !r.body[o.1].is_empty() { return r.body[o.1].clone() }
+    match r.end { .Whole => [], .Breaks(b) => { fail b }, .Never => Vec.filled(65536, 'x') }
+}
+
+/// A disk that is full after so many bytes, in one file.
+pub layer Full(room: u64): std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if std.sys.Fs.size(fd)? + bytes.len() > room { fail std.sys.io_of(std.os.ENOSPC, "") }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}

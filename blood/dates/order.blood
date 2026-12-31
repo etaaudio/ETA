@@ -1,0 +1,54 @@
+/// How a person sorts names.
+namespace dates.order
+
+/// Marks before digits before letters, in Unicode's own order for them.
+const MARKS: str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$"
+
+/// A place in the order: numbers by their value, letters without case and accents.
+@derive(Copy, Eq, Ord)
+enum Piece {
+    Space
+    Mark(u64)
+    /// Its length without zeros in front, then a digit in each of the next ones.
+    Number(u64)
+    Letter(u32)
+}
+
+/// Letters that count as others, and only come after them.
+priv fn plain(s: str) -> str { s.replace("ß", "ss").replace("æ", "ae").replace("œ", "oe").replace("ø", "o").replace("đ", "d").replace("ł", "l") }
+
+priv fn pieces(name: str) -> Vec<Piece> {
+    let s = plain(name)
+    let out: Vec<Piece> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let b = s.byte(at)
+        if b >= '0' && b <= '9' {
+            while at + 1 < s.len() && s.byte(at) == '0' && s.byte(at + 1) >= '0' && s.byte(at + 1) <= '9' { at += 1 }
+            let from = at
+            while at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' { at += 1 }
+            out.push(.Number(at - from))
+            for i in from..at { out.push(.Number((s.byte(i) - '0').to_u64())) }
+            continue
+        }
+        let c = std.text.decode_char(s, at)
+        at += c.len
+        let u: u32 = c.c
+        if std.text.combining_class(c.c) != 0 { continue }
+        let mark = if b < 0x80 { std.bytes.find_byte(MARKS, 0, MARKS.len(), b) } else { MARKS.len() }
+        out.push(if std.text.is_whitespace(c.c) { .Space } else if mark < MARKS.len() { .Mark(mark) } else { .Letter(u) })
+    }
+    out
+}
+
+/// "Vol. 2" before "Vol. 10", "Élan" beside "elan": macOS's localizedStandardCompare for one language.
+// ponytail: other scripts go by their code points, and no language has rules of its own
+pub fn compare(a: str, b: str) -> std.Ordering {
+    let x = player.text.same(a)
+    let y = player.text.same(b)
+    let p = pieces(x)
+    let q = pieces(y)
+    for i in 0..std.num.min(p.len(), q.len()) { if p[i] != q[i] { return p[i].cmp(q[i]) } }
+    // then without accents before with, and small letters before capitals
+    p.len().cmp(q.len()).then(std.text.cmp(x, y)).then(std.text.cmp(b, a))
+}

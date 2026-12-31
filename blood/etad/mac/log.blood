@@ -1,0 +1,57 @@
+/// The service's log. launchd has stderr go to /Library/Logs/ETA/etad.log. Every line gets its time, and the file stays under 4 MB: of a larger one
+/// the newest 1 MB is kept. The service may write to that file but, no longer root, neither rename it nor make another: it is cut in place.
+namespace etad.mac
+
+const LOG_MAX: u64 = 4 << 20
+const LOG_KEEP: u64 = 1 << 20
+
+/// The Mac's files and its clock.
+pub layer Files = { std.sys.Fs, std.sys.Clock, std.os.Libc }
+
+pub struct Log {
+    fd: i32
+    /// Where the file is, if it is one: it is opened again to be read.
+    path: Option<str>
+    turn: Mutex<u64>
+}
+
+/// `path`: of the file behind `fd`; `.None`: that is a terminal or a pipe, and never cut.
+pub fn Log.new(fd: i32, path: Option<str>) -> Log { Log { fd, path: path.clone(), turn: Mutex.new(0) } }
+
+/// One line, in one write. A full disk is no reason to stop.
+pub fn Log.say(l: Log, line: str) needs { Files } {
+    l.turn.with { mut n =>
+        n += 1
+        // nobody else has it for so long
+        let to = std.os.from_raw(l.fd)
+        if l.path is .Some(p) { cut(to, p) }
+        let _ = (try std.sys.Fs.write_all(to, std.bytes.of_str("${stamp()} $line\n"))).is_ok()
+        let _ = std.os.into_raw(move to)
+    }
+}
+
+/// "2026-01-31 07:05:09.042", where the Mac is.
+fn stamp() -> str needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    let d = std.time.local(t) catch { std.sys.IoError { .. } => std.time.utc(t) }
+    let s = std.time.format_civil(d, "%Y-%m-%d %H:%M:%S.")
+    let ms: u32 = d.time.nano / 1_000_000
+    std.text.push_u64_pad_start(mut s, ms.to_u64(), 3, std.text.Char('0'))
+    s
+}
+
+fn cut(to: std.os.Fd, path: str) needs { Files } {
+    let size = std.sys.Fs.size(to) ?? 0
+    if size < LOG_MAX { return }
+    let b = std.bytes.Bytes.new()
+    if (try std.sys.Fs.open(path, .Read)) is .Ok(from) {
+        let _ = std.sys.Fs.read_at(from, size - LOG_KEEP, LOG_KEEP, mut b) ?? 0
+        std.sys.close_quiet(move from)
+    }
+    // from the first whole line
+    let all = b.view_of()
+    let at = std.num.min(std.bytes.find_byte(all, 0, all.len(), '\n') + 1, all.len())
+    if (try std.sys.Fs.truncate(to, 0)).is_ok() && (try to.lseek(0, 0)).is_ok() {
+        let _ = (try std.sys.Fs.write_all(to, all[at..])).is_ok()
+    }
+}

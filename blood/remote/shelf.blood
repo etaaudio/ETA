@@ -1,0 +1,126 @@
+/// The library as it travels: its songs and what their covers look like, packed. The phone keeps it, and says at the next connection which one it has.
+namespace remote.shelf
+
+/// "FLAC", 96000 and 24, for example. bits: 1 is DSD, 0 MP3 and the like.
+@derive(Eq, Show, std.Json)
+pub struct Format {
+    pub kind: str
+    pub rate: i64
+    pub bits: i64
+}
+
+/// A song, as the library's file has it.
+@derive(Eq, Show, std.Json)
+pub struct Song {
+    pub path: str
+    /// When the file was.
+    pub changed: f64
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    @std.Json(rename: "albumArtist") pub album_artist: str = ""
+    pub genre: str = ""
+    pub composer: str = ""
+    @std.Json(omit_empty: true) pub year: Option<i64> = .None
+    @std.Json(omit_empty: true) pub day: Option<i64> = .None
+    @std.Json(omit_empty: true) pub track: Option<i64> = .None
+    pub seconds: f64 = 0.0
+    @std.Json(omit_empty: true) pub bpm: Option<f64> = .None
+    pub heard: bool = false
+    @std.Json(omit_empty: true) pub format: Option<Format> = .None
+    @std.Json(omit_empty: true) pub key: Option<i64> = .None
+    @std.Json(omit_empty: true) pub kbps: Option<i64> = .None
+}
+
+/// What a cover looks like. No hue: black, white or grey. The small cover, which tells what is one album, stays here.
+@derive(Eq, Show, std.Json)
+pub struct Look {
+    @std.Json(omit_empty: true) pub hue: Option<f64>
+    pub light: f64
+    /// What is on it, such as "hat"; none: not looked for yet.
+    @std.Json(omit_empty: true) pub things: Option<Vec<str>>
+}
+
+/// The songs of one album tag in one folder.
+pub struct Part {
+    pub id: str
+    pub songs: Vec<Song>
+    /// None: it has no picture, or it wasn't read yet.
+    pub look: Option<Look>
+    /// The album that it is in, if each edition is one by itself.
+    pub home: Option<str>
+}
+
+/// An album of one or more parts. Singles is none.
+pub struct Album {
+    pub id: str
+    pub look: Option<Look>
+    /// Of its songs.
+    pub paths: Vec<str>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Shelf {
+    pub songs: Vec<Song>
+    /// By part. One without a picture isn't here: its cover would be asked for.
+    pub looks: Map<str, Look>
+}
+
+/// A song that lies by itself (eta_loose of LibraryCore.c).
+priv fn is_loose(path: str) -> bool { path.contains("/Unsorted/") || path.contains("\\Unsorted\\") }
+
+/// The parts of an album all get its look, and so are one on the phone too. It can show the editions of an album either way, and finds them by their
+/// tags. A loose song that is in Singles or stands behind an album keeps its own look: with the other one the phone would put it into an album.
+pub fn Shelf.of(move parts: Vec<Part>, albums: [Album]) -> Shelf {
+    parts.sort_by { a, b => std.text.cmp(a.id, b.id) }
+    let looks: Map<str, Option<Look>> = Map.new()
+    let inside: Set<str> = Set.new()
+    for a in albums {
+        if !looks.contains(a.id) { looks.insert(a.id.clone(), a.look.clone()) }
+        for p in a.paths { let _ = inside.insert(p.clone()) }
+    }
+    let s = Shelf { songs: [], looks: Map.new() }
+    for p in parts {
+        for song in p.songs { s.songs.push(song.clone()) }
+        let .Some(own) = p.look.clone() else { continue }
+        let part_of_it = !p.songs.is_empty() && !is_loose(p.songs[0].path) || p.songs.any({ x => inside.contains(x.path) })
+        let its = if part_of_it && p.home is .Some(h) { looks.get_cloned(h) ?? .None } else { .None }
+        s.looks.insert(p.id.clone(), its ?? own)
+    }
+    s
+}
+
+/// Apple's LZFSE, which the phone unpacks.
+pub service Squeeze { fn lzfse(data: [u8]) -> Vec<u8>; }
+
+/// Without making it smaller: one of the format's own blocks holds data as it is. For tests, and where there is no other.
+pub layer Squeeze.Stored: Squeeze { fn lzfse(data: [u8]) -> Vec<u8> { stored(data) } }
+
+pub fn stored(data: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(data.len() + 12)
+    // the length has 32 bits
+    let from: u64 = 0
+    while from < data.len() {
+        let to = std.num.min(from + (1 << 30), data.len())
+        b.push_str("bvx-")
+        b.push_u32_le((to - from).to_u32())
+        b.push_bytes(data[from..to])
+        from = to
+    }
+    b.push_str("bvx$$")
+    b.into_vec()
+}
+
+@derive(Eq, Show)
+pub struct Packed {
+    /// In base64.
+    pub data: str
+    /// The same library is always the same version.
+    pub version: str
+}
+
+/// A third of a second for a large library: not for the window's thread.
+pub fn Shelf.pack(s: Shelf) -> Packed needs { Squeeze } {
+    let json = std.bytes.of_str(std.json.encode(s))
+    .{ data: std.enc.base64_str(Squeeze.lzfse(json)), version: std.enc.hex_str(std.crypto.sha256(json)[..8]) }
+}

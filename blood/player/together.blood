@@ -1,0 +1,374 @@
+/// Albums with the same cover, the same album tag or the same songs are one album. The files aren't touched.
+namespace player.together
+
+/// "Undertow" of "Undertow [2009 Mono Remaster]", and what is behind a name says which disc it is, which edition or which take.
+priv fn bare(title: str) -> str { library.titles.edition(library.titles.without_take(player.text.plain(title))) }
+
+priv fn mastering(s: player.album.Songs, i: u32) -> u32 {
+    let x = s.get(i)
+    // MFSL also if only a folder says so
+    library.titles.mastering(x.album) | library.titles.mastering(x.path) & library.titles.MFSL
+}
+
+/// "Canopy - Remastered 2009" and "Canopy" are the same song in two editions.
+priv fn any_edition(s: player.album.Songs, i: u32) -> str { "${library.titles.without_edition(s.title(i))}\n${s.artist(i)}" }
+priv fn plain_name(s: player.album.Songs, i: u32) -> str { "${s.title(i)}\n${s.artist(i)}" }
+
+/// The song here that a copy of it stands behind. Each disc may have an "Intro": the one with the same disc and number first.
+pub fn player.album.Album.twin(a: player.album.Album, s: player.album.Songs, of: u32) -> Option<u32> {
+    let same = a.songs.filter({ i => s.same(i, of) })
+    let me = s.get(of)
+    for i in same {
+        let x = s.get(i)
+        if x.track == me.track && library.titles.disc_number(x.album) == library.titles.disc_number(me.album) { return .Some(i) }
+    }
+    same.get_cloned(0)
+}
+
+/// From and to, in `songs`: those of the same version as song `i`. An album in DSD and in FLAC has two, and plays one of them.
+pub fn player.album.Album.version(a: player.album.Album, i: u64) -> (u64, u64) {
+    let from: u64 = 0
+    for v in a.versions { if v <= i { from = v } else { return (from, v) } }
+    (from, a.songs.len())
+}
+
+/// What stands above the version that begins with song `i`: its format, and its name if it is a mastering of its own or another one has the same format.
+pub fn player.album.Album.heading(a: player.album.Album, s: player.album.Songs, i: u64) -> str {
+    let format = sound(s, a.songs[i])
+    let x = s.get(a.songs[i])
+    let title = library.titles.mastering(x.album)
+    let named = title != 0 || a.versions.any({ v => v != i && sound(s, a.songs[v]) == format })
+    let parts: Vec<str> = [format, if named { x.album.clone() } else { "" }, if mastering(s, a.songs[i]) & library.titles.MFSL & ~title != 0 { "MFSL" } else { "" }]
+    std.text.join(parts.filter({ p => !p.is_empty() }), " · ")
+}
+priv fn sound(s: player.album.Songs, i: u32) -> str {
+    let .Some(f) = s.get(i).format else { return "" }
+    if f.bits == 1 || f.kind.is_empty() { f.label() } else { "${f.label()} · ${f.kind}" }
+}
+
+/// No folder has this ID.
+pub const SINGLES: str = "\nSingles"
+pub fn player.album.Album.is_singles(a: player.album.Album) -> bool { a.id == SINGLES }
+
+/// With each song once: of copies in the same folder, with the same number, the one with the most kbit/s.
+priv fn once(a: player.album.Album, s: player.album.Songs) -> player.album.Album {
+    let keep: Vec<u32> = []
+    for i in a.songs {
+        // by folder and number, so copies stand together
+        let x = s.get(i)
+        let copy: Option<u64> = .None
+        let k = keep.len()
+        while x.track.is_some() && k > 0 {
+            k -= 1
+            let o = s.get(keep[k])
+            if o.track != x.track || o.folder() != x.folder() { break }
+            if s.same(keep[k], i) {
+                copy = .Some(k)
+                break
+            }
+        }
+        if copy is .Some(at) {
+            if (x.kbps ?? 0) > (s.get(keep[at]).kbps ?? 0) { keep[at] = i }
+        } else { keep.push(i) }
+    }
+    if keep.len() == a.songs.len() { return a.clone() }
+    let b = player.album.make(s, a.id, move keep, a.look)
+    // the look is that of this song
+    b.face = .Some(a.pictured())
+    b
+}
+
+/// The albums as they show, and for the ID of each album in the folders that of the one it is in now.
+pub struct Shelf {
+    pub albums: Vec<player.album.Album>
+    pub home: Map<str, str>
+}
+
+/// Those that are one, put together. Loose songs that are still alone then share one album, "Singles". Without `editions`, "Undertow" and
+/// "Undertow [2009 Mono Remaster]" are two. `away`: it can't be played now, so another copy goes first.
+pub fn of(s: player.album.Songs, parts: [player.album.Album], editions: bool, away: player.album.Album -> bool) -> Shelf {
+    let all = [once(a, s) for a in parts]
+    let roots = library.together.together([content(a, s) for a in all], editions)
+    let groups: Map<u64, Vec<u64>> = Map.new()
+    let order: Vec<u64> = []
+    for i in 0..all.len() {
+        let g = groups.lookup(roots[i]) ?? []
+        if g.is_empty() { order.push(roots[i]) }
+        g.push(i)
+        groups.insert(roots[i], move g)
+    }
+    let home: Map<str, str> = Map.new()
+    let albums: Vec<player.album.Album> = []
+    let left: Vec<u32> = []
+    for root in order {
+        let group = groups.lookup(root) ?? []
+        // one song, or a folder of a mix without album tags, whose songs have nothing to do with each other
+        let first = s.get(all[group[0]].songs[0])
+        if group.all({ g => is_loose(all[g], s) }) && (group.len() == 1 && first.album.is_empty() && first.path.contains("/Unsorted/Mixes/") || one_song(group, all, s)) {
+            for g in group {
+                left.append_copy(all[g].songs)
+                home.insert(all[g].id.clone(), SINGLES.clone())
+            }
+            continue
+        }
+        let a = if group.len() == 1 { all[group[0]].clone() } else { one(s, [all[g].clone() for g in group], away) }
+        for g in group { home.insert(all[g].id.clone(), a.id.clone()) }
+        albums.push(move a)
+    }
+    if !left.is_empty() { behind(s, all, mut left, mut home) }
+    if !left.is_empty() {
+        left.sort_by({ a, b => s.artist(a).cmp(s.artist(b)).then(s.title(a).cmp(s.title(b))).then(player.text.order(s.get(a).path, s.get(b).path)) })
+        let id = s.get(left[0]).album_id()
+        let look: Option<player.album.Look> = if all.find_index({ a => a.id == id }) is .Some(i) { all[i].look.clone() } else { .None }
+        let a = player.album.make(s, SINGLES, move left, look)
+        a.title = "Singles"
+        a.by(player.album.VARIOUS)
+        albums.push(move a)
+    }
+    Shelf { albums: move albums, home: move home }
+}
+priv fn is_loose(a: player.album.Album, s: player.album.Songs) -> bool { library.together.is_loose(s.get(a.songs[0]).path) }
+priv fn one_song(group: [u64], all: [player.album.Album], s: player.album.Songs) -> bool {
+    let i = all[group[0]].songs[0]
+    group.all({ g => all[g].songs.all({ j => s.title(i) == s.title(j) && s.artist(i) == s.artist(j) }) })
+}
+
+/// What decides whether albums are one.
+priv fn content(a: player.album.Album, s: player.album.Songs) -> library.together.Album {
+    let songs = [library.together.Song { title: s.title(i).to_owned(), seconds: s.get(i).seconds, track: number(s, i) } for i in a.songs]
+    songs.sort_by({ x, y => x.title.cmp(y.title).then(x.seconds.cmp(y.seconds)) })
+    let small: Option<[u8; 432]> = .None
+    let gone = false
+    if a.look is .Some(l) && l.small is .Some(p) {
+        gone = p.len() != 432
+        if !gone {
+            let spots: [u8; 432] = [0; 432]
+            for i in 0..432 { spots[i] = p[i] }
+            small = .Some(spots)
+        }
+    }
+    library.together.Album {
+        title: player.text.plain(a.title)
+        artist: if a.artist == player.album.VARIOUS { "" } else { player.text.plain(a.artist) }
+        id: a.id.clone()
+        small: small
+        hue: if a.look is .Some(l) { l.hue ?? -1.0 } else { -1.0 }
+        light: if a.look is .Some(l) { l.light } else { 0.0 }
+        seen: a.look.is_some()
+        gone: gone
+        tagged: !s.get(a.songs[0]).album.is_empty()
+        loose: is_loose(a, s)
+        songs: move songs
+    }
+}
+/// Its track; 0: none.
+priv fn number(s: player.album.Songs, i: u32) -> u32 { std.num.clamp(s.get(i).track ?? 0, 0, std.i32.MAX.to_i64()).to_u32() }
+
+/// A song left over that an album has, as good or better, stands behind that one: the same title, as long, and the same artist, or without one only a
+/// single artist has it.
+priv fn behind(s: player.album.Songs, all: [player.album.Album], mut left: Vec<u32>, mut home: Map<str, str>) {
+    let sought: Set<str> = Set.new()
+    for i in left { if !s.title(i).is_empty() { sought.insert(s.title(i).to_owned()) } }
+    // for each title: the song, and the album it shows in
+    let has: Map<str, Vec<(u32, str)>> = Map.new()
+    for a in all {
+        if is_loose(a, s) { continue }
+        for i in a.songs {
+            let t = s.title(i).to_owned()
+            if !sought.contains(t) { continue }
+            let row = has.lookup(t) ?? []
+            row.push((i, home.lookup(a.id) ?? ""))
+            has.insert(move t, move row)
+        }
+    }
+    let gone: Vec<(str, str)> = []
+    let stays: Vec<u32> = []
+    for i in left {
+        let me = s.get(i)
+        let same = (has.lookup(s.title(i).to_owned()) ?? []).filter({ h => (s.get(h.0).seconds - me.seconds).abs() <= 2.0 && (s.artist(i).is_empty() || s.artist(h.0) == s.artist(i)) })
+        let it: Option<u64> = .None
+        if !same.is_empty() && !s.artist(same[0].0).is_empty() && same.all({ h => s.artist(h.0) == s.artist(same[0].0) }) {
+            it = same.find_index({ h => worth(s, h.0) >= worth(s, i) })
+        }
+        if it is .Some(at) { gone.push((me.album_id(), same[at].1.clone())) } else { stays.push(i) }
+    }
+    // a folder of a mix is in Singles as long as one of its songs is
+    let still: Set<str> = Set.new()
+    for i in stays { still.insert(s.get(i).album_id()) }
+    for g in gone { if !still.contains(g.0) { home.insert(g.0.clone(), g.1.clone()) } }
+    left = stays
+}
+priv fn worth(s: player.album.Songs, i: u32) -> f64 { if s.get(i).format is .Some(f) { f.worth() } else { -1.0 } }
+
+// ---- one album of several ----
+
+priv struct There {
+    song: u32
+    /// The title and the name of the album it is from, plain, and what is said of its mastering.
+    album: str
+    name: str
+    made: u32
+}
+priv struct Version {
+    names: Set<str>
+    edition: str
+    /// The disc, and the songs of it.
+    parts: Vec<(u32, Vec<u32>)>
+}
+
+priv fn one(s: player.album.Songs, move all: Vec<player.album.Album>, away: player.album.Album -> bool) -> player.album.Album {
+    // What can be played now comes first, and of that MFSL, then other masterings, then the album as it always was, then concerts and special mixes. Of
+    // each the best format, then the most songs: "Deluxe" before the plain one.
+    let name = ""
+    for i in 0..all.len() {
+        let b = bare(all[i].title)
+        if i == 0 || b.len() < name.len() || b.len() == name.len() && b < name { name = b }
+    }
+    let ranks = [(if away(a) { 1u64 } else { 0 }, rank(s, a, name)) for a in all]
+    let row = Vec.from_fn(all.len(), { i => i })
+    row.sort_by({ i, j =>
+        let better = all[j].worth.cmp(all[i].worth)
+        ranks[i].0.cmp(ranks[j].0).then(ranks[i].1.cmp(ranks[j].1)).then(better).then(all[j].songs.len().cmp(all[i].songs.len())).then(player.text.order(all[i].id, all[j].id))
+    })
+    let parts = [all[i].clone() for i in row]
+    let songs: Vec<u32> = []
+    let starts: Vec<u64> = []
+    for v in versions(s, parts) {
+        starts.push(songs.len())
+        let discs = [p.0 for p in v.parts]
+        discs.sort()
+        discs.dedup()
+        // disc 1 first; without a number before them
+        for d in discs { songs.append_copy(disc(s, [p.1.clone() for p in v.parts if p.0 == d])) }
+    }
+    let look = parts[0].look.clone()
+    let face = parts[0].pictured()
+    if look.is_none() && parts.find_index({ p => p.look.is_some() }) is .Some(i) {
+        look = parts[i].look.clone()
+        face = parts[i].pictured()
+    }
+    let a = player.album.make(s, parts[0].id, move songs, look)
+    a.face = .Some(face)
+    a.versions = move starts
+    if a.artist == player.album.VARIOUS && shared_artist(parts) is .Some(who) { a.by(who) }
+    if parts.any({ p => p.title != parts[0].title }) { a.title = title(parts, a) }
+    a
+}
+
+/// "Citrus Hours - RCA" beside "Citrus Hours" is another mastering, though no word says so.
+priv fn rank(s: player.album.Songs, a: player.album.Album, name: str) -> u64 {
+    let made = mastering(s, a.songs[0]) | library.titles.mastering(a.title)
+    if made == 0 {
+        let b = bare(a.title)
+        if b != name && library.titles.begins(b, name) {
+            let more = b[name.len()..].clone()
+            return if more.split(" ").contains("live") { 3 } else { 1 }
+        }
+    }
+    if made & library.titles.TAKE != 0 { 3 } else if made & library.titles.MFSL != 0 { 0 } else if made != 0 { 1 } else { 2 }
+}
+
+/// Songs that are there already in the same type, sample rate and bits stay out.
+priv fn versions(s: player.album.Songs, parts: [player.album.Album]) -> Vec<Version> {
+    let there: Map<str, Vec<There>> = Map.new()
+    let out: Vec<Version> = []
+    for p in parts {
+        let album = player.text.plain(p.title)
+        let disc = library.titles.disc_number(p.title)
+        let edition = library.titles.edition(album)
+        let name = bare(p.title)
+        let made = mastering(s, p.songs[0]) | library.titles.mastering(p.title)
+        let take = made & library.titles.TAKE != 0
+        let new: Vec<u32> = []
+        let anew = false
+        for i in p.songs {
+            let same = there.get_view(plain_name(s, i))
+            let copy = false
+            let other = false
+            if same is .Some(row) {
+                for o in row {
+                    // "Slow Neon (Black)" is none of "Slow Neon"; another mastering is no copy, though it is as long: "(Mono)" and one that doesn't say
+                    copy = copy || s.alike(o.song, i) && (library.titles.begins(o.album, album) || library.titles.begins(album, o.album)) && o.made == made && o.name == name
+                    other = other || o.album != album && s.get(o.song).format == s.get(i).format
+                }
+            }
+            if !copy {
+                new.push(i)
+                anew = anew || other
+            }
+        }
+        // A song of another edition in the same format that is longer or shorter: it was made anew, and stays whole, also with the songs that are as long
+        // by chance.
+        if anew { new = p.songs.clone() }
+        if new.is_empty() { continue }
+        for i in new {
+            let row = there.lookup(plain_name(s, i)) ?? []
+            row.push(There { song: i, album: album.clone(), name: name.clone(), made: made })
+            there.insert(plain_name(s, i), move row)
+        }
+        // The same songs in another format are another version, and so is a disc of another edition; other songs belong to the first: a compilation kept in
+        // a folder for each artist, or disc 2. What a deluxe edition has besides the album, such as "Canopy (Mono)", belongs to it.
+        let names = [if take { "${library.titles.without_take(s.title(i))}\n${s.artist(i)}" } else if new.len() == p.songs.len() { any_edition(s, i) } else { plain_name(s, i) } for i in new]
+        let at = out.find_index({ v => (disc == 0 && !take || v.edition == edition) && names.filter({ n => v.names.contains(n) }).len() * 2 < names.len() })
+        if at.is_none() { out.push(Version { names: Set.new(), edition: move edition, parts: [] }) }
+        let v = at ?? out.len() - 1
+        for n in names { out[v].names.insert(n.clone()) }
+        for i in new { out[v].names.insert(plain_name(s, i)) }
+        out[v].parts.push((disc, move new))
+    }
+    out
+}
+
+/// Of one disc in several folders: by number if each has its own, else folder after folder.
+priv fn disc(s: player.album.Songs, move parts: Vec<Vec<u32>>) -> Vec<u32> {
+    let all: Vec<u32> = []
+    let tracks: Set<i64> = Set.new()
+    for p in parts {
+        for i in p { if s.get(i).track is .Some(t) { tracks.insert(t) } }
+        all.append_copy(p)
+    }
+    if parts.len() > 1 && tracks.len() == all.len() {
+        all.sort_by({ a, b => (s.get(a).track ?? 0).cmp(s.get(b).track ?? 0) })
+        return all
+    }
+    parts.sort_by({ a, b => player.text.natural(s.get(a[0]).path, s.get(b[0]).path) })
+    all.clear()
+    for p in parts { all.append_copy(p) }
+    all
+}
+
+/// "Sol Aveline" and "Sol Aveline and the Harbourmasters", "Finch, Marlow" and "Marlow Finch" are one, not "Various Artists".
+priv fn shared_artist(parts: [player.album.Album]) -> Option<str> {
+    if parts.any({ p => p.artist == player.album.VARIOUS }) || parts.all({ p => p.artist == parts[0].artist }) { return .None }
+    let least: u64 = 0
+    for i in 1..parts.len() {
+        let a = parts[i].artist
+        let b = parts[least].artist
+        let c = a.contains(",").cmp(b.contains(",")).then(std.text.grapheme_count(a).cmp(std.text.grapheme_count(b))).then(player.text.order(a, b))
+        if c == .Less { least = i }
+    }
+    let w = player.album.words(parts[least].artist)
+    if !w.is_empty() && parts.all({ p =>
+        let all = player.album.words(p.artist)
+        w.all({ x => all.contains(x) })
+    }) { .Some(parts[least].artist.clone()) } else { .None }
+}
+
+/// "The Pier (Disc 1)" and its others are "The Pier", and the editions of "Undertow" too.
+priv fn title(parts: [player.album.Album], a: player.album.Album) -> str {
+    let editions = [library.titles.edition(player.text.plain(p.title)) for p in parts]
+    let volumes = editions.all({ e => e == "volume" })
+    if editions.all({ e => e == editions[0] }) && !volumes {
+        // the discs of one edition keep its name
+        let t = library.titles.without_take(a.title)
+        return "${library.titles.without_disc(t)}${a.title[t.len()..]}"
+    }
+    if volumes && !a.artist.is_empty() { return a.artist.clone() }
+    // not "The Complete Studio Recordings - 1971 Velvet Parallax IV"
+    let least = library.titles.without_take(parts[0].title).to_owned()
+    for p in parts {
+        let t = library.titles.without_take(p.title)
+        if t.len() < least.len() { least = t.to_owned() }
+    }
+    library.titles.without_take(library.titles.without_disc(least)).to_owned()
+}

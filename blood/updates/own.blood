@@ -1,0 +1,42 @@
+/// "Check for Updates…" in the ETA Player menu: ETA itself (this app, its driver and service). macOS's Installer installs it.
+namespace updates
+
+/// The user, and the Mac they sit at.
+pub service Desk {
+    /// Shows this and waits. True for the first button.
+    fn say(title: str, text: str, buttons: [str]) -> bool;
+    /// Opens the installer. False: it doesn't open.
+    fn open(path: str) -> bool;
+    fn quit();
+    /// [[ReceiverUpdate.switching]] now.
+    fn switching() -> bool;
+}
+
+/// The whole way, from the question to GitHub until the Installer is open. It waits for the network and for the user: for a thread of its own.
+pub fn update_own(mut g: GitHub, version: str, kind: Kind, temp: str) needs { web.Web, std.sys.Clock, std.sys.Fs, std.sys.Random, Etad, Desk } {
+    match g.check(.Some(OWN_REPO), version, kind) {
+        .UpToDate => tell("ETA is up to date", "You have version $version.")
+        .NoFile(v) => tell("ETA $v is available", "There is no installer for this Mac. You have version $version.")
+        .Failed(why) => tell("Couldn't check for updates", why)
+        .New { version: v, early, file } => {
+            let kind_of = if early { "This is a test version. " } else { "" }
+            let text = "${kind_of}You have version $version.\n\nETA Player closes and the Installer opens. Enter your Mac's password there. The music stops for a moment. Your pairing and settings stay."
+            if !Desk.say("ETA $v is available", text, ["Install", "Not Now"]) || receiver_first() { return }
+            let path = try { get_installer(file, new_folder(temp)?)? } catch { Wrong { why } => { tell("Couldn't download the update", why); return } }
+            // it may have begun during the download
+            if receiver_first() { return }
+            if Desk.open(path) { Desk.quit() } else { tell("Couldn't open the installer", "Nothing was changed.") }
+        }
+    }
+}
+
+priv fn tell(title: str, text: str) needs { Desk } { let _ = Desk.say(title, text, ["OK"]) }
+
+/// True while the receiver is being updated or switches to ODE: the Installer would end etad, which sends the update and follows the switch.
+priv fn receiver_first() -> bool needs { Etad, Desk } {
+    let now = Receiver.parse(Etad.ask("status"))
+    let switches = Desk.switching() || runs(now.switch)
+    if !switches && !runs(now.update) { return false }
+    tell(if switches { "The receiver is switching to ODE" } else { "The receiver is being updated" }, "Wait until it finishes. Then update ETA.")
+    true
+}

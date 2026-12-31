@@ -1,0 +1,113 @@
+/// The live way: the system's own `curl` asks. Blood's own TLS isn't audited; this one belongs to macOS and is updated with it. No cookies, nothing
+/// kept, and no name of this Mac or its system.
+namespace web
+
+/// "ETA-Player/2.8.1 ( https://github.com/etaaudio/ETA )"
+pub fn agent(version: str) -> str { "ETA-Player/$version ( https://github.com/etaaudio/ETA )" }
+
+const WAIT_NS: u64 = 15_000_000_000
+/// More than any server's head.
+const HEAD_MAX: u64 = 256 << 10
+
+/// A question that is open.
+linear struct Asked {
+    child: std.sys.IoChild
+    /// What came and wasn't given on yet.
+    came: std.bytes.Bytes
+}
+
+priv fn Asked.end(move a: Asked) needs { std.sys.Process } {
+    let Asked { child, .. } = move a
+    child.abort()
+}
+
+priv fn clear(mut l: Vec<Asked>) needs { std.sys.Process } { while (try l.pop_linear()).ok() is .Some(a) { a.end() } }
+priv fn hang_up(move s: std.sync.Shared<std.sync.Mutex<Vec<Asked>>>) needs { std.sys.Process } { std.sync.Shared.release_mutex_with(move s) { move l => l.drain_with { move a => a.end() } } }
+
+/// `curl`: the program, "/usr/bin/curl" on a Mac.
+pub layer Web.Curl(move curl: str, move agent: str): Web needs { std.sys.Process } {
+    // none or one
+    let line: std.sync.Shared<std.sync.Mutex<Vec<Asked>>> = std.sync.Shared.new_mutex(Vec.new_linear<Asked>())
+    defer hang_up(move line)
+    fn ask(url: str, what: What) -> Head fails { Broken } {
+        line.with_mutex { mut l => clear(mut l) }
+        let a = start(curl, agent, url, what)?
+        line.with_mutex { mut l => l.push_linear(move a) }
+        line.with_mutex { mut l => read_head(mut l[0])? }
+    }
+    fn read() -> Vec<u8> fails { Broken } {
+        line.with_mutex { mut l =>
+            if l.is_empty_linear() || l[0].came.is_empty() && !more(mut l[0])? { [] } else {
+                std.mem.replace(mut l[0].came, std.bytes.Bytes.new()).into_vec()
+            }
+        }
+    }
+    fn close() { line.with_mutex { mut l => clear(mut l) } }
+}
+
+priv fn start(curl: str, agent: str, url: str, what: What) -> Asked from {} needs { std.sys.Process } fails { Broken } {
+    let c = std.sys.command(curl)
+    // -q: not what this user's own .curlrc says
+    c.args = ["-q", "--silent", "--include", "--suppress-connect-headers", "--proto", "=https", "--connect-timeout", "15", "--user-agent", agent.clone(),
+        "--header", "Accept-Language: en"]
+    if what == .Head { c.args.push("--head") }
+    c.args.push("--url")
+    c.args.push(url.clone())
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(c, how) catch { std.sys.IoError { .. } => { fail .NoAnswer } }
+    Asked { child: move child, came: std.bytes.Bytes.new() }
+}
+
+/// What curl's end says about the answer: 0 is a whole one.
+priv fn ended(end: std.sys.Exit) fails { Broken } {
+    match end {
+        .Code(0) => {}
+        // no such host; or cut: too short, nothing at all, not sent, not received
+        .Code(6 | 18 | 52 | 55 | 56) => { fail .NoInternet }
+        _ => { fail .NoAnswer }
+    }
+}
+
+/// Waits 15 seconds for more of the answer. `false`: that was all.
+priv fn more(mut a: Asked) -> bool fails { Broken } {
+    let n = a.child.read_stdout_within(mut a.came, WAIT_NS) catch { std.sys.IoError { .. } => { fail .NoAnswer } }
+    if n > 0 { return true }
+    let end = a.child.wait_within(WAIT_NS) catch { std.sys.IoError { .. } => { fail .NoAnswer } }
+    ended(end ?? .Unknown)?
+    false
+}
+
+priv fn read_head(mut a: Asked) -> Head fails { Broken } {
+    loop {
+        let n = a.came.len()
+        let at = std.bytes.find(a.came, 0, n, b"\r\n\r\n")
+        if at < n {
+            let h = Head.parse(std.text.from_utf8_lossy(a.came.view_of()[..at]))?
+            a.came.consume(at + 4)
+            // "103 Early Hints": the real one follows
+            if h.code >= 200 { return h }
+        } else if n > HEAD_MAX || !more(mut a)? { fail .NoAnswer }
+    }
+}
+
+/// "HTTP/2 302", then "name: value" on each line. `.NoAnswer`: that is no head.
+priv fn Head.parse(text: str) -> Head fails { Broken } {
+    let lines = text.split("\r\n")
+    let first = lines[0].split(" ")
+    if !lines[0].starts_with("HTTP/") || first.len() < 2 { fail .NoAnswer }
+    let code = std.num.parse_u64(first[1]) catch { _ => { fail .NoAnswer } }
+    if code < 100 || code > 999 { fail .NoAnswer }
+    let h = Head { code: code.to_u32(), length: .None, location: .None, reset: .None, after: .None }
+    for i in 1..lines.len() {
+        let .Ok(l) = try std.text.split_once(lines[i], ":") else { continue }
+        let v = l.after.trim()
+        match std.text.ascii_lower_str(l.before) {
+            "content-length" => h.length = (try std.num.parse_u64(v)).ok()
+            "location" => h.location = .Some(v)
+            "x-ratelimit-reset" => h.reset = .Some(v)
+            "retry-after" => h.after = .Some(v)
+            _ => {}
+        }
+    }
+    h
+}

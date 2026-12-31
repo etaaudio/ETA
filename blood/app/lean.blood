@@ -1,0 +1,165 @@
+/// A cover as it stands in the row, worked out in memory, because `ui` draws pictures flat only: it leans to a side, seen in perspective, with
+/// its shadow and its reflection on a shiny floor. And the bar of colours below the row.
+namespace app
+
+/// Four bytes for each point, red first, `w` in a line.
+pub struct Picture {
+    pub w: u64
+    pub h: u64
+    pub rgba: Vec<u8>
+}
+
+/// Points of a cover's side in the picture of one that stands still, and of one on its way, which is made for each frame. They are drawn as large as the row has them:
+/// softer than the middle one, as in 2.8.1.
+pub const STANDS: u64 = 300
+pub const GLIDES: u64 = 200
+/// Around the cover, in sides: room for the shadow or the glow.
+const MARGIN: f64 = 0.12
+/// The reflection below the cover, and the gap above it.
+const FLOOR: f64 = 0.22
+const CRACK: f64 = 0.007
+const HIGH: f64 = 1.0 + CRACK + FLOOR
+const LEAN: f64 = 62.0
+const NEAR: f64 = 0.45
+
+/// How wide the picture of a cover that leans this much is, in sides: half of it is on each side of the cover's middle.
+pub fn width(c: f64) -> f64 {
+    let a = c.abs() * LEAN * std.f64.PI / 180.0
+    let k = NEAR / HIGH * std.f64.sin(a)
+    2.0 * (0.5 * std.f64.cos(a) / (1.0 - 0.5 * k) * (1.0 - 0.16 * c.abs()) + MARGIN)
+}
+/// And how high; the cover's top is [[above]] sides from the picture's.
+pub fn height(c: f64) -> f64 {
+    let k = NEAR / HIGH * std.f64.sin(c.abs() * LEAN * std.f64.PI / 180.0)
+    HIGH / (1.0 - 0.5 * k) * (1.0 - 0.16 * c.abs()) + 2.0 * MARGIN
+}
+
+/// from: a square picture. c: -1 leans to the left of the row, 0 faces you, 1 to the right. glow: the colour of its light if it is the one that plays, which isn't
+/// darkened either. points: of its side.
+pub fn lean(from: Picture, c: f64, glow: Option<(u8, u8, u8)>, points: u64) -> Picture {
+    let side = points.to_f64()
+    let w = std.f64.ceil(width(c) * side).to_u64()
+    let h = std.f64.ceil(height(c) * side).to_u64()
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0u8)
+    let a = -c * LEAN * std.f64.PI / 180.0
+    let cosine = std.f64.cos(a)
+    // the outer edge comes towards you
+    let k = -std.f64.sin(a) * NEAR / HIGH
+    let size = side * (1.0 - 0.16 * c.abs())
+    let dark = if glow.is_some() { 1.0f32 } else { (1.0 - 0.35 * c.abs()).to_f32() }
+    let (lr, lg, lb) = glow ?? (0u8, 0u8, 0u8)
+    let strong: f32 = if glow.is_some() { 0.75 } else { 0.5 }
+    let n = from.w.to_f64()
+    let last = from.w - 1
+    // for each column: where it is on the cover, and how near
+    let us: Vec<f64> = []
+    let ns: Vec<f64> = []
+    for x in 0..w {
+        let there = (x.to_f64() + 0.5 - w.to_f64() / 2.0) / size
+        let u = there / (cosine + there * k)
+        us.push(u + 0.5)
+        ns.push(1.0 - u * k)
+    }
+    for y in 0..h {
+        let down = (y.to_f64() + 0.5 - h.to_f64() / 2.0) / size
+        for x in 0..w {
+            let u = us[x]
+            let v = down * ns[x] + HIGH / 2.0
+            let o = (y * w + x) * 4
+            let mirrored = v > 1.0 + CRACK
+            let beside = std.f64.max(std.f64.max(-u, u - 1.0), 0.0) * cosine
+            let over = std.f64.max(std.f64.max(-v, v - 1.0), 0.0)
+            let away = std.f64.sqrt(beside * beside + over * over)
+            // the shadow, or the light
+            let r = lr.to_f32()
+            let g = lg.to_f32()
+            let b = lb.to_f32()
+            let alpha: f32 = if away >= MARGIN { 0.0 } else { let f = (1.0 - away / MARGIN).to_f32(); strong * f * f }
+            // a point on the cover's slanted edge is partly on it
+            let part_on = std.f64.clamp(std.f64.min(v, 1.0 - v) * size / ns[x] + 0.5, 0.0, 1.0).to_f32()
+            if u >= 0.0 && u < 1.0 && (part_on > 0.0 || mirrored && v < HIGH) {
+                let t = if mirrored { 1.0 - (v - 1.0 - CRACK) } else { std.f64.clamp(v, 0.0, 0.9999) }
+                let row = std.num.min((t * n).to_u64(), last) * from.w
+                // two points beside each other: leaning, the cover is about half as wide
+                let at = u * n
+                let p = (row + std.num.min(at.to_u64(), last)) * 4
+                let q = (row + std.num.min((at + 1.0).to_u64(), last)) * 4
+                let pr = (from.rgba[p].to_f32() + from.rgba[q].to_f32()) * 0.5
+                let pg = (from.rgba[p + 1].to_f32() + from.rgba[q + 1].to_f32()) * 0.5
+                let pb = (from.rgba[p + 2].to_f32() + from.rgba[q + 2].to_f32()) * 0.5
+                if mirrored {
+                    let part = (0.224 * (1.0 - (v - 1.0 - CRACK) / FLOOR)).to_f32()
+                    let whole = part + alpha * (1.0 - part)
+                    if whole > 0.0 {
+                        let s = part / whole
+                        put(mut out, o, pr * s + r * (1.0 - s), pg * s + g * (1.0 - s), pb * s + b * (1.0 - s), whole)
+                    }
+                } else {
+                    let whole = part_on + alpha * (1.0 - part_on)
+                    let s = part_on / whole
+                    put(mut out, o, pr * dark * s + r * (1.0 - s), pg * dark * s + g * (1.0 - s), pb * dark * s + b * (1.0 - s), whole)
+                }
+            } else if alpha > 0.0 { put(mut out, o, r, g, b, alpha) }
+        }
+    }
+    Picture { w, h, rgba: out }
+}
+@inline
+priv fn put(mut out: Vec<u8>, o: u64, r: f32, g: f32, b: f32, a: f32) {
+    out[o] = round(r)
+    out[o + 1] = round(g)
+    out[o + 2] = round(b)
+    out[o + 3] = round(a * 255.0)
+}
+@inline
+priv fn round(x: f32) -> u8 { (std.f32.clamp(x, 0.0, 255.0) + 0.5).to_u8() }
+
+// ---- the bar of colours ----
+
+/// Red, green and blue, each 0 to 1.
+@derive(Copy, Eq, Show)
+pub struct Ink { pub r: f32, pub g: f32, pub b: f32 }
+
+/// The library as one slab of coloured glass, two points for each of the window's. inks: along it, the first and the last at its round ends. lit: the part that is, from
+/// 0 to 1; the rest is paler.
+pub fn slab(inks: [Ink], lit: Option<(f64, f64)>, pale: f32, wide: f32) -> Picture {
+    let w = std.num.max(std.f32.round(wide * 2.0).to_u64(), 32)
+    let (h, top, high) = (76u64, 10.0f32, 44.0f32)
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0u8)
+    if inks.is_empty() { return Picture { w, h, rgba: out } }
+    let room = w.to_f32() - 48.0
+    for x in 0..w {
+        let along = std.f32.clamp((x.to_f32() - 24.0) / room, 0.0, 1.0)
+        let at = along * (inks.len() - 1).to_f32()
+        let i = std.num.min(at.to_u64(), inks.len() - 1)
+        let j = std.num.min(i + 1, inks.len() - 1)
+        let f = at - i.to_f32()
+        let (r, g, b) = (inks[i].r + (inks[j].r - inks[i].r) * f, inks[i].g + (inks[j].g - inks[i].g) * f, inks[i].b + (inks[j].b - inks[i].b) * f)
+        let on = if lit is .Some(l) && !(along.to_f64() >= l.0 && along.to_f64() <= l.1) { pale } else { 1.0 }
+        for y in 0..h {
+            let o = (y * w + x) * 4
+            let py = y.to_f32() + 0.5
+            // how far inside its edge
+            let deep = inside(x.to_f32() + 0.5, py - top, w.to_f32(), high, 16.0)
+            // its light on the ground
+            let under = inside(x.to_f32() + 0.5 - 6.0, py - top - 12.0, w.to_f32() - 12.0, high - 8.0, 16.0)
+            let light = std.f32.clamp((under + 6.0) / 12.0, 0.0, 1.0) * 0.45 * on
+            let cover = std.f32.clamp(deep + 0.5, 0.0, 1.0)
+            let t = (py - top) / high
+            let shine = if t < 0.45 { 0.3 - 0.23 * t / 0.45 } else if t < 0.6 { 0.07 * (1.0 - (t - 0.45) / 0.15) } else { 0.2 * (t - 0.6) / 0.4 }
+            let rim = std.f32.clamp(1.6 - deep, 0.0, 1.0) * (if t < 0.6 { 0.75 - 0.6 * t / 0.6 } else { 0.15 + 0.2 * (t - 0.6) / 0.4 })
+            let white = std.f32.clamp(shine + rim, 0.0, 1.0)
+            let body = 0.08 + 0.88 * on
+            let a = cover * body + (1.0 - cover) * light
+            let mix = cover * white
+            put(mut out, o, (r + (1.0 - r) * mix) * 255.0, (g + (1.0 - g) * mix) * 255.0, (b + (1.0 - b) * mix) * 255.0, a)
+        }
+    }
+    Picture { w, h, rgba: out }
+}
+/// How far this point is inside a box with round corners; below 0: outside.
+priv fn inside(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let dx = std.f32.max(r - x, x - (w - r))
+    let dy = std.f32.max(r - y, y - (h - r))
+    if dx > 0.0 && dy > 0.0 { r - std.f32.sqrt(dx * dx + dy * dy) } else { r - std.f32.max(dx, dy) }
+}

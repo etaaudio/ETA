@@ -1,0 +1,343 @@
+/// The search: a looking glass in the bar that grows into the field, and what it finds below. It stays as wide as the filter afterwards: the one place that shows the
+/// search.
+namespace app
+
+pub fn field() -> ui.Id { ui.key("window").child("page").child("bar").child("buttons").child("search").child("field") }
+
+/// How wide it may be: what the bar has left.
+fn Window.search_room(w: Window) -> f32 { w.w - 788.0 - 210.0 }
+
+fn search_bar(w: Window, k: Look, mut v: ui.View<Msg>) {
+    let (boxed, text) = boxes(w.query)
+    let on = !w.query.is_empty()
+    let open = w.over == .Some(.Search)
+    let fits = w.search_room() >= 150.0
+    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Finder(.Toggle))
+    let ground = ui.Color.over_srgb(k.ground, k.ink, 0.08)
+    let p = Look { ground, ..k }
+    let wide = if !fits { 28.0 } else if open { std.f32.min(w.search_room(), 380.0) } else if on { std.f32.min(w.search_room(), 300.0) } else { 28.0 }
+    v.row("search", ui.Box { w: .Fixed(wide), h: .Fixed(28.0), gap: 8.0, align: .Center, style: v.style(ui.Style { corners: .Capsule, bg: if wide > 28.0 { .Some(ground) } else { .None }, clip_children: wide > 28.0 }) }) { mut v =>
+        symbol_button(mut v, "glass", "magnifyingglass", if on { "Search: ${shown(w.query)}" } else { "Search" }, 28.0, 28.0, 13.0, if on && !fits { k.tint } else { k.text() }, .Finder(.Toggle))
+        if wide <= 28.0 { return }
+        for i in 0..boxed.len() { box(mut v, i, boxed[i], p) }
+        if open {
+            // some room to type stays
+            v.field("field", if boxed.is_empty() { "Songs, artists, colors…" } else { "Search" }, text, ui.FieldSpec { h: .Fixed(28.0), style: v.style(ui.Style { color: .Some(p.text()), bg: .Some(ground), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }) }) { move s => Msg.Finder(.Type(move s)) }
+            v.on_key(.Escape, ui.Mods {}, .Close)
+            if text.is_empty() && !boxed.is_empty() { v.on_key(.Backspace, ui.Mods {}, .Finder(.Delete)) }
+        } else if !text.is_empty() {
+            v.row("said", ui.Box { h: .Fixed(28.0), align: .Center }) { mut v =>
+                v.on_click(.Finder(.Toggle))
+                words(mut v, "text", text, .Fill, 13.0, ui.FACE_REGULAR, p.text())
+            }
+            v.decorative()
+        } else { v.space() }
+        if on { symbol_button(mut v, "clear", "xmark.circle.fill", "Clear Search", 24.0, 28.0, 13.0, p.second(), .Finder(.Clear)) }
+    }
+}
+
+/// A filter; a click takes it away.
+priv fn box(mut v: ui.View<Msg>, i: u64, b: str, p: Look) {
+    let says = shown(b)
+    let low = player.text.lower(says)
+    let name = if low.starts_with("color:") { low[6..].clone() } else if low.starts_with("colour:") { low[7..].clone() } else { "" }
+    v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(p.on(0.14)) }) }) { mut v =>
+        if name_ink(name) is .Some(c) {
+            drop(mut v, "drop", ink(c), 12.0)
+            words(mut v, "text", large(name), .Hug, 13.0, ui.FACE_REGULAR, p.text())
+        } else { words(mut v, "text", says, .Hug, 13.0, ui.FACE_REGULAR, p.text()) }
+    }
+    v.on_click(.Finder(.Unbox(i)))
+    v.describe_label("Remove $says")
+}
+
+priv fn is_colour(b: str) -> bool { let s = player.text.lower(b); s == "color:" || s == "colour:" }
+/// "color:" with nothing after it: the wheel, not a list.
+fn Window.wheels(w: Window) -> bool { let (b, t) = boxes(w.query); t.is_empty() && b.len() > 0 && is_colour(b[b.len() - 1]) && !w.hints.is_empty() }
+/// The search with the wheel's colour in it.
+fn Window.asked(w: Window) -> str { if w.wheel is .Some(c) && w.hints.find_index({ h => h.label == c }) is .Some(i) { w.hints[i].query.clone() } else { w.query.clone() } }
+
+fn finds(w: Window, p: Look, mut v: ui.View<Msg>) {
+    let wheel = w.wheels()
+    // a value of a filter is being picked: the songs come after it
+    let picking = w.wheel.is_none() && w.hints.any({ h => h.note.is_empty() })
+    let all = w.finds
+    let lines = all.covers.len() + all.albums.len() + all.songs.len()
+    let heads: u64 = 0
+    for n in [all.covers.len(), all.albums.len(), all.songs.len()] { if n > 0 { heads += 1 } }
+    v.col("finds", ui.Box { w: .Fixed(380.0), gap: 12.0, pad: ui.Insets.all(16.0), style: v.style(p.sheet(22.0)) }) { mut v =>
+        if wheel { colour_wheel(w, p, mut v) } else if !w.hints.is_empty() {
+            let high = w.hints.fold(0.0f32, { sum, h => sum + (if h.note.is_empty() { 32.0f32 } else { 46.0 }) })
+            v.scroll("hints", ui.Box { h: .Fixed(std.f32.min(high, 380.0)) }) { mut v => for i in 0..w.hints.len() { hint(mut v, i, w.hints[i], p) } }
+        }
+        if picking { return }
+        if lines > 0 {
+            let high = lines.to_f32() * 50.0 + heads.to_f32() * 30.0
+            v.scroll("found", ui.Box { h: .Fixed(std.f32.min(high, if w.hints.is_empty() { 380.0 } else { 240.0 })) }) { mut v =>
+                section(w, all.colour ?? "", all.covers, 0, p, mut v)
+                section(w, "Albums", all.albums, all.covers.len(), p, mut v)
+                section(w, "Songs", all.songs, all.covers.len() + all.albums.len(), p, mut v)
+            }
+            v.rect("line", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(p.on(0.14)) }) })
+            v.row("foot", ui.Box { h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                let n = all.covers.len() + all.albums.len()
+                words(mut v, "count", std.text.join([x.clone() for x in [if n > 0 { many(n, "album") } else { "" }, if all.songs.len() > 0 { many(all.songs.len(), "song") } else { "" }] if !x.is_empty()], ", "), .Fill, 13.0, ui.FACE_REGULAR, p.second())
+                v.row("all", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center }) { mut v =>
+                    v.on_click(.Finder(.PlayAll))
+                    words(mut v, "word", "Add All", .Hug, 13.0, ui.FACE_SEMIBOLD, p.text())
+                }
+            }
+        } else if w.shelf.folders.is_empty() { words(mut v, "say", "First, add your music folder in the Library.", .Fill, 13.0, ui.FACE_REGULAR, p.second()) } else if w.hints.is_empty() && !w.query.is_empty() {
+            words(mut v, "say", "Nothing found", .Fill, 13.0, ui.FACE_REGULAR, p.second())
+        }
+    }
+}
+
+priv fn hint(mut v: ui.View<Msg>, i: u64, h: Hint, p: Look) {
+    v.row_ix(i, ui.Box { h: .Fixed(if h.note.is_empty() { 32.0 } else { 46.0 }), gap: 14.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(p.on(0.08)) }) }) { mut v =>
+        v.row("sign", ui.Box { w: .Fixed(26.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
+            if h.ink is .Some(c) { drop(mut v, "drop", ink(c), 16.0) } else { symbol(mut v, "symbol", h.icon, 22.0, 15.0, p.second()) }
+        }
+        v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+            words(mut v, "label", h.label, .Fill, 13.0, if h.note.is_empty() { ui.FACE_REGULAR } else { ui.FACE_SEMIBOLD }, p.text())
+            if !h.note.is_empty() { words(mut v, "note", h.note, .Fill, 12.0, ui.FACE_REGULAR, p.second()) }
+        }
+        if h.count > 0 { words(mut v, "count", many(h.count, "album"), .Hug, 13.0, ui.FACE_REGULAR, p.second(), .Right) }
+    }
+    v.on_click(.Finder(.Set(h.query.clone())))
+    v.describe_label(std.text.join([x.clone() for x in [h.label.clone(), h.note.clone(), if h.count > 0 { many(h.count, "album") } else { "" }] if !x.is_empty()], ", "))
+}
+
+priv fn section(w: Window, name: str, hits: [Hit], first: u64, p: Look, mut v: ui.View<Msg>) {
+    if hits.is_empty() { return }
+    v.row("head $first", ui.Box { h: .Fixed(30.0), align: .End, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 2.0 } }) { mut v =>
+        words(mut v, "name", name, .Fill, 12.0, ui.FACE_SEMIBOLD, p.second())
+        v.describe_heading()
+    }
+    // ponytail: the first 60; nobody scrolls further in a small window, and Add All takes all of them
+    for i in 0..std.num.min(hits.len(), 60) {
+        let h = hits[i]
+        let a = w.shelf.albums[h.album]
+        let (n, all) = (h.songs.len(), a.songs.len())
+        let one = n == 1 && all > 1
+        let (title, more) = if one { let s = a.songs[h.songs[0]]; (s.title.clone(), "${s.artist} · ${a.title}") } else { (a.title.clone(), "${a.artist} · ${if n < all { "$n of $all songs" } else { many(all, "song") }}") }
+        v.row_ix(first + i, ui.Box { h: .Fixed(50.0), gap: 12.0, align: .Center }) { mut v =>
+            v.row("open", ui.Box { h: .Fixed(42.0), gap: 12.0, align: .Center }) { mut v =>
+                v.on_click(.Finder(.Show(h.album)))
+                v.describe_label("$title, $more")
+                cover(w, mut v, "cover", a.songs[0].path, 40.0, p, ui.Style {})
+                v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+                    words(mut v, "title", title, .Fill, 13.0, ui.FACE_REGULAR, p.text())
+                    words(mut v, "more", more, .Fill, 12.0, ui.FACE_REGULAR, p.second())
+                }
+            }
+            v.row("add", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(p.on(0.1)) }) }) { mut v =>
+                v.on_click(.Finder(.Play(first + i)))
+                v.describe_label("Add $title to the playlist")
+                symbol(mut v, "plus", "plus", 16.0, 13.0, p.text(), 2)
+            }
+        }
+    }
+}
+
+// ---- the wheel of colours ----
+
+pub const WHEEL: f32 = 236.0
+/// Where each colour lies on the wheel, in degrees from the top, clockwise.
+const SPOTS: [(str, f64); 8] = [("Green", 20.0), ("Cyan", 52.0), ("Blue", 88.0), ("Purple", 132.0), ("Pink", 166.0), ("Red", 205.0), ("Orange", 262.0), ("Yellow", 312.0)]
+priv fn spot(name: str) -> Option<f64> { SPOTS.find_index({ s => s.0 == name }).map({ move i => SPOTS[i].1 }) }
+
+fn colour_wheel(w: Window, p: Look, mut v: ui.View<Msg>) {
+    let says = if w.wheel is .Some(c) && w.hints.find_index({ h => h.label == c }) is .Some(i) { "$c, ${many(w.hints[i].count, "cover")}" } else { "Any color" }
+    v.col("wheel", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.stack("disc", ui.Box { w: .Fixed(WHEEL), h: .Fixed(WHEEL) }) { mut v =>
+            let id = w.pictures.lookup("wheel") ?? ui.ImageId.none()
+            if !id.is_none() { v.image_styled("colours", ui.Size { w: WHEEL, h: WHEEL }, id, v.style(ui.Style { corners: .Circle, shadow_blur: 13.0, shadow_dy: 8.0, shadow_alpha: 0.28 })) }
+            let a = w.drop.0 * std.f64.PI / 180.0
+            let r = (WHEEL / 2.0).to_f64()
+            let x = r + std.f64.sin(a) * r * w.drop.1 - 17.0
+            let y = r - std.f64.cos(a) * r * w.drop.1 - 17.0
+            v.col("at", ui.Box { pad: ui.Insets { left: x.to_f32(), top: y.to_f32(), right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.rect("drop", ui.Box { w: .Fixed(34.0), h: .Fixed(34.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(grey(1.0).with_alpha(0.2)), border_w: 1.5, border: .Some(grey(1.0).with_alpha(0.85)), shadow_blur: 3.0, shadow_dy: 1.5, shadow_alpha: 0.35 }) })
+            }
+        }
+        v.describe_label("Cover color")
+        v.describe(0, says)
+        v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(Msg.Finder(.Wheel { x: (e.x - e.rect.x) / (WHEEL / 2.0) - 1.0, y: (e.y - e.rect.y) / (WHEEL / 2.0) - 1.0, done: e.kind is .End })) } }
+        v.on_key(.Right, ui.Mods {}, .Finder(.Colour(w.beside(true))))
+        v.on_key(.Left, ui.Mods {}, .Finder(.Colour(w.beside(false))))
+        v.row("foot", ui.Box { h: .Fixed(40.0), align: .Center }) { mut v =>
+            // those that aren't on the wheel
+            let plain = [n.clone() for n in ["White", "Grey", "Black"] if w.hints.any({ h => h.label == n })]
+            if !plain.is_empty() {
+                v.row("plain", ui.Box { w: .Hug, h: .Fixed(40.0), gap: 16.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(p.on(0.08)) }) }) { mut v =>
+                    for n in plain {
+                        let at = w.wheel is .Some(x) && x == n
+                        v.row(n, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, border_w: if at { 2.0 } else { 0.0 }, border: .Some(p.text()) }) }) { mut v => drop(mut v, "bead", ink(name_ink(n) ?? .{ r: 0.5, g: 0.5, b: 0.5 }), 22.0) }
+                        v.on_click(.Finder(.Colour(n.clone())))
+                        v.describe_label(n)
+                        v.describe(if at { ui.SELECTED } else { 0 }, "")
+                    }
+                }
+            }
+            v.space()
+            v.row("keep", ui.Box { w: .Hug, h: .Fixed(40.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(p.on(0.08)) }) }) { mut v =>
+                if w.wheel is .Some(c) && name_ink(c) is .Some(x) { drop(mut v, "bead", ink(x), 14.0) }
+                words(mut v, "says", says, .Hug, 13.0, ui.FACE_SEMIBOLD, p.text())
+            }
+            v.on_click(.Finder(.Keep))
+        }
+    }
+    v.key(.Enter, ui.Mods {}, .Finder(.Keep))
+}
+
+/// The colours on the wheel that the library has, round it.
+priv fn Window.round(w: Window) -> Vec<str> { [s.0.clone() for s in SPOTS if w.hints.any({ h => h.label == s.0 })] }
+fn Window.beside(w: Window, on: bool) -> str {
+    let all = w.round()
+    if all.is_empty() { return "" }
+    let at: Option<u64> = if w.wheel is .Some(c) { all.find_index({ x => x == c }) } else { .None }
+    let n = all.len()
+    all[if at is .Some(i) { if on { (i + 1) % n } else { (i + n - 1) % n } } else if on { 0 } else { n - 1 }].clone()
+}
+fn Window.rests_on(mut w: Window, c: str) {
+    if c.is_empty() { return }
+    w.wheel = .Some(c.clone())
+    w.drop = if spot(c) is .Some(a) { (a, 0.78) } else { (0.0, 0.0) }
+}
+
+const GLASS: [(u32, f64); 12] = [(0xb9e27c, 0.0), (0x45cd9c, 20.0), (0x43c0c4, 50.0), (0x2f8cff, 82.0), (0x5a66ee, 112.0), (0x7d4fc4, 138.0), (0xff2f9c, 168.0), (0xff3030, 204.0), (0xff7a2a, 248.0), (0xffb02e, 280.0), (0xffe92e, 314.0), (0xb9e27c, 360.0)]
+/// White in its middle, and a little at its rim: how strong, and how far out.
+const LIGHT: [(f64, f64); 6] = [(1.0, 0.0), (0.82, 0.09), (0.42, 0.34), (0.08, 0.64), (0.0, 0.82), (0.28, 1.0)]
+
+/// Red, green or blue between two colours, with so much white in it.
+priv fn blend(a: u32, b: u32, shift: u32, f: f64, white: f64) -> f32 {
+    let x = (a >> shift & 255).to_f64()
+    let c = x + ((b >> shift & 255).to_f64() - x) * f
+    (c + (255.0 - c) * white).to_f32()
+}
+/// The wheel as a picture.
+pub fn disc(side: u64) -> Picture {
+    let out: Vec<u8> = Vec.filled(side * side * 4, 0u8)
+    let half = side.to_f64() / 2.0
+    for y in 0..side {
+        for x in 0..side {
+            let dx = (x.to_f64() + 0.5 - half) / half
+            let dy = (y.to_f64() + 0.5 - half) / half
+            let far = std.f64.sqrt(dx * dx + dy * dy)
+            if far > 1.0 + 1.0 / half { continue }
+            let angle = (std.f64.atan2(dx, -dy) * 180.0 / std.f64.PI + 360.0) % 360.0
+            let i: u64 = 0
+            while i + 2 < GLASS.len() && GLASS[i + 1].1 <= angle { i += 1 }
+            let f = (angle - GLASS[i].1) / (GLASS[i + 1].1 - GLASS[i].1)
+            let j: u64 = 0
+            while j + 2 < LIGHT.len() && LIGHT[j + 1].1 <= far { j += 1 }
+            let white = LIGHT[j].0 + (LIGHT[j + 1].0 - LIGHT[j].0) * std.f64.clamp((far - LIGHT[j].1) / (LIGHT[j + 1].1 - LIGHT[j].1), 0.0, 1.0)
+            let (a, b) = (GLASS[i].0, GLASS[i + 1].0)
+            put(mut out, (y * side + x) * 4, blend(a, b, 16, f, white), blend(a, b, 8, f, white), blend(a, b, 0, f, white), std.f64.clamp((1.0 - far) * half + 0.5, 0.0, 1.0).to_f32())
+        }
+    }
+    Picture { w: side, h: side, rgba: out }
+}
+
+// ---- what a click does ----
+
+/// Looks anew for what is typed. The row in the library follows it.
+fn Window.searched(mut w: Window) {
+    w.hints = w.shelf.hints(w.query)
+    w.finds = w.shelf.look(w.asked())
+    w.arrange()
+}
+fn Window.hit(w: Window, i: u64) -> Option<Hit> {
+    let (a, b) = (w.finds.covers.len(), w.finds.albums.len())
+    if i < a { w.finds.covers.get_cloned(i) } else if i < a + b { w.finds.albums.get_cloned(i - a) } else { w.finds.songs.get_cloned(i - a - b) }
+}
+fn Window.paths(w: Window, h: Hit) -> Vec<str> { [w.shelf.albums[h.album].songs[i].path.clone() for i in h.songs] }
+
+fn finder(mut w: Window, move f: Finder, mut cmds: ui.Cmds<Msg>) {
+    match move f {
+        .Toggle => if w.over == .Some(.Search) { w.opens(.None) } else {
+            w.opens(.Some(.Search))
+            w.wheel = .None
+            w.drop = (0.0, 0.0)
+            w.searched()
+            cmds.focus(field())
+        }
+        .Type(s) => {
+            let (_, text) = boxes(w.query)
+            w.query = "${w.query[..w.query.len() - text.len()]}$s"
+            w.wheel = .None
+            w.searched()
+        }
+        .Set(q) => {
+            w.query = q
+            w.wheel = .None
+            w.searched()
+            cmds.focus(field())
+        }
+        .Unbox(i) => {
+            let (all, text) = boxes(w.query)
+            w.query = "${std.text.join([all[k].clone() for k in 0..all.len() if k != i], "")}$text"
+            w.wheel = .None
+            w.searched()
+        }
+        .Delete => {
+            let (all, _) = boxes(w.query)
+            w.query = std.text.join(all[..all.len().saturating_sub(1)].to_vec(), "")
+            w.wheel = .None
+            w.searched()
+        }
+        // out of the search: the album you were looking at stays in the middle
+        .Clear => {
+            if w.album() is .Some(a) { w.picked = .Some(a) }
+            w.query = ""
+            w.wheel = .None
+            w.searched()
+        }
+        .Show(a) => {
+            w.opens(.None)
+            w.query = ""
+            w.chosen = Set.new()
+            w.picked = .Some(a)
+            w.arrange()
+            w.show(.Library)
+            w.open(a)
+        }
+        .Play(i) => if w.hit(i) is .Some(h) {
+            w.opens(.None)
+            w.player.play_songs(w.paths(h))
+        }
+        .PlayAll => {
+            let all: Vec<str> = []
+            for i in 0..w.finds.covers.len() + w.finds.albums.len() + w.finds.songs.len() { if w.hit(i) is .Some(h) { for p in w.paths(h) { all.push(p.clone()) } } }
+            w.opens(.None)
+            w.player.play_songs(all)
+        }
+        .Wheel { x, y, done } => {
+            if !std.f32.is_finite(x) || !std.f32.is_finite(y) { return }
+            let angle = (std.f64.atan2(x.to_f64(), -y.to_f64()) * 180.0 / std.f64.PI + 360.0) % 360.0
+            let best: Option<(str, f64)> = .None
+            for c in w.round() {
+                let d = ((spot(c) ?? 0.0) - angle).abs()
+                let off = std.f64.min(d, 360.0 - d)
+                if !(best is .Some(b) && b.1 <= off) { best = .Some((c.clone(), off)) }
+            }
+            let .Some(b) = best else { return }
+            w.wheel = .Some(b.0.clone())
+            w.drop = (angle, std.f64.min(std.f64.sqrt((x * x + y * y).to_f64()), 0.9))
+            // let go, it rests on the colour
+            if done { w.rests_on(b.0) }
+            w.finds = w.shelf.look(w.asked())
+        }
+        .Colour(c) => {
+            w.rests_on(c)
+            w.finds = w.shelf.look(w.asked())
+        }
+        .Keep => if w.wheel is .Some(_) {
+            w.query = w.asked()
+            w.wheel = .None
+            w.searched()
+            cmds.focus(field())
+        }
+    }
+}

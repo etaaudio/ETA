@@ -1,0 +1,369 @@
+/// The listener's own numbers for the cards of Mix, worked out from the listening log and the library's tags. Nothing leaves the computer.
+///
+/// The log has no genres, and old entries stay as they are: a play is joined with the library's song of the same artist, album and title when
+/// the numbers are shown.
+namespace player.insights
+
+/// Today among them.
+pub const DAYS: i64 = 30
+pub const SPAN: str = "Last 30 days"
+/// So many of ETA's choices have to be over before they say something.
+pub const ENOUGH: u64 = 10
+const WEEKS: i64 = 12
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Genre, Other, Untagged }
+
+@derive(Eq, Show)
+pub struct Share {
+    pub name: str
+    pub percent: u64
+    pub kind: Kind
+}
+
+@derive(Eq, Show)
+pub struct Artist {
+    pub name: str
+    pub seconds: f64
+    /// The path of a song that has the cover.
+    pub picture: Option<str>
+}
+
+/// A column of the calendar.
+@derive(Eq, Show)
+pub struct Week {
+    /// Its first day, as [[player.day.number]] counts them.
+    pub first: i64
+    /// Whether there was music on each of its days, up to today.
+    pub played: Vec<bool>
+}
+
+/// Seconds of all songs, and how many there were.
+@derive(Copy, Eq, Show)
+pub struct Sum {
+    pub songs: u64 = 0
+    pub seconds: f64 = 0.0
+}
+
+@derive(Eq, Show)
+pub struct Insights {
+    /// Days in a row.
+    pub streak: u64
+    pub longest: u64
+    /// The oldest first; the last one ends today.
+    pub weeks: Vec<Week>
+    /// In the span.
+    pub span: Sum
+    /// In as many days before it; none: the log doesn't go back that far.
+    pub before: Option<Sum>
+    pub today: Sum
+    /// ETA's choices in the span, and those of them that were heard to their end.
+    pub ended: u64
+    pub heard: u64
+    pub genres: Vec<Share>
+    pub artists: Vec<Artist>
+}
+
+/// How many of ETA's choices were heard to their end, in percent. None: too few to say.
+pub fn Insights.gauge(i: Insights) -> Option<u64> { if i.ended < ENOUGH { .None } else { .Some((i.heard * 200 + i.ended) / (2 * i.ended)) } }
+/// How many more it takes.
+pub fn Insights.missing(i: Insights) -> u64 { ENOUGH.saturating_sub(i.ended) }
+
+/// week_begins: weeks begin on this day; 0 is Sunday.
+pub fn of(log: player.log.Log, library: [player.Song], now: f64, zone: time.TimeZone, week_begins: i64) -> Insights {
+    let today = player.day.number(zone, now)
+    let end = player.day.begins(zone, today + 1)
+    let from = player.day.begins(zone, today + 1 - DAYS)
+    let before = player.day.begins(zone, today + 1 - 2 * DAYS)
+    let morning = player.day.begins(zone, today)
+
+    let days: Set<i64> = Set.new()
+    for p in log.plays { let _ = days.insert(player.day.number(zone, p.start)) }
+    let order = days.items_view().to_vec()
+    order.sort()
+    let run: u64 = 0
+    let longest: u64 = 0
+    for i in 0..order.len() {
+        run = if i > 0 && order[i - 1] + 1 == order[i] { run + 1 } else { 1 }
+        longest = std.num.max(longest, run)
+    }
+    // today may still come
+    let streak = if !order.is_empty() && order[order.len() - 1] >= today - 1 { run } else { 0 }
+
+    // 1970 began on a Thursday
+    let first = today - ((today + 4 - week_begins) % 7 + 7) % 7
+    let weeks: Vec<Week> = []
+    for w in 0..WEEKS {
+        let from = first - 7 * (WEEKS - 1 - w)
+        let week = Week { first: from, played: [] }
+        for d in from..std.num.min(from + 7, today + 1) { week.played.push(days.contains(d)) }
+        weeks.push(week)
+    }
+
+    let some = [p.clone() for p in log.plays if p.start >= from && p.start < end]
+    let old = [p.clone() for p in log.plays if p.start >= before && p.start < from]
+    let done = [c.end for c in log.choices if c.time >= from && c.time < end]
+
+    let wanted: Map<str, str> = Map.new()
+    for p in some { wanted.insert(player.text.exact(p.key), "") }
+    let found: Set<str> = Set.new()
+    for s in library {
+        let k = player.text.exact(player.log.key(s.path, s.title, s.artist, s.album))
+        if wanted.contains(k) && found.insert(k.clone()) { wanted.insert(k, s.genre.clone()) }
+    }
+    Insights {
+        streak, longest, weeks, span: sum(some), before: if old.is_empty() { .None } else { .Some(sum(old)) }, today: sum([p.clone() for p in some if p.start >= morning])
+        ended: done.len(), heard: done.filter({ e => e == .Listen }).len()
+        genres: shares([(wanted.lookup(player.text.exact(p.key)) ?? "", p.seconds) for p in some])
+        artists: top(some, library)
+    }
+}
+priv fn sum(plays: [player.log.Play]) -> Sum {
+    let s = Sum {}
+    for p in plays { s = .{ songs: s.songs + 1, seconds: s.seconds + p.seconds } }
+    s
+}
+
+// ---- sums by name ----
+
+/// Seconds by name. Several spellings can be one name (`id`), shown as the one heard most.
+struct Tally {
+    seconds: Vec<f64>
+    ids: Map<str, u64>
+    names: Vec<Map<str, (str, f64)>>
+}
+priv fn tally() -> Tally { Tally { seconds: [], ids: Map.new(), names: [] } }
+
+priv fn Tally.add(mut t: Tally, id: str, name: str, s: f64) {
+    let n = t.seconds.len()
+    let i = t.ids.get_or_insert_with(player.text.exact(id), { => n })
+    if i == n {
+        t.seconds.push(0.0)
+        t.names.push(Map.new())
+    }
+    t.seconds[i] += s
+    let k = player.text.exact(name)
+    let was = t.names[i].lookup(k)
+    t.names[i].insert(k, if was is .Some(w) { (w.0.clone(), w.1 + s) } else { (name.clone(), s) })
+}
+priv fn Tally.name(t: Tally, i: u64) -> str {
+    let best = ("", -1.0f64)
+    let by = ""
+    for k in t.names[i].keys_view() {
+        let n = t.names[i].lookup(k) ?? ("", 0.0)
+        if n.1 > best.1 || n.1 == best.1 && k < by {
+            by = k.clone()
+            best = n
+        }
+    }
+    best.0
+}
+/// The longest first: their ids and places.
+priv fn Tally.order(t: Tally) -> Vec<(str, u64)> {
+    let all = [(k.clone(), t.ids.lookup(k) ?? 0) for k in t.ids.keys_view()]
+    all.sort_by({ a, b => if t.seconds[a.1] == t.seconds[b.1] { std.text.cmp(a.0, b.0) } else if t.seconds[a.1] > t.seconds[b.1] { .Less } else { .Greater } })
+    all
+}
+
+// ---- genres ----
+
+/// Several tags of one kind stand in one text, with a semicolon or a zero between them.
+priv fn parts(tag: str) -> Vec<str> { [p.clone() for p in tag.replace("\0", ";").split(";") if !p.is_empty()] }
+
+/// Of a tag with several genres the first one has all the time, as in the library's order by genre. Without a tag it is "No genre", also for a
+/// song that has left the library.
+priv fn genre(tag: str) -> str {
+    for p in parts(tag) {
+        let g = player.text.trim(p)
+        if !g.is_empty() { return g }
+    }
+    ""
+}
+
+/// Its letters and numbers in lower case: "Hip-Hop" and "hip hop" are one.
+priv fn plain(name: str) -> str {
+    let out = ""
+    let kept = false
+    for c in player.text.lower(name).chars() {
+        // an accent belongs to its letter
+        kept = std.text.is_alphanumeric(c) || kept && std.text.mark_kind(c).is_some()
+        if kept { out.push_char(c) }
+    }
+    if out.is_empty() { name.clone() } else { out }
+}
+
+/// Of these tags and seconds the five largest, then all others as one. The percentages add up to 100, and none is 0.
+pub fn shares(heard: [(str, f64)]) -> Vec<Share> {
+    let t = tally()
+    let all: f64 = 0.0
+    for h in heard {
+        if h.1 <= 0.0 { continue }
+        let name = genre(h.0)
+        t.add(plain(name), name, h.1)
+        all += h.1
+    }
+    if all <= 0.0 { return [] }
+    let out: Vec<Share> = []
+    let exact: Vec<f64> = []
+    let rest: f64 = 0.0
+    for o in t.order() {
+        let s = t.seconds[o.1]
+        if out.len() == 5 {
+            rest += s
+            continue
+        }
+        out.push(if o.0.is_empty() { .{ name: "No genre", percent: 0, kind: .Untagged } } else { .{ name: t.name(o.1), percent: 0, kind: .Genre } })
+        exact.push(s / all * 100.0)
+    }
+    if rest > 0.0 {
+        out.push(.{ name: "Other", percent: 0, kind: .Other })
+        exact.push(rest / all * 100.0)
+    }
+    // what rounding down leaves over goes to those that lost most by it
+    let left: u64 = 100
+    for i in 0..out.len() {
+        out[i].percent = exact[i].to_u64()
+        left -= out[i].percent
+    }
+    let by = Vec.from_fn(out.len(), { i => i })
+    by.sort_by({ a, b =>
+        let x = exact[a] - std.f64.floor(exact[a])
+        let y = exact[b] - std.f64.floor(exact[b])
+        if x > y || x == y && a < b { .Less } else { .Greater }
+    })
+    for i in by[..std.num.min(left, by.len())] { out[i].percent += 1 }
+    out.retain({ s => s.percent > 0 })
+    out
+}
+
+// ---- artists ----
+
+/// The same artist in another case or with other spaces.
+pub fn same(name: str) -> str { player.text.exact(player.text.spaced(player.text.lower(name))) }
+
+/// The artists of a song, each once, the main one first: several artist tags, then guests after "feat.", "ft." or "featuring" in the artist and in
+/// the title. "&", "and", a comma, "/" and "with" are in bands' names: they part guests only if the library knows each of the names as an artist.
+/// known: the library's, as [[same]] has them.
+pub fn artists(artist: str, title: str, known: Set<str>) -> Vec<str> {
+    let all: Vec<str> = []
+    for t in parts(artist) {
+        let (own, guests) = parted(t)
+        all.push(own)
+        all.append_move(move apart(guests, known))
+    }
+    all.append_move(move apart(parted(title).1, known))
+    let seen: Set<str> = Set.new()
+    let _ = seen.insert("")
+    let _ = seen.insert("various artists")
+    let out: Vec<str> = []
+    for a in all { if seen.insert(same(a)) { out.push(player.text.trim(a)) } }
+    out
+}
+
+/// The bytes of the space at `i`; 0: there is none.
+priv fn space(s: str, i: u64) -> u64 {
+    if i >= s.len() { return 0 }
+    let d = std.text.decode_char(s, i)
+    if std.text.is_whitespace(d.c) { d.len } else { 0 }
+}
+priv fn spaces(s: str, i: u64) -> u64 {
+    let at = i
+    loop {
+        let n = space(s, at)
+        if n == 0 { return at }
+        at += n
+    }
+}
+/// This word stands there, in any case, and a space behind it.
+priv fn word(s: str, i: u64, w: str) -> bool { i + w.len() <= s.len() && std.bytes.eq_ignore_ascii_case(s, i, i + w.len(), w) && space(s, i + w.len()) > 0 }
+
+/// "Song (feat. A) [Live]" to "Song" and "A".
+priv fn parted(s: str) -> (str, str) {
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        let gap = if c == '(' || c == '[' { 1u64 } else { space(s, i) }
+        let from = i + gap
+        if gap > 0 || i == 0 {
+            for w in ["feat.", "feat", "ft.", "ft", "featuring"] {
+                if !word(s, from, w) { continue }
+                let g = spaces(s, from + w.len())
+                let end = g
+                while end < s.len() {
+                    let e = s.byte(end)
+                    if if gap > 0 && c == '(' { e == ')' } else if gap > 0 && c == '[' { e == ']' } else { e == '(' || e == '[' } { break }
+                    end += 1
+                }
+                return (s[..i].clone(), s[g..end].clone())
+            }
+        }
+        i += std.num.max(gap, std.text.decode_char(s, i).len)
+    }
+    (s.clone(), "")
+}
+
+priv fn apart(guests: str, known: Set<str>) -> Vec<str> {
+    let whole = player.text.trim(guests)
+    if whole.is_empty() || known.contains(same(whole)) { return [whole] }
+    let all: Vec<str> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < whole.len() {
+        let j = spaces(whole, i)
+        let end: u64 = 0
+        if j < whole.len() && (whole.byte(j) == ',' || whole.byte(j) == '/') { end = j + 1 } else if j > i {
+            for w in ["&", "and", "with"] { if word(whole, j, w) { end = j + w.len() } }
+        }
+        if end > 0 {
+            if i > from { all.push(whole[from..i].clone()) }
+            i = spaces(whole, end)
+            from = i
+        } else { i = if j > i { j } else { i + std.text.decode_char(whole, i).len } }
+    }
+    if from < whole.len() { all.push(whole[from..].clone()) }
+    if all.len() > 1 && all.all({ a => known.contains(same(a)) }) { all } else { [whole] }
+}
+
+/// The four heard longest. A song counts in full for each of its artists, so these are no shares.
+priv fn top(plays: [player.log.Play], library: [player.Song]) -> Vec<Artist> {
+    let known: Set<str> = Set.new()
+    for s in library { let _ = known.insert(same(s.artist)) }
+    let t = tally()
+    // of each artist, by his place in the tally: his albums, for the cover
+    let albums: Map<u64, Tally> = Map.new()
+    for p in plays {
+        if p.seconds <= 0.0 { continue }
+        let who = artists(p.artist, p.title, known)
+        for i in 0..who.len() {
+            let id = same(who[i])
+            t.add(id, who[i], p.seconds)
+            if i > 0 || p.album.is_empty() { continue }
+            let at = t.ids.lookup(id) ?? 0
+            let his = albums.remove(at) ?? tally()
+            his.add(same(p.album), "", p.seconds)
+            albums.insert(at, his)
+        }
+    }
+    let four = t.order()
+    four.truncate(4)
+    // by artist and album
+    let covers: Map<(str, str), str> = Map.new()
+    for s in library {
+        let who = artists(s.artist, "", known)
+        let id = if who.is_empty() { "" } else { same(who[0]) }
+        if !four.any({ f => f.0 == id }) { continue }
+        let k = (id, same(s.album))
+        if !covers.contains(k) { covers.insert(k, s.path.clone()) }
+    }
+    let out: Vec<Artist> = []
+    for f in four {
+        let picture: Option<str> = .None
+        // the album played most, where the library has one
+        for a in (albums.remove(f.1) ?? tally()).order() {
+            picture = covers.lookup((f.0.clone(), a.0.clone()))
+            if picture.is_some() { break }
+        }
+        out.push(.{ name: t.name(f.1), seconds: t.seconds[f.1], picture })
+    }
+    out
+}

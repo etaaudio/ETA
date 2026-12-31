@@ -1,0 +1,606 @@
+/// Both services side by side: 2.8.1's control.c and control.blood get the same cards, files, commands, packets and clock, and after each step they
+/// must have sent, logged and kept the same. Around them pretend receivers, as in 2.8.1's tests/switch_rig.h.
+namespace oracle.etad
+
+pub shareable extern service Ctl {
+    fn file(@ptr name: [u8], b: [u8]) -> () = "c_file"
+    fn files(mut o: [u8]) -> i32 = "c_files"
+    fn full(on: i32) -> () = "c_full"
+    fn card(i: u32, there: i32, link: i32, mtu: u32) -> () = "c_card"
+    fn time(now: u64) -> () = "c_time"
+    fn start(@ptr interface: [u8], n: u32, closed: u32, epoch: u32, gen: u32) -> () = "c_start"
+    fn packet(on: u32, b: [u8], @ptr from: [u8]) -> () = "c_packet"
+    fn tick() -> () = "c_tick"
+    fn stop() -> () = "c_stop"
+    fn code() -> i32 = "c_code"
+    fn command(line: [u8], mut o: [u8]) -> i32 = "c_command"
+    fn histo_add(us: u32) -> () = "c_histo_add"
+    fn histo(mut o: [u8]) -> i32 = "c_histo"
+    fn failed(on: u32, errno: i32) -> i32 = "c_failed"
+    fn announce(i: u32, used: i32, @ptr id: [u8], @ptr name: [u8], raw: i32, on: u32, @ptr mac: Option<[u8]>, last: u64) -> () = "c_announce"
+    fn update(b: [u8], check: i32, mut o: [u8]) -> i32 = "c_update_with"
+    fn asks(phys: u32, rate: u32, mut o: [u32]) -> () = "c_asks"
+    fn skips(rate: u32, dsd: u32) -> () = "c_skips"
+    fn player(v: [u64]) -> () = "c_player"
+    fn asked(mut o: [i64]) -> () = "c_player_asked"
+    fn said(mut o: [u8]) -> i32 = "c_said"
+    fn g(v: f64, mut o: [u8]) -> i32 = "c_g"
+    fn set_cycle(us: u32) -> () = "c_set_cycle"
+    fn played(@ptr id: [u8]) -> () = "c_played"
+    fn hop(@ptr name: [u8]) -> () = "c_hop"
+    fn leads(i: i32) -> () = "c_leads"
+    fn measured(saved: i64, now: i64, @ptr dac: Option<[u8]>) -> () = "c_measured"
+}
+
+@derive(Copy)
+pub struct Plug {
+    pub there: bool
+    pub up: bool
+    pub mtu: u32
+}
+
+pub const CARDS: [str; 4] = ["en3", "en5", "en0", "en7"]
+
+/// What the pretend Mac has.
+pub struct Desk {
+    pub files: Map<str, Vec<u8>>
+    pub full: bool
+    pub said: str
+    pub sent: Vec<u8>
+    pub plugs: [Plug; 4]
+    pub announced: Vec<etad.Announced>
+}
+
+pub fn Desk.new() -> Desk { Desk { files: Map.new(), full: false, said: "", sent: [], plugs: [.{ there: true, up: true, mtu: 1500 }; 4], announced: [] } }
+
+priv fn put(mut v: Vec<u8>, on: u64, to: [u8; 6], b: [u8]) {
+    v.push(on.to_u8())
+    v.push_bytes(to)
+    v.push(b.len().to_u8())
+    v.push((b.len() >> 8).to_u8())
+    v.push_bytes(b)
+}
+
+pub layer Mock(d: view Mutex<Desk>): etad.World {
+    fn say(line: str) { d.with { mut t => t.said.push("$line\n") } }
+    // narrowing the filter is a packet of no bytes, as in the shim
+    fn hear(on: u64, only: Option<[u8; 6]>) { d.with { mut t => put(mut t.sent, on, only ?? [0xff; 6], []) } }
+    fn link(name: str) -> etad.Link {
+        let i = CARDS.find_index { c => c == name }
+        if i is .Some(k) { d.with { mut t => etad.Link { up: t.plugs[k].up, mtu: t.plugs[k].mtu } } } else { .{ up: false, mtu: 0 } }
+    }
+    fn cards() -> Vec<etad.Card> {
+        d.with { mut t =>
+            let l: Vec<etad.Card> = []
+            for i in 0..4 { if t.plugs[i].there { l.push(.{ name: CARDS[i].clone(), wifi: i == 2, up: t.plugs[i].up }) } }
+            l
+        }
+    }
+    fn announced() -> Vec<etad.Announced> { d.with { mut t => t.announced.clone() } }
+    fn computer() -> str { "studio" }
+    fn why(errno: i32) -> str { if errno == 6 { "No such device or address" } else { "Input/output error" } }
+    fn load(name: str) -> Vec<u8> { d.with { mut t => t.files.lookup(name) ?? [] } }
+    fn save(name: str, b: [u8]) -> bool {
+        d.with { mut t =>
+            if !t.full { t.files.insert(name.clone(), b.to_vec()) }
+            !t.full
+        }
+    }
+    fn remove(name: str) -> bool {
+        d.with { mut t =>
+            let _ = t.files.remove(name)
+            true
+        }
+    }
+}
+
+pub layer Cable(d: view Mutex<Desk>): etad.Wire {
+    fn send(on: u64, to: [u8; 6], b: [u8]) -> i32 {
+        d.with { mut t => put(mut t.sent, on, to, b) }
+        0
+    }
+}
+
+/// How a receiver takes a stream.
+@derive(Copy, Eq)
+pub enum How { Works, OnlyDefaults, Never, SilentDac, PlaysAnother, NoDac }
+
+pub struct Rx {
+    pub name: str
+    pub id: u8
+    /// The last byte of its address.
+    pub mac: u8
+    pub port: u64
+    pub on: bool
+    pub busy: bool
+    pub refuses: bool
+    pub knows: bool
+    pub how: How
+    pub buffer: u32
+    pub cycle: u32
+    pub rate: u32
+    pub gen: u16
+    pub playing: bool
+    pub opens: u64
+    pub sets: u64
+    /// Another sender on this computer plays to it, and how often we took it from that one.
+    pub other: bool
+    pub taken: u64
+    pub err: u16
+    pub fmt: u8
+    /// The one rate it can play; 0: 48000 and 44100. And one that it lists, but its DAC doesn't open with.
+    pub only: u32
+    pub wont: u32
+    /// 1: it takes S32 at 48000 too; 2: it lists that, and its DAC doesn't open with it either.
+    pub wide: u8
+    pub lost_dac: bool
+    pub err_at: u64
+    pub room: u32
+    pub size: u32
+    /// So many PROBEs are lost.
+    pub deaf: u32
+    /// ms its DAC takes to open.
+    pub slow: u64
+    pub open_at: u64
+    pub open_gen: u16
+    /// From before revision 1.6: it takes the 500 us cycle only.
+    pub old: bool
+    /// ns out of sync with the others.
+    pub off: i32
+    pub nosync: bool
+    pub target: i32
+    /// 0: its id.
+    pub epoch: u8
+    /// From before revision 1.3: it says no DEVICE_ID.
+    pub noid: bool
+    /// Frames ahead that it was asked to store, and whether it does.
+    pub ahead: u32
+    pub stores: bool
+    /// More that it says in CAPS and in STATUS, for the fuzzing.
+    pub more: Vec<u8>
+    pub tells: Vec<u8>
+    /// Packets with sound, and the last one's last byte.
+    pub got: u64
+    pub heard: u8
+}
+
+pub fn Rx.new(name: str, id: u8, mac: u8) -> Rx {
+    Rx {
+        name: name.clone(), id, mac, port: 0, on: false, busy: false, refuses: false, knows: false, how: .Works, buffer: 50000, cycle: 0, rate: 0, gen: 0, playing: false
+        opens: 0, sets: 0, other: false, taken: 0, err: 0, fmt: 0, only: 0, wont: 0, wide: 0, lost_dac: false, err_at: 0, room: 0, size: 0, deaf: 0, slow: 0
+        open_at: 0, open_gen: 0, old: false, off: 0, nosync: false, target: 0, epoch: 0, noid: false, ahead: 0, stores: false, more: [], tells: [], got: 0, heard: 0
+    }
+}
+
+pub struct Both {
+    pub w: etad.Board
+    pub s: etad.Sender
+    pub c: etad.Control
+    /// Each its own shared memory: ours and the C's.
+    pub a: etad.shm.Shm
+    pub b: etad.shm.Shm
+    pub now: u64
+    pub rx: Vec<Rx>
+    /// Who answers what in the next moment.
+    pub replies: Vec<(u64, u8)>
+    pub hellos: u64
+    pub music: bool
+    /// The sender's larger buffer, ns, and what a leader reports of it: its filter follows in seconds.
+    pub lead: f64
+    pub lead_seen: f64
+    /// Sending cycles in each moment.
+    pub cycles: u64
+    /// The receivers answer over UDP: they have another address then.
+    pub udp: bool
+    /// The receivers say how far they have played, and their DACs' clocks are this much too fast, ppm.
+    pub ppm: Option<f64>
+    /// Frames sent and not yet played.
+    pub stored: f64
+    /// Ended, with this code.
+    pub ended: bool
+    his: Vec<u8>
+}
+
+/// With C's NUL.
+pub fn zed(s: str) -> Vec<u8> {
+    let v = std.bytes.of_str(s)
+    v.push(0)
+    v
+}
+
+/// The first place where two texts differ, with some of what is around it.
+priv fn differ(what: str, a: str, b: str) -> str {
+    let x = std.bytes.of_str(a)
+    let y = std.bytes.of_str(b)
+    let i: u64 = 0
+    while i < x.len() && i < y.len() && x[i] == y[i] { i += 1 }
+    let from = i.saturating_sub(160)
+    "$what\n  ours: ${etad.name_of(x[from..], 320)}\n  C's:  ${etad.name_of(y[from..], 320)}"
+}
+
+/// As the service shares it with the driver. Without memory the test ends here.
+pub fn memory() -> etad.shm.Shm needs { etad.shm.Region } {
+    let got: Vec<etad.shm.Shm> = []
+    if (try etad.shm.Shm.new()) is .Ok(s) { got.push(s) }
+    got[0]
+}
+
+/// A fresh start of both, with these files.
+pub fn Both.new(d: Mutex<Desk>, files: Map<str, Vec<u8>>, ports: u64, closed: u32, interface: str, now: u64) -> Both needs { etad.Mac, Snd, Ctl } {
+    let a = memory()
+    let b = memory()
+    Snd.reset(b.address())
+    Ctl.time(now)
+    for k in files.keys_view() { Ctl.file(zed(k), files.lookup(k) ?? []) }
+    let list: Vec<etad.Port> = []
+    d.with { mut t =>
+        t.files = files.clone()
+        t.said = ""
+        t.sent = []
+        t.announced = []
+        for i in 0..4u64 {
+            let p = t.plugs[i]
+            Ctl.card(i.to_u32(), int(p.there), int(p.up), p.mtu)
+            if i < ports {
+                let label = if i == 2 { "Wi-Fi" } else { "USB LAN" }
+                list.push(.{ name: CARDS[i].clone(), label: "$label \"${CARDS[i]}\"", wifi: i == 2, mtu: p.mtu, open: closed >> i.to_u32() & 1 == 0 })
+            }
+        }
+        t.files.insert("device_id", if (t.files.lookup("device_id") ?? []).len() == 16 { t.files.lookup("device_id") ?? [] } else { Vec.filled(16, 0x5eu8) })
+    }
+    Ctl.full(int(d.with { mut t => t.full }))
+    Ctl.start(zed(interface), ports.to_u32(), closed, 0x1234, 0x4321)
+    let w = etad.Board.new(a, .{ numer: 1, denom: 1 })
+    let id: [u8; 16] = [0x5e; 16]
+    if files.lookup("device_id") is .Some(v) && v.len() == 16 { std.slice.copy_bytes(mut id, v) }
+    let c = etad.start(w, .{
+        dir: "/state", ports: move list, interface: interface.clone(), id, id_lost: false, host: .Some([0x57; 16]), epoch: 0x1234, gen: 0x4321
+    }, now)
+    let t = Both {
+        w: move w, s: etad.Sender.new(), c: move c, a, b, now, rx: [], replies: [], hellos: 0, music: false, lead: 0.0, lead_seen: 0.0, cycles: 0, udp: false, ppm: .None, stored: 2400.0, ended: false
+        his: Vec.filled(1 << 20, 0u8)
+    }
+    t.same(d, "start")
+    t
+}
+
+pub fn Both.close(move t: Both) needs { etad.shm.Region } {
+    let Both { w, a, b, .. } = move t
+    w.close()
+    a.free()
+    b.free()
+}
+
+/// Both sent and logged the same since the last time; our receivers hear it.
+pub fn Both.same(mut t: Both, d: Mutex<Desk>, what: str) needs { Snd, Ctl, etad.shm.Region } {
+    let n = Snd.sent(mut t.his).to_u64()
+    let sent = d.with { mut k => std.mem.take(mut k.sent) }
+    let at: u64 = 0
+    while at + 9 <= sent.len() {
+        let len = std.bytes.load_u16_le(sent, at + 7).to_u64()
+        t.hears(sent[at].to_u64(), sent[at + 1..at + 7], sent[at + 9..at + 9 + len])
+        at += 9 + len
+    }
+    if sent != t.his[..n] {
+        let i: u64 = 0
+        while i < n && i < sent.len() && sent[i] == t.his[i] { i += 1 }
+        let from = i.saturating_sub(40)
+        dbg("$what: sent ${sent.len()} and $n bytes, differ at $i")
+        dbg("ours ${std.enc.hex_str(sent[from..std.num.min(sent.len(), i + 80)])}")
+        dbg("C's  ${std.enc.hex_str(t.his[from..std.num.min(n, i + 200)])}")
+        dbg(d.with { mut k => k.said.clone() })
+    }
+    assert sent == t.his[..n]
+    let k = Ctl.said(mut t.his).to_u64()
+    let his = etad.name_of(t.his[..k], k)
+    let mine = d.with { mut v => std.mem.take(mut v.said) }
+    if mine != his { dbg(differ("$what: log", mine, his)) }
+    assert mine == his
+    let code = Ctl.code()
+    let ours = if t.c.quit is .Some(q) { q.to_i32() } else { -1 }
+    if ours != code { dbg("$what: ended $ours, C's $code") }
+    assert ours == code
+    if ours >= 0 { t.ended = true }
+    for f in [etad.shm.Field.LinkState, .RateOffset, .BufferMs, .ReadPos, .StreamBase, .DaemonHeartbeat, .CapsGeneration] {
+        let x = t.a.get(f)
+        let y = t.b.get(f)
+        if x != y { dbg("$what: shared memory $x, C's $y") }
+        assert x == y
+    }
+}
+
+priv fn Both.hears(mut t: Both, on: u64, to: [u8], b: [u8]) {
+    if b.len() < 8 { return }
+    let kind = b[3]
+    if kind == eta.msg.AUDIO {
+        for i in 0..t.rx.len() {
+            let r = t.rx[i]
+            if r.on && r.playing && r.port == on && to[5] == r.mac && b.len() > eta.proto.AUDIO_HEADER && b[b.len() - 1] != 0 {
+                t.rx[i].got += 1
+                t.rx[i].heard = b[b.len() - 1]
+            }
+        }
+        return
+    }
+    if b[2] != eta.proto.VERSION || kind == 0 { return }
+    if kind == eta.msg.HELLO { t.hellos += 1 }
+    let .Ok(v) = try eta.proto.Tlvs.read(b) else { return }
+    for i in 0..t.rx.len() {
+        if !t.rx[i].on || t.rx[i].port != on || (to[0] != 0xff && to[..6] != [if t.udp { 3u8 } else { 2 }, 0, 0, 0, 0, t.rx[i].mac]) || t.replies.len() == 64 { continue }
+        let back = t.rx[i].answer(v, b, t.now)
+        if back != 0 { t.replies.push((i, back)) }
+    }
+}
+
+priv fn number(v: eta.proto.Tlvs, b: [u8], tag: u8) -> u64 {
+    let x: u64 = 0
+    let p = v.get(b, tag)
+    for i in 0..p.len() { x |= p[i].to_u64() << (8 * i) }
+    x
+}
+
+/// The kind of its reply, 0: none.
+priv fn Rx.answer(mut r: Rx, v: eta.proto.Tlvs, b: [u8], now: u64) -> u8 {
+    let kind = b[3]
+    let back: u8 = 0
+    let level: u32 = 0
+    if kind is eta.msg.SYNC | eta.msg.OPEN | eta.msg.SET | eta.msg.PROBE {
+        if kind == eta.msg.OPEN { r.target = 0 }
+        if v.has(eta.tag.TARGET_LAG) { r.target = number(v, b, eta.tag.TARGET_LAG).to_u32().to_i32() }
+        if v.has(eta.tag.CYCLE_US) { r.cycle = number(v, b, eta.tag.CYCLE_US).to_u32() }
+        if v.has(eta.tag.GENERATION) { r.gen = number(v, b, eta.tag.GENERATION).to_u16() }
+        if v.has(eta.tag.RATE) { r.rate = number(v, b, eta.tag.RATE).to_u32() }
+        if v.has(eta.tag.FORMAT) { r.fmt = number(v, b, eta.tag.FORMAT).to_u8() }
+        if v.has(eta.tag.MAX_PACKET) { r.size = number(v, b, eta.tag.MAX_PACKET).to_u32() }
+        if v.has(eta.tag.PROBE_SIZE) { r.gen = number(v, b, eta.tag.PROBE_SIZE).to_u16() }
+        if v.has(eta.tag.BUFFER_MS) { level = number(v, b, eta.tag.BUFFER_MS).to_u32() * 1000 }
+        if v.has(eta.tag.BUFFER_US) { level = number(v, b, eta.tag.BUFFER_US).to_u32() }
+    }
+    if kind == eta.msg.HELLO {
+        back = if r.refuses { eta.msg.ERROR } else { eta.msg.CAPS }
+    } else if kind == eta.msg.PROBE {
+        if r.deaf > 0 { r.deaf -= 1 } else { back = eta.msg.PROBE_OK }
+    } else if kind == eta.msg.SET && level != 0 {
+        r.buffer = level
+        r.sets += 1
+        back = eta.msg.CAPS
+    } else if kind == eta.msg.CLOSE {
+        r.playing = false
+    } else if kind == eta.msg.OPEN {
+        r.opens += 1
+        r.ahead = number(v, b, eta.tag.AHEAD_FRAMES).to_u32()
+        r.err = eta.err.BUSY
+        if r.other && v.has(eta.tag.TAKEOVER) {
+            r.other = false
+            r.taken += 1
+        }
+        if r.how == .PlaysAnother || r.other {
+            back = eta.msg.ERROR
+        } else if r.size > (if r.room != 0 { r.room } else { 1500 }) || (r.old && r.cycle != 500) {
+            r.err = eta.err.BAD_PACKET_SIZE
+            back = eta.msg.ERROR
+        } else if r.wont != 0 && r.rate == r.wont && (r.fmt == eta.proto.Format.S16.code() || r.wide == 2) {
+            r.err = if r.lost_dac { eta.err.NO_DAC } else { eta.err.UNSUPPORTED_FORMAT }
+            back = eta.msg.ERROR
+        } else if r.how != .Never && (r.how != .OnlyDefaults || (r.cycle == 500 && r.buffer == 20000)) {
+            if !r.playing || r.gen != r.open_gen { r.open_at = now + r.slow * etad.MS }
+            r.open_gen = r.gen
+            r.playing = true
+            back = eta.msg.OPEN_OK
+        }
+    }
+    if back == eta.msg.ERROR {
+        if r.err_at != 0 && now - r.err_at < etad.SECOND { return 0 }
+        r.err_at = now
+    }
+    back
+}
+
+/// Both get this packet.
+pub fn Both.packet(mut t: Both, d: Mutex<Desk>, on: u64, b: [u8], mac: [u8; 6]) needs { etad.Mac, Snd, Ctl } {
+    if t.ended { return }
+    t.c.packet(t.w, on, b, mac, t.now)
+    Ctl.packet(on.to_u32(), b, mac)
+    t.same(d, "packet ${std.enc.hex_str(b)}")
+}
+
+/// Time goes on. What is stored grows by how much faster the driver runs than the DAC.
+pub fn Both.later(mut t: Both, ns: u64) needs { Ctl, etad.shm.Region } {
+    t.now += ns
+    Ctl.time(t.now)
+    let faster = t.a.get(.RateOffset).to_i64().to_f64() / 1e9 - (t.ppm ?? 0.0) / 1e6
+    t.stored += faster * t.c.sp.rate.to_f64() * ns.to_f64() / 1e9
+    // the driver is always ahead of the sender
+    if t.ppm.is_some() { t.set(.WritePos, t.a.get(.ReadPos) + 4800) }
+}
+priv fn Both.heard_to(t: Both) -> u64 {
+    if t.ppm.is_none() { 0 } else { t.w.sent_pos.load(.Relaxed).saturating_sub(std.f64.max(t.stored, 0.0).to_u64()) }
+}
+
+/// What receiver `i` says.
+pub fn Both.letter(t: Both, i: u64, kind: u8) -> Vec<u8> fails { eta.proto.Bad } {
+    let r = t.rx[i]
+    let b: Vec<u8> = Vec.filled(1024, 0u8)
+    eta.proto.begin(mut b, kind, if r.epoch != 0 { r.epoch.to_u16() } else { r.id.to_u16() })?
+    let state = if r.busy || r.other || (kind == eta.msg.STATUS && r.playing) { eta.state.STREAMING } else { eta.state.IDLE }
+    if kind == eta.msg.CAPS {
+        eta.proto.add_u8(mut b, eta.tag.VERSIONS, eta.proto.VERSION)?
+        eta.proto.add(mut b, eta.tag.NAME, std.bytes.of_str(r.name))?
+        let f: Vec<u8> = []
+        if r.how != .NoDac {
+            for rate in [48000u32, 44100] {
+                f.push(eta.proto.Format.S16.code())
+                f.push_u32_le(if r.only != 0 { r.only } else { rate })
+            }
+            if r.wide != 0 {
+                f.push(eta.proto.Format.S32.code())
+                f.push_u32_le(48000)
+            }
+            // some take DSD as it is and more rates
+            if r.wide == 3 {
+                for (x, rate) in [(eta.proto.Format.DsdBe, 88200u32), (.DsdLe, 96000), (.S24Packed, 96000), (.S24, 88200), (.S32, 192_000)] {
+                    f.push(x.code())
+                    f.push_u32_le(rate)
+                }
+            }
+        }
+        eta.proto.add(mut b, eta.tag.FORMATS, f)?
+        let v: Vec<u8> = []
+        v.push_u32_le(r.buffer)
+        v.push_u32_le(1000)
+        eta.proto.add(mut b, eta.tag.BUFFER_US, v)?
+        eta.proto.add_u16(mut b, eta.tag.MAX_PACKET, (if r.room != 0 { r.room } else { 1500 }).to_u16())?
+        eta.proto.add_u8(mut b, eta.tag.STATE, state)?
+        if !r.noid { eta.proto.add(mut b, eta.tag.DEVICE_ID, [r.id; 16])? }
+    } else if kind == eta.msg.STATUS {
+        eta.proto.add_u8(mut b, eta.tag.STATE, state)?
+        eta.proto.add_u8(mut b, eta.tag.OUTPUT_RUNNING, if r.playing && r.how != .SilentDac { 1 } else { 0 })?
+        if (r.playing || r.other) && r.tells.is_empty() {
+            // the other sender's stream too: everyone hears of it
+            eta.proto.add_u16(mut b, eta.tag.GENERATION, if r.playing { r.gen } else { 0x5555 })?
+            eta.proto.add_u64(mut b, eta.tag.PLAYED_POS, t.heard_to())?
+            eta.proto.add_zeros(mut b, eta.tag.COUNTERS, 24)?
+            eta.proto.add_zeros(mut b, eta.tag.OUTPUT_DELAY, 4)?
+            eta.proto.add_zeros(mut b, eta.tag.RING_LEVEL, 4)?
+            // a follower holds what it was told
+            let lag = (if r.target != 0 { r.target } else { 20_000_000 + t.lead_seen.to_i32() }) + r.off
+            let v: Vec<u8> = []
+            v.push_u32_le(lag.to_u32())
+            v.push_u32_le(0)
+            if !r.nosync { eta.proto.add(mut b, eta.tag.SYNC_LAG, v)? }
+        }
+    } else if kind is eta.msg.PROBE_OK | eta.msg.OPEN_OK {
+        eta.proto.add_u16(mut b, if kind == eta.msg.PROBE_OK { eta.tag.PROBE_SIZE } else { eta.tag.GENERATION }, r.gen)?
+        if kind == eta.msg.OPEN_OK && r.stores && r.ahead != 0 { eta.proto.add_u32(mut b, eta.tag.AHEAD_FRAMES, r.ahead)? }
+    } else {
+        eta.proto.add_u16(mut b, eta.tag.ERROR_CODE, if r.refuses { eta.err.NOT_PAIRED } else { r.err })?
+    }
+    let extra = if kind == eta.msg.CAPS { r.more } else if kind == eta.msg.STATUS { r.tells } else { [] }
+    let at: u64 = 0
+    while at + 2 <= extra.len() && at + 2 + extra[at + 1].to_u64() <= extra.len() {
+        let end = at + 2 + extra[at + 1].to_u64()
+        eta.proto.add(mut b, extra[at], extra[at + 2..end])?
+        at = end
+    }
+    b.truncate(eta.proto.packet_len(b))
+    b
+}
+
+pub fn Both.says(mut t: Both, d: Mutex<Desk>, i: u64, kind: u8) needs { etad.Mac, Snd, Ctl } {
+    let .Ok(b) = try t.letter(i, kind) else { return }
+    if kind == eta.msg.CAPS { t.rx[i].knows = true }
+    t.packet(d, t.rx[i].port, b, [if t.udp { 3 } else { 2 }, 0, 0, 0, 0, t.rx[i].mac])
+}
+
+/// A tenth of a second, or as long as asked: the answers come in, everyone says how they are, and the services do their round.
+pub fn Both.moment(mut t: Both, d: Mutex<Desk>, ns: u64) needs { etad.Mac, Snd, Ctl } {
+    t.later(ns)
+    t.lead_seen += (t.lead - t.lead_seen) * 0.18
+    let l = std.mem.take(mut t.replies)
+    for (i, kind) in l {
+        if t.now < t.rx[i].open_at { t.replies.push((i, kind)) } else if t.rx[i].on { t.says(d, i, kind) }
+    }
+    for i in 0..t.rx.len() { if t.rx[i].on && t.rx[i].knows && t.now > t.rx[i].open_at { t.says(d, i, eta.msg.STATUS) } }
+    t.round(d)
+}
+
+pub fn Both.round(mut t: Both, d: Mutex<Desk>) needs { etad.Mac, Snd, Ctl } {
+    if t.ended { return }
+    t.c.tick(t.w, t.now)
+    Ctl.tick()
+    t.same(d, "tick")
+    for _ in 0..t.cycles {
+        t.s.cycle(t.w, t.now)
+        Snd.cycle(t.now)
+    }
+    if t.cycles > 0 { t.same(d, "sending") }
+    t.lead = if t.c.sp.rate != 0 { t.c.sp.lead.to_f64() * 1e9 / t.c.sp.rate.to_f64() } else { 0.0 }
+}
+
+/// ETA's player plays, as far as control can tell.
+pub fn Both.music(mut t: Both, on: bool) needs { Ctl } {
+    t.music = on
+    t.play(etad.Shown.new(), on, on)
+}
+
+pub fn bit(b: bool) -> u64 { if b { 1 } else { 0 } }
+
+/// What the player's thread says.
+pub fn Both.play(t: Both, s: etad.Shown, active: bool, ready: bool) needs { Ctl } {
+    let v: Vec<u64> = [
+        bit(active), bit(t.w.play.is_stopping()), bit(t.w.play.paused.load(.Relaxed)), bit(t.w.play.hold.load(.Relaxed)), bit(ready), bit(t.w.play.live.load(.Relaxed))
+        bit(t.w.play.fresh.load(.Relaxed)), bit(t.w.play.again.load(.Relaxed)), bit(s.files), s.index, s.names.len(), if s.phys is .Some(x) { etad.phys_code(x).to_u64() } else { 0 }
+        s.rate.to_u64(), s.dsd.to_u64(), bit(s.dop), bit(s.exact), s.frames, s.began ?? std.u64.MAX, s.from, s.asked ?? 0, s.songs.len()
+    ]
+    for x in s.songs { for n in [x.pos, x.from, x.frames, x.index, x.dsd.to_u64(), bit(x.dop), bit(x.exact)] { v.push(n) } }
+    Ctl.player(v)
+    t.w.play.active.store(active, .Relaxed)
+    t.w.play.published.store(ready, .Relaxed)
+    t.w.play.files.store(s.files, .Relaxed)
+    t.w.play.shown.with { mut to => to = s.clone() }
+}
+
+pub fn Both.run(mut t: Both, d: Mutex<Desk>, seconds: f64) needs { etad.Mac, Snd, Ctl } {
+    for _ in 0..(seconds * 10.0 + 0.001).to_u64() {
+        t.moment(d, 100 * etad.MS)
+    }
+}
+
+pub fn Both.set(t: Both, f: etad.shm.Field, v: u64) needs { etad.shm.Region } {
+    t.a.set(f, v)
+    t.b.set(f, v)
+}
+
+pub fn Both.count(t: Both, f: etad.shm.Field) needs { etad.shm.Region } {
+    t.a.count(f)
+    t.b.count(f)
+}
+
+/// The driver's timeline begins now.
+pub fn Both.timeline(t: Both) needs { etad.shm.Region } {
+    t.set(.Numer, 1)
+    t.set(.Denom, 1)
+    t.a.mark(.{ sample: 0, host: t.now, ppb: 0 })
+    t.b.mark(.{ sample: 0, host: t.now, ppb: 0 })
+}
+
+/// A command to both sockets: the same answer, which it gives back.
+pub fn Both.ask(mut t: Both, d: Mutex<Desk>, line: str) -> str needs { etad.Mac, Snd, Ctl } {
+    if t.ended { return "" }
+    let mine = t.c.reply(t.w, std.bytes.of_str(line), t.now)
+    let n = Ctl.command(std.bytes.of_str(line), mut t.his)
+    assert n > 0
+    let his = etad.name_of(t.his[..n.to_u64()], n.to_u64())
+    if mine != his { dbg(differ("$line:", mine, his)) }
+    assert mine == his
+    t.same(d, line)
+    mine
+}
+
+/// Both keep the same in their files.
+pub fn Both.kept(mut t: Both, d: Mutex<Desk>) needs { Ctl } {
+    let v: Vec<u8> = []
+    d.with { mut k =>
+        let names: Vec<str> = []
+        for n in k.files.keys_view() { names.push(n.clone()) }
+        names.sort()
+        for n in names {
+            let b = k.files.lookup(n) ?? []
+            // as the shim: nothing after the NUL of its two names
+            if n == "caps" {
+                for i in 0..std.num.min(b.len(), 128) { if i % 64 != 0 && b[i - 1] == 0 { b[i] = 0 } }
+            }
+            v.push_bytes(zed(n))
+            v.push_u32_le(b.len().to_u32())
+            v.push_bytes(b)
+        }
+    }
+    let n = Ctl.files(mut t.his).to_u64()
+    if v != t.his[..n] {
+        let i: u64 = 0
+        while i < n && i < v.len() && v[i] == t.his[i] { i += 1 }
+        let from = i.saturating_sub(150)
+        dbg("files differ at $i\n  ours: ${std.enc.hex_str(v[from..std.num.min(v.len(), i + 40)])}\n  C's:  ${std.enc.hex_str(t.his[from..std.num.min(n, i + 40)])}")
+    }
+    assert v == t.his[..n]
+}

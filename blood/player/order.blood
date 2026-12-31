@@ -1,0 +1,152 @@
+/// The orders of the album row, and the shelves albums stand on in each.
+namespace player.order
+
+/// In the order of the menu. "Genre + Format" sorts by genre, and each genre by format.
+pub const ALL: [library.order.Order; 8] = [.Tempo, .Colour, .Key, .Genre, .Format, .Both, .Artist, .Date]
+
+/// As it is in the settings.
+pub fn raw(o: library.order.Order) -> str {
+    match o { .Tempo => "Tempo", .Colour => "Color", .Key => "Key", .Genre => "Genre", .Format => "Format", .Both => "Genre + Format", .Artist => "Artist", .Date => "Date" }
+}
+
+/// What people read.
+pub fn label(o: library.order.Order) -> str { if o == .Date { "Decade" } else { raw(o) } }
+
+pub fn from_raw(s: str) -> Option<library.order.Order> {
+    for o in ALL { if raw(o) == s { return .Some(o) } }
+    .None
+}
+
+/// Its albums stand on shelves. By colour they are one row.
+pub fn is_shelved(o: library.order.Order) -> bool { o != .Colour }
+
+/// In the colours of the sample rates.
+pub fn is_rated(o: library.order.Order) -> bool { o == .Format || o == .Both }
+
+/// In the colours of the keys.
+pub fn is_keyed(o: library.order.Order) -> bool { o == .Tempo || o == .Key }
+
+/// The section you are in stands large above the covers, and the names of all are along the bar.
+pub fn is_named(o: library.order.Order) -> bool { !is_keyed(o) && o != .Colour }
+
+/// The name of the shelf an album stands on.
+pub fn shelf(o: library.order.Order, a: player.album.Album) -> str {
+    if a.is_singles() && is_shelved(o) { return a.title.clone() }
+    match o {
+        .Genre => if a.genre.is_empty() { "No genre" } else { a.genre.clone() }
+        .Format => if a.section.is_empty() { "No format" } else { a.section.clone() }
+        .Both => "${shelf(.Genre, a)} · ${shelf(.Format, a)}"
+        .Key => if key(a) is .Some(k) { library.sound.key_name(k) } else { "No key" }
+        .Artist => if a.initial.is_empty() { "No artist" } else { a.initial.clone() }
+        .Date => if a.year is .Some(y) { "${y / 10 * 10}s" } else { "No date" }
+        .Colour => if a.look is .Some(l) { l.name() } else { "No cover" }
+        .Tempo => if a.bpm is .Some(b) { "${ten(b) * 10}–${ten(b) * 10 + 9} BPM" } else { "No tempo" }
+    }
+}
+priv fn ten(bpm: f64) -> i64 { std.num.clamp(bpm / 10.0, -1e15, 1e15).to_i64() }
+priv fn key(a: player.album.Album) -> Option<u32> { if a.key is .Some(k) && k >= 0 && k < 24 { .Some(k.to_u32()) } else { .None } }
+
+/// What stands together: another spelling of a genre is the same shelf.
+priv fn shelf_id(o: library.order.Order, a: player.album.Album) -> str {
+    if a.is_singles() { return a.id.clone() }
+    match o {
+        .Genre | .Both => a.genre_id.clone()
+        .Date => if a.year is .Some(y) { "${y / 10}" } else { "" }
+        .Artist => a.initial.clone()
+        .Format => a.section.clone()
+        .Tempo => if a.bpm is .Some(b) { "${ten(b)}" } else { "" }
+        .Key => if key(a) is .Some(k) { library.sound.key_name(k) } else { "" }
+        .Colour => ""
+    }
+}
+
+/// The albums' numbers in this order, Singles at the end.
+pub fn sort(o: library.order.Order, albums: [player.album.Album]) -> Vec<u64> {
+    let keys = [
+        library.order.Sortable {
+            artist: a.artist.clone(), title: a.title.clone(), id: a.id.clone(), genre: a.genre_id.clone(), bpm: a.bpm ?? 0.0, worth: a.worth, place: if a.look is .Some(l) { l.place() } else { std.f64.INFINITY }
+            key: key(a), year: std.num.clamp(a.year ?? 0, 0, 400_000).to_u32(), day: std.num.clamp(a.day, 0, 9999).to_u32(), filed: a.filed.clone()
+        } for a in albums
+    ]
+    let row = Vec.from_fn(albums.len(), { i => i })
+    row.sort_by({ i, j => albums[i].is_singles().cmp(albums[j].is_singles()).then(library.order.compare(o, keys[i], keys[j])) })
+    row
+}
+
+/// Where the albums are on the bar below the covers, from 0 to 1. Each has the same share, so a colour, a genre, a format or 10 BPM is as long as the
+/// part of the albums that have it, and nothing is empty.
+pub struct Strip {
+    pub albums: u64
+    /// From and to: the albums of each genre, format, decade or 10 BPM.
+    pub shelves: Vec<(u64, u64)>
+    /// What to write below them; for some orders nothing.
+    pub names: Vec<str>
+}
+
+/// `row`: the numbers of the albums that show, in this order.
+pub fn Strip.of(albums: [player.album.Album], row: [u64], o: library.order.Order) -> Strip {
+    let shelves: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let ids = if is_shelved(o) { [shelf_id(o, albums[i]) for i in row] } else { [] }
+    for i in 0..ids.len() {
+        if i + 1 == ids.len() || ids[i + 1] != ids[i] {
+            shelves.push((from, i + 1))
+            from = i + 1
+        }
+    }
+    let names: Vec<str> = []
+    if is_named(o) {
+        for s in shelves {
+            // of several spellings the one most albums have
+            names.push(player.album.often([shelf(if o == .Both { .Genre } else { o }, albums[i]) for i in row[s.0..s.1]]) ?? "")
+        }
+    }
+    Strip { albums: row.len(), shelves: move shelves, names: move names }
+}
+
+/// In the middle of album `i`.
+pub fn Strip.at(s: Strip, i: u64) -> f64 { (i.to_f64() + 0.5) / s.albums.to_f64() }
+
+/// Where the row is with this place in the middle: 2.5 is between the third and the fourth album.
+pub fn Strip.place(s: Strip, x: f64) -> f64 { std.num.clamp(x * s.albums.to_f64() - 0.5, 0.0, s.albums.saturating_sub(1).to_f64()) }
+pub fn Strip.album(s: Strip, x: f64) -> u64 { std.f64.round(s.place(x)).to_u64() }
+
+/// Which names have room below a bar this long, where, and how much; `widths`: of their texts. The one with album `here` always shows.
+pub fn Strip.labels(s: Strip, widths: [f64], length: f64, here: u64) -> Vec<(u64, f64, f64)> {
+    let one = length / std.num.max(s.albums, 1).to_f64()
+    let all = [library.order.Label { start: s.shelves[i].0.to_f64() * one, end: s.shelves[i].1.to_f64() * one, width: widths[i] } for i in 0..std.num.min(s.names.len(), widths.len())]
+    library.order.labels(mut all, length, s.shelves.find_index({ x => here >= x.0 && here < x.1 }))
+    let out: Vec<(u64, f64, f64)> = []
+    for i in 0..all.len() { if all[i].shown > 0.0 { out.push((i, all[i].x, all[i].shown)) } }
+    out
+}
+
+/// The hues you were on, the last one at the end: the dot on the bar has the last one that isn't what it lies on, so that no hue is there twice.
+pub struct Trail {
+    priv hues: Vec<f64> = []
+}
+/// 40 degrees: red and orange are near, red and yellow aren't.
+priv fn near(a: f64, b: f64) -> bool { std.num.min((a - b).abs(), 1.0 - (a - b).abs()) < 0.11 }
+pub fn Trail.went(mut t: Trail, hue: f64) {
+    t.hues.retain({ h => !near(h, hue) })
+    t.hues.push(hue)
+}
+/// `hue`: what it lies on; none for grey.
+pub fn Trail.last(t: Trail, hue: Option<f64>) -> Option<f64> {
+    let i = t.hues.len()
+    while i > 0 {
+        i -= 1
+        if hue is .Some(h) && near(t.hues[i], h) { continue }
+        return .Some(t.hues[i])
+    }
+    .None
+}
+
+/// None for grey. The colour is red, green and blue, 0 to 1.
+pub fn hue(c: [f64; 3]) -> Option<f64> {
+    let most = std.num.max(c[0], std.num.max(c[1], c[2]))
+    let d = most - std.num.min(c[0], std.num.min(c[1], c[2]))
+    if d <= 0.05 { return .None }
+    let h = if most == c[0] { (c[1] - c[2]) / d } else if most == c[1] { 2.0 + (c[2] - c[0]) / d } else { 4.0 + (c[0] - c[1]) / d }
+    .Some((if h < 0.0 { h + 6.0 } else { h }) / 6.0)
+}

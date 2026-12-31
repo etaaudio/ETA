@@ -1,0 +1,84 @@
+/// What the background service (etad), or an output of this computer, says of what plays.
+namespace player
+
+/// The answer to `status`, as far as the player needs it.
+@derive(Eq, Show, std.Json)
+pub struct Status {
+    /// The receiver's: "STREAMING" while this computer has it.
+    pub state: str = ""
+    pub dither: str = ""
+    /// Only an output of this computer has these: why the music ended, and when that was.
+    pub trouble: str = ""
+    pub trouble_at: u64 = 0
+    pub player: Option<Plays>
+}
+
+/// Its keys are those of the answer.
+@derive(Eq, Show, std.Json)
+pub struct Plays {
+    /// loading, playing, paused, or pausing: the receiver doesn't answer, and plays the songs it has stored.
+    pub state: str = ""
+    /// Of the songs the player has, the first is 1. 0: not known.
+    pub index: u64 = 0
+    /// The file's name.
+    pub track: str = ""
+    pub position_s: f64 = 0.0
+    pub duration_s: f64 = 0.0
+    pub format: Option<str>
+    /// 0: it loads.
+    pub rate: i64 = 0
+    pub dsd_rate: i64 = 0
+    pub dop: bool = false
+    pub bit_perfect: bool = true
+    /// This computer's own speakers.
+    pub plain: bool = false
+    /// What is made of it; 0: nothing.
+    pub to_rate: i64 = 0
+    pub to_bits: i64 = 0
+    pub to_dsd: i64 = 0
+    /// The volume in percent.
+    pub loud: i64 = 100
+    pub crossfeed: bool = false
+    pub filter: bool = false
+}
+
+pub fn Status.parse(json: [u8]) -> Status fails { std.json.Bad } { std.json.decode_bytes(json)? }
+
+pub fn Plays.paused(p: Plays) -> bool { p.state == "paused" || p.state == "pausing" }
+
+/// 44100: "44.1".
+priv fn khz(rate: i64) -> str { "${rate.to_f64() / 1000.0}".replace(".0", "") }
+
+/// "DSD64", or "DSD 3.072 MHz" of another family.
+priv fn dsd(rate: i64) -> str {
+    if rate % 2_822_400 == 0 { return "DSD${rate / 44100}" }
+    "DSD ${std.text.fmt_f64_fixed_ties_even(rate.to_f64() / 1_000_000.0, 3)} MHz"
+}
+
+/// "Bit-perfect · 16-bit / 44.1 kHz", or "Not bit-perfect · AAC 44.1": lossy and float files are made into 24-bit PCM. For a computer's own
+/// speakers only the format, and what is converted or turned down. A DSD song: its own rate and how it travels, not the 24-bit PCM that
+/// carries it. song: its format as the list shows it. dithers: not for a receiver with dither off.
+pub fn Plays.quality(p: Plays, move song: Option<str>, dithers: bool) -> Option<str> {
+    let .Some(f) = p.format.clone() else { return .None }
+    if p.rate <= 0 { return .None }
+    if p.to_rate > 0 {
+        // a lossy song
+        let lossy = f == "24-bit"
+        let made = ""
+        if lossy && song is .Some(s) && !s.is_empty() { made.push("${s.split(" ")[0]} · ") }
+        if p.loud < 100 { made.push("Volume ${p.loud} % · ") }
+        if p.crossfeed { made.push("Crossfeed · ") }
+        if p.filter { made.push("ETA Filter · ") }
+        if p.to_dsd > 0 { return .Some("${made}Converted to DSD${p.to_dsd} · DoP") }
+        let same = p.to_rate == p.rate && (p.loud < 100 || p.crossfeed || p.filter || lossy) && dithers
+        return .Some("$made${if same { "Dithered" } else { "Converted" }} to ${p.to_bits}-bit / ${khz(p.to_rate)} kHz")
+    }
+    let n: u64 = 0
+    while n < f.len() && f.byte(n) >= '0' && f.byte(n) <= '9' { n += 1 }
+    let bits = "${f[..n]}-bit / ${khz(p.rate)} kHz"
+    if p.plain { return .Some(song.unwrap_or(move bits)) }
+    // for a DAC that takes no such DSD
+    if p.dsd_rate > 0 && !p.bit_perfect { return .Some("${dsd(p.dsd_rate)} · Converted to PCM, $bits") }
+    if !p.bit_perfect { return .Some("Not bit-perfect · ${song ?? "${khz(p.rate)} kHz"}") }
+    .Some("Bit-perfect · ${if p.dsd_rate > 0 { "${dsd(p.dsd_rate)} · ${if p.dop { "DoP" } else { "native DSD" }}" } else { bits }}")
+}

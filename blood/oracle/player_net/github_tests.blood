@@ -1,0 +1,229 @@
+/// Which release is offered: the promises of 2.8.1's tests/check_update_test.swift, and what comes of a bad internet.
+namespace oracle.player_net
+
+const B2: str = "1.2.0-beta.2"
+const B3: str = "1.2.0-beta.3"
+const B10: str = "1.2.0-beta.10"
+const REPO: str = "etaaudio/beta-os"
+const BASE: str = "https://github.com/etaaudio/beta-os/releases"
+const SUM: str = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+
+priv fn first(running: str, feed: [str], latest: Option<str>) -> str {
+    let all = updates.offers(latest, feed, running)
+    if all.is_empty() { return "up to date" }
+    "${all[0].version}${if all[0].early { " test" } else { "" }}"
+}
+
+test "offers: the newest one that suits what runs" {
+    // a newer test version; the same; 10 comes after 3, in any order
+    assert first(B2, [B3, B2, "1.1.0"], .Some("1.1.0")) == "1.2.0-beta.3 test"
+    assert first(B3, [B3, B2, "1.1.0"], .Some("1.1.0")) == "up to date"
+    assert first(B3, ["1.1.0", B10, B3], .Some("1.1.0")) == "1.2.0-beta.10 test"
+    // the release comes after its test versions, and never the way back
+    assert first(B10, [B10, "1.2.0"], .Some("1.2.0")) == "1.2.0"
+    assert first("1.2.0", [B10, "1.2.0"], .Some("1.2.0")) == "up to date"
+    // stable: no test versions, the next stable one, not a newer one that isn't the latest
+    assert first("1.1.0", [B10, "1.1.0"], .Some("1.1.0")) == "up to date"
+    assert first("1.1.0", ["1.3.0-beta.1", "1.2.0", "1.1.0"], .Some("1.2.0")) == "1.2.0"
+    assert first("1.1.0", ["1.3.0", "1.1.0"], .Some("1.1.0")) == "up to date"
+    assert first("1.9.0", ["1.10.0"], .Some("1.10.0")) == "1.10.0"
+    assert first("1.9.0-beta.1", ["1.8.0"], .Some("1.10.0")) == "1.10.0"
+    assert first(B2, ["next", "9.9 &lt;b&gt;", "../../9", "9.9/x"], .Some("9.9 x")) == "up to date"
+    assert first("0.1.0", ["0.2.0"], .None) == "0.2.0 test"
+    assert first("1.1.0", [], .None) == "up to date"
+    // ETA's own test versions are named like stable ones
+    assert first("1.1.7", ["1.1.8", "1.1.7", "1.1.0"], .Some("1.1.0")) == "1.1.8 test"
+    assert first("1.1.0", ["1.1.8", "1.1.7", "1.1.0"], .Some("1.1.0")) == "up to date"
+    assert first("1.1.7", ["1.1.8", "1.2.0"], .Some("1.2.0")) == "1.2.0"
+    assert [o.version.clone() for o in updates.offers(.Some("1.1.0"), [B3, B10, "1.1.0", B2, B10], B2)] == [B10, B3]
+}
+
+test "feed: the versions of its releases" {
+    let feed = "<id>tag:github.com,2008:https://github.com/x/y/releases</id>\n<id>tag:github.com,2008:Repository/15/v1.2.0-beta.3</id>\n<id>tag:github.com,2008:Repository/15/beta</id><id>tag:github.com,2008:Repository/15/v1.1.0</id>"
+    assert updates.in_feed(feed) == [B3, "1.1.0"]
+    for odd in ["", "<id>tag:github.com,2008:Repository/", "<id>tag:github.com,2008:Repository/15/v1.2", "<id>tag:github.com,2008:Repository//v1.2</id>", "<id>tag:github.com,2008:Repository/1x/v1.2</id>"
+        , "<id>tag:github.com,2008:Repository/15/v</id>", "<id>tag:github.com,2008:Repository/15/v1<2</id>", "é<id>tag:github.com,2008:Repository/é/v1</id>"] {
+        assert updates.in_feed(odd).is_empty()
+    }
+}
+
+test "SHA256SUMS: the file for this one, with a sum and a plain name" {
+    let sums = "$SUM  ETA-1.1.8-source.tar.gz\n$SUM  ETA-1.1.8-macOS.pkg\n$SUM *ETA-1.1.8-macOS-x86_64.pkg\n"
+    let url = "https://github.com/etaaudio/ETA/releases/download/v1.1.8"
+    let .Some(arm) = updates.listed(sums, updates.OWN_REPO, "1.1.8", .AppleSilicon) else { fail NotFound {} }
+    assert arm == .{ name: "ETA-1.1.8-macOS.pkg", url: "$url/ETA-1.1.8-macOS.pkg", sha256: [10; 32] }
+    assert updates.listed(sums, updates.OWN_REPO, "1.1.8", .Intel) is .Some(f) && f.url == "$url/ETA-1.1.8-macOS-x86_64.pkg"
+    assert updates.listed(sums, updates.OWN_REPO, "1.1.9", .AppleSilicon).is_none() && updates.listed("", updates.OWN_REPO, "1.1.8", .AppleSilicon).is_none()
+    for line in ["123  x.update", "${SUM[1..]}g  x.update", "${SUM}00  x.update", "$SUM  ../../x.update", "$SUM  https://example.com/x.update", "$SUM  a b.update", "$SUM  é.update"] {
+        assert updates.listed(line, REPO, "1.1.8", .Update).is_none()
+    }
+    assert updates.listed("${std.text.ascii_upper_str(SUM)}  x.update\r\n", REPO, "1.1.8", .Update).is_some()
+}
+
+priv fn described(assets: str) -> Option<updates.File> { updates.described(std.bytes.of_str("{\"id\":1,\"assets\":[{\"name\":\"card.img.xz\",\"size\":5},$assets]}"), REPO, "1.2.0", .Update) }
+
+test "GitHub's description of a release" {
+    let .Some(f) = described("{\"name\":\"beta-os-1.2.0.update\",\"browser_download_url\":\"https://example.com/x\",\"digest\":\"sha256:$SUM\"}") else { fail NotFound {} }
+    assert f.url == "https://github.com/etaaudio/beta-os/releases/download/v1.2.0/beta-os-1.2.0.update"
+    assert described("{\"name\":\"a.update\"}").is_none() && described("{\"name\":\"a.update\",\"digest\":null}").is_none()
+    assert described("{\"name\":\"a.update\",\"digest\":\"sha256:\"}").is_none() && described("{\"name\":\"a.img\",\"digest\":\"sha256:$SUM\"}").is_none()
+    assert updates.described(b"[1]", REPO, "1.2.0", .Update).is_none() && updates.described(b"", REPO, "1.2.0", .Update).is_none()
+}
+
+priv fn feed(versions: [str]) -> Vec<u8> {
+    let s = ""
+    for v in versions { s.push("<id>tag:github.com,2008:Repository/15/v$v</id>\n") }
+    std.bytes.of_str(s)
+}
+
+/// GitHub with these versions, of which 1.1.0 is the stable one.
+priv fn github(versions: [str]) -> Vec<Reply> {
+    [moved("$BASE/latest", "$BASE/tag/v1.1.0"), reply("$BASE/tag/v1.1.0", 200, b"page"), reply("$BASE.atom", 200, feed(versions))]
+}
+priv fn sums(v: str) -> Reply { reply("$BASE/download/v$v/SHA256SUMS", 200, std.bytes.of_str("$SUM  beta-os-$v.update\n")) }
+
+struct Said {
+    found: updates.Found
+    /// Asked right afterwards again.
+    again: updates.Found
+    asked: Vec<str>
+}
+
+priv fn check(move replies: Vec<Reply>, running: str, takes: u64 = 1000, later: i64 = 0) -> Said {
+    let net = std.sync.Shared.new_mutex(Net { takes, ..Net.new(move replies) })
+    defer net.release_mutex()
+    provide { Internet(net), Time(net.share()) } {
+        let g = updates.GitHub.new()
+        let found = g.check(.Some(REPO), running, .Update)
+        let asked = net.with_mutex { mut n =>
+            n.wall += later
+            n.asked.clone()
+        }
+        .{ found, again: g.check(.Some(REPO), running, .Update), asked }
+    }
+}
+
+priv fn new(v: str) -> updates.Found {
+    .New { version: v.clone(), early: true, file: .{ name: "beta-os-$v.update", url: "$BASE/download/v$v/beta-os-$v.update", sha256: [10; 32] } }
+}
+
+test "check: what it asks, and the newest that is there" {
+    let all = github([B10, B3, B2, "1.1.0"])
+    all.push(sums(B10))
+    let s = check(move all, B2)
+    assert s.found == new(B10)
+    assert s.asked == ["HEAD $BASE/latest", "HEAD $BASE/tag/v1.1.0", "GET $BASE.atom", "GET $BASE/download/v$B10/SHA256SUMS"]
+    assert check(github([B10, B3, "1.1.0"]), "1.1.0").found == .UpToDate
+}
+
+test "check: a draft is passed over, a release without a file isn't" {
+    let all = github([B10, B3, B2])
+    all.push(sums(B3))
+    let s = check(move all, B2)
+    assert s.found == new(B3) && s.asked[4] == "GET https://api.github.com/repos/etaaudio/beta-os/releases/tags/v$B10"
+    // only a draft is newer
+    assert check(github([B10, B3]), B3).found == .UpToDate
+    let none = github([B10, B3])
+    none.push(reply("$BASE/download/v$B10/SHA256SUMS", 200, b""))
+    none.push(sums(B3))
+    assert check(move none, B2).found == .NoFile(B10)
+    // without a SHA256SUMS the API says it
+    let api = github([B10])
+    api.push(reply("https://api.github.com/repos/etaaudio/beta-os/releases/tags/v$B10", 200, std.bytes.of_str("{\"assets\":[{\"name\":\"beta-os-$B10.update\",\"digest\":\"sha256:$SUM\"}]}")))
+    assert check(move api, B2).found == new(B10)
+}
+
+test "check: no answer isn't \"not found\"" {
+    for b in [web.Broken.NoInternet, .NoAnswer] {
+        let text = if b == .NoInternet { "No internet connection." } else { "GitHub isn't answering. Try again later." }
+        // each question in turn, dead or cut in the middle
+        for i in [0u64, 1, 2, 3] {
+            for cut in [false, true] {
+                let all = github([B10, B3])
+                all.push(sums(B10))
+                all.push(sums(B3))
+                if cut { all[i].end = .Breaks(b) } else { all[i].dead = .Some(b) }
+                // of the first two only the head is read
+                assert check(move all, B2).found == (if cut && i < 2 { new(B10) } else { updates.Found.Failed(text.clone()) })
+            }
+        }
+    }
+}
+
+test "check: pages without end, too slow, cut, or not text" {
+    for i in [2u64, 3] {
+        let all = github([B10])
+        all.push(sums(B10))
+        all[i].end = .Never
+        assert check(all.clone(), B2).found == .Failed("GitHub isn't answering. Try again later.")
+        // 1 second for each piece: it ends after 2 minutes, long before 4 MB of small ones
+        all[i].body = [b"x" for _ in 0..500]
+        all[i].end = .Whole
+        let s = check(all.clone(), B2, 1_000_000_000)
+        assert s.found == .Failed("GitHub isn't answering. Try again later.")
+        all[i].body = [b"short"]
+        all[i].head.length = .Some(500)
+        assert check(move all, B2).found == .Failed("No internet connection.")
+    }
+    let odd = github([B10])
+    odd.push(sums(B10))
+    odd[2].body.push(b"\xff\xfe\x00")
+    odd[2].body.push(feed([B3]))
+    assert check(move odd, B2).found == new(B10)
+}
+
+test "check: only https, also after being sent on" {
+    for to in ["http://github.com/x/tag/v9.9.9", "file:///etc/hosts", "//", "ftp://example.com/", "http://[", "HTTP://github.com/tag/v9"] {
+        let all = github([B10])
+        all[0] = moved("$BASE/latest", to)
+        let s = check(move all, B2)
+        assert s.found == .Failed("GitHub isn't answering. Try again later.")
+        assert s.asked == ["HEAD $BASE/latest"]
+    }
+    // in a circle
+    let round = github([B10])
+    round[0] = moved("$BASE/latest", "/etaaudio/beta-os/releases/latest")
+    let s = check(move round, B2)
+    assert s.found == .Failed("GitHub isn't answering. Try again later.") && s.asked.len() == 21
+    // to another place of the same server
+    let short = github(["9.0.0", B10])
+    short.push(sums("9.0.0"))
+    short[0] = moved("$BASE/latest", "/etaaudio/beta-os/releases/tag/v9.0.0")
+    assert check(move short, B2).found is .New { version: "9.0.0", early: false, .. }
+}
+
+test "check: GitHub's limit is waited for" {
+    let all = github([B10])
+    all[2] = Reply { head: .{ after: .Some("120"), ..head(429) }, ..all[2].clone() }
+    let text = "GitHub got too many requests from your internet connection. Try again after 9:03 AM."
+    let s = check(all.clone(), B2)
+    assert s.found == .Failed(text.clone()) && s.again == .Failed(text.clone())
+    // 1_800_000_000 is 08:00 UTC; the test's clock is an hour ahead. Before the time it names nothing is asked
+    all[2] = Reply { head: .{ after: .Some("120"), ..head(429) }, ..all[2].clone() }
+    assert check(all.clone(), B2, 1000, 119).again == .Failed(text.clone())
+    assert check(all.clone(), B2, 1000, 121).again == .Failed("GitHub got too many requests from your internet connection. Try again after 9:05 AM.")
+    all[2].head = .{ reset: .Some("1800003600"), ..head(403) }
+    assert check(all.clone(), B2).found == .Failed("GitHub got too many requests from your internet connection. Try again after 10:01 AM.")
+    // an error that isn't the limit, or doesn't say until when
+    for h in [web.Head { reset: .Some("1800003600"), ..head(500) }, head(500), .{ after: .Some("soon"), ..head(500) }] {
+        all[2].head = h.clone()
+        assert check(all.clone(), B2).found == .Failed("GitHub sent an error (500). Try again later.")
+    }
+    all[2].head = .{ after: .Some("nan"), ..head(429) }
+    assert check(all.clone(), B2).found == .Failed("GitHub sent an error (429). Try again later.")
+    // nonsense doesn't stop the program
+    for t in ["inf", "-inf", "1e300", "-5", "99999999999999999999"] {
+        all[2].head = .{ after: .Some(t.clone()), ..head(429) }
+        assert check(all.clone(), B2).found is .Failed(_)
+    }
+}
+
+test "check: a receiver that can't be updated from here" {
+    let net = std.sync.Shared.new_mutex(Net.new([]))
+    defer net.release_mutex()
+    provide { Internet(net), Time(net.share()) } {
+        let g = updates.GitHub.new()
+        assert g.check(updates.repo("lyte-os"), "1.0.0", .Update) == .Failed("This receiver can't be updated from here.")
+        assert net.with_mutex({ mut n => n.asked.len() }) == 0 && updates.repo("beta-os") == .Some(REPO)
+    }
+}

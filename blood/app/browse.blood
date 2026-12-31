@@ -1,0 +1,320 @@
+/// What clicks and keys do in the library.
+namespace app
+
+/// The cover in the middle, as a place in what shows, and its album.
+pub fn Window.middle(w: Window) -> u64 { std.num.min(std.f64.max(std.f64.round(w.flow.at), 0.0).to_u64(), w.shown.len().saturating_sub(1)) }
+pub fn Window.front(w: Window) -> Option<u64> { if w.shown.is_empty() { .None } else { .Some(w.shown[w.middle()]) } }
+/// The album whose songs show.
+pub fn Window.album(w: Window) -> Option<u64> { if w.opened.is_some() { w.opened } else { w.front() } }
+/// The place of the middle one in the whole row.
+pub fn Window.here(w: Window) -> u64 { if w.front() is .Some(a) && w.found.find_index({ x => x == a }) is .Some(i) { i } else { 0 } }
+
+/// Searches and sorts anew. The album you went to stays in the middle; if it isn't found, the first one is, and back to it afterwards.
+fn Window.arrange(mut w: Window) {
+    w.found = w.shelf.find(w.query, w.order)
+    w.parts = w.shelf.parts(w.found, w.order)
+    w.narrow()
+    w.flow.jump((if w.picked is .Some(a) { w.shown.find_index({ x => x == a }) ?? 0 } else { 0 }).to_f64())
+    w.went()
+}
+/// What shows of the row. A choice with nothing in it is over, but not by a search that finds nothing: that may be half typed.
+fn Window.narrow(mut w: Window) {
+    let some = [a for a in w.found if w.chosen.contains(a)]
+    if !w.found.is_empty() && some.is_empty() { w.chosen = Set.new() }
+    w.shown = if w.chosen.is_empty() { w.found.clone() } else { some }
+}
+/// The hue you are on goes to the end of the trail: the bubble's drop has the last one that isn't what it lies on.
+fn Window.went(mut w: Window) {
+    let .Some(h) = w.under() else { return }
+    if w.trail.len() > 0 && w.trail[w.trail.len() - 1] == h { return }
+    w.trail.retain({ x => !near(x, h) })
+    w.trail.push(h)
+}
+/// 40 degrees: red and orange are near, red and yellow aren't.
+fn near(a: f64, b: f64) -> bool { let d = (a - b).abs(); std.f64.min(d, 1.0 - d) < 0.11 }
+fn Window.under(w: Window) -> Option<f64> { if w.front() is .Some(a) { hue_of(bar_ink(w.order, w.shelf.albums[a])) } else { .None } }
+/// None for grey.
+fn hue_of(c: Ink) -> Option<f64> {
+    let most = std.f32.max(c.r, std.f32.max(c.g, c.b))
+    let d = most - std.f32.min(c.r, std.f32.min(c.g, c.b))
+    if d <= 0.05 { return .None }
+    let h = if most == c.r { (c.g - c.b) / d } else if most == c.g { 2.0 + (c.b - c.r) / d } else { 4.0 + (c.r - c.g) / d }
+    .Some(((if h < 0.0 { h + 6.0 } else { h }) / 6.0).to_f64())
+}
+
+/// Glides to this place, or is there at once.
+fn Window.go(mut w: Window, place: f64, glides: bool) {
+    let to = std.f64.clamp(place, 0.0, w.shown.len().saturating_sub(1).to_f64())
+    let was = w.middle()
+    if glides && !w.still { w.flow.to = to } else { w.flow.jump(to) }
+    let next = std.f64.round(to).to_u64()
+    if next < w.shown.len() { w.picked = .Some(w.shown[next]) }
+    if w.middle() != was { w.moved_on() }
+}
+fn Window.moved_on(mut w: Window) {
+    w.pick = .None
+    w.went()
+}
+/// To this place of the whole row, or the nearest that shows.
+fn Window.jump(mut w: Window, i: u64) {
+    let best: Option<u64> = .None
+    for k in 0..w.found.len() {
+        if !w.chosen.is_empty() && !w.chosen.contains(w.found[k]) { continue }
+        if !(best is .Some(b) && apart(k, i) >= apart(b, i)) { best = .Some(k) }
+    }
+    if best is .Some(b) && w.shown.find_index({ x => x == w.found[b] }) is .Some(k) { w.go(k.to_f64(), false) }
+}
+
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+fn Window.open(mut w: Window, a: u64) {
+    w.opened = .Some(a)
+    w.pick = .None
+    w.fit_songs()
+}
+fn Window.close(mut w: Window) {
+    if w.opened is .Some(a) {
+        w.picked = .Some(a)
+        if w.shown.find_index({ x => x == a }) is .Some(i) { w.flow.jump(i.to_f64()) }
+    }
+    w.opened = .None
+    w.pick = .None
+}
+
+fn Window.play_from(mut w: Window, a: u64, i: u64) {
+    let songs = [s.path.clone() for s in w.shelf.albums[a].songs]
+    if i < songs.len() { w.player.play_songs(songs, i, true) }
+}
+
+priv fn Window.wait(mut w: Window, ms: i64, mut cmds: ui.Cmds<Msg>) {
+    w.waits += 1
+    cmds.after(std.time.millis(ms), .Browse(.Later(w.waits)))
+}
+
+/// A place on the bar, 0 to 1, as one of the row's: 2.5 is between the third and the fourth album.
+fn Window.place(w: Window, x: f64) -> f64 { std.f64.clamp(x * w.found.len().to_f64() - 0.5, 0.0, w.found.len().saturating_sub(1).to_f64()) }
+fn Window.on_bar(w: Window, i: u64) -> f64 { (i.to_f64() + 0.5) / std.num.max(w.found.len(), 1).to_f64() }
+fn Window.follow(mut w: Window, x: f64) { let to = w.place(x); if w.chosen.is_empty() { w.go(to, false) } else { w.jump(std.f64.round(to).to_u64()) } }
+
+/// The chosen stretch of the bar, or the section you are in, or only where you are: from and to, 0 to 1.
+pub fn Window.bubble(w: Window) -> (f64, f64) {
+    if w.chosen_ends() is .Some(e) { return e }
+    let here = w.here()
+    if w.parts.len() > 1 && w.parts.find_index({ p => here >= p.from && here < p.end }) is .Some(i) {
+        let n = w.found.len().to_f64()
+        return (w.parts[i].from.to_f64() / n, w.parts[i].end.to_f64() / n)
+    }
+    let x = w.on_bar(here)
+    (x, x)
+}
+pub fn Window.chosen_ends(w: Window) -> Option<(f64, f64)> {
+    if w.mark is .Some(m) { return .Some((w.on_bar(std.f64.round(w.place(std.f64.min(m.0, m.1))).to_u64()), w.on_bar(std.f64.round(w.place(std.f64.max(m.0, m.1))).to_u64()))) }
+    if w.chosen.is_empty() { return .None }
+    let ends: Option<(u64, u64)> = .None
+    for i in 0..w.found.len() { if w.chosen.contains(w.found[i]) { ends = .Some((if ends is .Some(e) { e.0 } else { i }, i)) } }
+    if ends is .Some(e) { .Some((w.on_bar(e.0), w.on_bar(e.1))) } else { .None }
+}
+
+/// The bar's round ends: the bubble stays between them.
+pub const END: f32 = 12.0
+
+/// Drag the bubble, and the covers follow. A click goes there; a drag beside it chooses a stretch, or undoes that.
+fn Window.bar_drag(mut w: Window, e: ui.DragEvent) {
+    let room = std.f32.max(e.rect.w - 2.0 * END, 1.0)
+    let x = std.f64.clamp(((e.x - e.rect.x - END) / room).to_f64(), 0.0, 1.0)
+    let began = std.f64.clamp(((e.start_x - e.rect.x - END) / room).to_f64(), 0.0, 1.0)
+    let part = 16.0 / room.to_f64()
+    let moved = e.dx.abs() >= (if w.grip { 1.0f32 } else { 4.0 })
+    match e.kind {
+        .Start => { let b = w.bubble(); w.grip = began >= b.0 - part && began <= b.1 + part }
+        .Move => if moved {
+            if w.grip { w.held = .Some(x) } else if w.chosen.is_empty() { w.mark = .Some((began, x)) }
+            w.follow(x)
+        }
+        .End => {
+            let marked = w.mark
+            w.held = .None
+            w.mark = .None
+            if !moved { if (x - w.on_bar(w.here())).abs() > part { w.jump(std.f64.round(w.place(x)).to_u64()) } } else if w.grip { w.jump(std.f64.round(w.place(x)).to_u64()) } else {
+                let near = std.f64.round(w.place(x)).to_u64()
+                w.chosen = Set.new()
+                if marked is .Some(m) {
+                    let a = std.f64.round(w.place(std.f64.min(m.0, m.1))).to_u64()
+                    let b = std.f64.round(w.place(std.f64.max(m.0, m.1))).to_u64()
+                    for i in a..=b { let _ = w.chosen.insert(w.found[i]) }
+                }
+                w.narrow()
+                w.jump(near)
+            }
+        }
+        .Cancel => {
+            w.held = .None
+            w.mark = .None
+        }
+    }
+}
+
+fn browse(mut w: Window, move msg: Browse, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Cover(i) => if i < w.shown.len() {
+            w.again = .Some(w.shown[i])
+            w.wait(400, mut cmds)
+            if i == w.middle() && w.flow.rests() { w.open(w.shown[i]) } else { w.go(i.to_f64(), true) }
+        }
+        .Again => if w.again is .Some(a) {
+            w.again = .None
+            w.play_from(a, 0)
+        }
+        .Open => if w.opened.is_none() && w.front() is .Some(a) { w.open(a) }
+        .Back => if w.opened.is_some() { w.close() } else if !w.query.is_empty() {
+            w.query = ""
+            w.arrange()
+        }
+        .Go(by) => w.go(if by == std.i64.MIN { 0.0 } else if by == std.i64.MAX { 1.0e9 } else { std.f64.round(w.flow.to) + by.to_f64() }, true)
+        .Wheel { by, fine } => {
+            if by == 0.0 || w.shown.is_empty() { return }
+            if fine { w.go(w.flow.at + by.to_f64() / 70.0, false) } else { w.go(std.f64.round(w.flow.to) + (if by > 0.0 { 1.0 } else { -1.0 }), true) }
+            w.wait(120, mut cmds)
+        }
+        .Drag { by, done } => {
+            let from = w.from ?? w.flow.at
+            w.from = if done { .None } else { .Some(from) }
+            w.go(if done { std.f64.round(from + by) } else { from + by }, done)
+        }
+        .Bar(e) => w.bar_drag(e)
+        .Jump(i) => w.jump(i)
+        .All => {
+            w.picked = w.front()
+            w.chosen = Set.new()
+            w.arrange()
+        }
+        // the last one counts: the row comes to rest on a cover, and a click isn't half of a double-click any more
+        .Later(n) => if n == w.waits {
+            w.again = .None
+            if w.from.is_none() { w.go(std.f64.round(w.flow.to), true) }
+        }
+        .Frame(dt) => {
+            let was = w.middle()
+            w.flow.step(dt)
+            w.ease(dt)
+            if w.middle() != was { w.moved_on() }
+        }
+        .Pick(i) => w.pick = .Some(i)
+        .PlayFrom(i) => if w.album() is .Some(a) { w.play_from(a, i) }
+        .Step(by) => if w.album() is .Some(a) {
+            let last = w.shelf.albums[a].songs.len().to_i64() - 1
+            if last >= 0 { w.pick_into_view(std.num.clamp(if w.pick is .Some(p) { p.to_i64() + by } else { 0 }, 0, last).to_u64()) }
+        }
+        .Turn(dy) => { let _ = w.songs.scroll_by(dy) }
+    }
+}
+
+// ---- the songs ----
+
+pub const PAGE_HEAD: f32 = 262.0
+pub const SONG: f32 = 42.0
+pub const LINE: f32 = 24.0
+
+/// Above the songs of an open album is its head, below them a line that sums them up. Then room for the player.
+fn Window.fit_songs(mut w: Window) {
+    let large = w.opened.is_some()
+    let of: Option<(u64, bool)> = if w.album() is .Some(a) { .Some((a, large)) } else { .None }
+    let n = if w.album() is .Some(a) { w.shelf.albums[a].songs.len() } else { 0 }
+    let view = if large { w.h - TOP } else { w.sizes().songs + FOOT }
+    if w.songs_of != of || w.songs.view != ui.engine.height_units(view) {
+        let same = w.songs_of == of
+        let was = w.songs.offset()
+        let rows: Vec<i64> = if large { [ui.engine.units(PAGE_HEAD)] } else { [] }
+        for _ in 0..n { rows.push(ui.engine.units(if large { SONG } else { LINE })) }
+        if large { rows.push(ui.engine.units(48.0)) }
+        rows.push(ui.engine.units(FOOT))
+        let count = rows.len()
+        w.songs = ui.VList.from(count, 0, rows, Vec.filled(count, false), view, 100.0)
+        if same { let _ = w.songs.scroll_to(was) }
+        w.songs_of = of
+    }
+}
+fn Window.pick_into_view(mut w: Window, i: u64) {
+    w.pick = .Some(i)
+    w.fit_songs()
+    let row = if w.opened.is_some() { i + 1 } else { i }
+    let top = w.songs.rows.top(row)
+    let end = top + w.songs.rows.height(row)
+    let clear = w.songs.view - ui.engine.units(FOOT)
+    if top < w.songs.offset() || end > w.songs.offset() + clear { let _ = w.songs.scroll_to(top - (clear - (end - top)) / 2) }
+}
+
+/// How high each part of the library is.
+@derive(Copy)
+pub struct Sizes { pub row: f32, pub side: f32, pub songs: f32 }
+pub fn Window.sizes(w: Window) -> Sizes {
+    let colour = w.order == .Colour
+    let room = w.h - TOP - FOOT
+    // what is always there: the names under the row, the bar, and the space around them
+    let fixed = 42.0 + 48.0 + 8.0 + (if colour { 0.0f32 } else { 38.0 }) + (if w.order.named() { 22.0f32 } else { 0.0 })
+    let songs: f32 = if colour { 162.0 } else if w.order.named() { 104.0 } else { 126.0 }
+    let least: f32 = 62.0
+    let row = std.f32.max(room - fixed - songs, 150.0)
+    songs = std.f32.max(std.f32.min(songs, room - fixed - row), least)
+    Sizes { row, side: std.f32.min(row / (if colour { 1.3 } else { 1.24 }), w.w * 0.4), songs }
+}
+
+// ---- the pictures of the row ----
+
+/// What the picture of the bar goes by: with another one, it is drawn anew.
+pub fn Window.slab_name(w: Window) -> str {
+    let (a, b) = w.bubble()
+    "${w.order.label()} ${w.query} ${w.found.len()} ${w.w} ${if w.parts.is_empty() && w.chosen_ends().is_none() { "" } else { "$a $b" }}"
+}
+pub fn Window.slab(w: Window) -> Picture {
+    let n = w.found.len()
+    if n == 0 { return slab([], .None, 1.0, w.w - 2.0 * SIDE) }
+    let points = std.num.min(n, 160)
+    let inks = [bar_ink(w.order, w.shelf.albums[w.found[std.num.min((i * 2 + 1) * n / (points * 2), n - 1)]]) for i in 0..points]
+    let half = 0.5 / 160.0
+    let lit: Option<(f64, f64)> = if w.chosen_ends() is .Some(e) { .Some((e.0 - half, e.1 + half)) } else if w.parts.is_empty() { .None } else { .Some(w.bubble()) }
+    slab(inks, lit, if w.parts.is_empty() { 0.3 } else { 0.6 }, w.w - 2.0 * SIDE)
+}
+
+
+/// A leaning picture to be made: of this album, and how much it leans. lit: it plays.
+@derive(Copy, Eq, Show)
+pub struct Bake { pub album: u64, pub lean: f64, pub lit: bool, pub slot: Option<u64> }
+/// The picture's name in [[Window.pictures]].
+pub fn Bake.name(b: Bake) -> str { if b.slot is .Some(s) { "moving $s" } else { "${if b.lit { "lit" } else { "" }}${if b.lean < 0.0 { "left" } else if b.lean > 0.0 { "right" } else { "flat" }} ${b.album}" } }
+
+pub fn Window.lit(w: Window) -> Option<u64> { if w.player.playing() is .Some(t) { w.shelf.with(t.path) } else { .None } }
+
+/// The pictures that the row needs now and doesn't have, from the middle out, at most so many that stay. Those of covers that are between two places are always among them.
+pub fn Window.bakes(mut w: Window, most: u64) -> Vec<Bake> {
+    let out: Vec<Bake> = []
+    w.moving.clear()
+    if w.page != .Library || w.opened.is_some() || w.shown.is_empty() { return out }
+    let lit = w.lit()
+    let places = w.near()
+    for i in places {
+        let d = i.to_f64() - w.flow.at
+        if d.abs() < 1.0 && d.abs() > 0.002 {
+            out.push(.{ album: w.shown[i], lean: d, lit: lit == .Some(w.shown[i]), slot: .Some(w.moving.len()) })
+            w.moving.push((w.shown[i], d))
+        }
+    }
+    let n: u64 = 0
+    for i in places {
+        let d = i.to_f64() - w.flow.at
+        let b = Bake { album: w.shown[i], lean: if d.abs() < 0.5 { 0.0 } else if d < 0.0 { -1.0 } else { 1.0 }, lit: lit == .Some(w.shown[i]), slot: .None }
+        if n < most && !w.pictures.contains(b.name()) {
+            out.push(b)
+            n += 1
+        }
+    }
+    out
+}
+/// The places in what shows that are in view, the nearest to the middle first.
+pub fn Window.near(w: Window) -> Vec<u64> {
+    let at = std.f64.max(w.flow.at, 0.0)
+    let first = at.to_u64().saturating_sub(9)
+    let all = [i for i in first..std.num.min(at.to_u64() + 11, w.shown.len())]
+    all.sort_by({ a, b => number((a.to_f64() - w.flow.at).abs(), (b.to_f64() - w.flow.at).abs()) })
+    all
+}

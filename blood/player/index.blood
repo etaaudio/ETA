@@ -1,0 +1,247 @@
+/// What the library knows about the music, from one start to the next: "library.json", which 2.8.1 reads and writes too.
+namespace player.index
+
+/// The songs of every folder that ever was a music folder, in case one comes back; [[Index.current]] has those that count.
+/// ponytail: kept for good, about 200 bytes a song; forget the oldest if that ever adds up
+@derive(Eq)
+pub struct Index {
+    pub folders: Vec<str> = []
+    /// By their paths.
+    pub songs: Map<str, player.album.Song> = Map.new<str, player.album.Song>()
+    /// By the IDs of their albums.
+    pub looks: Map<str, player.album.Look> = Map.new<str, player.album.Look>()
+    /// When every folder with all its songs known last changed: only one with another date is read. -1: read it once more.
+    pub dates: Option<Map<str, f64>> = .None
+    /// Nothing is missing that reading the files again could find.
+    pub is_whole: bool = false
+}
+
+pub fn Index.current(x: Index) -> Vec<player.album.Song> {
+    let roots = [if f.ends_with("/") { f.clone() } else { "$f/" } for f in x.folders]
+    let out: Vec<player.album.Song> = []
+    for s in x.songs.values_view() { if roots.any({ r => s.path.starts_with(r) }) { out.push(s.clone()) } }
+    out
+}
+
+/// The file. There is one of these, so a save is never overtaken by an older one: whoever saves in another thread hands it over and gets it back.
+pub struct File {
+    priv dir: str
+    priv before: Before = .Nothing
+}
+/// What the first save does with the file that is there.
+@derive(Copy, Eq)
+priv enum Before {
+    Nothing
+    /// Another version wrote it: it stays beside the new one, should this one spoil it.
+    Copy
+    /// It can't be read: out of the way, but not deleted.
+    Aside
+}
+
+/// `dir`: "ETA Library" in Application Support. The second is false if the first save is due: what was read isn't what is in the file.
+pub fn File.open(dir: str) -> (File, Index, bool) needs { std.sys.Fs } {
+    let f = File { dir: dir.clone() }
+    if read(f.path()) is .Some(c) {
+        if c.version != .Some(NOW) { f.before = .Copy }
+        let x = c.index()
+        let old = (c.version ?? 0) < NOW
+        // every cover once more, but no song; until that is done the file has it so, too
+        if old && c.dated is .Some(folders) { x.dates = .Some(dates(folders, Vec.filled(folders.len(), -1.0f64))) }
+        return (move f, move x, !old)
+    }
+    if std.sys.Fs.exists(f.path()) ?? true { f.before = .Aside }
+    if read(f.kept()) is .Some(c) { return (move f, c.index(), false) }
+    let x = read_first("$dir/index.json")
+    let none = x.is_none()
+    (move f, x ?? Index {}, none)
+}
+priv fn File.path(f: File) -> str { "${f.dir}/library.json" }
+priv fn File.kept(f: File) -> str { "${f.dir}/library.before.json" }
+
+pub fn File.save(mut f: File, x: Index) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let text = std.json.encode(Columns.of(x))
+    std.sys.Fs.make_dir_all(f.dir)?
+    match f.before {
+        .Copy => {
+            // in one step, so that there always is one
+            let new = "${f.kept()}.new"
+            std.sys.Fs.copy_file(f.path(), new)?
+            std.sys.Fs.rename(new, f.kept())?
+        }
+        .Aside => std.sys.Fs.rename(f.path(), "${f.dir}/library.damaged ${std.sys.Clock.wall().ns / 1_000_000_000}.json")?
+        .Nothing => {}
+    }
+    // done, even if the disk is too full for the new one
+    f.before = .Nothing
+    std.sys.Fs.write_atomic(f.path(), std.bytes.of_str(text))?
+}
+
+/// 2: the cover in an album's folder goes before the picture in the songs.
+priv const NOW: i64 = 2
+
+/// As it is in the file, a list for each field: opens faster than an object for each song, and saves much faster. A song's field that has a list of its own
+/// `Option` wasn't there in the first versions.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Columns {
+    folders: Vec<str>
+    path: Vec<str>
+    title: Vec<str>
+    artist: Vec<str>
+    album: Vec<str>
+    album_artist: Vec<str>
+    genre: Vec<str>
+    composer: Vec<str>
+    changed: Vec<f64>
+    seconds: Vec<f64>
+    year: Vec<Option<i64>>
+    track: Vec<Option<i64>>
+    bpm: Vec<Option<f64>>
+    heard: Vec<bool>
+    /// Each different one once, and for each song which; -1: not known.
+    @std.Json(omit_empty: true) formats: Option<Vec<Format>>
+    @std.Json(omit_empty: true) format: Option<Vec<i64>>
+    @std.Json(omit_empty: true) key: Option<Vec<Option<i64>>>
+    @std.Json(omit_empty: true) day: Option<Vec<Option<i64>>>
+    @std.Json(omit_empty: true) kbps: Option<Vec<Option<i64>>>
+    /// Of the ETA Player that wrote it; none: 1.2.11 or older.
+    @std.Json(omit_empty: true) version: Option<i64>
+    @std.Json(omit_empty: true) whole: Option<bool>
+    @std.Json(rename: "lookID") look_id: Vec<str>
+    hue: Vec<Option<f64>>
+    light: Vec<f64>
+    @std.Json(omit_empty: true) things: Option<Vec<Option<Vec<str>>>>
+    /// In base64.
+    @std.Json(omit_empty: true) small: Option<Vec<Option<str>>>
+    @std.Json(omit_empty: true) dated: Option<Vec<str>>
+    @std.Json(omit_empty: true) date: Option<Vec<f64>>
+}
+@derive(std.Json, Eq, Hash)
+priv struct Format {
+    kind: str
+    rate: i64
+    bits: i64
+}
+
+/// None: it isn't there, or damaged.
+priv fn read(path: str) -> Option<Columns> needs { std.sys.Fs } {
+    let c = decoded<Columns>(path)?
+    if c.fits() { .Some(move c) } else { .None }
+}
+priv fn decoded<T: std.Json>(path: str) -> Option<T> needs { std.sys.Fs } {
+    let bytes = (try std.sys.Fs.read(path)).ok()?
+    (try std.json.decode_bytes<T>(bytes)).ok()
+}
+
+/// The lists belong together.
+priv fn Columns.fits(c: Columns) -> bool {
+    let (n, m) = (c.path.len(), c.look_id.len())
+    [c.title.len(), c.artist.len(), c.album.len(), c.album_artist.len(), c.genre.len(), c.composer.len(), c.changed.len(), c.seconds.len(), c.year.len(), c.track.len(), c.bpm.len(), c.heard.len()].all({ x => x == n })
+        && has(c.format, n) && has(c.key, n) && has(c.day, n) && has(c.kbps, n) && c.hue.len() == m && c.light.len() == m && has(c.things, m) && has(c.small, m)
+        && c.dated.is_some() == c.date.is_some() && (c.dated is .Some(d) && has(c.date, d.len()) || c.dated.is_none())
+        && (c.small is .Some(all) && all.all({ s => s.is_none() || picture(s).is_some() }) || c.small.is_none())
+}
+priv fn has<T>(list: Option<Vec<T>>, n: u64) -> bool { if list is .Some(l) { l.len() == n } else { true } }
+priv fn picture(s: Option<str>) -> Option<Vec<u8>> { if s is .Some(t) { (try std.enc.base64_decode_vec(std.bytes.of_str(t), .Standard)).ok() } else { .None } }
+/// A number that JSON has: with any other, 2.8.1 could read nothing of the file.
+priv fn real(x: f64) -> f64 { if x.is_finite() { x } else { 0.0 } }
+
+priv fn Columns.of(x: Index) -> Columns {
+    let songs = x.songs.values_view()
+    let looks = x.looks.values_view()
+    let formats: Vec<Format> = []
+    let number: Map<Format, i64> = Map.new()
+    let format: Vec<i64> = []
+    for s in songs {
+        let .Some(f) = s.format else {
+            format.push(-1)
+            continue
+        }
+        let own = Format { kind: f.kind.clone(), rate: f.rate.to_i64(), bits: f.bits.to_i64() }
+        format.push(number.lookup(own) ?? {
+            let n = formats.len().to_i64()
+            formats.push(own.clone())
+            number.insert(own.clone(), n)
+            n
+        })
+    }
+    Columns {
+        folders: x.folders.clone(), path: x.songs.keys_view().to_vec(), title: [s.title.clone() for s in songs], artist: [s.artist.clone() for s in songs], album: [s.album.clone() for s in songs]
+        album_artist: [s.album_artist.clone() for s in songs], genre: [s.genre.clone() for s in songs], composer: [s.composer.clone() for s in songs], changed: [real(s.changed) for s in songs]
+        seconds: [real(s.seconds) for s in songs], year: [s.year for s in songs], track: [s.track for s in songs], bpm: [s.bpm.map({ move b => real(b) }) for s in songs], heard: [s.heard for s in songs]
+        formats: .Some(move formats), format: .Some(move format), key: .Some([s.key for s in songs]), day: .Some([s.day for s in songs]), kbps: .Some([s.kbps for s in songs]), version: .Some(NOW), whole: .Some(x.is_whole)
+        look_id: x.looks.keys_view().to_vec(), hue: [l.hue.map({ move h => real(h) }) for l in looks], light: [real(l.light) for l in looks], things: .Some([l.things.clone() for l in looks])
+        small: .Some([if l.small is .Some(b) { .Some(std.enc.base64_str(b, .Standard)) } else { .None } for l in looks]), dated: if x.dates is .Some(d) { .Some(d.keys_view().to_vec()) } else { .None }
+        date: if x.dates is .Some(d) { .Some([real(t) for t in d.values_view()]) } else { .None }
+    }
+}
+
+/// Of two with the same name the later one counts.
+priv fn Columns.index(c: Columns) -> Index {
+    let x = Index { folders: c.folders.clone(), is_whole: c.whole == .Some(true) && c.key.is_some() && c.day.is_some() && c.kbps.is_some() && c.small.is_some() }
+    let sounds = [library.sound.Sound { kind: f.kind.clone(), rate: std.num.clamp(f.rate, 0, 0x7fffffff).to_u32(), bits: std.num.clamp(f.bits, 0, 0x7fffffff).to_u32() } for f in c.formats ?? []]
+    for i in 0..c.path.len() {
+        let n = if c.format is .Some(f) { f[i] } else { -1 }
+        x.songs.insert(c.path[i].clone(), .{
+            path: c.path[i].clone(), changed: c.changed[i], title: c.title[i].clone(), artist: c.artist[i].clone(), album: c.album[i].clone(), album_artist: c.album_artist[i].clone(), genre: c.genre[i].clone()
+            composer: c.composer[i].clone(), year: c.year[i], day: of(c.day, i), track: c.track[i], seconds: c.seconds[i], bpm: c.bpm[i], heard: c.heard[i]
+            format: if n >= 0 { sounds.get_cloned(n.to_u64()) } else { .None }, key: of(c.key, i), kbps: of(c.kbps, i)
+        })
+    }
+    for i in 0..c.look_id.len() {
+        x.looks.insert(c.look_id[i].clone(), .{ hue: c.hue[i], light: c.light[i], things: if c.things is .Some(t) { t[i].clone() } else { .None }, small: if c.small is .Some(s) { picture(s[i]) } else { .None } })
+    }
+    if c.dated is .Some(folders) && c.date is .Some(at) { x.dates = .Some(dates(folders, at)) }
+    x
+}
+priv fn dates(folders: [str], at: [f64]) -> Map<str, f64> {
+    let m: Map<str, f64> = Map.new()
+    for i in 0..folders.len() { m.insert(folders[i].clone(), at[i]) }
+    m
+}
+priv fn of(list: Option<Vec<Option<i64>>>, i: u64) -> Option<i64> { if list is .Some(l) { l[i] } else { .None } }
+
+/// In 1.2.6 it was "index.json", with an object for each song. Left as it is: that version can't read the new one, and would start anew over it.
+@derive(std.Json)
+priv struct First {
+    folders: Vec<str>
+    songs: Map<str, FirstSong>
+    looks: Map<str, FirstLook>
+    dates: Option<Map<str, f64>>
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct FirstSong {
+    path: str
+    changed: f64
+    title: str
+    artist: str
+    album: str
+    album_artist: str
+    genre: str
+    composer: str
+    year: Option<i64>
+    track: Option<i64>
+    seconds: f64
+    bpm: Option<f64>
+    heard: bool
+}
+@derive(std.Json)
+priv struct FirstLook {
+    hue: Option<f64>
+    light: f64
+    things: Option<Vec<str>>
+}
+
+priv fn read_first(path: str) -> Option<Index> needs { std.sys.Fs } {
+    let f = decoded<First>(path)?
+    let x = Index { folders: f.folders.clone(), dates: f.dates.clone() }
+    for s in f.songs.values_view() {
+        x.songs.insert(s.path.clone(), .{
+            path: s.path.clone(), changed: s.changed, title: s.title.clone(), artist: s.artist.clone(), album: s.album.clone(), album_artist: s.album_artist.clone(), genre: s.genre.clone(), composer: s.composer.clone()
+            year: s.year, track: s.track, seconds: s.seconds, bpm: s.bpm, heard: s.heard
+        })
+    }
+    for id in f.looks.keys_view() { if f.looks.get_view(id) is .Some(l) { x.looks.insert(id.clone(), .{ hue: l.hue, light: l.light, things: l.things.clone() }) } }
+    .Some(move x)
+}

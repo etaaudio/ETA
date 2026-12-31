@@ -1,0 +1,80 @@
+/// What the driver decides by itself. How it behaves as a whole, beside 2.8.1's own C, is oracle/driver/library.sh's.
+namespace driver.device
+
+priv fn offer_of(formats: [Format]) -> Offer {
+    let o = Offer { formats: [0; 64], name: [0; 64], count: formats.len().to_u32(), spare: 0 }
+    for i in 0..formats.len() { o.formats[i] = formats[i].raw }
+    o.name[0] = 'A'
+    o
+}
+
+priv fn empty_desk() -> Desk {
+    let none = Offer { formats: [0; 64], name: [0; 64], count: 0, spare: 0 }
+    .{ now: none, next: none, phys: 0, rate: 0, published: 0, active: 1 }
+}
+
+test "a description says which format it is, and only if the ring can hold it as it is" {
+    for phys in 0..5u32 {
+        let d = Description.of(phys, 96000)
+        assert d.phys() == .Some(phys)
+        assert d.frame_bytes == frame_bytes(phys) && d.rate == 96000.0
+        // mixable: the flag for exclusive use, 64, is never there
+        assert d.flags & 64 == 0
+        assert Description { flags: d.flags | IS_BIG_ENDIAN, ..d }.phys() is .None
+        assert Description { channels: 6, ..d }.phys() is .None
+        assert Description { kind: 0, ..d }.phys() is .None
+    }
+    let low = Description.of(S24_IN_4, 96000)
+    assert Description { flags: low.flags | IS_ALIGNED_HIGH, ..low }.phys() is .None
+}
+
+test "a lap is 250 ms, and always fits the ring" {
+    assert ring_frames(S24_IN_3, 96000) == 24000
+    assert ring_frames(F32, 2_822_400) == 705_600
+    for phys in 0..5u32 {
+        assert ring_frames(phys, std.u32.MAX).to_u64() * frame_bytes(phys).to_u64() <= etad.shm.RING_BYTES
+        assert ring_frames(phys, 0) == 0
+    }
+}
+
+test "the format most like the one asked for" {
+    let o = offer_of([Format.new(S16, 48000), Format.new(S24_IN_3, 96000), Format.new(F32, 96000), Format.new(F32, 44100)])
+    assert o.best(96000, S24_IN_3) == .Some(Format.new(S24_IN_3, 96000))
+    assert o.best(96000, S32) == .Some(Format.new(F32, 96000))
+    assert o.best(48000, F32) == .Some(Format.new(S16, 48000))
+    assert o.best(192000, S16) == .Some(Format.new(F32, 44100))
+    assert offer_of([Format.new(S16, 48000)]).best(1, 1) == .Some(Format.new(S16, 48000))
+    assert offer_of([]).best(44100, F32) is .None
+}
+
+test "the first offer makes the device; a later one waits for the host, but not its name" {
+    let d = empty_desk()
+    let first = offer_of([Format.new(F32, 44100), Format.new(S16, 96000)])
+    assert d.offer(offer_of([])) == News {}
+    assert d.offer(first) == News { first: true }
+    assert d.published == 1 && d.phys == F32 && d.rate == 44100
+    assert d.offer(first) == News {}
+
+    let other = offer_of([Format.new(S16, 48000)])
+    other.name[0] = 'B'
+    assert d.offer(other) == News { renamed: true, formats: true }
+    assert d.now.name[0] == 'B' && d.now.lists(F32, 44100)
+    assert d.change(.Formats)
+    assert d.phys == S16 && d.rate == 48000 && !d.now.lists(F32, 44100)
+    // not on offer
+    assert !d.change(.Play { phys: F32, rate: 44100 })
+    assert Change.of(Change.Formats.code()) == .Formats
+    assert Change.of(Change.Play { phys: 3, rate: 192000 }.code()) == .Play { phys: 3, rate: 192000 }
+}
+
+test "broken memory: more formats than there is room for" {
+    let o = offer_of([Format.new(77, 5)])
+    o.count = std.u32.MAX
+    assert o.len() == FORMATS
+    assert o.lists(77, 5) && frame_bytes(77) == 8
+}
+
+test "sizes that Apple's side counts on" {
+    assert std.mem.size_of<Description>() == 40
+    assert LONGEST == 3584
+}

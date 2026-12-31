@@ -1,0 +1,137 @@
+/// What opens out of the bar, one at a time: a click beside it or Escape closes it.
+namespace app
+
+/// Opens this, or nothing.
+fn Window.opens(mut w: Window, o: Option<Over>) { w.over = o }
+
+fn over(w: Window, k: Look, mut v: ui.View<Msg>) {
+    let .Some(o) = w.over else { return }
+    v.key(.Escape, ui.Mods {}, .Close)
+    v.col("beside", ui.Box.fill()) { mut v => v.space() }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(Msg.Close) }
+    let p = k.panel()
+    let right = match o { .Search => end(), .Moods => end() - 40.0, .More => end() }
+    v.row("over", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, right: right, top: TOP + 6.0, bottom: FOOT + 6.0 } }) { mut v =>
+        match o {
+            .Search => finds(w, p, mut v)
+            .Moods => mood_menu(w, p, mut v)
+            .More => menu(more(w), p, w.h - TOP - FOOT - 12.0, mut v)
+        }
+    }
+}
+
+/// The ground of what opens: the window's colour, a little lighter or darker, so that no cover shines through.
+pub fn Look.panel(k: Look) -> Look { Look { ground: k.on(0.12), ..k } }
+/// Its box.
+pub fn Look.sheet(p: Look, round: f32) -> ui.Style {
+    ui.Style { bg: .Some(p.ground), radius: round, border_w: 1.0, border: .Some(ui.Color.over_srgb(p.ground, grey(1.0), 0.18)), shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.3 }
+}
+
+// ---- menus ----
+
+/// A line of a menu.
+pub struct Item {
+    pub text: str
+    /// None: it says something, or can't be chosen now.
+    pub msg: Option<Msg>
+    /// A tick for a switch that is on.
+    pub on: Option<bool> = .None
+    /// The name of a section, small.
+    pub head: bool = false
+    /// A line above it.
+    pub apart: bool = false
+}
+fn item(text: str, move msg: Msg, can: bool = true) -> Item { Item { text: text.clone(), msg: if can { .Some(move msg) } else { .None } } }
+fn switch(text: str, on: bool, move msg: Msg) -> Item { Item { text: text.clone(), msg: .Some(move msg), on: .Some(on) } }
+
+/// The More menu. Over the library it starts with the folders.
+fn more(w: Window) -> Vec<Item> {
+    let out: Vec<Item> = []
+    if w.page == .Library {
+        if w.shelf.doing is .Some(d) { out.push(.{ text: d.clone(), msg: .None, head: true }) }
+        if !w.missing.is_empty() {
+            out.push(.{ text: "Can't Be Read Now", msg: .None, head: true })
+            // the first ones are enough
+            let some = if w.missing.len() > 10 { 9 } else { w.missing.len() }
+            for f in w.missing[..some] { out.push(.{ text: f.clone(), msg: .None }) }
+            if some < w.missing.len() { out.push(.{ text: "${w.missing.len() - some} more", msg: .None }) }
+        }
+        let has = !w.shelf.folders.is_empty()
+        out.push(item("Add Folder…", .AddFolder))
+        out.push(item("Look for Changed Files", .Rescan { again: false }, has))
+        out.push(item("Read Everything Again", .Rescan { again: true }, has))
+        if has {
+            out.push(.{ text: "Remove from Library", msg: .None, head: true, apart: true })
+            for f in w.shelf.folders { out.push(item(f, .RemoveFolder(f.clone()))) }
+        }
+    }
+    let first = out.len()
+    out.push(item("Add Music…", .AddMusic))
+    out.push(item("Refresh Mix", .Refresh, !w.player.list.renews() && !w.player.list.rows.is_empty()))
+    out.push(item("Go to Where This Plays From", .Origin, w.player.shown().is_some()))
+    out.push(switch("Show Album Art", w.art, .Art))
+    if w.log is .Some(l) {
+        out.push(.{ text: "Listening Log", msg: .None, head: true, apart: true })
+        out.push(switch("Pause", l.paused, .PauseLog(!l.paused)))
+        out.push(item("Clear…", .Ask(.ClearLog)))
+    }
+    if first > 0 { out[first].apart = true }
+    out
+}
+
+pub fn menu(move items: Vec<Item>, p: Look, most: f32, mut v: ui.View<Msg>) {
+    let high: f32 = 12.0
+    for i in items { high += (if i.head { 22.0 } else { 24.0 }) + (if i.apart { 9.0 } else { 0.0 }) }
+    let marks = items.any({ i => i.on.is_some() })
+    v.col("menu", ui.Box { w: .Fixed(268.0), h: .Fixed(std.f32.min(high, most)), style: v.style(p.sheet(10.0)) }) { mut v =>
+        v.scroll("lines", ui.Box { h: .Fill, pad: ui.Insets.all(6.0) }) { mut v =>
+            let n: u64 = 0
+            for i in move items {
+                let Item { text, msg, on, head, apart } = i
+                n += 1
+                if apart { v.col("apart $n", ui.Box { h: .Fixed(9.0), pad: ui.Insets.xy(10.0, 4.0) }) { mut v => v.rect("line", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(p.on(0.14)) }) }) } }
+                if head {
+                    v.row_ix(n, ui.Box { h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => words(mut v, "text", text, .Fill, 11.0, ui.FACE_SEMIBOLD, p.second()) }
+                    continue
+                }
+                let can = msg.is_some()
+                v.row_ix(n, ui.Box { h: .Fixed(24.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: if can { .Some(p.on(0.14)) } else { .None } }) }) { mut v =>
+                    if marks { v.row("tick", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0) }) { mut v => if on == .Some(true) { symbol(mut v, "on", "checkmark", 14.0, 11.0, p.text(), 2) } } }
+                    words(mut v, "text", text, .Fill, 13.0, ui.FACE_REGULAR, if can { p.text() } else { p.third() })
+                }
+                if move msg is .Some(m) {
+                    v.on_click(.Chosen(Box.new(m)))
+                    v.describe_label(text)
+                    if on is .Some(x) { v.describe(if x { ui.SELECTED } else { 0 }, if x { "On" } else { "Off" }) }
+                } else {
+                    v.describe_label(text)
+                    v.describe(ui.DISABLED, "")
+                }
+            }
+        }
+    }
+}
+
+/// The moods, from the rings in the bar.
+fn mood_menu(w: Window, p: Look, mut v: ui.View<Msg>) {
+    v.col("moods", ui.Box { w: .Fixed(230.0), pad: ui.Insets.all(8.0), style: v.style(p.sheet(12.0)) }) { mut v =>
+        v.row("title", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            words(mut v, "name", "Mix", .Fill, 13.0, ui.FACE_BOLD, p.text())
+            if w.player.list.question.is_some() { ui.kit.spinner(mut v, "busy", 14.0, p.second()) }
+        }
+        for i in 0..player.MOODS.len() {
+            let m = player.MOODS[i]
+            let on = m == w.player.mood
+            if m == .Shuffle { v.col("apart", ui.Box { h: .Fixed(9.0), pad: ui.Insets.xy(8.0, 4.0) }) { mut v => v.rect("line", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(p.on(0.14)) }) }) } }
+            v.row_ix(i, ui.Box { h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.on(0.1)) }) }) { mut v =>
+                words(mut v, "name", m.title(), .Fill, 13.0, ui.FACE_REGULAR, p.text())
+                if on { symbol(mut v, "on", "checkmark", 14.0, 11.0, p.text(), 2) }
+            }
+            // it stays open: the list below changes as you look
+            v.on_click(.Mood(m))
+            v.describe_label(m.title())
+            v.describe(if on { ui.SELECTED } else { 0 }, "")
+        }
+        if w.player.note is .Some(n) { v.text("note", n, v.style(ui.Style { color: .Some(p.second()), font: ui.Font.sized(10.0, ui.FACE_REGULAR), pad: ui.Insets { left: 8.0, right: 8.0, top: 6.0, bottom: 0.0 } })) }
+    }
+}

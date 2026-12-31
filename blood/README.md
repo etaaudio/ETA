@@ -9,6 +9,8 @@ release, its packages or its installers.
 
 ## Layout
 
+Each unfinished part has a `STATUS.md` or `PLAN.md`: where it stands and what comes next.
+
 Only ARM has to be supported: Apple Silicon first, then ARM Linux. A job or a test for Intel is a help where it runs, never something to wait for.
 
 One folder, without submodules or links:
@@ -24,6 +26,12 @@ One folder, without submodules or links:
 | `send/` | the sender for Linux, `eta-send`; its program is in `send/program/` |
 | `library/` | ETA Player's music library: tags and covers of eight kinds of files, search, order, albums that are one, tempo, key, colours |
 | `radio/` | internet radio: titles in the sound, and what the player gets |
+| `etad/`, `etad/shm/`, `etad/mac/` | **unfinished**: the Mac's sender service. `etad/xpc/` isn't in the workspace yet: it doesn't pass `blood check` |
+| `driver/`, `driver/device/` | **unfinished**: the Mac's sound driver. It has never run on a Mac |
+| `player/` | **unfinished**: ETA Player without its windows: Mix, playlists, the song list, the listening log, sound to the device |
+| `app/`, `app/main/` | **unfinished**: ETA Player's windows |
+| `web/`, `updates/`, `dates/` | what ETA Player asks the internet: updates and release dates. Nothing uses them yet |
+| `remote/` | **unfinished**: the Mac's side of the iPhone remote. It isn't in the workspace yet: it doesn't pass `blood check` |
 | `oracle/` | runs 2.8.1's own C and the Blood code on the same inputs. `oracle/c/` is a copy of that C; never change it |
 
 ## Testing

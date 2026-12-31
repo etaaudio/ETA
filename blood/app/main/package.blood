@@ -1,0 +1,15 @@
+/// The program. Nothing may depend on this package: it is the one that provides `ui.WindowHost`.
+Package {
+    name: "app.main"
+    version: "2.8.1"
+    entry: "app.main.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Random]
+    deps: [
+        Dep { name: "app", caps: [.Fs, .Process] }
+        Dep { name: "player", caps: [.Fs, .Process] }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

@@ -1,0 +1,15 @@
+/// For live.py: asks each address with the system's own curl, and prints what came. Not a test of its own.
+namespace oracle.player_net.live
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    provide { web.Web.Curl("/usr/bin/curl", web.agent("2.8.1")) } {
+        for url in std.os.args() {
+            let got: u64 = 0
+            let a = web.open(url, .All) catch { e => { std.sys.Stdio.write_out("$e\n")?; continue } }
+            let limit = web.Limit { bytes: 1 << 20, until: std.sys.Clock.now() + 60_000_000_000 }
+            let end = try { web.read(a, limit) { b => got += b.len() }?; "whole" } catch { web.TooLarge {} => "too large", web.Broken.NoInternet => "NoInternet", web.Broken.NoAnswer => "NoAnswer" }
+            std.sys.Stdio.write_out("${a.head.code} ${a.url.split("/")[3]} $got $end\n")?
+            web.Web.close()
+        }
+    }
+}

@@ -1,0 +1,625 @@
+/// What happens as time goes by: retries, timeouts, and when a stream opens and closes. Every 2 ms while something plays or starts.
+namespace etad
+
+/// Only digital silence for this long: the receiver is given back [SPEC 11].
+const SILENCE_RELEASE: u64 = 5 * SECOND
+/// Sound after this much silence is new, so it takes a receiver over again.
+const QUIET_ANEW: u64 = 2 * SECOND
+/// A receiver that plays is taken only for this much sound: not for a notification.
+const TAKEOVER_SOUND: u64 = 1500 * MS
+/// IO stopped: time for the unsent end of the music and its fade before CLOSE.
+const GROUP_FADE: u64 = 100 * MS
+/// The group's start waits this long for every member's OPEN_OK [SPEC 11.4].
+const GROUP_WAIT: u64 = 300 * MS
+
+/// The driver's IO runs only while its heartbeat moves: a host killed in the middle leaves IO_RUNNING set for ever, and a stream opened on it would
+/// never get a timeline.
+pub fn Control.io_runs(mut c: Control, w: Board, now: u64) -> bool needs { etad.shm.Region } {
+    let beat = w.shm.get(.PluginHeartbeat)
+    if beat != c.beat {
+        c.beat = beat
+        c.beat_at = now
+    }
+    w.shm.get(.IoRunning) != 0 && since(now, c.beat_at) < 200 * MS
+}
+
+priv fn Control.wants_stream(mut c: Control, w: Board, now: u64) -> bool needs { etad.shm.Region } {
+    if c.updating() || c.mode == .Standby { return false }
+    // paused: the stream closes, and opens again with the music. Before its first format is published nothing opens: it would be for the old one
+    if w.play.is_active() { return w.play.ready() && !w.play.is_paused() }
+    c.io_runs(w, now) && w.shm.get(.SourceOverride) == 0
+}
+
+/// Songs sent ahead ended early: the play thread asks for a new stream once it knows where the DAC stopped.
+priv fn Control.songs_held(c: Control, w: Board) -> bool needs { etad.shm.Region } {
+    c.songs && c.m[0].state != .Streaming && w.play.is_active() && c.songs_format.to_u64() == w.shm.get(.FormatEpoch)
+}
+
+priv fn Control.heard(mut c: Control, now: u64) {
+    if c.last_sound == 0 || since(now, c.last_sound) > 300 * MS { c.sound_since = now }
+    c.last_sound = now
+}
+
+/// Is there sound in what came into the ring since the last look? Half a ring back at most, which can't be overwritten yet.
+priv fn Control.listen(mut c: Control, w: Board, now: u64) needs { etad.shm.Region } {
+    if w.play.is_active() {
+        // someone pressed play
+        c.heard(now)
+        c.played_at = now
+        return
+    }
+    let end = w.shm.get(.WritePos)
+    if c.played_at != 0 && since(now, c.played_at) < eta.tuning.MAC_RING_MS.to_u64() * MS {
+        // eta play has ended while an app holds the device open: its music, still in the ring, isn't that app's sound
+        c.last_sound = 0
+        c.sound_pos = end
+        return
+    }
+    let ring = w.shm.get(.RingFrames)
+    let size = w.shm.get(.BytesPerFrame)
+    if ring == 0 || size == 0 || ring.saturating_mul(size) > etad.shm.RING_BYTES { return }
+    let from = c.sound_pos
+    if from > end || end - from > ring / 2 { from = end - std.num.min(end, ring / 2) }
+    c.sound_pos = end
+    let b: [u8; 4096] = [0; 4096]
+    while from < end {
+        let at = from % ring
+        // to the ring's end at most, and whole frames, unless one frame is larger than all of `b`
+        let n = std.num.min(std.num.min(end - from, ring - at), std.num.max(4096 / size, 1))
+        let len = std.num.min(n * size, 4096)
+        w.shm.read(at * size, mut b[..len])
+        if !b[..len].all({ x => x == 0 }) {
+            c.heard(now)
+            return
+        }
+        from += n
+    }
+}
+
+// ---- updates ----
+
+pub fn Control.update_pump(mut c: Control, now: u64) needs { Mac } {
+    if c.update.stage == .None { return }
+    let b: [u8; 1500] = [0; 1500]
+    let n = c.update.next(now, c.epoch, mut b)
+    // while the receiver restarts its cable may be dead: nothing goes out, the time runs on
+    if n != 0 && c.m[0].on is .Some(on) { let _ = Wire.send(on, c.m[0].who.mac, b[..n]) }
+    if c.update.stage == c.update_was { return }
+    c.update_was = c.update.stage
+    let what = match c.update.stage {
+        .None => "", .Begin => "asking the receiver", .Sending => "sending", .Writing => "the receiver writes its card"
+        .Restarting => "waiting for the new version", .Keeping => "keeping the new version", .Done => "done", .Failed => "failed: ${c.update.error}"
+    }
+    World.say("etad: update to ${c.update.system} ${c.update.version}: $what")
+}
+
+pub fn Control.switch_pump(mut c: Control, now: u64) needs { Mac } {
+    if c.switching.phase == .None { return }
+    let b: [u8; 1500] = [0; 1500]
+    let n = c.switching.next(c.m[0].state is .Probing | .Opening | .Streaming | .Closing, now, c.epoch, mut b)
+    if n != 0 && c.m[0].on is .Some(on) { let _ = Wire.send(on, c.m[0].who.mac, b[..n]) }
+    if c.switching.phase == c.switching_was { return }
+    c.switching_was = c.switching.phase
+    let why = c.switching.error.clone()
+    World.say("etad: switch to ${c.switching.to}: ${c.switching.phase.name()}${if why.is_empty() { "" } else { ": $why" }}")
+    if c.m[0].state != .Fault { c.hear_again() }
+}
+
+/// Who runs that system before the restart, and who does after it?
+pub fn Control.switch_tick(mut c: Control, now: u64) needs { Mac } {
+    if c.switching.active() && now >= c.next_look {
+        c.ask_all()
+        c.next_look = now + SECOND
+    }
+    c.switch_pump(now)
+}
+
+/// A CAPS during a switch, from anyone; note_seen has it.
+pub fn Control.switch_caps(mut c: Control, w: Board, on: u64, b: [u8], m: Mail, from: [u8; 6], now: u64) needs { Mac } {
+    let .Some(id) = m.id(b) else { return }
+    let .Some(system) = eta.update.System.parse(m.t.get(b, eta.tag.SYSTEM)) else { return }
+    if !c.allowed(on) { return }
+    let ours = if c.m[0].who.id is .Some(had) { had == id } else { from == c.m[0].who.mac }
+    if !c.switching.caps(id, ours, system.name, m.epoch, now) { return }
+    let key = std.enc.hex_str(id)
+    let .Some(at) = c.seen.find(key) else { return }
+    let p = c.seen.list[at].clone()
+    c.pair_with(w, p, key, now)
+    // not new sound: another sender that got there first keeps it
+    c.m[0].yielded = true
+}
+
+// ---- receivers that are gone [SPEC 11.5, 11.6] ----
+
+/// Once a second: who answers? A member that doesn't while another does is switched off. The stream plays on: it leaves the group only once nothing
+/// plays, as the sender knows the members by their place.
+priv fn Control.gone_tick(mut c: Control, w: Board, now: u64) needs { Mac } {
+    if (c.gone.any(now) || (c.sp.live && !c.no_switch)) && now >= c.next_ask {
+        // is one back, or is there another?
+        c.ask_all()
+        c.next_ask = now + etad.switch.GONE_ASK
+    }
+    if now < c.next_gone { return }
+    c.next_gone = now + SECOND
+    let any = false
+    let quiet = !c.sp.live && c.first_ok == 0
+    for m in mut c.m {
+        let answers = m.state.answers()
+        if answers { m.gone_since = 0 } else if m.gone_since == 0 { m.gone_since = now }
+        if answers && !m.off { any = true }
+        if answers && m.state != .Ready { quiet = false }
+    }
+    if !c.group() { return }
+    let dropped = false
+    for i in 0..c.m.len() {
+        // nobody answers: more likely our own cable
+        c.m[i].silent = if any && c.m[i].gone_since != 0 { c.m[i].silent.saturating_add(1) } else { 0 }
+        if c.m[i].off || c.m[i].silent < etad.switch.GONE_ROUNDS { continue }
+        World.say("etad: ${c.m[i].called()} doesn't answer; switched off")
+        c.m[i].off = true
+        dropped = true
+        c.list_gone(i, now)
+    }
+    if dropped { let _ = c.save_chosen() }
+    if !quiet || !c.m.any({ m => m.off }) { return }
+    let stay: Vec<str> = []
+    for m in c.m { if !m.off { stay.push(m.sel.clone()) } }
+    c.apply_group(w, stay, now)
+}
+
+/// The paired receiver doesn't answer: does another take its place?
+priv fn Control.switch_receiver(mut c: Control, w: Board, now: u64) -> bool needs { Mac } {
+    // with no choice the first CAPS pairs. A group: only once nobody in it answers
+    if if c.group() { c.m.any({ m => m.state.answers() }) } else { !c.m[0].paired && c.m[0].sel.is_empty() } { return false }
+    if c.lost_at == 0 { c.lost_at = now }
+    let o: Vec<etad.switch.Seen> = []
+    let who: Vec<Peer> = []
+    for e in c.seen.list {
+        let (.Some(id), .Some(on)) = (e.id, e.on) else { continue }
+        if since(now, e.caps_at) > etad.switch.HEARD || e.standing == .Refused || !c.ports[on].open || !c.allowed(on) { continue }
+        if c.group() {
+            if c.m.any({ m => m.who.id == .Some(id) || chosen(m.sel, e.name, .Some(id)) }) { continue }
+        } else if if c.m[0].paired { c.m[0].who.id.is_none() || c.m[0].who.id == .Some(id) } else { chosen(c.m[0].sel, e.name, .Some(id)) } {
+            // it answers
+            c.lost_at = 0
+            return false
+        }
+        // over UDP an address has the group bit set
+        let a = e.mac
+        let ours = c.m[0].who.mac
+        a[0] |= 1
+        ours[0] |= 1
+        o.push(.{ same_addr: !c.group() && c.m[0].paired && a == ours, busy: e.busy, wifi: c.ports[on].wifi, used: c.known.find(id), since: e.since })
+        who.push(e.clone())
+    }
+    let at = if c.no_switch { o.find_index({ s => s.same_addr }) } else { etad.switch.pick(o, c.lost_at, now) }
+    let .Some(k) = at else { return false }
+    let p = who[k].clone()
+    let old = c.m[0].name.clone()
+    if c.no_switch && (old.is_empty() || p.name != old) {
+        // only ours, set up again: its address and its name [SPEC 11.1]
+        c.m[0].error = "another receiver answers at the paired one's address (${mac_text(p.mac)}): unpair, then pair again"
+        return false
+    }
+    let key = p.key()
+    let name = p.name.clone()
+    if old != name { for i in 0..c.m.len() { c.list_gone(i, now) } }
+    if c.group() {
+        let _ = save_group(key)
+        c.apply_group(w, [key.clone()], now)
+    } else {
+        c.pair_with(w, p, key, now)
+    }
+    // not new sound: another sender that got there first keeps it [SPEC 1.7]
+    c.m[0].yielded = true
+    if old != name {
+        // else the same receiver, set up again
+        c.switched_from = if old.is_empty() { "another receiver" } else { old.clone() }
+        c.switched_at = now
+    }
+    World.say("etad: ${if old.is_empty() { "the paired receiver" } else { old }} is gone; switched to $name")
+    true
+}
+
+// ---- ETA's defaults [SPEC 11.7] ----
+
+pub fn Control.ask_buffer(c: Control, us: u32) needs { Mac } {
+    let l = Letter.new(eta.msg.SET, c.epoch, 64)
+    let _ = try eta.proto.add_buffer(mut l.b, us)
+    c.send(0, l.sent())
+}
+
+pub fn Control.save_cycle(c: Control) -> bool needs { World } { World.save("cycle_us", std.bytes.of_str("${c.cycle}\n")) }
+
+priv fn ms(us: u32) -> str { short(us.to_f64() / 1000.0) }
+
+/// From the cable to Wi-Fi or back: ETA's defaults for it, before the next stream. True if they were asked for.
+priv fn Control.path_settings(mut c: Control, w: Board, now: u64) -> bool needs { Mac } {
+    let .Some(on) = c.m[0].on else { return false }
+    let was = c.path
+    let set = etad.switch.Setting { cycle_us: c.cycle, buffer_us: c.m[0].buffer }
+    let had = set.buffer_us
+    let change = etad.switch.path_step(mut c.path, c.ports[on].wifi, mut set, c.m[0].least)
+    c.cycle = set.cycle_us
+    let wifi = c.path == .Wifi
+    if c.path != was {
+        let _ = World.save("on_wifi", std.bytes.of_str(if wifi { "1\n" } else { "0\n" }))
+        // back on the cable: what the DAC's clock did there
+        if !wifi { c.clock_load(w) }
+    }
+    if !change { return false }
+    let _ = c.save_cycle()
+    c.m[0].only_500 = false
+    if set.buffer_us != had {
+        // twice: Wi-Fi may lose one
+        c.ask_buffer(set.buffer_us)
+        c.ask_buffer(set.buffer_us)
+    }
+    // its CAPS comes first
+    c.m[0].busy_until = now + 500 * MS
+    World.say("etad: the receiver is on ${if wifi { "Wi-Fi" } else { "the cable" }}: ETA's defaults for it, ${ms(set.buffer_us)} ms, ${ms(c.cycle)} ms")
+    true
+}
+
+/// The first stream to a new receiver failed: ETA's defaults for the next one, or back from them.
+priv fn Control.change_settings(mut c: Control, now: u64) needs { Mac } {
+    let undo = c.trial is .Undo { .. }
+    let set = etad.switch.Setting { cycle_us: c.cycle, buffer_us: c.m[0].buffer }
+    let had = set.buffer_us
+    if !c.trial.step(c.on_wifi(0), mut set, c.m[0].least) { return }
+    c.cycle = set.cycle_us
+    c.m[0].only_500 = false
+    if set.buffer_us != 0 && set.buffer_us != had { c.ask_buffer(set.buffer_us) }
+    c.m[0].busy_until = now + 500 * MS
+    if undo {
+        c.tell("ETA's default settings didn't help; yours are back", now)
+    } else {
+        World.say("etad: the first stream failed; trying ETA's defaults: ${ms(set.buffer_us)} ms, ${ms(c.cycle)} ms")
+    }
+}
+
+/// After FIRST_OK of a first stream: does the DAC play? True if not, and the stream was closed.
+priv fn Control.first_failed(mut c: Control, w: Board, now: u64) -> bool needs { Mac } {
+    let trying = c.trial is .On { .. }
+    if (!trying && c.trial != .Watch) || since(now, c.m[0].joined_at) < etad.switch.FIRST_OK { return false }
+    if !c.reported || !c.m[0].runs {
+        World.say("etad: the receiver doesn't play the stream")
+        c.trial.failed()
+        c.stop_stream(w, true, now)
+        return true
+    }
+    if trying {
+        let _ = c.save_cycle()
+        c.tell("Using ETA's default settings: ${ms(c.asked())} ms, ${ms(c.cycle)} ms", now)
+    }
+    c.trial = .Off
+    false
+}
+
+/// The buffer the first receiver asks for, us.
+pub fn Control.asked(c: Control) -> u32 { if c.m[0].buffer != 0 { c.m[0].buffer } else { LEVEL_US } }
+
+// ---- adapters ----
+
+/// A receiver that answers is reached over it.
+priv fn Control.in_use(c: Control, on: u64) -> bool { c.m.any { m => m.state.answers() && !m.off && m.on == .Some(on) } }
+
+/// Reading from an interface failed: it is gone. True: nobody needs it now, and it isn't read any more.
+pub fn Control.port_failed(mut c: Control, on: u64, why: i32) -> bool needs { World } {
+    let name = c.ports[on].name.clone()
+    if !c.in_use(on) || (c.songs && c.m[0].state == .Streaming) || c.updating() {
+        World.say("etad: $name: ${World.why(why)}; restarting once nothing plays")
+        c.dead = name
+        return true
+    }
+    World.say("etad: $name: ${World.why(why)}; exiting so launchd restarts us")
+    c.quit = .Some(1)
+    false
+}
+
+/// Interfaces are opened as root at the start, before the service gives root up, so one plugged in later, or out and in again, needs a restart.
+/// launchd does that within a second. It waits for a quiet moment, but for a cable that comes while we stream over Wi-Fi: worth a short break. It
+/// always waits for an update to end [SPEC 7.5]: nobody else would send the rest, or tell the receiver to keep it.
+priv fn Control.adapters(mut c: Control, now: u64) needs { World } {
+    if c.updating() { c.shown = now + 5 * SECOND }
+    if now < c.next_scan { return }
+    c.next_scan = now + 2 * SECOND
+    let cards = World.cards()
+    for card in cards {
+        let k = c.ports.find_index({ p => p.name == card.name })
+        if k is .Some(i) && !c.port_gone[i] { continue }
+        if c.pending.is_empty() { c.pending = "adapter ${card.name} ${if k.is_none() { "plugged in" } else { "plugged back in" }}" }
+        if !card.wifi && card.up { c.wired_new = true }
+    }
+    for k in 0..c.ports.len() {
+        let name = c.ports[k].name.clone()
+        if c.port_gone[k] || cards.any({ card => card.name == name }) { continue }
+        c.port_gone[k] = true
+        if c.pending.is_empty() { c.pending = "adapter $name removed" }
+    }
+    if !c.dead.is_empty() && c.pending.is_empty() { c.pending = "adapter ${c.dead} failed" }
+    if c.pending.is_empty() { return }
+    let busy = c.sp.live || c.m.any({ m => m.state is .Streaming | .Opening | .Probing | .Closing })
+    let to_cable = c.only.is_none() && c.on_wifi(0) && c.wired_new
+    // it plays on; at the next quiet moment
+    if now < c.shown || (busy && (c.songs || !to_cable)) { return }
+    World.say("etad: ${c.pending}; restarting to use the adapters as they are now")
+    c.quit = .Some(0)
+}
+
+// ---- streams ----
+
+/// How long a stream is kept once IO stopped: closing and opening it restarts the receiver's DAC. Receivers that joined by themselves change nothing.
+priv fn Control.hold_time(c: Control) -> u64 {
+    let n: u64 = 0
+    for m in c.m { if !m.off && !m.joined { n += 1 } }
+    if n > 1 { GROUP_FADE } else { eta.tuning.IO_HOLD_NS }
+}
+
+/// The clock's part of a stream that goes on.
+priv fn Control.clock_tick(mut c: Control, w: Board, now: u64) needs { etad.shm.Region } {
+    w.shm.set(.RateOffset, c.clock.tick(now).to_u64())
+    let u = w.underruns.load(.Acquire)
+    if u != c.dry {
+        // we ran dry: the same pause as when the receiver did
+        c.dry = u
+        c.clock.underrun()
+    }
+}
+
+/// Only silence for SILENCE_RELEASE: an idle Mac lets go.
+priv fn Control.only_silence(c: Control, now: u64) -> bool needs { World } {
+    if c.last_sound != 0 && since(now, c.last_sound) <= SILENCE_RELEASE { return false }
+    World.say("etad: only silence for 5 s; giving the receiver${if c.group() { "s" } else { "" }} back until sound returns")
+    true
+}
+
+/// The cycle starts for every member that answered.
+priv fn Control.start_group(mut c: Control, w: Board, now: u64) needs { Mac } {
+    c.clock = eta.clock.Clock.new(c.sp.rate, c.saved_ppb, c.saved_integral)
+    c.sp.live = true
+    // left from a short stop while one receiver played
+    c.sp.hold = false
+    c.sp.epoch = c.sp.epoch.wrapping_add(1)
+    c.stream_start = now
+    c.dry = w.underruns.load(.Acquire)
+    c.first_ok = 0
+    c.grown_at = 0
+    // those were times in the last stream
+    for m in mut c.m { m.sync.rest() }
+    c.leader = c.pick_leader()
+    c.level = c.group_buffer()
+    let l = c.leader ?? 0
+    // the leader starts at its own level: a larger one begins as silence, before the first sound
+    let own = if c.m[l].buffer != 0 { c.m[l].buffer } else { LEVEL_US }
+    c.sp.lead = if c.level > own.saturating_add(etad.switch.GROW_MIN_US) { (c.sp.rate.to_u64() * c.level.to_u64() / 1_000_000).to_u32() } else { 0 }
+    c.set_level(w)
+    c.publish(w)
+    c.show_link(w)
+    World.say("etad: group streaming: wire ${c.sp.format()}; ${c.leader_name(l)} leads the clock")
+}
+
+/// The group's stream, its other members and SYNC [SPEC 11.4].
+priv fn Control.group_tick(mut c: Control, w: Board, want: bool, held: bool, sound: bool, now: u64) needs { Mac } {
+    if c.sp.live {
+        if held != c.sp.hold {
+            c.sp.hold = held
+            c.publish(w)
+        }
+        // a new format: the members open again
+        if (!want && !held) || c.only_silence(now) || device_format(w).epoch != c.opened {
+            c.stop_stream(w, true, now)
+        } else {
+            c.clock_tick(w, now)
+            if c.group_buffer() > c.level.saturating_add(etad.switch.GROW_MIN_US) && w.started.load(.Acquire) == c.sp.epoch {
+                c.grow(w, now)
+                c.group_sync(w, now)
+                c.publish(w)
+            }
+        }
+    } else {
+        let waits = false
+        let starting = false
+        for i in 0..c.m.len() {
+            if c.in_stream(i) { waits = true }
+            if c.m[i].state is .Probing | .Opening { starting = true }
+        }
+        if waits && !want {
+            c.stop_stream(w, true, now)
+        } else if waits && (!starting || since(now, c.first_ok) > GROUP_WAIT) {
+            c.start_group(w, now)
+        }
+    }
+    let looking = false
+    for i in 1..c.m.len() { if c.m[i].state == .Discovering && !c.m[i].off { looking = true } }
+    if looking && now >= c.group_hello {
+        // one for everyone who is still looked for
+        c.ask_all()
+        c.group_hello = now + SECOND
+    }
+    for i in 1..c.m.len() {
+        if c.m[i].off && c.m[i].state != .Closing { continue }
+        if c.m[i].state == .Fault && c.m[i].paired && now >= c.m[i].next_hello {
+            c.say_hello(i)
+            c.m[i].next_hello = now + SECOND
+        }
+        if c.m[i].state == .Ready { c.ready_tick(w, i, want && sound && !c.songs_held(w), now) } else { c.retry(w, i, now) }
+        c.silence(w, i, now)
+    }
+    if c.sp.live && now >= c.next_sync { c.group_sync(w, now) }
+}
+
+/// `open`: there is sound to play.
+priv fn Control.ready_tick(mut c: Control, w: Board, i: u64, open: bool, now: u64) needs { Mac } {
+    let m = c.m[i]
+    if !open || m.caps.is_empty() || now < m.busy_until { return }
+    // it plays from another sender. Our own last stream, still open there after a dropout, is no reason to wait
+    let reports = if i == 0 { c.reported } else { m.armed }
+    if reports && m.says == eta.state.STREAMING && m.says_gen != m.gen && since(now, c.sound_since) < TAKEOVER_SOUND { return }
+    if m.size == 0 { c.probe(w, i, now) } else { let _ = c.open(w, i, now) }
+}
+
+/// PROBING, OPENING and CLOSING: sent again, or given up.
+priv fn Control.retry(mut c: Control, w: Board, i: u64, now: u64) needs { Mac } {
+    let st = c.m[i].state
+    if !(st is .Probing | .Opening | .Closing) || now < c.m[i].timer { return }
+    let n = c.m[i].tries
+    c.m[i].tries = n.saturating_add(1)
+    match st {
+        .Probing => if n < 3 { c.send_probe(i, now) } else { c.probe_failed(w, i, now) }
+        .Opening => {
+            if n < 5 {
+                c.send_open(w, i, now)
+                return
+            }
+            World.say("${c.tag(i)}no OPEN_OK after 5 tries")
+            if !c.group() { c.trial.failed() }
+            c.go(w, i, .Fault)
+            let _ = c.count_failure(w, i, false, now)
+        }
+        _ => {
+            if i != 0 && n >= 25 {
+                World.say("${c.tag(i)}never reported IDLE after CLOSE")
+                c.go(w, i, .Fault)
+                return
+            }
+            c.send_close(i, now)
+        }
+    }
+}
+
+/// No STATUS for too long. None is expected while its DAC opens: T_OPEN ends that state [SPEC 12.3].
+priv fn Control.silence(mut c: Control, w: Board, i: u64, now: u64) needs { Mac } {
+    let st = c.m[i].state
+    if st == .Opening { c.m[i].last_status = now }
+    if !st.answers() || !c.m[i].armed || since(now, c.m[i].last_status) <= eta.tuning.STATUS_TIMEOUT_NS { return }
+    World.say("${c.tag(i)}no STATUS for 500 ms; last packet ${since(now, c.m[i].epochs.heard) / MS} ms ago")
+    c.leave(w, i, .Fault, now)
+    c.m[i].next_hello = now
+    let _ = c.count_failure(w, i, false, now)
+}
+
+/// On Wi-Fi: is the cable back?
+priv fn Control.look_for_cable(mut c: Control, now: u64) needs { Mac } {
+    if !c.upgrade_wanted() || now < c.m[0].next_hello { return }
+    c.ask_wired()
+    c.m[0].next_hello = now + 2 * SECOND
+}
+
+priv fn Control.first_looks(mut c: Control, w: Board, now: u64) needs { Mac } {
+    if c.m[0].state == .Fault && c.only.is_none() && c.m[0].on is .Some(on) && (!c.ports[on].open || !c.has_link(on)) {
+        // a path without a link is dead: look again
+        World.say("etad: ${c.ports[on].name} lost its link; looking for the receiver on the other networks")
+        World.hear(on, .None)
+        c.pin(w, .None)
+        c.go(w, 0, .Discovering)
+        c.m[0].next_hello = 0
+    }
+    if now < c.m[0].next_hello { return }
+    // it restarts for its update, or plays songs that it has stored: not gone
+    let away = c.updating() || (c.songs && now < w.songs.with({ mut s => s.until() }))
+    if !away && c.switch_receiver(w, now) { return }
+    c.lost = c.lost.saturating_add(1)
+    c.say_hello(0)
+    c.m[0].next_hello = now + SECOND
+}
+
+priv fn Control.first_ready(mut c: Control, w: Board, open: bool, now: u64) needs { Mac } {
+    // it came back; the user turns it on again [SPEC 11.6]
+    if c.m[0].off { return }
+    if !c.group() {
+        if c.trial is .Want | .Undo { .. } {
+            c.change_settings(now)
+            return
+        }
+        if c.path_settings(w, now) { return }
+    }
+    c.look_for_cable(now)
+    if c.songs && c.songs_wait == 0 {
+        // the report that says where the DAC stopped comes 10 times a second
+        c.songs_wait = now + 2 * SECOND
+    } else if c.songs && now >= c.songs_wait {
+        w.songs.with { mut s => s.finish(LAST) }
+    }
+    c.ready_tick(w, 0, open && !c.songs_held(w), now)
+}
+
+/// The one receiver's stream.
+priv fn Control.stream_tick(mut c: Control, w: Board, want: bool, held: bool, now: u64) needs { Mac } {
+    if c.first_failed(w, now) { return }
+    if c.songs && (!w.play.is_active() || !want) {
+        c.stop_stream(w, true, now)
+        return
+    }
+    if held != c.sp.hold {
+        c.sp.hold = held
+        c.publish(w)
+    }
+    if (!want && !held) || c.only_silence(now) {
+        c.stop_stream(w, true, now)
+    } else if device_format(w).epoch != c.opened {
+        // a new generation
+        c.stop_stream(w, true, now)
+        if !c.open(w, 0, now) { c.go(w, 0, .Ready) }
+    } else if !c.songs {
+        c.clock_tick(w, now)
+    }
+}
+
+pub fn Control.tick(mut c: Control, w: Board, now: u64) needs { Mac } {
+    c.update_pump(now)
+    c.switch_tick(now)
+    c.gone_tick(w, now)
+    let want = c.wants_stream(w, now)
+    let plays = if c.group() { c.sp.live } else { c.m[0].state == .Streaming }
+    let held = !want && plays && (if c.update.active() {
+        // what plays fades out before an update
+        now < c.update.rest
+    } else if c.switching.active() {
+        now < c.switching.rest
+    } else {
+        c.mode != .Standby && !w.play.is_active() && since(now, c.want_at) < c.hold_time()
+    })
+    if want {
+        c.want_at = now
+        c.listen(w, now)
+    } else if !held {
+        // the next start is new sound
+        c.last_sound = 0
+    }
+    if c.last_sound == 0 || since(now, c.last_sound) > QUIET_ANEW { for m in mut c.m { m.yielded = false } }
+    let sound = c.last_sound != 0 && since(now, c.last_sound) < 200 * MS
+    if c.group() { c.group_tick(w, want, held, sound, now) }
+    match c.m[0].state {
+        .Discovering | .Fault => c.first_looks(w, now)
+        .Ready => c.first_ready(w, want && sound, now)
+        .Streaming => {
+            c.look_for_cable(now)
+            if !c.group() { c.stream_tick(w, want, held, now) }
+        }
+        _ => c.retry(w, 0, now)
+    }
+    if c.songs && c.m[0].state == .Streaming && now < w.songs.with({ mut s => s.until() }) {
+        // it plays what it has stored; asked once a second [SPEC 10.4]
+        if since(now, c.m[0].last_status) > eta.tuning.STATUS_TIMEOUT_NS && now >= c.m[0].next_hello {
+            c.say_hello(0)
+            c.m[0].next_hello = now + SECOND
+        }
+    } else {
+        c.silence(w, 0, now)
+    }
+    if c.feed_at != 0 && now >= c.feed_at {
+        // nobody moves the slider any more: a song stored in the receiver is sent again
+        c.feed_at = 0
+        let p = w.playing(now)
+        if p.active && p.feedable() && w.songs.with({ mut s => s.on && !s.over }) { w.play.play_again() }
+    }
+    // last: between two songs the next stream is opening by now, and that is no quiet moment
+    c.adapters(now)
+}
+
+/// Until the next tick, ms. Priority is always ready; else, while nothing plays, new sound waits this long.
+pub fn Control.period(c: Control) -> u64 {
+    let busy = c.sp.live || c.first_ok != 0 || c.updating() || c.m.any({ m => m.state is .Probing | .Opening | .Streaming | .Closing })
+    if busy || c.mode == .Priority { 2 } else if c.mode == .Standby { 250 } else { 50 }
+}

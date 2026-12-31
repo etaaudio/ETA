@@ -1,0 +1,21 @@
+namespace player.text
+
+test "case and accents" {
+    assert same("Ångström Études") == same("ångstro\u{308}m e\u{301}tudes") && same("Etude") != same("Étude")
+    assert same("ΔΈΛΤΑ") == same("δέλτα") && same("ЙОД") == same("и\u{306}од") && same("STRASSE") != same("straße")
+    // two marks in either order, a letter with two, and Korean
+    assert same("a\u{323}\u{302}") == same("a\u{302}\u{323}") && same("ậ") == same("a\u{302}\u{323}") && same("한국") == same("\u{1112}\u{1161}\u{11ab}\u{1100}\u{116e}\u{11a8}")
+    assert lower("İI") == "i\u{307}i" && same("") == ""
+}
+
+test "plain and natural: as one types it, and as the Finder sorts" {
+    let same: Vec<(str, str)> = [
+        ("BLO\u{308}MA", "bloma"), ("Só", "so"), ("각", "각"), ("\u{1100}\u{1161}\u{11a8}", "각"), ("Straße", "strasse"), ("Ｏdａlys：", "odalys:"), ("ｶﾞｷﾞ", "ガギ"), ("か\u{3099}", "が")
+        ("Ёлка", "елка"), ("ΆΣ ς", "ασ σ"), ("Łódź", "łodz"), ("Cafe\u{301}\u{323}s", "cafes"), ("हिन्दी", "हिन्दी"), ("", ""), ("A\u{A0}b", "a\u{A0}b"), ("İ", "i")
+    ]
+    for x in same { assert plain(x.0) == x.1 && plain(x.1) == x.1 }
+    assert together("e\u{323}\u{302}") == "ệ" && together("ệ") == "ệ" && together("a\u{302}\u{323}b\u{301}") == "ậb\u{301}" && together("\u{301}a") == "\u{301}a"
+    let row: Vec<str> = ["/m/A b/1", "/m/a-b/1", "/m/a/2", "/m/a/10", "/m/a/010b", "/m/a1/1", "/m/ä1/1", "/m/ab/1", "/m/B/1", "/m/ü/1"]
+    for i in 0..row.len() { for j in 0..row.len() { assert natural(row[i], row[j]) == i.cmp(j) } }
+    assert order("e\u{301}", "é") == .Equal && order("Z", "a") == .Less
+}

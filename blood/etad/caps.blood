@@ -1,0 +1,38 @@
+/// A receiver's formats as the Mac's sound device offers them.
+namespace etad
+
+/// The driver's own number for each ([[Shm]]).
+pub fn phys_code(p: eta.format.Phys) -> u32 {
+    match p { .S16 => 0, .S24Packed => 1, .S24 => 2, .S32 => 3, .F32 => 4, .Dsd32 => 5 }
+}
+
+pub fn phys_from(code: u32) -> Option<eta.format.Phys> {
+    match code { 0 => .Some(.S16), 1 => .Some(.S24Packed), 2 => .Some(.S24), 3 => .Some(.S32), 4 => .Some(.F32), 5 => .Some(.Dsd32), _ => .None }
+}
+
+/// What the device offers.
+@derive(Copy, Eq, Show)
+pub struct Offered {
+    pub phys: eta.format.Phys
+    pub rate: u32
+}
+
+const OFFER: [eta.format.Phys; 5] = [.S16, .S24Packed, .S24, .S32, .F32]
+const OFFERS_MAX: u64 = 64
+
+/// Every format and rate that the wire can carry without loss, and float, by rate.
+pub fn offers(caps: [eta.format.Cap]) -> Vec<Offered> {
+    let rates: Vec<u32> = []
+    for c in caps {
+        // ponytail: DSD is ETA's own player's, no app plays it to a sound device
+        if !(c.format is .DsdBe | .DsdLe) && !rates.contains(c.rate) { rates.push(c.rate) }
+    }
+    rates.sort()
+    let o: Vec<Offered> = []
+    for rate in rates {
+        for phys in OFFER {
+            if o.len() < OFFERS_MAX && eta.format.choose(phys, rate, caps).is_some() { o.push(.{ phys, rate }) }
+        }
+    }
+    o
+}

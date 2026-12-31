@@ -38,6 +38,8 @@ pub struct Sortable {
     /// As in [[library.tags.Tags]].
     pub year: u32 = 0
     pub day: u32 = 0
+    /// [[filed]] of the artist's name in plain text, what `.Artist` goes by.
+    pub filed: str = ""
 }
 
 priv fn tempo(s: Sortable) -> f64 { if s.bpm > 0.0 { s.bpm } else { std.f64.INFINITY } }
@@ -59,7 +61,7 @@ pub fn compare(order: Order, a: Sortable, b: Sortable) -> Ordering {
         .Genre => genre(a, b).then(std.f64.round(a.place * 1e4).cmp(std.f64.round(b.place * 1e4)))
         .Both => genre(a, b).then(b.worth.cmp(a.worth))
         .Format => b.worth.cmp(a.worth)
-        .Artist => a.artist.is_empty().cmp(b.artist.is_empty()).then(filed(a.artist).cmp(filed(b.artist)))
+        .Artist => a.filed.is_empty().cmp(b.filed.is_empty()).then(a.filed.cmp(b.filed))
         .Date => date(a).cmp(date(b))
     }
     if main != .Equal { return main }

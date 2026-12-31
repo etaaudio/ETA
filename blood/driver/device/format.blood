@@ -1,0 +1,85 @@
+/// How the samples of a stream lie in the ring, and Apple's words for it.
+namespace driver.device
+
+// etad's codes, as in eta.format; stereo, little-endian
+const S16: u32 = 0
+const S24_IN_3: u32 = 1
+/// In the low three of four bytes.
+const S24_IN_4: u32 = 2
+const S32: u32 = 3
+pub const F32: u32 = 4
+
+/// One that the device offers, as the shared memory has it: the code in the lowest byte, the rate in the upper half. Whatever stands there is kept:
+/// 2.8.1 takes a code it doesn't know for float, and offers it.
+@derive(Copy, Eq, Show)
+pub struct Format { pub raw: u64 }
+
+pub fn Format.new(phys: u32, rate: u32) -> Format { .{ raw: rate.to_u64() << 32 | phys.to_u64() } }
+pub fn Format.phys(f: Format) -> u32 { (f.raw & 0xFF).to_u32() }
+pub fn Format.rate(f: Format) -> u32 { (f.raw >> 32).to_u32() }
+
+pub fn frame_bytes(phys: u32) -> u32 {
+    match phys {
+        S16 => 4
+        S24_IN_3 => 6
+        _ => 8
+    }
+}
+
+const RING_MS: u64 = 250
+
+/// Frames of the ring in use: one lap of the timeline.
+pub fn ring_frames(phys: u32, rate: u32) -> u32 {
+    std.num.min(rate.to_u64() * RING_MS / 1000, etad.shm.RING_BYTES / frame_bytes(phys).to_u64()).to_u32()
+}
+
+/// Apple's AudioStreamBasicDescription.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Description {
+    pub rate: f64
+    pub kind: u32
+    pub flags: u32
+    pub packet_bytes: u32
+    pub packet_frames: u32
+    pub frame_bytes: u32
+    pub channels: u32
+    pub bits: u32
+    pub spare: u32
+}
+
+/// It can be mixed, like Apple's own DACs: most players write float whatever the format says, and the Mac turns it into this one. Exclusive use
+/// made their floats land in the ring as integers, which is loud noise, and locked every other app out. Float to 16 or 24 bits is exact at full volume.
+pub fn Description.of(phys: u32, rate: u32) -> Description {
+    let (bits, flags) = match phys {
+        S16 => (16u32, IS_SIGNED | IS_PACKED)
+        S24_IN_3 => (24u32, IS_SIGNED | IS_PACKED)
+        S24_IN_4 => (24u32, IS_SIGNED)
+        S32 => (32u32, IS_SIGNED | IS_PACKED)
+        _ => (32u32, IS_FLOAT | IS_PACKED)
+    }
+    let bytes = frame_bytes(phys)
+    .{ rate: rate.to_f64(), kind: LINEAR_PCM, flags, packet_bytes: bytes, packet_frames: 1, frame_bytes: bytes, channels: 2, bits, spare: 0 }
+}
+
+pub fn Description.read(b: [u8; 40]) -> Description {
+    let w: [u32; 8] = [0; 8]
+    for i in 0..8u64 { w[i] = std.bytes.load_u32_le(b, 8 + 4 * i) }
+    let rate = std.f64.from_bits(std.bytes.load_u64_le(b, 0))
+    .{ rate, kind: w[0], flags: w[1], packet_bytes: w[2], packet_frames: w[3], frame_bytes: w[4], channels: w[5], bits: w[6], spare: w[7] }
+}
+
+/// The code of what a client describes.
+pub fn Description.phys(d: Description) -> Option<u32> {
+    if d.kind != LINEAR_PCM || d.channels != 2 || d.flags & IS_BIG_ENDIAN != 0 { return .None }
+    if d.flags & IS_FLOAT != 0 { return if d.bits == 32 { .Some(F32) } else { .None } }
+    if d.flags & IS_SIGNED == 0 { return .None }
+    match (d.bits, d.frame_bytes) {
+        (16, _) => .Some(S16)
+        (32, _) => .Some(S32)
+        (24, 6) => .Some(S24_IN_3)
+        // samples in the upper three bytes would lose the topmost
+        (24, 8) => if d.flags & IS_ALIGNED_HIGH == 0 { .Some(S24_IN_4) } else { .None }
+        _ => .None
+    }
+}

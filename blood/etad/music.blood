@@ -1,0 +1,253 @@
+/// A song as `eta play` reads it: whole numbers at the file's own depth and rate, the original samples. eta.decode reads FLAC, WAV, AIFF, DSF and
+/// DFF. What it refuses goes to the Mac's own decoder: Apple Lossless, CAF, one channel (which plays on both sides), and MP3, AAC and float, which
+/// come out as 24 bits and aren't bit-perfect. A file is read into memory first, so nothing that plays waits for a disk; a DSD file that doesn't
+/// fit there comes piece by piece. A pipe in place of a file is live sound, such as a radio station that ETA Player decodes.
+namespace etad
+
+const NO_FILE: str = "can't read the file into memory"
+/// No song is as large; a file can say so all the same.
+const MOST: u64 = 1 << 36
+const FILE_TYPE: u16 = 0o170000
+const FIFO: u16 = 0o010000
+/// How a WMA file begins.
+const WMA: [u8; 8] = [0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11]
+
+/// What the Mac's decoder makes of a file.
+@derive(Copy)
+pub struct Coded {
+    /// For the calls after it.
+    pub handle: u64
+    pub phys: eta.format.Phys
+    pub rate: u32
+    /// 0: not known.
+    pub frames: u64
+    /// Whole numbers in the file, and not lossy.
+    pub exact: bool
+    pub lossy: bool
+}
+
+pub shareable service Codec {
+    /// Takes the whole file. Or why it can't be played.
+    fn open(move file: Vec<u8>) -> Result<Coded, str>
+    /// Fewer frames only at the end.
+    fn read(handle: u64, mut out: [u8], frames: u32) -> u32
+    fn seek(handle: u64, frame: u64) -> bool
+    fn close(handle: u64)
+    /// Bytes of memory that programs can get now, without anything being swapped out.
+    fn room() -> u64
+}
+
+/// One of the three is there. A Vec of one, as what is in an enum can't be changed where it is.
+pub linear struct Music {
+    pub phys: eta.format.Phys
+    pub rate: u32
+    pub frames: u64
+    pub exact: bool
+    /// It goes out at a multiple of its rate ([[etad.up]]).
+    pub lossy: bool
+    priv file: Vec<eta.decode.Decoder>
+    priv live: Vec<Live>
+    priv coded: Option<Coded>
+}
+
+pub linear enum Opened {
+    Yes(Music)
+    No(str)
+    /// A pipe: [[open_live]], when its turn comes.
+    Live
+    /// Nobody has tried yet.
+    Not
+}
+
+priv fn of_file(move d: eta.decode.Decoder) -> Music {
+    let m = Music { phys: d.phys, rate: d.rate, frames: d.frames, exact: true, lossy: false, file: Vec.new_linear<eta.decode.Decoder>(), live: Vec.new_linear<Live>(), coded: .None }
+    m.file.push_linear(move d)
+    m
+}
+
+priv fn of_coded(c: Coded) -> Music {
+    Music {
+        phys: c.phys, rate: c.rate, frames: c.frames, exact: c.exact, lossy: c.lossy, file: Vec.new_linear<eta.decode.Decoder>(), live: Vec.new_linear<Live>(), coded: .Some(c)
+    }
+}
+
+/// A second hold on the file, so that it can be opened again later.
+priv fn copy_of(file: i32) -> Option<std.os.Fd> needs { std.os.Libc } {
+    // F_DUPFD_CLOEXEC
+    let copy = if std.os.target() is .MacOs { 67 } else { 1030 }
+    let .Ok(fd) = try std.os.Libc.fcntl(file, copy, 0) else { return .None }
+    .Some(std.os.from_raw(fd))
+}
+
+/// `file` stays open. `parts`: a DSD file may come piece by piece.
+pub fn open_song(file: Option<i32>, parts: bool, quit: () -> bool) -> Opened needs { Codec, std.os.Libc, std.sys.Fs, std.sys.Threads } {
+    let .Some(f) = file else { return .No(NO_FILE) }
+    let .Some(fd) = copy_of(f) else { return .No(NO_FILE) }
+    let mode = if (try std.sys.Fs.stat_fd(fd)) is .Ok(st) { st.mode } else { 0 }
+    if mode & FILE_TYPE == FIFO {
+        std.sys.close_quiet(move fd)
+        return .Live
+    }
+    if parts {
+        match move eta.decode.open_part(move fd, .{ room: Codec.room() }, quit) {
+            .Ok(d) => return .Yes(of_file(move d))
+            .Err(back) => fd = move back
+        }
+    }
+    let all = read_all(fd, quit)
+    std.sys.close_quiet(move fd)
+    let .Some(ram) = all else { return .No(NO_FILE) }
+    decode(move ram)
+}
+
+/// In pieces: a DSD song on a NAS takes seconds, and a stop doesn't wait for it.
+pub fn read_all(fd: std.os.Fd, quit: () -> bool) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let size = std.sys.Fs.size(fd) ?? 0
+    if size == 0 || size > MOST { return .None }
+    let b = std.bytes.Bytes.with_capacity(size)
+    while b.len() < size {
+        if quit() { return .None }
+        let n = std.sys.Fs.read_at(fd, b.len(), std.num.min(size - b.len(), 1 << 20), mut b) ?? 0
+        if n == 0 { return .None }
+    }
+    .Some(b.into_vec())
+}
+
+priv fn decode(move file: Vec<u8>) -> Opened needs { Codec } {
+    match try eta.decode.check(file) {
+        .Ok(_) => {
+            return match move (try eta.decode.open(move file)) { .Ok(d) => .Yes(of_file(move d)), .Err(e) => .No(e.why) }
+        }
+        .Err(e) => if eta.decode.sniff(file) is .Some(.Dsf | .Dff) { return .No(e.why) }
+    }
+    // WMA: `eta.wma.open(move file)` goes here, when that package is merged: S24Packed, lossy, one channel on both sides, frames as it says.
+    if file.view_of().starts_with(WMA) { return .No("not an audio file macOS can read") }
+    match Codec.open(move file) { .Ok(c) => .Yes(of_coded(c)), .Err(why) => .No(why) }
+}
+
+/// Fewer frames only at the end.
+pub fn Music.read(mut m: Music, mut out: [u8], frames: u32) -> u32 needs { Codec, std.sys.Fs } {
+    if m.coded is .Some(c) { return Codec.read(c.handle, mut out, frames) }
+    if m.live.len_linear() != 0 { return m.live[0].read(mut out, frames) }
+    m.file[0].read(mut out, frames)
+}
+
+pub fn Music.seek(mut m: Music, frame: u64) -> bool needs { Codec } {
+    if m.coded is .Some(c) { return Codec.seek(c.handle, frame) }
+    m.file.len_linear() != 0 && m.file[0].seek(frame)
+}
+
+/// Frames that are loaded; `std.u32.MAX`: all of them.
+pub fn Music.ready(m: Music) -> u32 { if m.file.len_linear() != 0 { m.file[0].ready() } else { std.u32.MAX } }
+
+/// No length, no seeking, and nothing to send ahead.
+pub fn Music.is_live(m: Music) -> bool { m.live.len_linear() != 0 }
+
+/// A DSD song as DoP from now on.
+pub fn Music.set_dop(mut m: Music) {
+    m.file[0].set_dop()
+    m.phys = m.file[0].phys
+    m.rate = m.file[0].rate
+    m.frames = m.file[0].frames
+}
+
+/// A DSD song as PCM from now on. False: not at that rate.
+pub fn Music.set_pcm(mut m: Music, phys: eta.format.Phys, rate: u32, dither: bool) -> bool {
+    if !m.file[0].set_pcm(phys, rate, dither) { return false }
+    m.phys = m.file[0].phys
+    m.rate = m.file[0].rate
+    m.frames = m.file[0].frames
+    m.exact = false
+    true
+}
+
+/// The thread that loaded it piece by piece can still hang in a read: it goes to `loaders`, to be joined once it has ended.
+pub fn Music.close(move m: Music, mut loaders: Vec<std.sys.Thread<()>>) needs { Codec, std.sys.Fs } {
+    let Music { file, live, coded, .. } = move m
+    if coded is .Some(c) { Codec.close(c.handle) }
+    live.drain_with { move l => l.close() }
+    file.drain_with { move d => if d.close() is .Some(t) { loaders.push_linear(move t) } }
+}
+
+// ---- live sound ----
+
+/// "ETALIVE1", the rate, the bits (16 or 24), 1 for the source's own bits, 2 zeros.
+const HEAD: u64 = 16
+
+/// PCM from a pipe, until it is closed. Where nothing comes there is silence.
+priv linear struct Live {
+    fd: std.os.Fd
+    /// From `at` on: what has come and isn't played.
+    b: std.bytes.Bytes
+    at: u64
+    frame: u64
+    /// Bytes to keep: 4 s.
+    most: u64
+    /// Bytes that must be there before it goes on after a gap: half a second.
+    least: u64
+    gap: bool
+    over: bool
+}
+
+/// Waits up to 5 s: the sender may have to open its end first.
+pub fn open_live(file: Option<i32>, quit: () -> bool) -> Opened needs { std.os.Libc, std.sys.Fs, Stage } {
+    let .Some(f) = file else { return .No(NO_FILE) }
+    let .Some(fd) = copy_of(f) else { return .No(NO_FILE) }
+    let b = std.bytes.Bytes.new()
+    let _ = (try std.os.set_nonblocking(fd)).is_ok()
+    // the sender has opened its end, or never will
+    let there = false
+    for _ in 0..500 {
+        if quit() { break }
+        // It has no name to open it by. Asked before the read: ETA Player removes the name once it has opened it.
+        if (try std.sys.Fs.stat_fd(fd)) is .Ok(st) && st.nlink == 0 { there = true }
+        let got = try std.sys.Fs.read_some(fd, mut b)
+        if b.len() >= HEAD { break }
+        // it has closed its end
+        if got is .Ok(0) { if there { break } } else { there = true }
+        Stage.nap(10_000)
+    }
+    let h = b.view_of()
+    let rate = if h.len() < HEAD { 0 } else { std.bytes.load_u32_le(h, 8) }
+    if !h.starts_with("ETALIVE1") || rate < 8000 || rate > 384_000 || !(h[12] is 16 | 24) {
+        std.sys.close_quiet(move fd)
+        return .No("not live sound")
+    }
+    let phys: eta.format.Phys = if h[12] == 16 { .S16 } else { .S24Packed }
+    let exact = h[13] != 0
+    let frame = phys.frame_bytes()
+    let second = rate.to_u64() * frame
+    let l = Live { fd: move fd, b, at: HEAD, frame, most: 4 * second, least: second / 2, gap: true, over: false }
+    let m = Music { phys, rate, frames: 0, exact, lossy: false, file: Vec.new_linear<eta.decode.Decoder>(), live: Vec.new_linear<Live>(), coded: .None }
+    m.live.push_linear(move l)
+    .Yes(move m)
+}
+
+/// Never waits: this thread also keeps the output fed.
+priv fn Live.read(mut l: Live, mut out: [u8], frames: u32) -> u32 needs { std.sys.Fs } {
+    while !l.over && l.b.len() - l.at < l.most {
+        match try std.sys.Fs.read_some(l.fd, mut l.b) {
+            .Ok(n) => l.over = n == 0
+            .Err(_) => break
+        }
+    }
+    let have = l.b.len() - l.at
+    if have >= l.least || l.over { l.gap = false }
+    let want = frames.to_u64() * l.frame
+    let done = if l.gap { 0 } else { std.num.min(have, want) / l.frame * l.frame }
+    let _ = std.slice.copy_bytes(mut out[..done], l.b.view_of()[l.at..l.at + done])
+    l.at += done
+    if l.at >= l.most {
+        l.b = std.bytes.Bytes.from_vec(l.b.view_of()[l.at..].to_vec())
+        l.at = 0
+    }
+    if done == want || l.over { return (done / l.frame).to_u32() }
+    std.slice.fill(mut out[done..want], 0u8)
+    l.gap = true
+    frames
+}
+
+priv fn Live.close(move l: Live) needs { std.sys.Fs } {
+    let Live { fd, .. } = move l
+    std.sys.close_quiet(move fd)
+}

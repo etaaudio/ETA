@@ -1,0 +1,341 @@
+/// The cases of 2.8.1's eta-library/tests/library_test.swift, "albums with the same cover are one", with the same answers.
+namespace player.together
+
+/// An album in a folder of /m, its songs numbered from `from`, the first 200 s long and each a second longer.
+struct On {
+    dir: str
+    title: str
+    songs: Vec<str>
+    format: Option<library.sound.Sound> = .Some(cd())
+    artist: str = "Odalys"
+    look: Option<player.album.Look> = first()
+    from: i64 = 1
+    longer: f64 = 0.0
+}
+fn cd() -> library.sound.Sound { .{ kind: "FLAC", rate: 44_100, bits: 16 } }
+fn hires() -> library.sound.Sound { .{ kind: "FLAC", rate: 96_000, bits: 24 } }
+fn dsd() -> library.sound.Sound { .{ kind: "DSF", rate: 2_822_400, bits: 1 } }
+
+fn pic(n: u64, off: u64 = 0) -> Vec<u8> {
+    Vec.from_fn(432, { i =>
+        let v = (i * n * 37 + n * 90) % 200
+        (if i == 7 { v + off } else { v }).to_u8()
+    })
+}
+fn look(move small: Vec<u8>) -> player.album.Look { .{ light: 0.5, small: .Some(move small) } }
+
+fn first() -> Option<player.album.Look> { .Some(look(pic(1))) }
+
+/// Titles of songs from "A" to "D", or with something behind each.
+fn four(more: str = "") -> Vec<str> { ["A$more", "B$more", "C$more", "D$more"] }
+fn two() -> Vec<str> { ["P", "Q", "R", "S"] }
+
+struct Folder {
+    songs: Vec<player.album.Song>
+    look: Option<player.album.Look> = .None
+}
+fn on(o: On) -> Folder {
+    let all: Vec<player.album.Song> = []
+    for i in 0..o.songs.len() {
+        let n = o.from + i.to_i64()
+        all.push(.{ path: "/m/${o.dir}/$n", title: o.songs[i].clone(), artist: o.artist.clone(), album: o.title.clone(), track: .Some(n), seconds: 200.0 + i.to_f64() + o.longer, format: o.format.clone() })
+    }
+    Folder { songs: move all, look: o.look.clone() }
+}
+
+struct Got {
+    s: player.album.Songs
+    parts: Vec<player.album.Album>
+    albums: Vec<player.album.Album>
+    home: Map<str, str>
+}
+fn together(all: [On], editions: bool = true, away: str = "-") -> Got { joined([on(o) for o in all], editions, away) }
+fn joined(all: [Folder], editions: bool = true, away: str = "-") -> Got {
+    let songs: Vec<player.album.Song> = []
+    let looks: Map<str, player.album.Look> = Map.new()
+    for x in all {
+        if x.look is .Some(l) { looks.insert(x.songs[0].album_id(), l.clone()) }
+        songs.append_cloned(x.songs)
+    }
+    let s = player.album.Songs.of(move songs)
+    let parts = player.album.gather(s, looks)
+    let shelf = of(s, parts, editions, { a => a.id.starts_with(away) })
+    let row = shelf.albums.clone()
+    row.sort_by({ a, b => a.id.cmp(b.id) })
+    Got { s: move s, parts: move parts, albums: move row, home: shelf.home.clone() }
+}
+
+fn Got.titles(g: Got, i: u64 = 0) -> str { std.text.join([g.s.get(n).title.clone() for n in g.albums[i].songs], " ") }
+fn Got.names(g: Got) -> str {
+    let all = [a.title.clone() for a in g.albums]
+    all.sort()
+    std.text.join(all, "/")
+}
+fn Got.from(g: Got) -> Vec<u64> { g.albums[0].versions.clone() }
+/// It is one album, with these versions.
+fn Got.is(g: Got, name: str, from: Vec<u64>) -> bool { g.names() == name && g.from() == from }
+fn Got.heading(g: Got, i: u64) -> str { g.albums[0].heading(g.s, i) }
+/// The album tag of its song `i`.
+fn Got.tag(g: Got, i: u64) -> str { g.s.get(g.albums[0].songs[i]).album.clone() }
+/// Every album of the folders is in this one now.
+fn Got.is_in(g: Got, id: str) -> bool { g.parts.all({ p => (g.home.lookup(p.id) ?? "") == id }) }
+fn count(all: [On]) -> u64 { together(all).albums.len() }
+
+fn blue(dir: str = "a") -> On { On { dir: dir.clone(), title: "Blue", songs: ["North Window", "Stairwell"] } }
+/// With this cover.
+fn named(dir: str, title: str, move songs: Vec<str>, cover: u64 = 1, longer: f64 = 0.0) -> On { On { dir: dir.clone(), title: title.clone(), songs: move songs, look: .Some(look(pic(cover))), longer: longer } }
+
+fn eighties(dir: str, title: str, song: str) -> On { On { dir: dir.clone(), title: title.clone(), songs: [song.clone()], artist: "Eighties", look: .None } }
+
+test "albums with one cover are one, with each song once" {
+    let g = together([blue(), blue("b"), .{ dir: "c", title: "Blue (Deluxe)", songs: ["North Window", "Stairwell", "Take 2"], look: .Some(look(pic(1, 25))) }])
+    assert g.titles() == "North Window Stairwell Take 2" && g.from() == [0] && g.albums.len() == 1
+    let far = blue("d")
+    far.format = .Some(dsd())
+    far.longer = 1.0
+    let high = blue("h")
+    high.format = .Some(hires())
+    let g = together([blue(), far, high])
+    let worth = [worth(g.s, i) for i in g.albums[0].songs]
+    assert g.from() == [0, 2, 4] && worth[0] > worth[2] && worth[2] > worth[4] && g.albums[0].version(3) == (2, 4) && g.albums[0].version(5) == (4, 6)
+    // discs
+    let g = together([.{ dir: "a", title: "Box (Disc Two)", songs: ["C", "D", "E"] }, .{ dir: "z", title: "Box (Disc 1)", songs: ["A", "B"] }])
+    assert g.names() == "Box" && g.titles() == "A B C D E"
+    let g = together([.{ dir: "a", title: "Box (Disc 2)", songs: ["B"], from: 2 }, .{ dir: "z", title: "Box (Disc 1)", songs: ["A"] }, .{ dir: "y", title: "Box (Disc 1)", songs: ["A2"], from: 3 }])
+    assert g.titles() == "A A2 B"
+    // another recording is no duplicate, nor is one whose format isn't known yet
+    let long = blue("b")
+    long.longer = 60.0
+    assert together([blue(), long]).albums[0].songs.len() == 4
+    assert together([.{ dir: "a", title: "Blue", songs: ["North Window"], format: .None }, .{ dir: "b", title: "Blue", songs: ["North Window"], format: .None }]).albums[0].songs.len() == 2
+    let near = On { dir: "b", title: "Live in Tokyo", songs: ["B"], look: .Some(look(pic(1, 9))) }
+    assert count([named("a", "Live in Paris", ["A"]), near.clone()]) == 2 && count([named("a", "Live in Paris", ["A"]), named("b", "Live in Tokyo", ["B"])]) == 1
+    near.title = "Blue Volume 10"
+    assert count([named("a", "Blue Volume 1", ["A"]), near.clone()]) == 2
+    let g = together([eighties("a", "Volume 10 More", "C"), eighties("b", "Volume 1 (1980-1982)", "A"), eighties("c", "Volume 2 1982-1984", "B")])
+    assert g.is("Eighties", [0]) && g.titles() == "A B C"
+    assert count([blue(), .{ dir: "b", title: "Other", songs: ["X"], artist: "Shop" }, .{ dir: "c", title: "Third", songs: ["Y"], artist: "Else" }]) == 3
+    assert count([blue(), named("b", "Blue", ["B"], 2), .{ dir: "e", title: "Blue", songs: ["E"], look: .Some(look([])) }]) == 3
+    // a copy without its picture joins one of them, shows that cover, and keeps different ones apart
+    for c in ["0", "c"] {
+        let copy = blue(c)
+        copy.look = .None
+        let g = together([blue(), named("b", "Blue", ["B"], 2), copy])
+        assert g.albums.len() == 2 && g.albums.all({ a => a.look.is_some() && !g.s.get(a.pictured()).path.starts_with("/m/$c/") })
+    }
+    assert count([.{ dir: "a", title: "Blue", songs: ["A"], look: .None }, .{ dir: "b", title: "Blue", songs: ["A"], look: .None }]) == 1
+    assert count([.{ dir: "a", title: "Blue", songs: ["A"], artist: "", look: .None }, .{ dir: "b", title: "Blue", songs: ["B"], artist: "", look: .None }]) == 2
+    // in an index from before that, exact copies are one at once
+    let old = blue()
+    old.look = .Some(.{ hue: .Some(0.1), light: 0.7267 })
+    let copy = blue("b")
+    copy.look = old.look.clone()
+    assert count([old.clone(), copy]) == 1 && count([old.clone(), .{ dir: "b", title: "Blue", songs: ["X", "Y"], look: .Some(.{ hue: .Some(0.1), light: 0.7268 }) }]) == 2
+    // of two the one that can be read now
+    let g = together([blue(), blue("b")], true, "/m/a")
+    assert g.albums[0].songs.all({ i => g.s.get(i).path.starts_with("/m/b") })
+}
+
+fn song(file: str, title: str, track: Option<i64>, kbps: i64, longer: f64 = 0.0) -> player.album.Song {
+    .{ path: "/m/f/$file", title: title.clone(), artist: "Odalys", album: "Blue", track: track, seconds: 200.0 + longer, format: .Some(.{ kind: "MP3", rate: 44_100 }), kbps: .Some(kbps) }
+}
+
+fn shown(all: Vec<player.album.Song>) -> str {
+    let g = joined([Folder { songs: all.clone() }])
+    std.text.join([g.s.get(i).name() for i in g.albums[0].songs], " ")
+}
+
+test "of two copies in a folder the one with the higher bitrate" {
+    assert shown([song("1", "A", .Some(1), 256), song("1b", "A", .Some(1), 320, 1.0), song("2", "B", .Some(2), 256)]) == "1b 2"
+    assert shown([song("1", "A", .Some(1), 320), song("1b", "A", .Some(1), 256)]) == "1"
+    // but not another song, length, number or format, nor without a number
+    let flac = song("4", "A", .Some(1), 0)
+    flac.format = .Some(cd())
+    let all: Vec<player.album.Song> = [song("1", "A", .Some(1), 256), song("1b", "B", .Some(1), 320), song("1c", "A", .Some(1), 320, 60.0), song("2", "A", .Some(2), 320), song("3", "C", .None, 256), song("3b", "C", .None, 320), flac]
+    assert shown(all).split(" ").len() == 7
+    // its cover stays, and the hidden copy leads to the one that shows
+    let g = joined([Folder { songs: [song("1", "A", .Some(1), 256), song("1b", "A", .Some(1), 320)], look: .Some(look(pic(1))) }])
+    let a = g.albums[0]
+    assert g.s.get(a.pictured()).name() == "1" && a.twin(g.s, 0) == .Some(1) && a.songs == [1]
+}
+
+test "editions are one album, whatever their covers" {
+    let g = together([named("m", "Green Room (Mono)", ["A", "B"]), named("s", "Green Room (Stereo)", ["A", "B"])])
+    assert g.albums.len() == 1 && g.albums[0].songs.len() == 4
+    assert g.heading(0) == "44.1 kHz / 16-bit · FLAC · Green Room (Mono)" && g.heading(2) == "44.1 kHz / 16-bit · FLAC · Green Room (Stereo)"
+    let stereo = named("s", "Undertow [2009 Stereo Remaster]", four())
+    let mono = named("t", "Undertow [2009 Mono Remaster]", four(), 2, 5.0)
+    let g = together([stereo.clone(), mono.clone(), .{ dir: "u", title: "Undertow", songs: four(), format: .Some(dsd()), look: .Some(look(pic(3))), longer: 9.0 }])
+    assert g.is("Undertow", [0, 4, 8]) && g.albums[0].version(5) == (4, 8) && g.heading(8) == "DSD64"
+    assert g.heading(0) == "44.1 kHz / 16-bit · FLAC · Undertow [2009 Stereo Remaster]" && g.heading(4) == "44.1 kHz / 16-bit · FLAC · Undertow [2009 Mono Remaster]"
+    let plain = named("s", "Undertow", four())
+    assert together([plain.clone(), named("t", "Undertow [Mono]", four(), 2)]).is("Undertow", [0, 4])
+    // a remaster stays whole, though some of its songs are as long
+    let some = on(named("t", "Undertow [2009 Remaster]", four(), 2))
+    for i in 2..4 { some.songs[i].seconds += 5.0 }
+    let g = joined([on(plain), some])
+    assert g.is("Undertow", [0, 4]) && g.titles() == "A B C D A B C D"
+    // what only the deluxe edition has belongs to it
+    let g = together([plain.clone(), named("t", "Undertow (Deluxe Edition)", ["A", "B", "C", "D", "A (Mono)", "B (Mono)"], 2)])
+    assert g.is("Undertow", [0]) && g.albums[0].songs.len() == 6
+    let high = On { dir: "s", title: "Undertow", songs: four(), format: .Some(hires()) }
+    assert together([high, named("t", "Undertow [2009 Remaster]", four(" - Remastered 2009"), 2)]).is("Undertow", [0, 4])
+    // or each edition by itself, with its formats
+    let own: Vec<On> = [stereo.clone(), mono.clone(), .{ dir: "u", title: "Undertow", songs: four(), format: .Some(dsd()), longer: 1.0 }, named("v", "Undertow", four())]
+    let g = together(own, false)
+    assert g.names() == "Undertow/Undertow [2009 Mono Remaster]/Undertow [2009 Stereo Remaster]" && g.home.lookup("/m/v\nundertow") == g.home.lookup("/m/u\nundertow") && count(own) == 1
+
+    let long = "Velvet Parallax - The Complete Studio Recordings -1971 Velvet Parallax IV"
+    assert together([.{ dir: "a", title: long.clone(), songs: four(), look: .None, longer: 3.0 }, named("b", "Velvet Parallax IV", four(), 2)]).is("Velvet Parallax IV", [0, 4])
+    for other in ["Citrus Hours [RM 1999]", "Citrus Hours (Gold)", "Citrus Hours - RCA", "Citrus Hours (Black)"] {
+        let g = together([named("a", "Citrus Hours", four()), named("b", other, four())])
+        assert g.is("Citrus Hours", [0, 4]) && g.tag(0) == other && g.heading(4).ends_with("Citrus Hours")
+    }
+    assert together([named("a", "Citrus Hours", four()), named("b", "Citrus Hours", four())]).albums[0].songs.len() == 4
+    let numbered: Vec<str> = ["1 A", "2 B", "3 C", "4 D", "5 P", "6 Q", "7 R", "8 S"]
+    assert together([named("a", long, four()), named("b", "Velvet Parallax IV (Deluxe Edition)", numbered, 2, 9.0)]).names() == "Velvet Parallax IV"
+    assert count([named("s", "Odalys", four()), named("t", "Odalys", ["E", "F", "G", "H"], 2), named("u", "Odalys (Deluxe Edition)", ["P", "Q", "R"], 3)]) == 3
+    let g = together([.{ dir: "s", title: "Partners", songs: four(), artist: "Finch, Marlow" }, .{ dir: "t", title: "Partners", songs: four(), format: .Some(hires()), artist: "Marlow Finch", look: .Some(look(pic(2))), longer: 4.0 }])
+    assert g.albums.len() == 1 && g.albums[0].artist == "Marlow Finch" && g.albums[0].initial == "M"
+}
+
+fn end(s: str) -> str { s[s.len() - 8..].clone() }
+
+fn intro(d: str, disc: u64, n: i64) -> player.album.Song { player.album.Song { path: "/m/$d$disc/$n.flac", title: "Intro", artist: "X", album: "Box (Disc $disc)", track: .Some(n), seconds: 60.0, format: .Some(cd()) } }
+
+test "discs in several editions" {
+    let w = "The Beacons (Paper Album)"
+    let set: Vec<On> = [
+        named("a1", "$w [Disc 1] [2009 Stereo Remaster]", four()), named("a2", "$w [Disc 2] [2009 Stereo Remaster]", two(), 2), named("b1", "$w [Disc 1] [2009 Mono Remaster]", four(), 3, 5.0)
+        named("b2", "$w [Disc 2] [2009 Mono Remaster]", two(), 4, -5.0), .{ dir: "c1", title: "Paper Album (Disk 1) [MFSL]", songs: four(), format: .Some(hires()), look: .None }
+        .{ dir: "c2", title: "Paper Album (Disk 2) [MFSL]", songs: two(), format: .Some(hires()), look: .None }
+    ]
+    let g = together(set)
+    assert g.albums.len() == 1 && g.from() == [0, 8, 16] && g.titles() == "A B C D P Q R S A B C D P Q R S A B C D P Q R S"
+    for i in 0u64..24 { assert end(g.tag(i)) == end(g.tag(i / 8 * 8)) && g.tag(i).contains("Mono") == g.tag(i / 8 * 8).contains("Mono") }
+    assert together(set, false).names() == "Paper Album [MFSL]/$w [2009 Mono Remaster]/$w [2009 Stereo Remaster]"
+    let g = together([named("a", "1967: Citrus Weather 1/2", four()), named("b", "Citrus Weather - Disc 2", two(), 2)])
+    assert g.albums.len() == 1 && g.titles() == "A B C D P Q R S"
+    let g = together([named("a1", "1967: Citrus Weather 1/2", four()), named("a2", "1967: Citrus Weather 2/2", two()), named("b", "1967 - Citrus Weather", ["A", "B", "C", "D", "P", "Q", "R", "S"], 2, 3.0)])
+    assert g.albums.len() == 1 && g.from() == [0, 8] && g.names().ends_with("Weather")
+    let g = together([named("w2", "The Pier [Disc 2 of 2]", ["C"]), named("w1", "The Pier (Disc 1)", ["A", "B"])])
+    assert g.names() == "The Pier" && g.titles() == "A B C"
+    // a name that is nothing else stays
+    assert together([named("a", "CD 1", ["A"]), named("b", "CD 2", ["B"])]).albums[0].title == "CD 1"
+    // each disc's Intro is its own
+    let s = player.album.Songs.of([intro("a", 1, 1), intro("a", 1, 9), intro("a", 2, 1), intro("b", 2, 1), intro("b", 1, 9), intro("b", 1, 5)])
+    let box = player.album.make(s, "box", [0, 1, 2], .None)
+    assert box.twin(s, 3) == .Some(2) && box.twin(s, 4) == .Some(1) && box.twin(s, 5) == .Some(0)
+}
+
+test "MFSL first, then other masterings, then the normal ones, then concerts and special mixes" {
+    let g = together([
+        .{ dir: "a", title: "Green Room", songs: four(), format: .Some(dsd()) }, .{ dir: "b", title: "Green Room [2009 Remaster]", songs: four(), format: .Some(hires()), look: .Some(look(pic(2))) }
+        named("c", "Green Room [MFSL]", four(), 3), named("d", "Green Room (Deluxe Edition)", four())
+    ])
+    assert g.is("Green Room", [0, 4, 8, 12]) && g.albums[0].look == .Some(look(pic(3))) && g.heading(0).ends_with("Green Room [MFSL]")
+    assert g.tag(0) == "Green Room [MFSL]" && g.tag(4) == "Green Room [2009 Remaster]" && g.tag(8) == "Green Room" && g.tag(12) == "Green Room (Deluxe Edition)"
+    let g = together([named("a", "Green Room", four()), named("b", "Green Room [MFSL]", four())])
+    assert g.is("Green Room", [0, 4]) && g.tag(0).ends_with("[MFSL]")
+    // also if only the folder says so
+    let g = together([named("a", "Green Room", four()), named("MFSL/b", "Green Room", four())])
+    assert g.is("Green Room", [0, 4]) && g.s.get(g.albums[0].songs[0]).path.contains("MFSL") && g.heading(0).ends_with("MFSL")
+
+    let stereo = named("s", "Undertow [2009 Stereo Remaster]", four())
+    let all: Vec<On> = [.{ dir: "t", title: "Undertow (Live)", songs: four(" (Live)"), format: .Some(hires()), look: .Some(look(pic(2))), longer: 60.0 }, stereo.clone(), named("u", "Undertow (2022 Mix)", four(), 3)]
+    let g = together(all)
+    assert g.is("Undertow", [0, 4, 8]) && g.tag(0) == stereo.title && g.heading(8).len() > 8 && together(all, false).albums.len() == 3
+    // a concert with other songs, but the album's name
+    assert together([stereo.clone(), named("t", "Undertow (Live)", two(), 2)]).is("Undertow", [0, 4])
+    let plain = named("s", "Undertow", four())
+    let g = together([plain.clone(), .{ dir: "t", title: "Undertow (Bonus Disc)", songs: ["P", "Q"], look: .Some(look(pic(2))), from: 5 }])
+    assert g.is("Undertow", [0]) && g.titles() == "A B C D P Q"
+    let g = together([plain.clone(), .{ dir: "t", title: "Undertow Live", songs: four(), format: .Some(hires()), look: .Some(look(pic(2))), longer: 60.0 }])
+    assert g.is("Undertow", [0, 4]) && g.tag(0) == "Undertow"
+}
+
+fn hits(dir: str, song: str, artist: str, from: i64) -> On { On { dir: dir.clone(), title: "Hits", songs: [song.clone()], artist: artist.clone(), from: from } }
+
+fn sizes(all: Vec<On>) -> Vec<u64> {
+    let n = [a.songs.len() for a in together(all).albums]
+    n.sort()
+    n
+}
+
+fn seventh(dir: str, title: str) -> On { On { dir: dir.clone(), title: title.clone(), songs: ["G"], look: .Some(look(pic(2))), from: 7 } }
+
+test "one album tag is one album, whatever the covers" {
+    let g = together([hits("x", "C", "Z", 3), hits("y", "A", "Y", 1), hits("z", "B", "X", 2)])
+    assert g.is("Hits", [0]) && g.titles() == "A B C" && g.albums[0].artist == "Various Artists"
+    assert together([named("cd2", "Box", ["C", "D"]), named("cd1", "Box", ["A", "B"])]).titles() == "A B C D"
+    let more = named("b", "Blue", ["X"], 2)
+    more.from = 3
+    assert count([blue(), named("b", "Blue", ["North Window", "Stairwell", "Take 2"], 2)]) == 1 && count([blue(), more]) == 1
+    let other = hits("b", "B", "Arlo", 1)
+    other.look = .Some(look(pic(2)))
+    assert count([hits("a", "A", "Kestrel", 1), other]) == 2
+    // five albums with the same songs are one, but not a concert with them
+    let five: Vec<On> = [.{ dir: "abcde"[i..i + 1].clone(), title: "Name $i", songs: ["X", "Y", "Z"], artist: "Artist $i", look: .Some(look(pic(i + 1))) } for i in 0u64..5]
+    assert count(five) == 1 && count([five[0].clone(), .{ dir: "b", title: "Name 1", songs: ["X", "Y", "Z"], artist: "B", look: .Some(look(pic(2))), longer: 9.0 }]) == 2
+    let kaleido: Vec<On> = [named("Unsorted/Loose songs/Red", "Kaleido", ["A", "B", "C"]), named("Unsorted/Loose songs/Blue", "Kaleido", ["D", "E", "F"], 2)]
+    assert sizes(kaleido) == [3, 3]
+    kaleido.push(seventh("Unsorted/Loose songs/0", "Kaleido"))
+    assert sizes(kaleido) == [3, 4] && sizes([named("a", "Mile", ["A", "B", "C"]), named("b", "Nowhere", ["D", "E"], 2), seventh("c", "Mile")]) == [2, 4]
+    let g = together([blue(), named("b", "Blue", ["X"])])
+    assert g.home.len() == 2 && g.is_in(g.albums[0].id)
+}
+
+fn stray(artist: str, f: library.sound.Sound, longer: f64) -> On { On { dir: "Unsorted/Missing tags/Back by Tide", title: "", songs: ["Back by Tide"], format: .Some(f.clone()), artist: artist.clone(), look: .None, longer: longer } }
+
+fn has_singles(all: Vec<On>) -> bool { together(all).albums.any({ a => a.is_singles() }) }
+
+fn folder(songs: Vec<str>) -> On { On { dir: "Unsorted/Mixes/F03", title: "", songs: songs.clone(), artist: "Salt/Pine", look: .None } }
+
+test "loose songs, and Singles" {
+    let mix: Vec<On> = [
+        .{ dir: "Unsorted/Mixes/F01", title: "Fever", songs: ["A"], artist: "P" }, .{ dir: "Unsorted/Mixes/F02", title: "Fever", songs: ["B"], artist: "Q", look: .Some(look(pic(2))) }
+        .{ dir: "Unsorted/Mixes/F01/x", title: "", songs: ["C", "D", "E"], artist: "R", look: .None }, .{ dir: "Unsorted/Loose songs", title: "Alone", songs: ["F"], artist: "A", look: .Some(look(pic(3))) }
+        named("Artist/Single", "Single", ["G"], 4)
+    ]
+    let g = together(mix)
+    let fever = g.albums.find_index({ a => a.title == "Fever" }) ?? 99
+    let singles = g.albums.find_index({ a => a.is_singles() }) ?? 99
+    assert g.albums.len() == 3 && g.albums[fever].songs.len() == 2 && g.titles(singles) == "F C D E"
+    assert g.home.lookup(g.parts[3].id) == .Some(SINGLES.clone()) && g.home.lookup(g.parts[4].id) == .Some(g.parts[4].id.clone())
+    assert g.albums[singles].title == "Singles" && g.albums[singles].artist == "Various Artists" && g.albums[singles].look == .Some(look(pic(3)))
+
+    let salt = On { dir: "Salt_Pine/Back", title: "Back", songs: ["Harbour Bells", "Back by Tide"], artist: "Salt/Pine" }
+    // a loose song without an artist that one album has stands behind it
+    let g = together([salt.clone(), stray("", cd(), 2.0)])
+    assert g.albums.len() == 1 && g.home.len() == 2 && g.is_in(g.parts[0].id) && g.albums[0].songs.len() == 2
+    // a better copy, another recording and another artist's stay in Singles, and one that two artists have
+    assert has_singles([salt.clone(), stray("", hires(), 1.0)]) && has_singles([salt.clone(), stray("", cd(), 60.0)]) && has_singles([salt.clone(), stray("Cover Band", cd(), 1.0)])
+    assert has_singles([salt.clone(), .{ dir: "Cover", title: "Cover", songs: ["Back by Tide"], artist: "Cover Band", from: 2, longer: 1.0 }, stray("", cd(), 1.0)])
+    // a mix whose songs all have an album is found in that one; with one left over it is in Singles
+    let g = together([salt.clone(), folder(["Harbour Bells", "Back by Tide"])])
+    assert g.albums.len() == 1 && g.is_in(g.parts[0].id)
+    let g = together([salt.clone(), folder(["Harbour Bells", "Z"])])
+    assert g.albums.any({ a => a.is_singles() }) && g.home.lookup(g.parts[1].id) == .Some(SINGLES.clone())
+}
+
+fn odd(o: On) -> library.titles.Odd {
+    let g = together([o.clone()])
+    g.parts[0].odd(g.s)
+}
+
+fn ones(album: str, titles: Vec<str>) -> library.titles.Odd {
+    let s = player.album.Songs.of([player.album.Song { path: "/m/o/$i.mp3", title: titles[i].clone(), album: album.clone(), track: .Some(1) } for i in 0..titles.len()])
+    player.album.make(s, "o", Vec.from_fn(titles.len(), { i => i.to_u32() }), .None).odd(s)
+}
+
+test "track numbers that look wrong" {
+    let high = named("a", "Blue", ["A", "B"])
+    high.from = 1403
+    assert odd(blue()) == .Not && odd(high) == .High(1404)
+    assert ones("X", ["A", "B", "C"]) == .Same(1, 3) && ones("X", ["Só", "so", "SO"]) == .Not && ones("", ["A", "B", "C"]) == .Not
+}
+
+test "10,000 albums of one artist" {
+    let all: Vec<On> = [.{ dir: "$i", title: "T$i", songs: ["A"], artist: "Same", look: .Some(look(pic(i + 3))) } for i in 0u64..10_000]
+    assert count(all) > 100
+}

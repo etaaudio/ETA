@@ -1,0 +1,153 @@
+/// XPC with another side made up by a test: it says what it is told to, and keeps what it hears.
+namespace etad.xpc
+
+/// What the other side heard.
+@derive(Eq, Show)
+pub enum Said {
+    /// By [[Xpc.ask]] or [[Xpc.call]].
+    Asked { service: str, m: Message }
+    HungUp
+    Answered(Message)
+    Refused
+}
+
+pub shareable service Other {
+    /// The next answer to whoever asks. With none left there is no such service, and [[Xpc.heard]] has nothing new.
+    fn answers(m: Message)
+    /// In place of an answer, or behind one: it goes.
+    fn leaves(why: Gone)
+    /// Somebody asks us. With nobody left [[Xpc.next]] fails.
+    fn asks(from: Caller, m: Message)
+    /// Who is in a group.
+    fn joins(user: u32, group: u32)
+    /// All since the last time. The files in it are the test's to close.
+    fn told() -> Vec<Said>
+}
+
+priv struct Script {
+    answers: Vec<Result<Message, Gone>> = []
+    asks: Vec<(Caller, Message)> = []
+    members: Vec<(u32, u32)> = []
+    said: Vec<Said> = []
+    /// What [[Received]] stands for, by its number, and who sent it.
+    received: Vec<(Caller, Message)> = []
+}
+
+const F_DUPFD: i32 = 0
+const NOBODY: Caller = Caller { user: 0, process: 0 }
+
+pub layer Pretend: Xpc, Other needs { std.os.Libc } {
+    let script: std.sync.Shared<std.sync.Mutex<Script>> = std.sync.Shared.new_mutex<Script>(Script {})
+
+    fn answers(m: Message) { script.with_mutex() { mut s => s.answers.push(.Ok(m.clone())) } }
+    fn leaves(why: Gone) { script.with_mutex() { mut s => s.answers.push(.Err(why)) } }
+    fn asks(from: Caller, m: Message) { script.with_mutex() { mut s => s.asks.push((from, m.clone())) } }
+    fn joins(user: u32, group: u32) { script.with_mutex() { mut s => s.members.push((user, group)) } }
+    fn told() -> Vec<Said> { script.with_mutex() { mut s => std.mem.take(mut s.said) } }
+
+    fn ask(service: str, m: Message) -> Received fails { Gone } {
+        let m = kept(m)
+        script.with_mutex() { mut s =>
+            s.said.push(.Asked { service: service.clone(), m })
+            match s.next_answer() ?? .Err(.NoService) {
+                .Ok(answer) => s.receive(NOBODY, move answer)
+                .Err(why) => fail why
+            }
+        }
+    }
+
+    fn call(service: str, m: Message) -> Connection {
+        let m = kept(m)
+        script.with_mutex() { mut s => s.said.push(.Asked { service: service.clone(), m }) }
+        Connection { raw: 0, inbox: 0 }
+    }
+
+    fn heard(_c: Connection) -> Option<Heard> {
+        script.with_mutex() { mut s =>
+            match s.next_answer() {
+                .None => .None
+                .Some(.Ok(answer)) => .Some(.Answer(s.receive(NOBODY, move answer)))
+                .Some(.Err(why)) => .Some(.Gone(why))
+            }
+        }
+    }
+
+    fn hang_up(move c: Connection) {
+        let Connection { .. } = c
+        script.with_mutex() { mut s => s.said.push(.HungUp) }
+    }
+
+    fn listen(_service: str) -> Listener { Listener { raw: 0, inbox: 0, outbox: 0 } }
+
+    fn next(_l: Listener) -> Received fails { Unheard } {
+        script.with_mutex() { mut s =>
+            if s.asks.is_empty() { fail Unheard { why: "nobody is left" } }
+            let (from, m) = s.asks.remove(0)
+            s.receive(from, move m)
+        }
+    }
+
+    fn caller(r: Received) -> Caller { script.with_mutex() { mut s => s.received[r.raw].0 } }
+    fn is_member(user: u32, group: u32) -> bool { script.with_mutex() { mut s => s.members.contains((user, group)) } }
+
+    fn answer(move r: Received, m: Message) {
+        let Received { .. } = r
+        let m = kept(m)
+        script.with_mutex() { mut s => s.said.push(.Answered(m)) }
+    }
+
+    fn refuse(move r: Received) {
+        let Received { .. } = r
+        script.with_mutex() { mut s => s.said.push(.Refused) }
+    }
+
+    fn text(r: Received, name: str) -> Option<str> { script.with_mutex() { mut s => if s.value(r, name) is .Some(.Text(v)) { .Some(v.clone()) } else { .None } } }
+    fn number(r: Received, name: str) -> u64 { script.with_mutex() { mut s => if s.value(r, name) is .Some(.Number(v)) { v } else { 0 } } }
+    fn real(r: Received, name: str) -> f64 { script.with_mutex() { mut s => if s.value(r, name) is .Some(.Real(v)) { v } else { 0.0 } } }
+    fn flag(r: Received, name: str) -> bool { script.with_mutex() { mut s => if s.value(r, name) is .Some(.Flag(v)) { v } else { false } } }
+
+    fn file(r: Received, name: str) -> Option<std.os.Fd> {
+        let file = script.with_mutex() { mut s => if s.value(r, name) is .Some(.File(v)) { v } else { -1 } }
+        if file < 0 { return .None }
+        .Some(std.os.from_raw(one_more(file)))
+    }
+
+    fn memory(r: Received, name: str) -> Option<Memory> {
+        script.with_mutex() { mut s => if s.value(r, name) is .Some(.Memory(v)) { .Some(v) } else { .None } }
+    }
+
+    fn item(r: Received, name: str, i: u64) -> Option<Received> {
+        script.with_mutex() { mut s =>
+            let found: Option<Message> = if s.value(r, name) is .Some(.List(items)) && i < items.len() { .Some(items[i].clone()) } else { .None }
+            if found is .Some(m) { .Some(s.receive(NOBODY, move m)) } else { .None }
+        }
+    }
+
+    fn free(move r: Received) { let Received { .. } = r }
+}
+
+priv fn Script.next_answer(mut s: Script) -> Option<Result<Message, Gone>> { if s.answers.is_empty() { .None } else { .Some(s.answers.remove(0)) } }
+
+priv fn Script.receive(mut s: Script, from: Caller, move m: Message) -> Received {
+    s.received.push((from, move m))
+    Received { raw: s.received.len() - 1 }
+}
+
+priv fn Script.value(s: Script, r: Received, name: str) -> Option<Value> {
+    for (n, v) in s.received[r.raw].1.fields { if n.eq(name) { return .Some(v.clone()) } }
+    .None
+}
+
+/// The message as the other side has it: with files of its own.
+priv fn kept(m: Message) -> Message needs { std.os.Libc } { Message { fields: [(name.clone(), kept_value(v)) for (name, v) in m.fields] } }
+
+priv fn kept_value(v: Value) -> Value needs { std.os.Libc } {
+    match v {
+        .File(file) => .File(one_more(file))
+        .List(items) => .List([kept(m) for m in items])
+        _ => v.clone()
+    }
+}
+
+/// One more descriptor of the same open file, -1 if there can't be one.
+priv fn one_more(file: i32) -> i32 needs { std.os.Libc } { std.os.Libc.fcntl(file, F_DUPFD, 0) ?? -1 }

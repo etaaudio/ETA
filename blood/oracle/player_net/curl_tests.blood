@@ -1,0 +1,98 @@
+/// The live way to the internet, with a stand-in for macOS's `curl` that never asks anyone.
+namespace oracle.player_net
+
+/// A program that writes down what it was asked, and then does this.
+priv fn stand_in(dir: std.r#test.TempDir, does: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = dir.join("curl")?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o700)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, std.bytes.of_str("#!/bin/sh\nfor a in \"$$@\"; do printf '%s\\n' \"$$a\"; done > '${dir.join("asked")?}'\n$does\n"))?
+    path
+}
+
+@derive(Eq, Show)
+struct Heard {
+    head: Result<web.Head, web.Broken>
+    body: Result<str, web.Broken>
+    asked: Vec<str>
+}
+
+/// The head, the body, and what curl was asked.
+priv fn hear(does: str, what: web.What) -> Heard needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let dir = std.r#test.TempDir.with_prefix("eta-web")?
+    defer dir.close()?
+    let curl = stand_in(dir, does)?
+    provide { web.Web.Curl(curl, web.agent("2.8.1")) } {
+        let h = try web.Web.ask("https://example.com/a?b=c&d", what)
+        let body = ""
+        let bad: Option<web.Broken> = .None
+        while h.is_ok() {
+            match try web.Web.read() {
+                .Ok(b) => { if b.is_empty() { break }; body.push(std.text.from_utf8_lossy(b)) }
+                .Err(e) => { bad = .Some(e); break }
+            }
+        }
+        .{ head: h, body: if bad is .Some(e) { .Err(e) } else { .Ok(body) }, asked: std.sys.Fs.read_text(dir.join("asked")?)?.trim().split("\n") }
+    }
+}
+
+const PAGE: str = r"printf 'HTTP/2 200 \r\nContent-Length: 5\r\nset-cookie: a=b\r\n\r\nhello'"
+
+test "curl: what it is asked, and nothing about this computer" {
+    provide { std.sys.Host } {
+        let all = hear(PAGE, .All)?
+        assert all.head == .Ok(web.Head { length: .Some(5), ..head(200) }) && all.body == .Ok("hello")
+        assert all.asked == ["-q", "--silent", "--include", "--suppress-connect-headers", "--proto", "=https", "--connect-timeout", "15", "--user-agent"
+            , "ETA-Player/2.8.1 ( https://github.com/etaaudio/ETA )", "--header", "Accept-Language: en", "--url", "https://example.com/a?b=c&d"]
+        let bare = hear(r"printf 'HTTP/1.1 302 Found\r\nLOCATION:  https://example.com/tag/v1 \r\n\r\n'", .Head)?
+        assert bare.head == .Ok(web.Head { location: .Some("https://example.com/tag/v1"), ..head(302) }) && bare.body == .Ok("")
+        assert bare.asked.contains("--head") && !all.asked.contains("--head")
+    }
+}
+
+test "curl: heads in pieces, hints before them, and the limit's" {
+    provide { std.sys.Host } {
+        let slow = hear(r"printf 'HTTP/1.1 103 Early Hints\r\nlink: x\r\n\r\nHTTP/1.1 429 No\r\nRetry-Af'; sleep 0.1; printf 'ter: 60\r\nX-RateLimit-Reset: 7\r\n\r'; sleep 0.1; printf '\nbo'; sleep 0.1; printf dy", .All)?
+        assert slow.head == .Ok(web.Head { after: .Some("60"), reset: .Some("7"), ..head(429) }) && slow.body == .Ok("body")
+    }
+}
+
+test "curl: how it ends says what is wrong" {
+    provide { std.sys.Host } {
+        for code in [6u64, 18, 52, 55, 56] {
+            assert hear("exit $code", .All)?.head == .Err(.NoInternet)
+            let cut = hear("$PAGE; exit $code", .All)?
+            assert cut.head.is_ok() && cut.body == .Err(.NoInternet)
+        }
+        // refused, a bad certificate, not https, late, killed
+        for how in ["exit 7", "exit 60", "exit 1", "exit 28", "kill -9 $$$$"] {
+            assert hear(how, .All)?.head == .Err(.NoAnswer) && hear("$PAGE; $how", .All)?.body == .Err(.NoAnswer)
+        }
+        for odd in ["true", "printf 'hello'", r"printf 'SSH-2.0\r\n\r\n'", r"printf 'HTTP/1.1\r\n\r\n'", r"printf 'HTTP/1.1 abc\r\n\r\n'", r"printf 'HTTP/1.1 99999999999\r\n\r\n'"
+            , "yes"] {
+            assert hear(odd, .All)?.head == .Err(.NoAnswer)
+        }
+        let none = provide { web.Web.Curl("/nowhere/curl", "") } { try web.Web.ask("https://example.com", .All) }
+        assert none == .Err(.NoAnswer)
+    }
+}
+
+test "curl: closing ends a program that still runs" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("eta-web")?
+        defer dir.close()?
+        let ids = dir.join("ids")?
+        let curl = stand_in(dir, "echo $$$$ >> '$ids'; $PAGE; exec sleep 100")?
+        provide { web.Web.Curl(curl.clone(), "") } {
+            let _ = web.Web.ask("https://example.com", .All)?
+            web.Web.close()
+            assert web.Web.read()?.is_empty()
+            // a new question ends the one before, and so does the end of it all
+            let _ = web.Web.ask("https://example.com", .All)?
+            let _ = web.Web.ask("https://example.com", .All)?
+        }
+        let all = std.sys.Fs.read_text(ids)?.trim().split("\n")
+        assert all.len() == 3
+        for id in all { assert (try std.sys.Process.kill(std.num.parse_u64(id)?, 0)).is_err() }
+    }
+}

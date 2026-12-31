@@ -1,0 +1,67 @@
+/// Gets a file from GitHub into a folder of its own. In this order: did it come at all, is it small enough, is its checksum the one that GitHub names,
+/// and then, for a receiver, is it ETA's. Only then does anyone get its path; of one that fails nothing stays.
+namespace updates
+
+/// Why, for the user.
+@derive(Eq, Show)
+pub struct Wrong { pub why: str }
+
+/// etad's limit too.
+const FILE_MAX: u64 = 256 << 20
+/// A server that sends a byte now and then would hold it for ever.
+const FILE_NS: u64 = 86_400_000_000_000
+
+/// A receiver's update, signed with one of `keys`, ETA's public ones: without any, every file is refused. `folder` mustn't exist yet.
+pub fn get_update(f: File, keys: [[u8; 32]], folder: str) -> str needs { web.Web, std.sys.Clock, std.sys.Fs } fails { Wrong } {
+    let path = get(f, folder)?
+    errdefer (std.sys.Fs.remove_tree(folder) ?? ())
+    let head = first(path) catch { std.sys.IoError { .. } => { fail UNSAVED } }
+    let _ = eta.update.Update.verify(head, keys) catch { _ => { fail Wrong { why: "The file isn't signed by ETA Audio. Nothing was changed." } } }
+    path
+}
+
+priv fn first(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let b = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, eta.update.HEADER, mut b)?
+    b.into_vec()
+}
+
+const UNSAVED: Wrong = Wrong { why: "Couldn't save the file on this Mac." }
+
+/// ETA's own installer. It has no signature of ETA's own: macOS's Installer checks Apple's before it installs anything.
+pub fn get_installer(f: File, folder: str) -> str needs { web.Web, std.sys.Clock, std.sys.Fs } fails { Wrong } { get(f, folder)? }
+
+priv fn get(f: File, folder: str) -> str needs { web.Web, std.sys.Clock, std.sys.Fs } fails { Wrong } {
+    let a = web.open(f.url, .All) catch { e => { fail Wrong { why: why(e) } } }
+    defer web.Web.close()
+    if a.head.code != 200 { fail Wrong { why: "Couldn't download the file (GitHub error ${a.head.code}). Try again later." } }
+    if (a.head.length ?? 0) > FILE_MAX { fail TOO_LARGE }
+    let path = std.path.join(folder, f.name)
+    std.sys.Fs.create_dir_mode(folder, 0o700) catch { std.sys.IoError { .. } => { fail UNSAVED } }
+    errdefer (std.sys.Fs.remove_tree(folder) ?? ())
+    let sum = save(a, path) catch {
+        web.TooLarge {} => { fail TOO_LARGE }
+        std.sys.IoError { .. } => { fail UNSAVED }
+        web.Broken.NoInternet => { fail Wrong { why: why(.NoInternet) } }
+        web.Broken.NoAnswer => { fail Wrong { why: why(.NoAnswer) } }
+    }
+    if sum != f.sha256 { fail Wrong { why: "The download is damaged. Try again." } }
+    path
+}
+
+const TOO_LARGE: Wrong = Wrong { why: "The file is too large to be an update." }
+
+/// Its checksum.
+priv fn save(a: web.Answer, path: str) -> [u8; 32] needs { web.Web, std.sys.Clock, std.sys.Fs } fails { web.Broken, web.TooLarge, std.sys.IoError } {
+    let sum = std.crypto.Sha256.new()
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    // what the disk says only now counts as well
+    defer std.sys.Fs.close(move fd)?
+    web.read(a, .{ bytes: FILE_MAX, until: std.sys.Clock.now().saturating_add(FILE_NS) }) { b =>
+        sum.update(b)
+        std.sys.Fs.write_all(fd, b)?
+    }?
+    sum.finish()
+}
