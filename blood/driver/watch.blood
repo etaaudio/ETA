@@ -1,0 +1,186 @@
+/// What the queue does every 100 ms: it finds etad, reads what etad offers, and notices when etad or the receiver is gone.
+namespace driver
+
+@repr(C)
+@derive(Copy)
+pub struct Watch {
+    /// The connection to etad, 0: none.
+    pub connection: u64 = 0
+    pub queue: u64 = 0
+    /// Bytes of the shared memory, as it was mapped.
+    pub bytes: u64 = 0
+    /// Memory from before, 0: none; the real-time thread may still be in it.
+    pub old: u64 = 0
+    pub old_bytes: u64 = 0
+    pub old_cycles: u64 = 0
+    pub next_try_ns: u64 = 0
+    pub heartbeat: u64 = 0
+    pub heartbeat_ns: u64 = 0
+    /// When the receiver was there last.
+    pub good_ns: u64 = 0
+    /// The offer that was read last.
+    pub offered: u32 = 0
+    // 0 or 1
+    pub attached: u32 = 0
+    pub read_again: u32 = 0
+    /// ETA's own player had the ring.
+    pub overridden: u32 = 0
+}
+
+pub const MS: u64 = 1_000_000
+/// etad is gone after this long without a heartbeat, and the device after this long without a receiver.
+const HEARTBEAT_NS: u64 = 200 * MS
+const GRACE_NS: u64 = 60_000 * MS
+const RETRY_NS: u64 = 1000 * MS
+
+/// The host's functions, by their addresses in its AudioServerPlugInHostInterface.
+pub extern service Host {
+    @indirect fn changed(f: u64, host: u64, object: u32, count: u32, @ptr what: [u32]) -> i32
+    @indirect fn ask(f: u64, host: u64, device: u32, change: u64, info: u64) -> i32
+}
+const HOST_CHANGED: u64 = 0
+const HOST_ASK: u64 = 32
+
+/// These properties of an object have changed. The host may ask for them before this returns.
+pub fn Driver.announce(d: Driver, object: u32, what: u32, also: Option<u32>) needs { etad.shm.Region, Host } {
+    let host = d.get(.Host)
+    if host == 0 { return }
+    let _ = Host.changed(etad.shm.Region.load8(host.wrapping_add(HOST_CHANGED), RELAXED), host, object, if also is .None { 1 } else { 2 },
+        [what, SCOPE_GLOBAL, 0, also ?? 0, SCOPE_GLOBAL, 0])
+}
+
+/// The host is to stop the sound and then make this change. It may do so before this returns.
+pub fn Driver.ask(d: Driver, c: Change) -> i32 needs { etad.shm.Region, Host } {
+    let host = d.get(.Host)
+    if host == 0 { return 0 }
+    Host.ask(etad.shm.Region.load8(host.wrapping_add(HOST_ASK), RELAXED), host, DEVICE, c.code(), 0)
+}
+
+// where etad.shm puts the offer
+const OFFER_SEQ: u64 = 128
+const OFFER_COUNT: u64 = 136
+const OFFER_NAME: u64 = 140
+const OFFER_FORMATS: u64 = 204
+
+pub shareable extern service Copy2 {
+    fn formats(@ptr mut to: [u64], from: u64, n: u64) -> u64 = "memcpy"
+}
+
+/// etad's offer. `.None`: it is being written, also when its writer died halfway.
+/// ponytail: etad.shm can only write one; this belongs beside it.
+pub fn offered(s: etad.shm.Shm) -> Option<Offer> needs { etad.shm.Region, Copy2 } {
+    let at = s.address()
+    let o = Offer { formats: [0; 64], name: [0; 64], count: 0, spare: 0 }
+    for _ in 0..1000 {
+        let was = etad.shm.Region.load4(at + OFFER_SEQ, ACQUIRE)
+        if was & 1 != 0 { continue }
+        o.count = std.num.min(etad.shm.Region.load4(at + OFFER_COUNT, RELAXED), 64)
+        let _ = Copy2.formats(mut o.formats, at + OFFER_FORMATS, 512)
+        let _ = etad.shm.Region.take(mut o.name, at + OFFER_NAME, NAME_BYTES)
+        std.sync.fence(.Acquire)
+        if etad.shm.Region.load4(at + OFFER_SEQ, RELAXED) == was {
+            o.name[63] = 0
+            return .Some(o)
+        }
+    }
+    .None
+}
+
+/// A new offer: the first makes the device, a later one has to wait until the host has stopped the sound.
+priv fn Driver.accept(d: Driver, o: Offer) needs { etad.shm.Region, Raw, Lock, Host } {
+    let desk = d.take()
+    let news = desk.offer(o)
+    if news.first { d.set_format(desk) }
+    d.leave(desk)
+    if news.first { d.announce(PLUG_IN, DEVICES, .Some(OWNED)) }
+    if news.renamed { d.announce(DEVICE, NAME, .None) }
+    if news.formats { let _ = d.ask(.Formats) }
+}
+
+/// etad's memory, mapped here: the driver goes over to it. An app that starts or stops, or a new format, comes before the change or finds the new one.
+pub fn Driver.adopt(d: Driver, s: etad.shm.Shm, bytes: u64) needs { etad.shm.Region, Raw, Lock, Mach } {
+    let w = d.watch()
+    let tb = d.timebase()
+    s.set(.Numer, tb.numer.to_u64())
+    s.set(.Denom, tb.denom.to_u64())
+    let desk = d.take()
+    desk.tell(s)
+    s.set(.IoRunning, if d.get(.Clients) != 0 { 1 } else { 0 })
+    let old = d.swap(.Shared, s.address())
+    d.leave(desk)
+    if old != 0 && old != s.address() {
+        if w.old != 0 { let _ = etad.shm.Region.unmap(w.old, w.old_bytes) }
+        w.old = old
+        w.old_bytes = w.bytes
+        w.old_cycles = d.get(.Cycles)
+    }
+    w.bytes = bytes
+    w.attached = 1
+    w.read_again = 1
+    w.heartbeat = s.get(.DaemonHeartbeat)
+    w.heartbeat_ns = d.now_ns()
+    d.keep_watch(w)
+    d.set(.NeedsMark, 1)
+    d.set(.LinkDown, 0)
+}
+
+/// etad is gone, or isn't one that this driver knows, as after an update: it is asked again in a second.
+pub fn Driver.lost(d: Driver) needs { etad.shm.Region, Raw, Mach } {
+    let w = d.watch()
+    w.attached = 0
+    w.next_try_ns = d.now_ns().wrapping_add(RETRY_NS)
+    d.keep_watch(w)
+    d.set(.LinkDown, 1)
+}
+
+pub fn Driver.look(d: Driver) needs { etad.shm.Region, Raw, Lock, Mach, Host, Copy2, Xpc } {
+    let now = d.now_ns()
+    let w = d.watch()
+    if w.attached == 0 && now >= w.next_try_ns {
+        // if no answer comes, again
+        w.next_try_ns = d.now_ns().wrapping_add(RETRY_NS)
+        w.reconnect()
+        d.keep_watch(w)
+        d.ask_etad(w)
+    }
+    // the real-time thread has moved on
+    if w.old != 0 && (d.get(.Clients) == 0 || d.get(.Cycles).wrapping_sub(w.old_cycles) >= 2) {
+        let _ = etad.shm.Region.unmap(w.old, w.old_bytes)
+        w.old = 0
+    }
+    let s = d.shared()
+    let fresh = false
+    if s is .Some(m) {
+        // ETA's own player has just ended: this format again; the timeline follows with the next lap
+        let overridden = if m.get(.SourceOverride) != 0 { 1u32 } else { 0 }
+        if w.overridden != 0 && overridden == 0 { d.desk().tell(m) }
+        w.overridden = overridden
+        if w.attached != 0 { fresh = d.follow(m, mut w, now) }
+    }
+    d.set(.LinkDown, if fresh { 0 } else { 1 })
+    let alive = d.desk().published != 0 && now.wrapping_sub(w.good_ns) < GRACE_NS
+    d.keep_watch(w)
+    if (d.swap(.Alive, if alive { 1 } else { 0 }) != 0) != alive { d.announce(DEVICE, IS_ALIVE, .None) }
+}
+
+/// Whether etad is there.
+priv fn Driver.follow(d: Driver, s: etad.shm.Shm, mut w: Watch, now: u64) -> bool needs { etad.shm.Region, Raw, Lock, Host, Copy2 } {
+    let beat = s.get(.DaemonHeartbeat)
+    if beat != w.heartbeat {
+        w.heartbeat = beat
+        w.heartbeat_ns = now
+    }
+    let fresh = now.wrapping_sub(w.heartbeat_ns) <= HEARTBEAT_NS
+    let generation = s.get(.CapsGeneration).to_u32()
+    if (generation != w.offered || w.read_again != 0) && offered(s) is .Some(o) {
+        w.offered = generation
+        w.read_again = 0
+        d.accept(o)
+    }
+    let link = s.get(.LinkState)
+    if fresh && (link == etad.shm.LinkState.Ready.code() || link == etad.shm.LinkState.Streaming.code()) { w.good_ns = now }
+    let told = s.get(.BufferMs)
+    let ms = if told == 0 { DEFAULT_BUFFER_MS.to_u64() } else { told }
+    if d.swap(.BufferMs, ms) != ms && d.desk().published != 0 { d.announce(DEVICE, LATENCY, .None) }
+    fresh
+}

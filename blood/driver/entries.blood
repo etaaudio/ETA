@@ -1,0 +1,381 @@
+/// What the host calls, by Apple's AudioServerPlugInDriverInterface. The functions of the real-time thread are `signal_safe`: a normal entry of Blood's
+/// has storage of its own on each thread, which the Mac allocates at the thread's first call, and this kind has none. But a trap in one ends the audio
+/// service, where a normal entry only gives up the call and answers 0. So driver/sound.blood has nothing that can trap, and
+/// oracle/driver/library.sh looks for it in the machine code.
+///
+/// Each takes numbers and addresses only: Blood checks nothing about those on the way in, so nothing there can trap either.
+namespace driver
+
+pub shareable extern service Cf {
+    fn text(allocator: u64, @ptr s: [u8], encoding: u32) -> u64 = "CFStringCreateWithCString"
+    fn compare(a: u64, b: u64, how: u64) -> i64 = "CFStringCompare"
+    fn release(o: u64) -> () = "CFRelease"
+    fn uuid(id: u64) -> Uuid = "CFUUIDGetUUIDBytes"
+}
+const UTF8: u32 = 0x0800_0100
+
+/// Apple's CFUUIDBytes, in two halves.
+@repr(C)
+@derive(Copy, Eq)
+pub struct Uuid { pub first: u64, pub second: u64 }
+
+priv fn uuid(first: u64, second: u64) -> Uuid { .{ first: first.swap_bytes(), second: second.swap_bytes() } }
+
+/// kAudioServerPlugInTypeUUID, kAudioServerPlugInDriverInterfaceUUID and COM's IUnknown.
+const TYPE_ID: Uuid = uuid(0x443A_BAB8_E7B3_491A, 0xB985_BEB9_1870_30DB)
+const INTERFACE_ID: Uuid = uuid(0xEEA5_773D_CC43_49F1, 0x8E00_8F96_E7D2_3B17)
+const ANY_ID: Uuid = uuid(0, 0xC000_0000_0000_0046)
+/// COM's E_NOINTERFACE.
+const NO_INTERFACE: i32 = -2147467262
+
+pub extern service Table {
+    @c_symbol("eta_driver_query")
+    fn query() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>
+    @c_symbol("eta_driver_one")
+    fn one() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("eta_driver_initialize")
+    fn initialize() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("eta_driver_unsupported")
+    fn unsupported() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("eta_driver_nothing")
+    fn nothing() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("eta_driver_change")
+    fn change() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i32>
+    @c_symbol("eta_driver_has")
+    fn has() -> std.ffi.CFn<fn(u64, u32, i32, u64) -> u8>
+    @c_symbol("eta_driver_settable")
+    fn settable() -> std.ffi.CFn<fn(u64, u32, i32, u64, u64) -> i32>
+    @c_symbol("eta_driver_size")
+    fn size() -> std.ffi.CFn<fn(u64, u32, i32, u64, u32, u64, u64) -> i32>
+    @c_symbol("eta_driver_get")
+    fn get() -> std.ffi.CFn<fn(u64, u32, i32, u64, u32, u64, u32, u64, u64) -> i32>
+    @c_symbol("eta_driver_set")
+    fn set() -> std.ffi.CFn<fn(u64, u32, i32, u64, u32, u64, u32, u64) -> i32>
+    @c_symbol("eta_driver_start")
+    fn start() -> std.ffi.CFn<fn(u64, u32, u32) -> i32>
+    @c_symbol("eta_driver_stop")
+    fn stop() -> std.ffi.CFn<fn(u64, u32, u32) -> i32>
+    @c_symbol("eta_driver_time")
+    fn time() -> std.ffi.CFn<fn(u64, u32, u32, u64, u64, u64) -> i32>
+    @c_symbol("eta_driver_will")
+    fn will() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64, u64) -> i32>
+    @c_symbol("eta_driver_io")
+    fn io() -> std.ffi.CFn<fn(u64, u32, u32, u32, u32, u32, u64, u64, u64) -> i32>
+}
+
+/// The driver, when the host asks for one of this type. 2.8.1 gives the same one each time, this a new one; the host asks once.
+pub fn create(kind: u64) -> u64 needs { Cf, Raw, Lock, etad.shm.Region, Table } {
+    if kind == 0 || Cf.uuid(kind) != TYPE_ID { return 0 }
+    let d = Driver.new()
+    if d.address() == 0 { return 0 }
+    let none = Table.nothing().raw()
+    // Apple's order; the first is reserved
+    let table: [u64; 23] = [
+        0, Table.query().raw(), Table.one().raw(), Table.one().raw(), Table.initialize().raw(), Table.unsupported().raw(), Table.unsupported().raw()
+        none, none, Table.change().raw(), none, Table.has().raw(), Table.settable().raw(), Table.size().raw(), Table.get().raw(), Table.set().raw()
+        Table.start().raw(), Table.stop().raw(), Table.time().raw(), Table.will().raw(), none, Table.io().raw(), none
+    ]
+    for i in 0..23u64 { etad.shm.Region.store8(d.table() + 8 * i, table[i], RELAXED) }
+    etad.shm.Region.store8(d.address(), d.table(), RELAXED)
+    // a block of Apple's says how long it is
+    etad.shm.Region.store8(d.literal() + 8, BLOCK_BYTES, RELAXED)
+    d.address()
+}
+
+/// Named in Info.plist.
+@export("ETA_Create")
+pub fn eta_create(_allocator: u64, kind: u64) -> u64 {
+    provide { Cf, Raw, Lock, etad.shm.Region, Table } { create(kind) }
+}
+
+@c_fn("eta_driver_query")
+pub fn query(d: u64, first: u64, second: u64, out: u64) -> i32 {
+    let asked = Uuid { first, second }
+    let known = asked == INTERFACE_ID || asked == ANY_ID
+    provide { etad.shm.Region } { etad.shm.Region.store8(out, if known { d } else { 0 }, RELAXED) }
+    if known { 0 } else { NO_INTERFACE }
+}
+
+/// The driver is never freed, so nobody counts who holds it.
+@c_fn("eta_driver_one", signal_safe: true)
+pub fn one_holder(_d: u64) -> u32 { 1 }
+
+@c_fn("eta_driver_unsupported", signal_safe: true)
+pub fn unsupported(_d: u64) -> i32 { Refused.Unsupported.code() }
+
+/// Clients that come and go, a change that the host gave up, and the steps of a cycle that need nothing.
+@c_fn("eta_driver_nothing", signal_safe: true)
+pub fn nothing(_d: u64) -> i32 { 0 }
+
+pub shareable extern service Dispatch {
+    fn queue(@ptr name: [u8], how: u64) -> u64 = "dispatch_queue_create"
+    fn source(kind: u64, handle: u64, mask: u64, queue: u64) -> u64 = "dispatch_source_create"
+    fn timer(source: u64, start: u64, every: u64, leeway: u64) -> () = "dispatch_source_set_timer"
+    fn time(from: u64, ns: i64) -> u64 = "dispatch_time"
+    fn context(o: u64, context: u64) -> () = "dispatch_set_context"
+    fn handler(source: u64, f: std.ffi.CFn<fn(u64)>) -> () = "dispatch_source_set_event_handler_f"
+    fn resume(o: u64) -> () = "dispatch_resume"
+    @c_symbol("_dispatch_source_type_timer")
+    fn a_timer() -> std.ffi.CFn<fn()>
+    @c_symbol("eta_driver_tick")
+    fn tick() -> std.ffi.CFn<fn(u64)>
+}
+
+@c_fn("eta_driver_initialize")
+pub fn initialize(at: u64, host: u64) -> i32 {
+    provide { Mach, Raw, etad.shm.Region, Dispatch } {
+        let d = Driver.at(at)
+        let tb = MachTimebase { numer: 0, denom: 0 }
+        let _ = Mach.timebase(mut tb)
+        d.set(.Numer, tb.numer.to_u64())
+        d.set(.Denom, tb.denom.to_u64())
+        d.set(.Host, host)
+        d.set(.LinkDown, 1)
+        let w = d.watch()
+        w.good_ns = d.now_ns()
+        w.queue = Dispatch.queue(b"com.etaaudio.driver\0", 0)
+        d.keep_watch(w)
+        let timer = Dispatch.source(Dispatch.a_timer().raw(), 0, 0, w.queue)
+        Dispatch.context(timer, d.address())
+        Dispatch.handler(timer, Dispatch.tick())
+        Dispatch.timer(timer, Dispatch.time(0, 0), 100 * MS, 10 * MS)
+        Dispatch.resume(timer)
+        0
+    }
+}
+
+@c_fn("eta_driver_tick")
+pub fn tick(d: u64) {
+    provide { std.Unsafe, Host, etad.shm.Region, Raw, Lock, Mach, Copy2, Xpc } { Driver.at(d).look() }
+}
+
+@c_fn("eta_driver_event")
+pub fn event(b: Block, what: u64) {
+    provide { etad.shm.Region, Raw, Mach, Xpc } { b.on_event(what) }
+}
+
+@c_fn("eta_driver_reply")
+pub fn reply(b: Block, answer: u64) {
+    provide { etad.shm.Region, Raw, Lock, Mach, Xpc } { b.on_reply(answer) }
+}
+
+/// Apple's AudioObjectPropertyAddress: what is asked, and for which side.
+priv fn asked(address: u64) -> (u32, u32) needs { etad.shm.Region } {
+    (etad.shm.Region.load4(address, RELAXED), etad.shm.Region.load4(address + 4, RELAXED))
+}
+
+pub fn Driver.see(d: Driver) -> Seen needs { etad.shm.Region, Raw, Lock } {
+    let desk = d.desk()
+    .{
+        offer: desk.now, phys: desk.phys, rate: desk.rate, published: desk.published != 0, active: desk.active != 0
+        alive: d.get(.Alive) != 0, running: d.small(.Clients) != 0, lap_frames: d.small(.LapFrames), buffer_ms: d.small(.BufferMs), level: d.level()
+    }
+}
+
+@c_fn("eta_driver_has")
+pub fn has(d: u64, object: u32, _pid: i32, address: u64) -> u8 {
+    provide { etad.shm.Region, Raw, Lock } {
+        let (what, scope) = asked(address)
+        if Driver.at(d).see().answers(object, what, scope) { 1 } else { 0 }
+    }
+}
+
+@c_fn("eta_driver_settable")
+pub fn can_set(d: u64, object: u32, _pid: i32, address: u64, out: u64) -> i32 {
+    provide { etad.shm.Region, Raw, Lock } {
+        let (what, scope) = asked(address)
+        if !Driver.at(d).see().answers(object, what, scope) { return Refused.UnknownProperty.code() }
+        let _ = etad.shm.Region.give(out, [if settable(object, what) { 1 } else { 0 }], 1)
+        0
+    }
+}
+
+@c_fn("eta_driver_size")
+pub fn size(d: u64, object: u32, _pid: i32, address: u64, sent: u32, qualifier: u64, out: u64) -> i32 {
+    provide { etad.shm.Region, Raw, Lock, Cf, Libm } {
+        // a question for the size may leave out what the answer depends on
+        let length = if qualifier == 0 { 8 } else { sent }
+        Driver.at(d).give(object, address, length, true, qualifier, 0, out, 0)
+    }
+}
+
+@c_fn("eta_driver_get")
+pub fn get(d: u64, object: u32, _pid: i32, address: u64, sent: u32, qualifier: u64, room: u32, size: u64, out: u64) -> i32 {
+    provide { etad.shm.Region, Raw, Lock, Cf, Libm } { Driver.at(d).give(object, address, sent, qualifier != 0, qualifier, room, size, out) }
+}
+
+/// The answer to one question, or without `out` only its size.
+priv fn Driver.give(d: Driver, object: u32, address: u64, sent: u32, has_qualifier: bool, qualifier: u64, room: u32, size: u64, out: u64) -> i32
+needs { etad.shm.Region, Raw, Lock, Cf, Libm } {
+    let (what, scope) = asked(address)
+    let s = d.see()
+    let a = s.answer(object, what, scope) catch { e => { return e.code() } }
+    if a is .IsThisDevice && (sent < 8 || !has_qualifier) { return Refused.BadSize.code() }
+    let b: [u8; 3584] = [0; 3584]
+    let bytes = s.write(a, mut b)
+    let each = a.each()
+    let fits = if out == 0 || each == 0 { bytes } else { std.num.min(bytes, room.to_u64() / each * each) }
+    etad.shm.Region.store4(size, fits.to_u32(), RELAXED)
+    if out == 0 { return 0 }
+    if each == 0 && room.to_u64() < bytes { return Refused.BadSize.code() }
+    match a {
+        .Text(t) => {
+            let z = Vec.with_capacity(16)
+            z.push_bytes(std.bytes.of_str(t))
+            z.push(0)
+            std.bytes.store_u64_le_slice(mut b, 0, Cf.text(0, z, UTF8))
+        }
+        .Name => {
+            let text = if s.offer.name[0] == 0 { Cf.text(0, b"ETA\0", UTF8) } else { Cf.text(0, s.offer.name, UTF8) }
+            std.bytes.store_u64_le_slice(mut b, 0, text)
+        }
+        .IsThisDevice => std.bytes.store_u32_le_slice(mut b, 0, if s.published && is_this(qualifier) { DEVICE } else { NOTHING })
+        .Decibels => std.bytes.store_u32_le_slice(mut b, 0, decibels(s.level).to_bits())
+        .ToDecibels => std.bytes.store_u32_le_slice(mut b, 0, decibels(std.f32.from_bits(word(out))).to_bits())
+        .ToLevel => std.bytes.store_u32_le_slice(mut b, 0, level_of(std.f32.from_bits(word(out))).to_bits())
+        _ => ()
+    }
+    let _ = etad.shm.Region.give(out, b, fits)
+    0
+}
+
+/// Whether the string that `at` holds is this device's UID.
+priv fn is_this(at: u64) -> bool needs { etad.shm.Region, Cf } {
+    let b: [u8; 8] = [0; 8]
+    let _ = etad.shm.Region.take(mut b, at, 8)
+    let given = std.bytes.load_u64_le(b, 0)
+    if given == 0 { return false }
+    let ours = Cf.text(0, b"com.etaaudio.device\0", UTF8)
+    let same = Cf.compare(given, ours, 0) == 0
+    Cf.release(ours)
+    same
+}
+
+priv fn word(at: u64) -> u32 needs { etad.shm.Region } {
+    let b: [u8; 4] = [0; 4]
+    let _ = etad.shm.Region.take(mut b, at, 4)
+    std.bytes.load_u32_le(b, 0)
+}
+
+@c_fn("eta_driver_set")
+pub fn set(at: u64, object: u32, _pid: i32, address: u64, _sent: u32, _qualifier: u64, size: u32, data: u64) -> i32 {
+    provide { std.Unsafe, Host, etad.shm.Region, Raw, Lock, Libm } {
+        let d = Driver.at(at)
+        let (what, _) = asked(address)
+        try {
+            if !settable(object, what) { fail Refused.Unsupported }
+            let needed = if object == DEVICE { 8 } else if object == STREAM && what != IS_ACTIVE { 40 } else { 4 }
+            if size < needed { fail Refused.BadSize }
+            let b: [u8; 40] = [0; 40]
+            let _ = etad.shm.Region.take(mut b, data, needed.to_u64())
+            if object == DEVICE { return d.set_rate(std.f64.from_bits(std.bytes.load_u64_le(b, 0)).to_u32())? }
+            if object == VOLUME { d.set_level(std.f32.from_bits(std.bytes.load_u32_le(b, 0)), what == DECIBELS) }
+            else if what == IS_ACTIVE { d.set_active(std.bytes.load_u32_le(b, 0) != 0) }
+            else {
+                let f = Description.read(b)
+                return d.request(f.phys() ?? fail Refused.BadFormat, f.rate.to_u32())?
+            }
+            0
+        } catch { e => e.code() }
+    }
+}
+
+/// The format at another rate that is most like this one.
+priv fn Driver.set_rate(d: Driver, rate: u32) -> i32 needs { etad.shm.Region, Raw, Lock, Host } fails { Refused } {
+    let desk = d.desk()
+    match desk.now.best(rate, desk.phys) {
+        .Some(f) if f.rate() == rate => d.request(f.phys(), rate)?
+        _ => fail Refused.Illegal
+    }
+}
+
+/// Another format goes by the host, which stops the sound first.
+priv fn Driver.request(d: Driver, phys: u32, rate: u32) -> i32 needs { etad.shm.Region, Raw, Lock, Host } fails { Refused } {
+    let desk = d.desk()
+    if !desk.now.lists(phys, rate) { fail Refused.BadFormat }
+    if phys == desk.phys && rate == desk.rate { 0 } else { d.ask(.Play { phys, rate }) }
+}
+
+priv fn Driver.set_level(d: Driver, x: f32, in_decibels: bool) needs { etad.shm.Region, Raw, Libm, Host } {
+    let level = if in_decibels { level_of(x) } else if !(x > 0.0) { 0.0 } else if x < 1.0 { x } else { 1.0 }
+    let before = std.f32.from_bits((d.swap(.Level, level.to_bits().to_u64()) & 0xFFFF_FFFF).to_u32())
+    if before != level { d.announce(VOLUME, LEVEL, .Some(DECIBELS)) }
+}
+
+priv fn Driver.set_active(d: Driver, on: bool) needs { Raw, Lock } {
+    let desk = d.take()
+    desk.active = if on { 1 } else { 0 }
+    d.leave(desk)
+}
+
+/// The host has stopped the sound for this.
+@c_fn("eta_driver_change")
+pub fn change(at: u64, _device: u32, code: u64, _info: u64) -> i32 {
+    provide { etad.shm.Region, Raw, Lock } {
+        let d = Driver.at(at)
+        let desk = d.take()
+        if desk.change(.of(code)) { d.set_format(desk) }
+        d.leave(desk)
+        0
+    }
+}
+
+@c_fn("eta_driver_start")
+pub fn start(at: u64, _device: u32, _client: u32) -> i32 {
+    provide { etad.shm.Region, Raw, Lock, Mach } {
+        let d = Driver.at(at)
+        if d.add(.Clients, 1) != 0 { return 0 }
+        let desk = d.take()
+        d.start_timeline(desk)
+        if d.shared() is .Some(s) {
+            if s.get(.SourceOverride) == 0 { clear(s, d.get(.LapFrames).wrapping_mul(d.get(.FrameBytes))) }
+            s.set(.IoRunning, 1)
+        }
+        d.leave(desk)
+        0
+    }
+}
+
+@c_fn("eta_driver_stop")
+pub fn stop(at: u64, _device: u32, _client: u32) -> i32 {
+    provide { etad.shm.Region, Raw, Lock, Mach } {
+        let d = Driver.at(at)
+        if d.get(.Clients) == 0 || d.add(.Clients, std.u64.MAX) != 1 { return 0 }
+        let desk = d.take()
+        let t = d.timeline()
+        t.stopped_ns = d.now_ns()
+        d.keep_timeline(t)
+        if d.shared() is .Some(s) { s.set(.IoRunning, 0) }
+        d.leave(desk)
+        0
+    }
+}
+
+/// Where the timeline is: the beginning of the lap that runs.
+@c_fn("eta_driver_time", signal_safe: true)
+pub fn time(d: u64, _device: u32, _client: u32, sample: u64, host: u64, seed: u64) -> i32 needs { etad.shm.Region, Raw, Mach } {
+    let t = Driver.at(d).run_timeline(Mach.ticks())
+    etad.shm.Region.store8(sample, t.sample.to_f64().to_bits(), RELAXED)
+    etad.shm.Region.store8(host, t.host, RELAXED)
+    etad.shm.Region.store8(seed, 1, RELAXED)
+    0
+}
+
+const YES: [u8; 1] = [1]
+const NO: [u8; 1] = [0]
+
+/// Whether it takes part in this step of the cycle, and leaves the result where the sound was.
+@c_fn("eta_driver_will", signal_safe: true)
+pub fn will(_d: u64, _device: u32, _client: u32, step: u32, out: u64, in_place: u64) -> i32 needs { etad.shm.Region } {
+    let _ = etad.shm.Region.give(out, if step == WRITE_MIX || step == PROCESS_MIX { YES } else { NO }, 1)
+    let _ = etad.shm.Region.give(in_place, YES, 1)
+    0
+}
+
+@c_fn("eta_driver_io", signal_safe: true)
+pub fn io(at: u64, _device: u32, _stream: u32, _client: u32, step: u32, frames: u32, cycle: u64, buffer: u64, _second: u64) -> i32
+needs { etad.shm.Region, Raw } {
+    let d = Driver.at(at)
+    if step == PROCESS_MIX { d.scale(buffer, frames) } else if step == WRITE_MIX { d.fill(buffer, frames, cycle) }
+    0
+}

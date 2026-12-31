@@ -1,0 +1,17 @@
+/// The Mac's sound driver: a library that macOS's audio service loads and calls. It is one output device, "ETA", whose sound goes into the memory
+/// that the service (etad) shares with it.
+Package {
+    name: "driver"
+    version: "2.8.1"
+    deps: [Dep { name: "eta" }, Dep { name: "etad.shm", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "ETA_Create", "@indirect", "eta_driver_*", "memcpy", "calloc", "__atomic_exchange_8", "log10f", "powf"
+            "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock", "mach_absolute_time", "mach_timebase_info"
+            "CFStringCreateWithCString", "CFStringCompare", "CFRelease", "CFUUIDGetUUIDBytes"
+            "dispatch_*", "_dispatch_source_type_timer", "xpc_*", "_xpc_type_*", "_NSConcreteStackBlock"
+        ]
+        linux: Link { libs: ["atomic", "m"] }
+        macos: Link { frameworks: ["CoreFoundation"] }
+    }
+}

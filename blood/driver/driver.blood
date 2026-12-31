@@ -1,0 +1,205 @@
+/// The driver's own state. The host holds it by its address and passes that along with each call, so it lies in memory that is never freed, and not in
+/// a value of Blood's. Its first word is the address of the table of functions, which makes it Apple's AudioServerPlugInDriverRef.
+///
+/// Three kinds of threads: the host's ask for properties and change them, behind the lock; its real-time thread only uses the cells and the timeline;
+/// and the queue looks after etad every 100 ms.
+namespace driver
+
+/// What several threads use, 8 bytes each.
+@derive(Copy)
+pub enum Cell {
+    /// Where the memory shared with etad is mapped, 0: nowhere.
+    Shared
+    /// How a frame lies in the ring, and how many frames a lap has.
+    FrameBytes
+    LapFrames
+    /// The receiver's buffer, which is the device's latency.
+    BufferMs
+    /// 1: etad is silent, and sound is thrown away.
+    LinkDown
+    Alive
+    /// 1: other memory, which has no timeline yet.
+    NeedsMark
+    /// Apps that play.
+    Clients
+    Cycles
+    /// 0 to 1, a f32's bits.
+    Level
+    /// AudioServerPlugInHostInterface.
+    Host
+    // mach_timebase_info, once
+    Numer
+    Denom
+}
+
+priv fn Cell.place(c: Cell) -> u64 {
+    match c {
+        .Shared => 8
+        .FrameBytes => 16
+        .LapFrames => 24
+        .BufferMs => 32
+        .LinkDown => 40
+        .Alive => 48
+        .NeedsMark => 56
+        .Clients => 64
+        .Cycles => 72
+        .Level => 80
+        .Host => 88
+        .Numer => 96
+        .Denom => 104
+    }
+}
+
+// what lies behind the cells
+const TABLE: u64 = 128
+const LOCK: u64 = 384
+const TIMELINE: u64 = 512
+const WATCH: u64 = 640
+const LITERAL: u64 = 896
+const DESK: u64 = 1024
+/// All of it.
+const BYTES: u64 = 4096
+
+/// The C library's.
+pub shareable extern service Raw {
+    fn room(n: u64, bytes: u64) -> u64 = "calloc"
+    fn copy(to: u64, from: u64, n: u64) -> u64 = "memcpy"
+    fn samples(@ptr mut to: [f32], from: u64, n: u64) -> u64 = "memcpy"
+    fn mixed(to: u64, @ptr from: [f32], n: u64) -> u64 = "memcpy"
+    fn swap(at: u64, v: u64, order: i32) -> u64 = "__atomic_exchange_8"
+    fn desk(mut to: Desk, from: u64, n: u64) -> u64 = "memcpy"
+    fn keep_desk(to: u64, from: Desk, n: u64) -> u64 = "memcpy"
+    fn timeline(mut to: Timeline, from: u64, n: u64) -> u64 = "memcpy"
+    fn keep_timeline(to: u64, from: Timeline, n: u64) -> u64 = "memcpy"
+    fn watch(mut to: Watch, from: u64, n: u64) -> u64 = "memcpy"
+    fn keep_watch(to: u64, from: Watch, n: u64) -> u64 = "memcpy"
+}
+
+/// The C library's lock: Blood's own can't lie in memory that C holds.
+pub shareable extern service Lock {
+    fn new(at: u64, how: u64) -> i32 = "pthread_mutex_init"
+    fn take(at: u64) -> i32 = "pthread_mutex_lock"
+    fn leave(at: u64) -> i32 = "pthread_mutex_unlock"
+}
+
+@repr(C)
+@derive(Copy)
+pub struct MachTimebase { pub numer: u32, pub denom: u32 }
+
+pub shareable extern service Mach {
+    fn ticks() -> u64 = "mach_absolute_time"
+    fn timebase(mut to: MachTimebase) -> i32 = "mach_timebase_info"
+}
+
+const RELAXED: i32 = 0
+const ACQUIRE: i32 = 2
+const RELEASE: i32 = 3
+const BOTH: i32 = 5
+
+@derive(Copy)
+pub struct Driver { priv at: u64 }
+
+/// By the address that the host has.
+pub fn Driver.at(address: u64) -> Driver { .{ at: address } }
+pub fn Driver.address(d: Driver) -> u64 { d.at }
+pub fn Driver.table(d: Driver) -> u64 { d.at.wrapping_add(TABLE) }
+/// For what describes a block to Apple's runtime.
+pub fn Driver.literal(d: Driver) -> u64 { d.at.wrapping_add(LITERAL) }
+
+/// 0: no memory.
+pub fn Driver.new() -> Driver needs { Raw, Lock, etad.shm.Region } {
+    let d = Driver { at: Raw.room(1, BYTES) }
+    if d.at == 0 { return d }
+    let _ = Lock.new(d.at + LOCK, 0)
+    let desk = d.take()
+    desk.active = 1
+    d.leave(desk)
+    d.set(.Level, 1.0f32.to_bits().to_u64())
+    d
+}
+
+pub fn Driver.get(d: Driver, c: Cell) -> u64 needs { etad.shm.Region } { etad.shm.Region.load8(d.at.wrapping_add(c.place()), ACQUIRE) }
+/// Of what fits in 32 bits.
+pub fn Driver.small(d: Driver, c: Cell) -> u32 needs { etad.shm.Region } { (d.get(c) & 0xFFFF_FFFF).to_u32() }
+pub fn Driver.set(d: Driver, c: Cell, v: u64) needs { etad.shm.Region } { etad.shm.Region.store8(d.at.wrapping_add(c.place()), v, RELEASE) }
+/// What it was before.
+pub fn Driver.add(d: Driver, c: Cell, v: u64) -> u64 needs { etad.shm.Region } { etad.shm.Region.add8(d.at.wrapping_add(c.place()), v, BOTH) }
+pub fn Driver.swap(d: Driver, c: Cell, v: u64) -> u64 needs { Raw } { Raw.swap(d.at.wrapping_add(c.place()), v, BOTH) }
+
+/// The memory shared with etad. ponytail: looked at anew each time; if its head breaks later on, it counts as missing.
+pub fn Driver.shared(d: Driver) -> Option<etad.shm.Shm> needs { etad.shm.Region } { etad.shm.Shm.of(d.get(.Shared), etad.shm.SIZE) }
+
+pub fn Driver.level(d: Driver) -> f32 needs { etad.shm.Region } { std.f32.from_bits(d.small(.Level)) }
+
+/// Takes the lock, and the desk with it. Nothing between this and `leave` may trap or call the host.
+pub fn Driver.take(d: Driver) -> Desk needs { Raw, Lock } {
+    let _ = Lock.take(d.at.wrapping_add(LOCK))
+    let empty = Offer { formats: [0; 64], name: [0; 64], count: 0, spare: 0 }
+    let desk = Desk { now: empty, next: empty, phys: 0, rate: 0, published: 0, active: 0 }
+    let _ = Raw.desk(mut desk, d.at.wrapping_add(DESK), DESK_BYTES)
+    desk
+}
+
+pub fn Driver.leave(d: Driver, desk: Desk) needs { Raw, Lock } {
+    let _ = Raw.keep_desk(d.at.wrapping_add(DESK), desk, DESK_BYTES)
+    let _ = Lock.leave(d.at.wrapping_add(LOCK))
+}
+
+const DESK_BYTES: u64 = std.mem.size_of<Desk>()
+const TIMELINE_BYTES: u64 = std.mem.size_of<Timeline>()
+const WATCH_BYTES: u64 = std.mem.size_of<Watch>()
+
+/// The desk as it is.
+pub fn Driver.desk(d: Driver) -> Desk needs { Raw, Lock } {
+    let desk = d.take()
+    let _ = Lock.leave(d.at.wrapping_add(LOCK))
+    desk
+}
+
+/// Only the real-time thread's, and that of whoever starts the sound while nothing plays.
+pub fn Driver.timeline(d: Driver) -> Timeline needs { Raw } {
+    let t = Timeline { host: 0, sample: 0, rem: 0, lap_frames: 0, rate: 0, ppb: 0, stopped_ns: 0 }
+    let _ = Raw.timeline(mut t, d.at.wrapping_add(TIMELINE), TIMELINE_BYTES)
+    t
+}
+pub fn Driver.keep_timeline(d: Driver, t: Timeline) needs { Raw } {
+    let _ = Raw.keep_timeline(d.at.wrapping_add(TIMELINE), t, TIMELINE_BYTES)
+}
+
+/// Only the queue's.
+pub fn Driver.watch(d: Driver) -> Watch needs { Raw } {
+    let w = Watch {}
+    let _ = Raw.watch(mut w, d.at.wrapping_add(WATCH), WATCH_BYTES)
+    w
+}
+pub fn Driver.keep_watch(d: Driver, w: Watch) needs { Raw } {
+    let _ = Raw.keep_watch(d.at.wrapping_add(WATCH), w, WATCH_BYTES)
+}
+
+pub fn Driver.timebase(d: Driver) -> eta.timeline.Timebase needs { etad.shm.Region } {
+    .{ numer: d.small(.Numer), denom: d.small(.Denom) }
+}
+
+pub fn Driver.ns_of(d: Driver, ticks: u64) -> u64 needs { etad.shm.Region } {
+    let tb = d.timebase()
+    if tb.denom == 0 { 0 } else { ticks.wrapping_mul(tb.numer.to_u64()) / tb.denom.to_u64() }
+}
+pub fn Driver.now_ns(d: Driver) -> u64 needs { etad.shm.Region, Mach } { d.ns_of(Mach.ticks()) }
+
+/// Tells etad the format. While ETA's own player fills the ring etad writes this itself, and the driver catches up afterwards.
+pub fn Desk.tell(desk: Desk, s: etad.shm.Shm) needs { etad.shm.Region } {
+    if desk.rate == 0 || s.get(.SourceOverride) != 0 { return }
+    s.set(.Phys, desk.phys.to_u64())
+    s.set(.Rate, desk.rate.to_u64())
+    s.set(.BytesPerFrame, frame_bytes(desk.phys).to_u64())
+    s.set(.RingFrames, ring_frames(desk.phys, desk.rate).to_u64())
+    s.set(.BitPerfect, if desk.phys == F32 { 0 } else { 1 })
+    s.count(.FormatEpoch)
+}
+
+/// The desk plays another format. Behind the lock, while nothing plays.
+pub fn Driver.set_format(d: Driver, desk: Desk) needs { etad.shm.Region } {
+    d.set(.FrameBytes, frame_bytes(desk.phys).to_u64())
+    d.set(.LapFrames, ring_frames(desk.phys, desk.rate).to_u64())
+    if d.shared() is .Some(s) { desk.tell(s) }
+}

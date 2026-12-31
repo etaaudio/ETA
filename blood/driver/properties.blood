@@ -1,0 +1,250 @@
+/// What the host can ask of each object, and the answers.
+namespace driver
+
+/// The receiver's buffer, until etad says how long it is.
+pub const DEFAULT_BUFFER_MS: u32 = 50
+const CYCLE_NS: u64 = 500_000
+
+const MAKER: str = "ETA"
+const DEVICE_ID: str = "com.etaaudio.device"
+const MODEL_ID: str = "com.etaaudio.model"
+
+/// The driver at one moment.
+@derive(Copy)
+pub struct Seen {
+    pub offer: Offer
+    pub phys: u32
+    pub rate: u32
+    pub published: bool
+    pub active: bool
+    pub alive: bool
+    pub running: bool
+    pub lap_frames: u32
+    pub buffer_ms: u32
+    pub level: f32
+}
+
+/// One of a few answers of a fixed size, or a list, of which the host may take only the beginning.
+pub enum Answer {
+    Word(u32)
+    Real(f64)
+    Level(f32)
+    Range { low: f64, high: f64 }
+    Text(str)
+    /// The device's name.
+    Name
+    Playing
+    /// The volume's level.
+    Decibels
+    /// It depends on what the host sends along: whether it is this device's UID, or a volume to convert.
+    IsThisDevice
+    ToDecibels
+    ToLevel
+    Words { of: [u32; 2], count: u64 }
+    Rates
+    Formats
+}
+
+/// The bytes of each in a list. 0: it isn't one.
+pub fn Answer.each(a: Answer) -> u64 {
+    match a {
+        .Words { .. } => 4
+        .Rates => 16
+        .Formats => RANGED
+        _ => 0
+    }
+}
+
+pub fn Seen.answers(s: Seen, object: u32, what: u32, scope: u32) -> bool { (try s.answer(object, what, scope)) is .Ok(_) }
+
+priv fn one(id: u32) -> Answer { .Words { of: [id, 0], count: 1 } }
+priv fn none() -> Answer { .Words { of: [0, 0], count: 0 } }
+priv fn flag(on: bool) -> Answer { .Word(if on { 1 } else { 0 }) }
+
+pub fn Seen.answer(s: Seen, object: u32, what: u32, scope: u32) -> Answer fails { Refused } {
+    if object == PLUG_IN { return s.of_plug_in(what)? }
+    if object < PLUG_IN || object > VOLUME || !s.published { fail Refused.BadObject }
+    match object {
+        DEVICE => s.of_device(what, scope != SCOPE_INPUT)?
+        STREAM => s.of_stream(what)?
+        _ => s.of_volume(what)?
+    }
+}
+
+priv fn Seen.of_plug_in(s: Seen, what: u32) -> Answer fails { Refused } {
+    match what {
+        BASE_CLASS => .Word(CLASS_OBJECT)
+        CLASS => .Word(CLASS_PLUG_IN)
+        OWNER => .Word(NOTHING)
+        MANUFACTURER => .Text(MAKER)
+        OWNED | DEVICES => if s.published { one(DEVICE) } else { none() }
+        DEVICE_OF_UID => .IsThisDevice
+        RESOURCES => .Text("")
+        _ => fail Refused.UnknownProperty
+    }
+}
+
+priv fn Seen.of_device(s: Seen, what: u32, output: bool) -> Answer fails { Refused } {
+    match what {
+        BASE_CLASS => .Word(CLASS_OBJECT)
+        CLASS => .Word(CLASS_DEVICE)
+        OWNER => .Word(PLUG_IN)
+        NAME => .Name
+        MANUFACTURER => .Text(MAKER)
+        OWNED => if output { .Words { of: [STREAM, VOLUME], count: 2 } } else { none() }
+        CONTROLS => if output { one(VOLUME) } else { none() }
+        DEVICE_UID => .Text(DEVICE_ID)
+        MODEL_UID => .Text(MODEL_ID)
+        TRANSPORT => .Word(VIRTUAL_TRANSPORT)
+        RELATED => one(DEVICE)
+        // it follows the DAC's clock, so it isn't stable, and shares no other device's
+        CLOCK_DOMAIN | CLOCK_IS_STABLE | IS_HIDDEN => .Word(0)
+        CLOCK_ALGORITHM => .Word(SIMPLE_IIR)
+        IS_ALIVE => flag(s.alive)
+        IS_RUNNING => flag(s.running)
+        CAN_BE_DEFAULT | CAN_BE_SYSTEM_DEFAULT => flag(output)
+        LATENCY => .Word(if output { s.rate.wrapping_mul(if s.buffer_ms == 0 { DEFAULT_BUFFER_MS } else { s.buffer_ms }) / 1000 } else { 0 })
+        STREAMS => if output { one(STREAM) } else { none() }
+        SAFETY_OFFSET => .Word(if output { (s.rate.to_u64() * CYCLE_NS / 1_000_000_000).to_u32() } else { 0 })
+        RATE => .Real(s.rate.to_f64())
+        RATES => .Rates
+        STEREO_CHANNELS => .Words { of: [1, 2], count: 2 }
+        LAP_FRAMES => .Word(s.lap_frames)
+        _ => fail Refused.UnknownProperty
+    }
+}
+
+priv fn Seen.of_stream(s: Seen, what: u32) -> Answer fails { Refused } {
+    match what {
+        BASE_CLASS => .Word(CLASS_OBJECT)
+        CLASS => .Word(CLASS_STREAM)
+        OWNER => .Word(DEVICE)
+        OWNED => none()
+        NAME => .Text("ETA output")
+        IS_ACTIVE => flag(s.active)
+        // 0: output
+        DIRECTION | LATENCY => .Word(0)
+        TERMINAL => .Word(LINE)
+        FIRST_CHANNEL => .Word(1)
+        VIRTUAL_FORMAT | PHYSICAL_FORMAT => .Playing
+        VIRTUAL_FORMATS | PHYSICAL_FORMATS => .Formats
+        _ => fail Refused.UnknownProperty
+    }
+}
+
+priv fn Seen.of_volume(s: Seen, what: u32) -> Answer fails { Refused } {
+    match what {
+        BASE_CLASS => .Word(CLASS_LEVEL)
+        CLASS => .Word(CLASS_VOLUME)
+        OWNER => .Word(DEVICE)
+        OWNED => none()
+        CONTROL_SCOPE => .Word(SCOPE_OUTPUT)
+        CONTROL_ELEMENT => .Word(0)
+        LEVEL => .Level(s.level)
+        DECIBELS => .Decibels
+        DECIBEL_RANGE => .Range { low: LOWEST.to_f64(), high: 0.0 }
+        LEVEL_TO_DECIBELS => .ToDecibels
+        DECIBELS_TO_LEVEL => .ToLevel
+        _ => fail Refused.UnknownProperty
+    }
+}
+
+/// What the host may change.
+pub fn settable(object: u32, what: u32) -> bool {
+    match object {
+        DEVICE => what == RATE
+        STREAM => what == IS_ACTIVE || what == VIRTUAL_FORMAT || what == PHYSICAL_FORMAT
+        VOLUME => what == LEVEL || what == DECIBELS
+        _ => false
+    }
+}
+
+/// The longest: every format with its range of rates.
+pub const LONGEST: u64 = FORMATS * RANGED
+/// Apple's AudioStreamRangedDescription.
+const RANGED: u64 = 56
+
+/// Apple's bytes of a list, or of an answer that needs nothing else. How many.
+pub fn Seen.write(s: Seen, a: Answer, mut b: [u8; 3584]) -> u64 {
+    match a {
+        .Word(v) => {
+            std.bytes.store_u32_le_slice(mut b, 0, v)
+            4
+        }
+        .Real(v) => {
+            std.bytes.store_u64_le_slice(mut b, 0, v.to_bits())
+            8
+        }
+        .Level(v) => {
+            std.bytes.store_u32_le_slice(mut b, 0, v.to_bits())
+            4
+        }
+        .Range { low, high } => {
+            write_range(mut b, 0, low, high)
+            16
+        }
+        .Playing => {
+            write_format(mut b, 0, Description.of(s.phys, s.rate))
+            40
+        }
+        .Words { of, count } => {
+            for i in 0..2u64 { std.bytes.store_u32_le_slice(mut b, 4 * i, of[i]) }
+            4 * count
+        }
+        .Rates => s.write_rates(mut b)
+        .Formats => {
+            for i in 0..s.offer.len() {
+                let f = s.offer.at(i)
+                let rate = f.rate().to_f64()
+                write_format(mut b, RANGED * i, Description.of(f.phys(), f.rate()))
+                write_range(mut b, RANGED * i + 40, rate, rate)
+            }
+            RANGED * s.offer.len()
+        }
+        .Text(_) | .Name => 8
+        .IsThisDevice | .Decibels | .ToDecibels | .ToLevel => 4
+    }
+}
+
+priv fn write_range(mut b: [u8], at: u64, low: f64, high: f64) {
+    std.bytes.store_u64_le_slice(mut b, at, low.to_bits())
+    std.bytes.store_u64_le_slice(mut b, at + 8, high.to_bits())
+}
+
+priv fn write_format(mut b: [u8], at: u64, d: Description) {
+    std.bytes.store_u64_le_slice(mut b, at, d.rate.to_bits())
+    let words: [u32; 8] = [d.kind, d.flags, d.packet_bytes, d.packet_frames, d.frame_bytes, d.channels, d.bits, d.spare]
+    for i in 0..8u64 { std.bytes.store_u32_le_slice(mut b, at + 8 + 4 * i, words[i]) }
+}
+
+/// Each rate once.
+priv fn Seen.write_rates(s: Seen, mut b: [u8; 3584]) -> u64 {
+    let n = 0u64
+    for i in 0..s.offer.len() {
+        let rate = s.offer.at(i).rate()
+        if for k in 0..i { if s.offer.at(k).rate() == rate { break true } } else { false } { continue }
+        write_range(mut b, 16 * n, rate.to_f64(), rate.to_f64())
+        n += 1
+    }
+    16 * n
+}
+
+/// The volume's lowest. Below it is silence.
+pub const LOWEST: f32 = -96.0
+
+/// The C library's, so that every volume is the same number as in 2.8.1.
+pub shareable extern service Libm {
+    fn log10(x: f32) -> f32 = "log10f"
+    fn pow(x: f32, y: f32) -> f32 = "powf"
+}
+
+/// The gain is the level squared: 40 log10(level).
+pub fn decibels(level: f32) -> f32 needs { Libm } {
+    if level <= 0.0 { return LOWEST }
+    let db = 40.0 * Libm.log10(level)
+    if db > LOWEST { db } else { LOWEST }
+}
+
+pub fn level_of(db: f32) -> f32 needs { Libm } {
+    if db <= LOWEST { 0.0 } else if db >= 0.0 { 1.0 } else { Libm.pow(10.0, db / 40.0) }
+}

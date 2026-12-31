@@ -1,0 +1,103 @@
+/// Apple's numbers, from CoreAudio's AudioHardwareBase.h, AudioServerPlugIn.h and CoreAudioBaseTypes.h. Most are four letters.
+namespace driver
+
+/// The objects: the plug-in itself, and the device with its stream and its volume.
+pub const NOTHING: u32 = 0
+pub const PLUG_IN: u32 = 1
+pub const DEVICE: u32 = 2
+pub const STREAM: u32 = 3
+pub const VOLUME: u32 = 4
+
+pub const SCOPE_GLOBAL: u32 = 0x676C_6F62 // glob
+pub const SCOPE_INPUT: u32 = 0x696E_7074 // inpt
+pub const SCOPE_OUTPUT: u32 = 0x6F75_7470 // outp
+
+// what an object is
+pub const CLASS_OBJECT: u32 = 0x616F_626A // aobj
+pub const CLASS_PLUG_IN: u32 = 0x6170_6C67 // aplg
+pub const CLASS_DEVICE: u32 = 0x6164_6576 // adev
+pub const CLASS_STREAM: u32 = 0x6173_7472 // astr
+pub const CLASS_LEVEL: u32 = 0x6C65_766C // levl
+pub const CLASS_VOLUME: u32 = 0x766C_6D65 // vlme
+
+// what can be asked: of every object
+pub const BASE_CLASS: u32 = 0x6263_6C73 // bcls
+pub const CLASS: u32 = 0x636C_6173 // clas
+pub const OWNER: u32 = 0x7374_6476 // stdv
+pub const NAME: u32 = 0x6C6E_616D // lnam
+pub const MANUFACTURER: u32 = 0x6C6D_616B // lmak
+pub const OWNED: u32 = 0x6F77_6E64 // ownd
+// of the plug-in
+pub const DEVICES: u32 = 0x6465_7623 // dev#
+pub const DEVICE_OF_UID: u32 = 0x7569_6464 // uidd
+pub const RESOURCES: u32 = 0x7273_7263 // rsrc
+// of the device
+pub const CONTROLS: u32 = 0x6374_726C // ctrl
+pub const DEVICE_UID: u32 = 0x7569_6420 // uid
+pub const MODEL_UID: u32 = 0x6D75_6964 // muid
+pub const TRANSPORT: u32 = 0x7472_616E // tran
+pub const RELATED: u32 = 0x616B_696E // akin
+pub const CLOCK_DOMAIN: u32 = 0x636C_6B64 // clkd
+pub const IS_ALIVE: u32 = 0x6C69_766E // livn
+pub const IS_RUNNING: u32 = 0x676F_696E // goin
+pub const CAN_BE_DEFAULT: u32 = 0x6466_6C74 // dflt
+pub const CAN_BE_SYSTEM_DEFAULT: u32 = 0x7366_6C74 // sflt
+/// Also of the stream.
+pub const LATENCY: u32 = 0x6C74_6E63 // ltnc
+pub const STREAMS: u32 = 0x7374_6D23 // stm#
+pub const SAFETY_OFFSET: u32 = 0x7361_6674 // saft
+pub const RATE: u32 = 0x6E73_7274 // nsrt
+pub const RATES: u32 = 0x6E73_7223 // nsr#
+pub const IS_HIDDEN: u32 = 0x6869_646E // hidn
+pub const STEREO_CHANNELS: u32 = 0x6463_6832 // dch2
+pub const LAP_FRAMES: u32 = 0x7269_6E67 // ring
+pub const CLOCK_IS_STABLE: u32 = 0x6373_7462 // cstb
+pub const CLOCK_ALGORITHM: u32 = 0x636C_6F6B // clok
+// of the stream
+pub const IS_ACTIVE: u32 = 0x7361_6374 // sact
+pub const DIRECTION: u32 = 0x7364_6972 // sdir
+pub const TERMINAL: u32 = 0x7465_726D // term
+pub const FIRST_CHANNEL: u32 = 0x7363_686E // schn
+pub const VIRTUAL_FORMAT: u32 = 0x7366_6D74 // sfmt
+pub const PHYSICAL_FORMAT: u32 = 0x7066_7420 // pft
+pub const VIRTUAL_FORMATS: u32 = 0x7366_6D61 // sfma
+pub const PHYSICAL_FORMATS: u32 = 0x7066_7461 // pfta
+// of the volume
+pub const CONTROL_SCOPE: u32 = 0x6373_6370 // cscp
+pub const CONTROL_ELEMENT: u32 = 0x6365_6C6D // celm
+pub const LEVEL: u32 = 0x6C63_7376 // lcsv
+pub const DECIBELS: u32 = 0x6C63_6476 // lcdv
+pub const DECIBEL_RANGE: u32 = 0x6C63_6472 // lcdr
+pub const LEVEL_TO_DECIBELS: u32 = 0x6C63_7364 // lcsd
+pub const DECIBELS_TO_LEVEL: u32 = 0x6C63_6473 // lcds
+
+pub const VIRTUAL_TRANSPORT: u32 = 0x7669_7274 // virt
+pub const LINE: u32 = 0x6C69_6E65 // line
+pub const SIMPLE_IIR: u32 = 0x6969_7266 // iirf
+
+// the steps of an IO cycle that it takes part in
+pub const PROCESS_MIX: u32 = 0x706D_6978 // pmix
+pub const WRITE_MIX: u32 = 0x7269_7465 // rite
+
+pub const LINEAR_PCM: u32 = 0x6C70_636D // lpcm
+pub const IS_FLOAT: u32 = 1
+pub const IS_BIG_ENDIAN: u32 = 2
+pub const IS_SIGNED: u32 = 4
+pub const IS_PACKED: u32 = 8
+pub const IS_ALIGNED_HIGH: u32 = 16
+
+/// Why the host gets no answer.
+@derive(Copy, Eq, Show)
+pub enum Refused { UnknownProperty, BadSize, Illegal, BadObject, Unsupported, BadFormat }
+
+pub fn Refused.code(r: Refused) -> i32 {
+    let letters: u32 = match r {
+        .UnknownProperty => 0x7768_6F3F // who?
+        .BadSize => 0x2173_697A // !siz
+        .Illegal => 0x6E6F_7065 // nope
+        .BadObject => 0x216F_626A // !obj
+        .Unsupported => 0x756E_6F70 // unop
+        .BadFormat => 0x2164_6174 // !dat
+    }
+    letters.to_i32()
+}
