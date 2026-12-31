@@ -20,7 +20,7 @@ jobs:
       matrix: { runner: [ubuntu-24.04, ubuntu-24.04-arm] }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
-    env:
+    env: &version
       # blood/workspace.blood names the same version. The installer checks what it downloads; this checks the installer.
       BLOOD: 0.0.28
       COMMIT: 78067505cf037a71ba0e5af5deb1f562a22bdca7
@@ -30,7 +30,7 @@ jobs:
         with: { submodules: recursive }   # 2.8.1's programs, to play with
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libavahi-compat-libdnssd-dev flac
       - name: Install Blood
-        run: |
+        run: &install |
           curl -fsSL -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/$COMMIT/tools/install/install.sh"
           echo "$SUM  $RUNNER_TEMP/install.sh" | sha256sum -c -
           sh "$RUNNER_TEMP/install.sh" --version "$BLOOD"
@@ -65,3 +65,18 @@ jobs:
             echo "::group::Part $i of 3"; cat "$RUNNER_TEMP/loopback$i.log"; echo "::endgroup::"
           done
           exit $rc
+
+  # All but the receiver, which is Linux's alone. Blood has no toolchain for Intel Macs, so this is the one job on GitHub's Apple Silicon. It has few of
+  # them, and a job that waits for one holds one of the organization's 5 Mac jobs: a few minutes of tests only.
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env: *version
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Blood
+        run: *install
+      - run: blood check
+        working-directory: blood
+      - run: blood test
+        working-directory: blood
