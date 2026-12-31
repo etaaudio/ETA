@@ -63,19 +63,13 @@ priv fn same_songs(a: Album, b: Album) -> bool {
 /// In seconds.
 priv fn apart(a: Song, b: Song) -> f64 { std.f64.abs(a.seconds - b.seconds) }
 
+/// "north window", "north window (remastered)".
+priv fn same_name(a: Song, b: Song) -> bool { library.titles.begins(a.title, b.title) || library.titles.begins(b.title, a.title) }
+
 /// Most songs of the shorter one are in the other, or at least no number stands for two songs.
 priv fn agree(a: Album, b: Album) -> bool {
-    let shared: u64 = 0
-    let clash = false
-    for x in a.songs {
-        let found = false
-        for y in b.songs {
-            // "north window", "north window (remastered)"
-            if library.titles.begins(x.title, y.title) || library.titles.begins(y.title, x.title) { found = true } else if x.track > 0 && x.track == y.track { clash = true }
-        }
-        if found { shared += 1 }
-    }
-    !clash || shared * 2 >= std.num.min(a.songs.len(), b.songs.len())
+    let shared: Vec<u32> = [x.track for x in a.songs if b.songs.any({ y => same_name(x, y) })]
+    shared.len() * 2 >= std.num.min(a.songs.len(), b.songs.len()) || !a.songs.any({ x => x.track > 0 && b.songs.any({ y => x.track == y.track && !same_name(x, y) }) })
 }
 
 /// The titles are the same.
@@ -144,7 +138,8 @@ priv fn same_edition(a: Album, p: library.titles.Parts, b: Album, q: library.tit
     // "Kaleido (Red Album)" and "Kaleido (The Red Album)": the title says which it is
     if also { return true }
     if !same && p.name != p.key && q.name != q.key { return false }
-    if a.songs.len() > b.songs.len() { share(b, q, a, p, same || cut && (p.live || q.live)) } else { share(a, p, b, q, same || cut && (p.live || q.live)) }
+    let named = same || cut && (p.live || q.live)
+    if a.songs.len() > b.songs.len() { share(b, q, a, p, named) } else { share(a, p, b, q, named) }
 }
 
 /// `a` has no more songs than `b`. `named`: their names are the same, so half of them will do.
@@ -192,21 +187,20 @@ priv fn same_album(a: Album, p: library.titles.Parts, b: Album, q: library.title
 // ---- together ----
 
 /// What albums are compared for having in common, in this order.
-@derive(Copy, Eq, Ord)
-priv enum By {
-    Title
-    Artist
+@derive(Eq, Ord)
+priv enum Key {
+    Title(str)
+    Artist(str)
     /// All titles of its songs.
-    Songs
+    Songs(u64)
     /// The key of its title, or what else that may be.
-    Edition
+    Edition(Vec<u8>)
     /// One of its two longest songs, with the artist.
-    Longest
+    Longest(u64)
 }
 
 priv struct Named {
-    by: By
-    key: Vec<u8>
+    key: Key
     /// The album.
     i: u64
 }
@@ -216,7 +210,7 @@ priv struct Named {
 priv fn by_name(all: [Album], x: Named, y: Named) -> Ordering {
     let a = all[x.i]
     let b = all[y.i]
-    x.by.cmp(y.by).then(std.bytes.cmp(x.key, y.key)).then(a.loose.cmp(b.loose)).then(b.seen.cmp(a.seen)).then(a.title.len().cmp(b.title.len())).then(
+    x.key.cmp(y.key).then(a.loose.cmp(b.loose)).then(b.seen.cmp(a.seen)).then(a.title.len().cmp(b.title.len())).then(
         b.songs.len().cmp(a.songs.len())).then(a.id.cmp(b.id))
 }
 
@@ -233,12 +227,12 @@ priv fn other_edition(p: library.titles.Parts, q: library.titles.Parts) -> bool 
     p.full != q.full && (p.key == q.key || p.also == q.key || p.key == q.also || p.cut == q.key || p.key == q.cut)
 }
 
-priv fn fits(by: By, a: Album, p: library.titles.Parts, b: Album, q: library.titles.Parts, editions: bool) -> bool {
-    match by {
-        .Edition => same_edition(a, p, b, q, editions)
-        .Longest => same_album(a, p, b, q)
-        .Songs => (editions || !other_edition(p, q)) && same_songs(a, b)
-        .Title | .Artist => (editions || !other_edition(p, q)) && alike(a, b)
+priv fn fits(key: Key, a: Album, p: library.titles.Parts, b: Album, q: library.titles.Parts, editions: bool) -> bool {
+    match key {
+        .Edition(_) => same_edition(a, p, b, q, editions)
+        .Longest(_) => same_album(a, p, b, q)
+        .Songs(_) => (editions || !other_edition(p, q)) && same_songs(a, b)
+        .Title(_) | .Artist(_) => (editions || !other_edition(p, q)) && alike(a, b)
     }
 }
 
@@ -260,29 +254,24 @@ pub fn together(all: [Album], editions: bool) -> Vec<u64> {
         let x = library.titles.take_apart(a.title, a.artist)
         let take = library.titles.mastering(a.title) & library.titles.TAKE != 0
         x.songs = [library.titles.song_name(s.title, s.track, x.artist, take) for s in a.songs]
-        g.push(Named { by: .Title, key: std.bytes.of_str(a.title), i })
-        if !a.artist.is_empty() { g.push(Named { by: .Artist, key: std.bytes.of_str(a.artist), i }) }
+        g.push(Named { key: .Title(a.title.clone()), i })
+        if !a.artist.is_empty() { g.push(Named { key: .Artist(a.artist.clone()), i }) }
         if a.songs.len() >= CONTENTS {
             let sum = library.titles.SUM
             for s in a.songs { sum = library.titles.summed(sum, s.title) }
-            g.push(Named { by: .Songs, key: number(sum), i })
+            g.push(Named { key: .Songs(sum), i })
         }
         if editions && !a.artist.is_empty() && a.songs.len() >= CONTENTS {
-            let last: Option<u64> = .None
-            for _ in 0u64..2 {
-                let longest: Option<u64> = .None
-                for j in 0..a.songs.len() {
-                    if last != .Some(j) && (if longest is .Some(l) { a.songs[j].seconds > a.songs[l].seconds } else { true }) { longest = .Some(j) }
-                }
-                let song = x.songs[longest ?? 0]
-                if song != 0 { g.push(Named { by: .Longest, key: number(library.titles.summed(library.titles.SUM, x.artist) ^ song), i }) }
-                last = longest
+            let longest: Vec<u64> = [j for j in 0..a.songs.len()]
+            longest.sort_by({ j, k => a.songs[k].seconds.cmp(a.songs[j].seconds) })
+            for j in longest.view_of()[..2] {
+                if x.songs[j] != 0 { g.push(Named { key: .Longest(library.titles.summed(library.titles.SUM, x.artist) ^ x.songs[j]), i }) }
             }
         }
         if !a.artist.is_empty() && !a.songs.is_empty() {
-            g.push(Named { by: .Edition, key: x.key.clone(), i })
-            if !x.also.is_empty() && x.also != x.key { g.push(Named { by: .Edition, key: x.also.clone(), i }) }
-            if editions && !x.cut.is_empty() && x.cut != x.key { g.push(Named { by: .Edition, key: x.cut.clone(), i }) }
+            g.push(Named { key: .Edition(x.key.clone()), i })
+            if !x.also.is_empty() && x.also != x.key { g.push(Named { key: .Edition(x.also.clone()), i }) }
+            if editions && !x.cut.is_empty() && x.cut != x.key { g.push(Named { key: .Edition(x.cut.clone()), i }) }
         }
         p.push(move x)
     }
@@ -293,17 +282,18 @@ pub fn together(all: [Album], editions: bool) -> Vec<u64> {
     // of this name, one of each album so far
     let firsts: Vec<u64> = []
     for k in 0..g.len() {
-        let (by, i) = (g[k].by, g[k].i)
-        if k > 0 && (by != g[k - 1].by || g[k].key != g[k - 1].key) { firsts.clear() }
-        if by != .Title && (all[i].loose || all[i].songs.len() == 1) && placed[i] { continue }
-        if by >= .Edition {
+        let i = g[k].i
+        if k > 0 && g[k].key != g[k - 1].key { firsts.clear() }
+        let by_title = g[k].key is .Title(_)
+        if !by_title && (all[i].loose || all[i].songs.len() == 1) && placed[i] { continue }
+        if g[k].key is .Edition(_) | .Longest(_) {
             // with every one before it: disc 2 in stereo has songs in common only with disc 2 in mono
-            for f in firsts { if root_of(into, i) != root_of(into, f) && fits(by, all[f], p[f], all[i], p[i], editions) { join(mut into, i, f) } }
+            for f in firsts { if root_of(into, i) != root_of(into, f) && fits(g[k].key, all[f], p[f], all[i], p[i], editions) { join(mut into, i, f) } }
             firsts.push(i)
             continue
         }
-        let first = firsts.find({ f => fits(by, all[f], p[f], all[i], p[i], editions) })
-        if first.is_none() && by == .Title {
+        let first = firsts.find({ f => fits(g[k].key, all[f], p[f], all[i], p[i], editions) })
+        if first.is_none() && by_title {
             // the cover knows better than the tag
             first = firsts.find({ f => same_tag(all[f], all[i]) })
             if first is .Some(f) {
@@ -317,23 +307,17 @@ pub fn together(all: [Album], editions: bool) -> Vec<u64> {
     [root_of(into, i) for i in 0..all.len()]
 }
 
-priv fn number(n: u64) -> Vec<u8> {
-    let b = std.bytes.Bytes.new()
-    b.push_u64_be(n)
-    std.bytes.Bytes.into_vec(move b)
-}
-
 /// "Salt (Bonus Disc)" and "Lattice (Deluxe Edition)" with only what the album lacks: they go with "Salt" and "Lattice" if there is one such album. Not
 /// with "Kaleido", which can be any.
 priv fn extras(g: [Named], p: [library.titles.Parts], mut into: Vec<u64>) {
     let from: u64 = 0
     while from < g.len() {
         let to = from + 1
-        while to < g.len() && g[to].by == g[from].by && g[to].key == g[from].key { to += 1 }
-        if g[from].by == .Edition {
+        while to < g.len() && g[to].key == g[from].key { to += 1 }
+        if g[from].key is .Edition(key) {
             for e in from..to {
                 let x = p[g[e].i]
-                if !x.extra || x.key != g[e].key || x.key == x.artist { continue }
+                if !x.extra || x.key != key || x.key == x.artist { continue }
                 let homes: Vec<u64> = []
                 for i in from..to {
                     let y = p[g[i].i]

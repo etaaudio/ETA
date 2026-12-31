@@ -30,20 +30,14 @@ pub struct Tags {
     pub understood: bool = false
     /// While reading. The picture says that it is the front.
     pub front: bool = false
-    /// While reading. Dates that count only where the main one says less: the original release, this release, day and month alone.
+    /// While reading. Dates that count only where the main one says less: of the original, of this release, and day and month alone.
     pub others: [u32; 3] = [0, 0, 0]
 }
 
 /// The first text that says something stays.
 priv fn set(mut to: str, s: [u8]) {
-    let from: u64 = 0
-    let end = s.len()
-    while from < end && s[from] <= ' ' { from += 1 }
-    while from < end && s[end - 1] <= ' ' { end -= 1 }
-    if !to.is_empty() || from == end { return }
-    let clean = s[from..end].to_vec()
-    for c in mut clean { if c < ' ' { c = ' ' } }
-    to = std.text.from_utf8_lossy(clean)
+    // line ends and the like as spaces
+    if to.is_empty() { to = std.text.trim(std.text.from_utf8_lossy([std.num.max(c, ' ') for c in s])) }
 }
 
 /// 0 is how some programs write "unknown".
@@ -102,21 +96,21 @@ priv const ORIGINAL: u64 = 0
 priv const RELEASE: u64 = 1
 priv const DAY: u64 = 2
 
-priv fn set_other(mut t: Tags, which: u64, d: u32) { if t.others[which] % 10_000 == 0 { t.others[which] = d } }
+/// The first one that knows the day stays.
+priv fn set_other(mut to: u32, d: u32) { if to % 10_000 == 0 { to = d } }
 
 priv fn set_original(mut t: Tags, s: [u8]) {
     let d = date(s)
     if d == 0 { return }
-    set_other(mut t, ORIGINAL, d)
+    set_other(mut t.others[ORIGINAL], d)
     if t.original == 0 || t.original % 10_000 == 0 && t.original / 10_000 == d / 10_000 { t.original = d }
 }
 
 /// The year stays the main one's; another date of that year may know the day.
 priv fn settle_dates(mut t: Tags) {
-    for i in ORIGINAL..=RELEASE {
-        let (y, d) = (t.others[i] / 10_000, t.others[i] % 10_000)
-        if t.year == 0 { t.year = y }
-        if t.year == y && t.day == 0 { t.day = d }
+    for other in [t.others[ORIGINAL], t.others[RELEASE]] {
+        if t.year == 0 { t.year = other / 10_000 }
+        if t.year == other / 10_000 && t.day == 0 { t.day = other % 10_000 }
     }
     if t.year != 0 && t.day == 0 && t.others[DAY] != 101 { t.day = t.others[DAY] }
 }
@@ -144,49 +138,48 @@ pub fn is_chosen_cover(b: [u8]) -> bool {
 /// Fills in what is missing of title, artist and album from the names of the file and its folder, which is often all a DSD file has:
 /// "05 - Artist - Title (DSD256).dsf" in "Artist - Album [DSD64]".
 pub fn Tags.fill_from_name(mut t: Tags, path: str) {
-    let p: [u8] = path
-    let slash = last_slash(p)
-    let name = p[(if slash is .Some(i) { i + 1 } else { 0 })..]
-    let above = if slash is .Some(i) { p[..i] } else { p[..0] }
-    let folder = clean(std.text.from_utf8_lossy(above[(if last_slash(above) is .Some(i) { i + 1 } else { 0 })..]))
+    let (name, above) = split(path)
+    let folder = clean(std.text.from_utf8_lossy(split(above).0))
     // not an album
     if std.text.ascii_lower_str(folder) is "downloads" | "desktop" | "documents" | "music" | "dsd" | "sacd" { folder = "" }
-    let whole = name
-    for i in 1..std.num.max(name.len(), 1) { if name[i] == '.' { whole = name[..i] } }
-    let tidy = clean(std.text.from_utf8_lossy(whole))
-    let s: [u8] = tidy
-    let rest = s[after_number(s)..]
-    if library.text.find(rest, 0, " - ") is .Some(a) {
-        set(mut t.artist, rest[..a])
-        rest = rest[a + 3..]
-        if library.text.find(rest, 0, " - ") is .Some(b) {
-            set(mut t.album, rest[..b])
-            rest = rest[b + 3..]
+    let whole = stem(name)
+    let rest = clean(std.text.from_utf8_lossy(whole))
+    rest = rest[after_number(rest)..].clone()
+    if (try std.text.split_once(rest, " - ")) is .Ok(p) {
+        set(mut t.artist, p.before)
+        rest = p.after
+        if (try std.text.split_once(rest, " - ")) is .Ok(p) {
+            set(mut t.album, p.before)
+            rest = p.after
         }
     }
     set(mut t.title, rest)
     set(mut t.title, whole)
-    if library.text.find(folder, 0, " - ") is .Some(f) {
-        set(mut t.artist, folder[..f])
-        set(mut t.album, folder[f + 3..])
+    if (try std.text.split_once(folder, " - ")) is .Ok(p) {
+        set(mut t.artist, p.before)
+        set(mut t.album, p.after)
     }
     set(mut t.album, folder)
 }
 
-priv fn last_slash(p: [u8]) -> Option<u64> {
-    let i = p.len()
-    while i > 0 {
-        i -= 1
-        if p[i] is '/' | '\\' { return .Some(i) }
-    }
-    .None
+/// The name at the end of a path of macOS or Windows, and what it is in.
+priv fn split(path: [u8]) -> ([u8], [u8]) from { path } {
+    let i = path.len()
+    while i > 0 && !(path[i - 1] is '/' | '\\') { i -= 1 }
+    (path[i..], path[..i.saturating_sub(1)])
+}
+
+/// A name without its ending; a dot in front begins none.
+priv fn stem(name: [u8]) -> [u8] from { name } {
+    let dot = name.rfind_byte('.') ?? 0
+    if dot > 0 { name[..dot] } else { name }
 }
 
 /// Behind "05 - ", "1-05 " or "05. ".
 priv fn after_number(s: [u8]) -> u64 {
     let p = library.text.digits(s)
     if p == 0 || p > 3 { return 0 }
-    if p + 1 < s.len() && (s[p] is '-' | '.') && library.text.is_digit(s[p + 1]) && p < 3 {
+    if p + 1 < s.len() && (s[p] is '-' | '.') && std.text.is_ascii_digit(s[p + 1]) && p < 3 {
         let n = library.text.digits(s[p + 1..])
         if n > 3 { return 0 }
         p += 1 + n
@@ -200,19 +193,16 @@ priv fn after_number(s: [u8]) -> u64 {
 
 /// Without rate labels ("(DSD256)", "[DSD64]", "_DSD128"), underscores and doubled spaces.
 pub fn clean(name: str) -> str {
-    let s = std.bytes.of_str(name)
-    for c in mut s { if c == '_' { c = ' ' } }
+    let s = [if c == '_' { ' ' } else { c } for c in std.bytes.of_str(name)]
     let o = Vec.with_capacity<u8>(s.len())
     let i: u64 = 0
     while i < s.len() {
-        let n = label(s.view_of()[i..], o.is_empty() || o[o.len() - 1] == ' ')
-        if n == 0 { o.push(s[i]) }
+        let behind_space = o.is_empty() || o[o.len() - 1] == ' '
+        let n = label(s.view_of()[i..], behind_space)
+        if n == 0 && !(behind_space && s[i] == ' ') { o.push(s[i]) }
         i += std.num.max(n, 1)
     }
-    s.clear()
-    for c in o { if c != ' ' || !s.is_empty() && s[s.len() - 1] != ' ' { s.push(c) } }
-    while !s.is_empty() && (s[s.len() - 1] is ' ' | '-') { s.truncate(s.len() - 1) }
-    std.text.from_utf8_lossy(s.view_of()[library.text.span(s, " -")..])
+    std.text.trim_matches(std.text.from_utf8_lossy(o), " -")
 }
 
 /// How long the rate label is that `s` begins with; 0: none. `word`: it is the start of one.
@@ -226,5 +216,5 @@ priv fn label(s: [u8], word: bool) -> u64 {
     let i: u64 = if s.len() > 3 && s[3] == ' ' { 4 } else { 3 }
     let n = library.text.digits(s[i..])
     i += n
-    if n >= 2 && n <= 4 && (i == s.len() || !library.text.is_letter(s[i])) { i } else { 0 }
+    if n >= 2 && n <= 4 && (i == s.len() || !std.text.is_ascii_alnum(s[i])) { i } else { 0 }
 }

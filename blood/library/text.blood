@@ -1,21 +1,11 @@
-/// The few things about text that C's library does and std doesn't: numbers with something behind them.
+/// The few things about text that C's library does and std doesn't: numbers with something behind them, and words whatever their case.
 namespace library.text
 
-pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
-
-pub fn is_letter(c: u8) -> bool { std.text.ascii_lower(c) >= 'a' && std.text.ascii_lower(c) <= 'z' || is_digit(c) }
-
 /// How many digits it begins with.
-pub fn digits(s: [u8]) -> u64 {
-    for i in 0..s.len() { if !is_digit(s[i]) { return i } }
-    s.len()
-}
+pub fn digits(s: [u8]) -> u64 { s.find_index({ c => !std.text.is_ascii_digit(c) }) ?? s.len() }
 
 /// How many bytes of `of` it begins with.
-pub fn span(s: [u8], of: str) -> u64 {
-    for i in 0..s.len() { if std.bytes.find_byte_opt(of, s[i]).is_none() { return i } }
-    s.len()
-}
+pub fn span(s: [u8], of: [u8]) -> u64 { s.find_index({ c => std.bytes.find_byte_opt(of, c).is_none() }) ?? s.len() }
 
 /// What comes before the first zero byte: old formats end their text so.
 pub fn until_zero(s: [u8]) -> [u8] from { s } { s[..std.bytes.find_byte(s, 0, s.len(), 0)] }
@@ -25,42 +15,34 @@ pub fn begins(s: [u8], with: str) -> bool { s.len() >= with.len() && std.bytes.e
 
 pub fn same(s: [u8], as_: str) -> bool { std.bytes.eq_ignore_ascii_case(s, 0, s.len(), as_) }
 
-/// Where `s` begins, from `from` on.
-pub fn find(t: [u8], from: u64, s: str) -> Option<u64> {
-    let at = std.bytes.find(t, from, t.len(), s)
-    if at + s.len() > t.len() { .None } else { .Some(at) }
-}
+const SPACE: str = " \t\n\u{b}\u{c}\r"
 
-/// The number at the start, as C's atoi; 0 without one, or for one below 0.
+/// The number at the start, as C's atoi; 0 without one, or for one below 0. Of one that doesn't fit its low bits, as in C.
 pub fn whole(s: [u8]) -> u32 {
-    let i = span(s, " \t\n\u{b}\u{c}\r")
-    let minus = i < s.len() && s[i] == '-'
-    if i < s.len() && (s[i] == '-' || s[i] == '+') { i += 1 }
-    let n = digits(s[i..])
-    if n == 0 || minus { return 0 }
-    // more than fits: its low bits, as in C
-    let v = (std.num.parse_i64_bytes(s[i..i + n]) ?? std.i64.MAX).to_i32()
-    if v > 0 { v.to_u32() } else { 0 }
+    let at = span(s, SPACE)
+    let n = std.bytes.parse_i64(s, 10, mut at) ?? 0
+    if n > 0 { std.num.max(n.to_i32(), 0).to_u32() } else { 0 }
 }
 
 /// The number at the start and what it takes, as C's strtod, but only decimal; 0 and 0 without one.
 pub fn number(s: [u8]) -> (f64, u64) {
-    let i = span(s, " \t\n\u{b}\u{c}\r")
-    let from = i
-    if i < s.len() && (s[i] == '-' || s[i] == '+') { i += 1 }
+    let from = span(s, SPACE)
+    let i = from + sign(s[from..])
     let n = digits(s[i..])
     i += n
-    if i < s.len() && s[i] == '.' {
+    if s[i..].starts_with(".") {
         let m = digits(s[i + 1..])
         if n + m > 0 { i += 1 + m }
         n += m
     }
     if n == 0 { return (0.0, 0) }
-    if i < s.len() && std.text.ascii_lower(s[i]) == 'e' {
-        let k = i + 1
-        if k < s.len() && (s[k] == '-' || s[k] == '+') { k += 1 }
+    if begins(s[i..], "e") {
+        let k = i + 1 + sign(s[i + 1..])
         let m = digits(s[k..])
         if m > 0 { i = k + m }
     }
     (std.num.parse_f64_bytes(s[from..i]) ?? 0.0, i)
 }
+
+/// How long the sign is that it begins with.
+priv fn sign(s: [u8]) -> u64 { if s.starts_with("-") || s.starts_with("+") { 1 } else { 0 } }

@@ -6,34 +6,33 @@ pub fn begins(longer: [u8], shorter: [u8]) -> bool {
     if !longer.starts_with(shorter) { return false }
     let rest = longer[shorter.len()..]
     if rest.is_empty() { return true }
-    if rest[0] < 128 { return !library.text.is_letter(rest[0]) }
+    if rest[0] < 128 { return !std.text.is_ascii_alnum(rest[0]) }
     // a space, a dash or a quote; a bracket as in Japanese
     rest.starts_with(b"\xC2\xA0") || rest.starts_with(b"\xE2\x80") || rest.starts_with(b"\xE3\x80") || rest.starts_with(b"\xEF\xBC") && (rest.len() == 2 || rest[2] < 0x90)
 }
 
 // ---- discs ----
 
+const NUMBERS: [str; 4] = ["one", "two", "three", "four"]
+
+/// Where the number begins in "CD 1", "disc_two" or "Disk-1".
+pub fn disc_word(s: [u8]) -> Option<u64> {
+    let i: u64 = if library.text.begins(s, "cd") { 2 } else if library.text.begins(s, "disc") || library.text.begins(s, "disk") { 4 } else { return .None }
+    .Some(i + library.text.span(s[i..], " _-"))
+}
+
 /// The number of the disc that `s` is: "CD 1", "disc_two)", "Disk 1 of 2]"; 0 for one too long to be a disc's.
 priv fn disc_ends(s: [u8]) -> Option<u32> {
     if s.len() >= 40 { return .None }
-    let i: u64 = if library.text.begins(s, "cd") { 2 } else if library.text.begins(s, "disc") || library.text.begins(s, "disk") { 4 } else { return .None }
-    i += library.text.span(s[i..], " _-")
+    let i = disc_word(s)?
     let n = library.text.digits(s[i..])
-    let disc: u32 = 0
-    if n > 0 {
-        if n < 6 { disc = library.text.whole(s[i..]) }
-        i += n
-    } else {
-        for word in ["one", "two", "three", "four"] {
-            disc += 1
-            if library.text.begins(s[i..], word) {
-                n = word.len()
-                break
-            }
-        }
-        if n == 0 { return .None }
-        i += n
+    let disc: u32 = if n < 6 { library.text.whole(s[i..]) } else { 0 }
+    if n == 0 {
+        let k = NUMBERS.find_index({ word => library.text.begins(s[i..], word) })?
+        disc = k.to_u32() + 1
+        n = NUMBERS[k].len()
     }
+    i += n
     let of = i + library.text.span(s[i..], " ")
     if library.text.begins(s[of..], "of") {
         of += 2 + library.text.span(s[of + 2..], " ")
@@ -56,13 +55,13 @@ priv fn disc_of(t: [u8], i: u64) -> Option<u32> {
     let k = i - 1
     while k > 0 && t[k] == ' ' { k -= 1 }
     let (disc, all) = (library.text.whole(s), library.text.whole(s[a + 1..]))
-    if end < s.len() || library.text.is_digit(t[k]) || disc < 1 || disc > all || all < 2 { .None } else { .Some(disc) }
+    if end < s.len() || std.text.is_ascii_digit(t[k]) || disc < 1 || disc > all || all < 2 { .None } else { .Some(disc) }
 }
 
 /// Where the disc begins in a title, and its number. None: all of it, and 0.
 priv fn disc_at(t: [u8]) -> (u64, u32) {
     for i in 0..t.len() {
-        if i > 0 && (library.text.is_letter(t[i - 1]) || t[i - 1] == '_' || t[i - 1] >= 128) { continue }
+        if i > 0 && (in_word(t[i - 1]) || t[i - 1] == '_') { continue }
         if disc_ends(t[i..]) is .Some(disc) { return (i, disc) }
         if disc_of(t, i) is .Some(disc) { return (i, disc) }
     }
@@ -94,17 +93,15 @@ priv fn volume(t: [u8]) -> u32 {
     if i < t.len() && t[i] == '.' { i += 1 }
     i += library.text.span(t[i..], " ")
     let n = library.text.digits(t[i..])
-    if n == 0 || n > 3 || i + n < t.len() && (library.text.is_letter(t[i + n]) || t[i + n] >= 128) { 0 } else { library.text.whole(t[i..]) }
+    if n == 0 || n > 3 || i + n < t.len() && in_word(t[i + n]) { 0 } else { library.text.whole(t[i..]) }
 }
 
 // ---- editions ----
 
 /// Is it one of the words? They have a space on both sides.
 priv fn word_in(w: [u8], words: str) -> bool {
-    let list: [u8] = words
     let n = w.len()
-    if n == 0 { return false }
-    for i in 1..list.len().saturating_sub(n) { if list[i - 1] == ' ' && list[i + n] == ' ' && library.text.same(w, words[i..i + n]) { return true } }
+    for i in 1..words.len().saturating_sub(n) { if words.byte(i - 1) == ' ' && words.byte(i + n) == ' ' && library.text.same(w, words[i..i + n]) { return true } }
     false
 }
 
@@ -115,15 +112,16 @@ const TAKE: u32 = 0xFC00
 priv const MIX: u32 = 1 << 14
 priv const MONO: u32 = 4
 
+/// Words that say the same of a mastering, each group for a bit of [[mastering]].
+const MASTERED: [str; 16] = [
+    " mfsl mofi mobile ultradisc udcd ", " remaster remastered remasters mastered mastering rm ", " mono ", " sacd ", " vinyl ", " dcc gold ", " hdcd ", " xrcd ", " shm ",
+    " reissue reissued ", " live unplugged concert ", " demo demos ", " acoustic ", " instrumental instrumentals karaoke ", " mix mixes mixed remix remixes remixed ",
+    " session sessions outtakes ",
+]
+
 /// What a word says of the mastering.
 priv fn mastered(w: [u8]) -> u32 {
-    let words: [str; 16] = [
-        " mfsl mofi mobile ultradisc udcd ", " remaster remastered remasters mastered mastering rm ", " mono ", " sacd ", " vinyl ", " dcc gold ", " hdcd ", " xrcd ", " shm ",
-        " reissue reissued ", " live unplugged concert ", " demo demos ", " acoustic ", " instrumental instrumentals karaoke ", " mix mixes mixed remix remixes remixed ",
-        " session sessions outtakes ",
-    ]
-    for i in 0u32..16 { if word_in(w, words[i.to_u64()]) { return 1 << i } }
-    0
+    if MASTERED.find_index({ words => word_in(w, words) }) is .Some(i) { 1 << i.to_u32() } else { 0 }
 }
 
 /// What Mobile Fidelity prints on its covers.
@@ -132,10 +130,14 @@ priv fn has_banner(s: [u8]) -> bool {
     false
 }
 
-/// How long the word is that it begins with; 0: none.
-priv fn word(s: [u8]) -> u64 {
-    for i in 0..s.len() { if !library.text.is_letter(s[i]) && s[i] < 128 { return i } }
-    s.len()
+priv fn in_word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c >= 128 }
+
+/// The next word from `i` on; then `i` is behind it.
+priv fn next_word(s: [u8], mut i: u64) -> Option<[u8]> from { s } {
+    while i < s.len() && !in_word(s[i]) { i += 1 }
+    let from = i
+    while i < s.len() && in_word(s[i]) { i += 1 }
+    if i > from { .Some(s[from..i]) } else { .None }
 }
 
 /// What a title says of its mastering, to compare: 0 for "Undertow" and "Undertow (Deluxe Edition)", another number for "[2009 Mono Remaster]" and
@@ -146,21 +148,15 @@ pub fn mastering(title: str) -> u32 {
     let all: u32 = if has_banner(t) { MFSL } else { 0 }
     let year: u32 = 0
     let last: u32 = 0
-    let i: u64 = 0
-    while i < t.len() {
-        let n = word(t[i..])
-        if n == 0 {
-            i += 1
-            continue
-        }
-        let w = t[i..i + n]
+    let end: u64 = 0
+    while next_word(t, mut end) is .Some(w) {
+        let i = end - w.len()
         let m = mastered(w)
         // "Live" can be a name; "(Mono Mix)" is the mono one
-        if i < cut || m == MIX && (last == MONO || i > 6 && word_in(t[i - 7..i - 1], " stereo ")) { m &= TAKE ^ 0xFFFF_FFFF }
+        if i < cut || m == MIX && (last == MONO || i > 6 && word_in(t[i - 7..i - 1], " stereo ")) { m &= ~TAKE }
         last = m
         all |= m
-        if i >= cut && n == 4 && library.text.digits(w) == 4 { year = library.text.whole(w) }
-        i += n
+        if i >= cut && w.len() == 4 && library.text.digits(w) == 4 { year = library.text.whole(w) }
     }
     if all == 0 { 0 } else { all | year << 16 }
 }
@@ -174,11 +170,14 @@ priv enum Says {
     Edition
 }
 
+priv const AN_EDITION: str =
+    " remaster remastered remasters mono stereo deluxe edition expanded anniversary bonus reissue reissued promo release mastered mastering mfsl mofi mobile ultradisc udcd dcc gold rm sacd hdcd xrcd shm vinyl "
+priv const ANOTHER: str =
+    " live demo demos acoustic instrumental instrumentals karaoke unplugged remix remixes remixed session sessions outtakes tribute covers disc disk cd vol volume part parts pt act "
+priv const NOTHING: str = " digital digitally super original master version the and in st nd rd th "
+
 /// `only`: every word must belong to it. `takes`: also "(Live at Dover)" and "(2018 Mix)".
 priv fn edition_in(s: [u8], only: bool, takes: bool) -> Says {
-    let an_edition = " remaster remastered remasters mono stereo deluxe edition expanded anniversary bonus reissue reissued promo release mastered mastering mfsl mofi mobile ultradisc udcd dcc gold rm sacd hdcd xrcd shm vinyl "
-    let another = " live demo demos acoustic instrumental instrumentals karaoke unplugged remix remixes remixed session sessions outtakes tribute covers disc disk cd vol volume part parts pt act "
-    let nothing = " digital digitally super original master version the and in st nd rd th "
     if has_banner(s) { return .Edition }
     let strict = only
     let yes = false
@@ -187,18 +186,11 @@ priv fn edition_in(s: [u8], only: bool, takes: bool) -> Says {
     let made = false
     let bonus = false
     let i: u64 = 0
-    while i < s.len() {
-        let n = word(s[i..])
-        if n == 0 {
-            i += 1
-            continue
-        }
-        let w = s[i..i + n]
-        i += n
+    while next_word(s, mut i) is .Some(w) {
         // "[MFSL Gold CD]", "[SHM-CD]", "[Bonus CD]"; but "[Remaster CD 2]" is a disc
         if made && word_in(w, " cd ") || bonus && takes && word_in(w, " cd disc disk ") {
             i += library.text.span(s[i..], " ")
-            if i == s.len() || !library.text.is_digit(s[i]) { continue }
+            if i == s.len() || !std.text.is_ascii_digit(s[i]) { continue }
         }
         let is_mastering = mastered(w)
         if is_mastering & TAKE != 0 && takes {
@@ -207,12 +199,12 @@ priv fn edition_in(s: [u8], only: bool, takes: bool) -> Says {
             yes = true
             continue
         }
-        if word_in(w, another) { return .NoEdition }
+        if word_in(w, ANOTHER) { return .NoEdition }
         made = made || is_mastering != 0
         bonus = bonus || word_in(w, " bonus ")
         // "50th", "2009"
         let digits = library.text.digits(w)
-        if word_in(w, an_edition) { yes = true } else if word_in(w, " version ") { version = true } else if digits < n && !word_in(w[digits..], nothing) { other = true }
+        if word_in(w, AN_EDITION) { yes = true } else if word_in(w, " version ") { version = true } else if digits < w.len() && !word_in(w[digits..], NOTHING) { other = true }
     }
     if yes && !(strict && other) { .Edition } else if version { .NoEdition } else { .SomeName }
 }
@@ -234,9 +226,8 @@ priv fn without(t: [u8], least: Says, takes: bool) -> [u8] from { t } {
             }
             if deep > 0 || edition_in(t[i..n], false, takes) < least { break }
         } else {
-            while i > 0 && !(i > 1 && i < t.len() && t[i - 1] == '-' && t[i - 2] == ' ' && t[i] == ' ') { i -= 1 }
-            if i == 0 || edition_in(t[i..n], true, takes) != .Edition { break }
-            i -= 1
+            i = (t[..std.num.min(n + 1, t.len())].rfind(" - ") ?? break) + 1
+            if edition_in(t[i..n], true, takes) != .Edition { break }
         }
         while i > 0 && t[i - 1] == ' ' { i -= 1 }
         if i == 0 { break }

@@ -1,25 +1,24 @@
 /// M4A: boxes in boxes.
 namespace library.tags
 
-priv fn m4a(mut f: Source, picture: bool, mut t: Tags) -> bool needs { std.sys.Fs } {
-    let h: [u8; 16] = [0; 16]
+priv fn m4a(mut f: Source, mut t: Tags) -> bool needs { std.sys.Fs } {
+    let (size, picture) = (f.size, f.picture)
     let at: u64 = 0
     for n in 0u64..100 {
-        if !get(mut f, at, mut h[..8]) { return false }
+        let h = part(mut f, at, 8) ?? return false
+        let (is_first, is_movie) = (h[4..].starts_with("ftyp"), h[4..].starts_with("moov"))
         let len = std.bytes.load_u32_be(h, 0).to_u64()
         let head: u64 = 8
         if len == 1 {
-            if !get(mut f, at, mut h) { return false }
-            len = std.bytes.load_u64_be(h, 8)
+            len = std.bytes.load_u64_be(part(mut f, at, 16) ?? return false, 8)
             head = 16
         }
-        let id = h[4..8]
-        if n == 0 && !id.starts_with("ftyp") || len < head || len > 1 << 48 { return false }
-        if id.starts_with("moov") {
+        if n == 0 && !is_first || len < head || len > 1 << 48 { return false }
+        if is_movie {
             if part(mut f, at + head, len - head) is .Some(b) {
                 boxes(b, 0, picture, mut t)
                 // the picture is in this box, too
-                if t.sound.bits == 0 && t.seconds > 0.0 { t.kbps = average(f.size - len, t.seconds) }
+                if t.sound.bits == 0 && t.seconds > 0.0 { t.kbps = average(size - len, t.seconds) }
             }
             return t.sound.rate > 0
         }

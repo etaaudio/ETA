@@ -70,6 +70,14 @@ priv fn text(b: [u8], how: Letters) -> Vec<u8> {
     std.utf16.utf16_to_wtf8(units)
 }
 
+/// Where a text from `from` on is over, with its zero. `wide`: UTF-16. Past the end if it has none.
+priv fn behind_text(b: [u8], from: u64, wide: bool) -> u64 {
+    let size: u64 = if wide { 2 } else { 1 }
+    let i = from
+    while i + size <= b.len() && !b[i..i + size].all({ c => c == 0 }) { i += size }
+    i + size
+}
+
 /// `id`: 3 or 4 letters.
 priv fn frame(mut t: Tags, id: [u8], b: [u8], picture: bool) {
     if b.len() < 2 || id.is_empty() { return }
@@ -88,12 +96,12 @@ priv fn frame(mut t: Tags, id: [u8], b: [u8], picture: bool) {
             "TBPM" | "TBP" => set_tempo(mut t, s)
             "TYER" | "TDRC" | "TYE" => set_date(mut t, s)
             "TDOR" | "TORY" | "TOR" => set_original(mut t, s)
-            "TDRL" => set_other(mut t, RELEASE, date(s))
+            "TDRL" => set_other(mut t.others[RELEASE], date(s))
             "TDAT" | "TDA" => {
                 // 1708: August 17
                 let (d, i) = two(s, 0, 31)
                 let m = two(s, i, 12).0
-                if d != 0 && m != 0 { set_other(mut t, DAY, m * 100 + d) }
+                if d != 0 && m != 0 { set_other(mut t.others[DAY], m * 100 + d) }
             }
             _ => {}
         }
@@ -101,12 +109,8 @@ priv fn frame(mut t: Tags, id: [u8], b: [u8], picture: bool) {
         // PIC: three letters for the type
         let i = if id.len() == 4 { 1 + library.text.until_zero(b[1..]).len() + 1 } else { 4 }
         if i + 2 >= b.len() { return }
-        let front = b[i] == 3
-        i += 1
-        let wide = b[0] is 1 | 2
-        while i < b.len() && (b[i] != 0 || wide && (i + 1 >= b.len() || b[i + 1] != 0)) { i += if wide { 2 } else { 1 } }
-        i += if wide { 2 } else { 1 }
-        if i < b.len() { set_picture(mut t, b[i..], front) }
+        let from = behind_text(b, i + 1, b[0] is 1 | 2)
+        if from < b.len() { set_picture(mut t, b[from..], b[i] == 3) }
     }
 }
 
@@ -115,35 +119,38 @@ priv fn sevens(b: [u8]) -> u64 { (b[0] & 127).to_u64() << 21 | (b[1] & 127).to_u
 
 /// The whole length of the tag at `at`; 0: there is none.
 priv fn id3_length(mut f: Source, at: u64) -> u64 needs { std.sys.Fs } {
-    let h: [u8; 10] = [0; 10]
-    if !get(mut f, at, mut h) || !h[..].starts_with("ID3") || h[3] < 2 || h[3] > 4 { 0 } else { sevens(h[6..]) + 10 }
+    let h = part(mut f, at, 10) ?? return 0
+    if h.starts_with("ID3") && h[3] >= 2 && h[3] <= 4 { sevens(h[6..]) + 10 } else { 0 }
 }
 
 /// Reads the tag at `at`, if there is one.
-priv fn id3(mut f: Source, at: u64, picture: bool, mut t: Tags) needs { std.sys.Fs } {
+priv fn id3(mut f: Source, at: u64, mut t: Tags) needs { std.sys.Fs } {
     let n = id3_length(mut f, at)
-    let h: [u8; 10] = [0; 10]
-    if n == 0 || !get(mut f, at, mut h) { return }
-    let .Some(whole) = part(mut f, at + 10, n - 10) else { return }
-    let version = h[3]
-    let b = if h[5] & 0x80 != 0 && version < 4 { synchronised(whole) } else { move whole }
+    if n == 0 { return }
+    let h = part(mut f, at, 10) ?? return
+    let (version, flags, picture) = (h[3], h[5], f.picture)
+    let b = part(mut f, at + 10, n - 10) ?? return
+    if flags & 0x80 != 0 && version < 4 { frames(synchronised(b), version, flags, picture, mut t) } else { frames(b, version, flags, picture, mut t) }
+}
+
+priv fn frames(b: [u8], version: u8, flags: u8, picture: bool, mut t: Tags) {
     let head: u64 = if version == 2 { 6 } else { 10 }
     let i: u64 = 0
     // what is before the frames
-    if h[5] & 0x40 != 0 && version > 2 && b.len() >= 4 {
+    if flags & 0x40 != 0 && version > 2 && b.len() >= 4 {
         i = if version == 4 { sevens(b) } else { std.bytes.load_u32_be(b, 0).to_u64() + 4 }
     }
     while i < b.len() && b.len() - i > head && b[i] != 0 {
-        let x = b.view_of()[i..]
+        let x = b[i..]
         let id = library.text.until_zero(x[..(if version == 2 { 3 } else { 4 })])
         let l = match version { 2 => std.bytes.load_u24_be(x, 3).to_u64(), 3 => std.bytes.load_u32_be(x, 4).to_u64(), _ => sevens(x[4..]) }
-        let flags = if version == 2 { 0u8 } else { x[9] }
+        let how = if version == 2 { 0u8 } else { x[9] }
         if l == 0 || l > x.len() - head { break }
         let body = x[head..head + l]
-        if version == 4 && flags & 1 != 0 && l > 4 {
+        if version == 4 && how & 1 != 0 && l > 4 {
             // its length again before it
             frame(mut t, id, body[4..], picture)
-        } else if flags & (if version == 4 { 0x0C } else { 0xC0 }) == 0 {
+        } else if how & (if version == 4 { 0x0C } else { 0xC0 }) == 0 {
             // not packed or locked
             frame(mut t, id, body, picture)
         }
@@ -154,10 +161,6 @@ priv fn id3(mut f: Source, at: u64, picture: bool, mut t: Tags) needs { std.sys.
 /// FF 00 stands for FF.
 priv fn synchronised(b: [u8]) -> Vec<u8> {
     let o = Vec.with_capacity<u8>(b.len())
-    let i: u64 = 0
-    while i < b.len() {
-        o.push(b[i])
-        i += if b[i] == 0xFF && i + 1 < b.len() && b[i + 1] == 0 { 2 } else { 1 }
-    }
+    for i in 0..b.len() { if b[i] != 0 || i == 0 || b[i - 1] != 0xFF { o.push(b[i]) } }
     o
 }

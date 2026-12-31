@@ -51,14 +51,14 @@ priv fn genre(a: Sortable, b: Sortable) -> Ordering { a.genre.is_empty().cmp(b.g
 /// Equal only for the same id.
 pub fn compare(order: Order, a: Sortable, b: Sortable) -> Ordering {
     let main = match order {
-        .Colour => number(a.place, b.place).then(number(tempo(a), tempo(b)))
-        .Tempo => number(std.f64.floor(tempo(a) / 10.0), std.f64.floor(tempo(b) / 10.0)).then(key(a).cmp(key(b))).then(
-            if a.key.is_none() { number(a.place, b.place) } else { number(tempo(a), tempo(b)) })
-        .Key => key(a).cmp(key(b)).then(number(tempo(a), tempo(b)))
+        .Colour => a.place.cmp(b.place).then(tempo(a).cmp(tempo(b)))
+        .Tempo => std.f64.floor(tempo(a) / 10.0).cmp(std.f64.floor(tempo(b) / 10.0)).then(key(a).cmp(key(b))).then(
+            if a.key.is_none() { a.place.cmp(b.place) } else { tempo(a).cmp(tempo(b)) })
+        .Key => key(a).cmp(key(b)).then(tempo(a).cmp(tempo(b)))
         // nearly the same colour: by artist
-        .Genre => genre(a, b).then(number(std.f64.round(a.place * 1e4), std.f64.round(b.place * 1e4)))
-        .Both => genre(a, b).then(number(b.worth, a.worth))
-        .Format => number(b.worth, a.worth)
+        .Genre => genre(a, b).then(std.f64.round(a.place * 1e4).cmp(std.f64.round(b.place * 1e4)))
+        .Both => genre(a, b).then(b.worth.cmp(a.worth))
+        .Format => b.worth.cmp(a.worth)
         .Artist => a.artist.is_empty().cmp(b.artist.is_empty()).then(filed(a.artist).cmp(filed(b.artist)))
         .Date => date(a).cmp(date(b))
     }
@@ -67,8 +67,6 @@ pub fn compare(order: Order, a: Sortable, b: Sortable) -> Ordering {
     let then = match order { .Format | .Both => a.year.wrapping_sub(1).cmp(b.year.wrapping_sub(1)), .Artist => date(a).cmp(date(b)), _ => Ordering.Equal }
     a.artist.cmp(b.artist).then(then).then(a.title.cmp(b.title)).then(a.id.cmp(b.id))
 }
-
-priv fn number(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
 
 /// A name from where it is sorted: "beacons" in "the beacons".
 pub fn filed(artist: str) -> view str from { artist } { if artist.len() > 4 && artist.starts_with("the ") { artist[4..] } else { artist } }
@@ -80,17 +78,18 @@ pub fn initial(filed: str) -> str {
     if c >= 'a' && c <= 'z' { std.text.from_utf8_lossy([c - 32]) } else if c < 128 { "#" } else { filed[..std.text.decode_char(filed, 0).len].clone() }
 }
 
+/// Of twelve parts of the wheel.
+const HUES: [str; 12] = ["Red", "Orange", "Yellow", "Green", "Green", "Green", "Cyan", "Blue", "Blue", "Purple", "Pink", "Pink"]
+
 /// "Red" to "Pink", "White", "Grey" or "Black". `hue`: 0 to 1, below 0 without colour.
 pub fn colour(hue: f64, light: f64) -> str {
     if hue < 0.0 { return if light > 0.7 { "White" } else if light < 0.25 { "Black" } else { "Grey" } }
-    let names: [str; 12] = ["Red", "Orange", "Yellow", "Green", "Green", "Green", "Cyan", "Blue", "Blue", "Purple", "Pink", "Pink"]
-    names[((hue + 1.0 / 24.0) * 12.0).to_u64() % 12].clone()
+    HUES[((hue + 1.0 / 24.0) * 12.0).to_u64() % 12].clone()
 }
 
 /// A cover's place: red first, round the colour wheel; then those without colour, light to dark.
 pub fn place(hue: f64, light: f64) -> f64 {
-    let h = hue + 1.0 / 24.0
-    if hue >= 0.0 { h - std.f64.floor(h) } else { 2.0 - light }
+    if hue >= 0.0 { std.f64.fract(hue + 1.0 / 24.0) } else { 2.0 - light }
 }
 
 /// A key's place on the Camelot wheel: 0 is 1A, 1 is 1B, 23 is 12B. Keys: 0 is C major, 11 B major, 12 C minor, 23 B minor.
@@ -127,19 +126,10 @@ pub fn labels(mut all: [Label], length: f64, here: Option<u64>) {
             if all[i].shown < 0.0 && (if next is .Some(k) { all[i].end - all[i].start > all[k].end - all[k].start + 1e-6 } else { true }) { next = .Some(i) }
         }
         let .Some(k) = next else { break }
-        let whole = std.f64.min(all[k].width, length)
-        let from = std.f64.max(std.f64.min(all[k].start, length - whole), 0.0)
+        let (whole, from) = alone(all[k], length)
         let x = from
-        let i: u64 = 0
-        while i < all.len() {
-            i += 1
-            let b = all[i - 1]
-            if b.shown > 0.0 && b.x <= x && b.x + b.shown + GAP > x + 1e-6 {
-                // a little to the right of one that reaches in here
-                x = b.x + b.shown + GAP
-                i = 0
-            }
-        }
+        // a little to the right of those that reach in here
+        while all.find_index({ b => b.shown > 0.0 && b.x <= x && b.x + b.shown + GAP > x + 1e-6 }) is .Some(i) { x = all[i].x + all[i].shown + GAP }
         let w = if x > std.f64.max(from, (all[k].start + all[k].end) / 2.0) { 0.0 } else { std.f64.min(whole, length - x) }
         for b in all { if b.shown > 0.0 && b.x > x { w = std.f64.min(w, b.x - GAP - x) } }
         all[k].x = x
@@ -147,9 +137,8 @@ pub fn labels(mut all: [Label], length: f64, here: Option<u64>) {
     }
     let .Some(k) = here else { return }
     if k >= all.len() { return }
-    let whole = std.f64.min(all[k].width, length)
+    let (whole, x) = alone(all[k], length)
     if all[k].shown >= whole { return }
-    let x = std.f64.max(std.f64.min(all[k].start, length - whole), 0.0)
     all[k].x = x
     all[k].shown = whole
     for i in 0..all.len() {
@@ -157,6 +146,12 @@ pub fn labels(mut all: [Label], length: f64, here: Option<u64>) {
         let left = x - GAP - all[i].x
         all[i].shown = if left >= LEAST { left } else { 0.0 }
     }
+}
+
+/// How wide a name would be without the others, and where.
+priv fn alone(a: Label, length: f64) -> (f64, f64) {
+    let whole = std.f64.min(a.width, length)
+    (whole, std.f64.max(std.f64.min(a.start, length - whole), 0.0))
 }
 
 /// How far one has scrolled without a rest, and when last.
@@ -171,5 +166,5 @@ pub fn Momentum.scroll(mut m: Momentum, albums: f64, now: f64) -> f64 {
     if now - m.last > 0.5 || albums * m.gone < 0.0 { m.gone = 0.0 }
     m.gone += albums
     m.last = now
-    albums * std.f64.min(std.f64.max(1.0 + (std.f64.abs(m.gone) - 20.0) / 10.0, 1.0), 10.0)
+    albums * std.f64.clamp(1.0 + (std.f64.abs(m.gone) - 20.0) / 10.0, 1.0, 10.0)
 }
