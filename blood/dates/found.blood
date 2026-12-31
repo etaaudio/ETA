@@ -1,0 +1,89 @@
+/// The release dates that were found, kept on this computer until they are saved: a search of a big library takes an hour, and can go on another day.
+namespace dates
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Asked { No, Busy, Nothing, Found, Saved }
+
+/// What is known about an album.
+@derive(Eq, Show, std.Json)
+pub struct Find {
+    pub asked: Asked
+    /// Ticked: its date is to be saved.
+    pub on: bool
+    pub date: str
+    pub by: str
+    pub name: str
+    pub musicbrainz: str
+    pub discogs: str
+    /// Why the user should check it.
+    pub look: Vec<str>
+    /// The artist and title to ask for, if the user corrected them.
+    pub words: Vec<str>
+    /// It wasn't saved, or nobody could be asked.
+    pub why: str
+    /// Artist, title and year in the songs, when it was asked for.
+    pub tags: Vec<str>
+    /// A service answered: seconds since 2001, as macOS counts them. None: nothing to keep.
+    @std.Json(omit_empty: true) pub when: Option<f64>
+    /// At Discogs.
+    @std.Json(omit_empty: true) pub page: Option<str>
+}
+
+pub fn Find.new() -> Find {
+    .{ asked: .No, on: false, date: "", by: "", name: "", musicbrainz: "", discogs: "", look: [], words: [], why: "", tags: [], when: .None, page: .None }
+}
+
+/// 2001-01-01 since 1970.
+const EPOCH: f64 = 978_307_200.0
+/// Seconds since 2001.
+priv fn now() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1_000_000_000.0 - EPOCH }
+
+/// Of the last search, by album ([[Row.key]]). It lies beside the library's own file, never with the music.
+pub fn read(file: str) -> Map<str, Find> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => { return Map.new() } }
+    let all = std.json.decode_bytes<Map<str, Find>>(text) catch { std.json.Bad { .. } => { return Map.new() } }
+    // ticked as after a search
+    all.for_each_mut { _k, mut f => f.on = f.asked == .Found && f.look.is_empty() }
+    all
+}
+
+/// Only answers, without what Discogs said. False: it couldn't be written.
+pub fn write(all: Map<str, Find>, file: str) -> bool needs { std.sys.Fs } {
+    let keep: Map<str, Find> = Map.new()
+    all.for_each { k, f =>
+        let g = f.own()
+        if g.when.is_some() && (g.asked == .Found || g.asked == .Nothing) {
+            g.on = false
+            g.why = ""
+            keep.insert(k.clone(), move g)
+        }
+    }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(std.json.encode(keep)))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Without what Discogs said: its terms want nothing shown that is hours older than theirs, so that isn't written down.
+pub fn Find.own(f: Find) -> Find {
+    let theirs = f.by == "discogs"
+    let number = !f.discogs.is_empty() && f.discogs.byte(0) >= '0' && f.discogs.byte(0) <= '9'
+    let g = f.clone()
+    if f.asked != .Found || !(number || theirs) { return g }
+    g.discogs = "again"
+    g.page = .None
+    // the words stay, and what MusicBrainz said
+    if theirs { g = Find { asked: .No, on: false, date: "", by: "", name: "", look: [], when: .None, ..g } }
+    g
+}
+
+const DAY: f64 = 86400.0
+
+/// Not if the songs say something else by now. What wasn't found may be there after a month.
+pub fn Find.holds(f: Find, tags: [str], now: f64) -> bool {
+    let .Some(when) = f.when else { return true }
+    if f.asked == .Saved { return true }
+    f.tags.view_of() == tags && !(f.asked == .Nothing && now - when > 30.0 * DAY)
+}

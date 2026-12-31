@@ -1,0 +1,7 @@
+/// Release Dates, a screen of Tidy Up Library: what it does, without its window. ETA Meta asks the internet, not this.
+Package {
+    name: "dates"
+    version: "2.8.1"
+    caps: [.Clock, .Fs]
+    deps: [Dep { name: "player", caps: [.Fs] }]
+}

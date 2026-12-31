@@ -1,0 +1,155 @@
+/// Release Dates against random runs of 2.8.1's own code: everything that shows, is kept and is sent to ETA Meta after each step.
+namespace oracle.player_net
+
+/// ETA Meta's stand-in: what it was sent.
+struct Meta {
+    sent: Vec<str>
+    takes: bool = true
+    starts: bool = true
+}
+
+layer Standin(m: view std.sync.Shared<std.sync.Mutex<Meta>>): dates.Engine {
+    fn start() -> bool {
+        m.with_mutex { mut m =>
+            if m.starts { m.sent.push("start") }
+            m.starts
+        }
+    }
+    fn send(fields: [str]) -> bool {
+        m.with_mutex { mut m =>
+            if m.takes { m.sent.push(std.text.join(fields.to_vec(), "\t")) }
+            m.takes
+        }
+    }
+    fn end() { m.with_mutex { mut m => m.sent.push("end") } }
+    fn mismatch() -> str { "Other version." }
+}
+
+priv fn seen(f: dates.Find) -> str {
+    let asked = match f.asked { .No => "no", .Busy => "busy", .Nothing => "nothing", .Found => "found", .Saved => "saved" }
+    let when = if f.when is .Some(t) { "${std.f64.round(t).to_i64()}" } else { "none" }
+    std.text.join([asked, "${f.on}", f.date.clone(), f.by.clone(), f.name.clone(), f.musicbrainz.clone(), f.discogs.clone(), std.text.join(f.look, ","), std.text.join(f.words, ",")
+        , f.why.clone(), std.text.join(f.tags, ","), when, f.page.clone() ?? "none"], "|")
+}
+
+const KEPT: str = "/eta/new/dates.json"
+
+/// As the Swift program tells it.
+priv fn all_of(d: dates.Dates, changed: Vec<str>, sent: Vec<str>) -> str needs { std.sys.Fs } {
+    let state = match d.state { .Off => "off", .Reading => "reading", .Ready => "ready", .Ended => "ended" }
+    let job = if d.job is .Some(j) { match j { .Search => "search", .Save => "save", .Undo => "undo" } } else { "none" }
+    let at = if d.at is .Some(i) { "$i" } else { "none" }
+    let o = ["$state ${d.count} ${d.bad} ${d.have} ${d.cannot} $job $at ${d.stopping} ${d.cut}", d.note.clone(), "${d.progress.done} ${d.progress.of} ${d.progress.left}"].to_vec()
+    for s in d.saves { o.push("save ${std.text.join(s, ";")}") }
+    for r in d.rows { o.push("${r.id}|${r.year}|${r.artist}|${r.title}|${r.folder}|${r.name()}|${r.to_check()}|${r.can_tick()}|${seen(r.find)}") }
+    let ticked = std.text.join(["$i" for i in d.ticked()], ", ")
+    let open = std.text.join(["$i" for i in d.open_rows()], ", ")
+    o.push("open [$open] ticked [$ticked]")
+    o.push("changed ${std.text.join(changed, ";")}")
+    let kept = dates.read(KEPT)
+    let keys = kept.keys()
+    keys.sort()
+    for k in keys { if kept.get_view(k) is .Some(f) { o.push("kept $k|${seen(f)}") } }
+    for s in sent { o.push("sent $s") }
+    std.text.join(o, "\n")
+}
+
+/// The Swift program's hash.
+priv fn fnv(s: str) -> str {
+    let h: u64 = 0xcbf29ce484222325
+    for b in std.bytes.of_str(s) { h = (h ^ b.to_u64()).wrapping_mul(0x100000001b3) }
+    "$h"
+}
+
+/// The first step that differs.
+priv fn replay(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let steps = [std.json.decode<Vec<str>>(l)? for l in std.sys.Fs.read_text(file)?.split("\n") if !l.is_empty()]
+    let net = std.sync.Shared.new_mutex(Net { wall: 978_307_200 + 800_000_000, ..Net.new([]) })
+    defer net.release_mutex()
+    let meta = std.sync.Shared.new_mutex(Meta { sent: [] })
+    defer meta.release_mutex()
+    provide { Time(net.share()), Standin(meta), std.sys.MemFs } {
+        let d = dates.Dates.new(KEPT)
+        for i in 0..steps.len() {
+            let a = steps[i].clone()
+            let id = std.num.parse_i64(a[1]) ?? 0
+            meta.with_mutex { mut m => m.sent = [] }
+            match a[0] {
+                "start" => d.start(a[1])
+                "close" => d.close()
+                "tick" => d.tick(id)
+                "search" => d.search()
+                "for" => d.search_for(id, a[2], a[3])
+                "save" => d.save()
+                "undo" => d.undo()
+                "stop" => d.stop()
+                "wait" => net.with_mutex { mut n => n.wall += id }
+                "takes" => meta.with_mutex { mut m => m.takes = id == 1 }
+                "starts" => meta.with_mutex { mut m => m.starts = id == 1 }
+                _ => d.hear(a.view_of()[1..a.len() - 1])
+            }
+            let got = all_of(d, d.take_changed(), meta.with_mutex({ mut m => m.sent.clone() }))
+            let want = a[a.len() - 1].clone()
+            if want.contains("\n") {
+                // a whole one, for looking for a mistake
+                let x = got.split("\n")
+                let y = want.split("\n")
+                for k in 0..std.num.max(x.len(), y.len()) {
+                    let g = x.get_cloned(k) ?? ""
+                    let w = y.get_cloned(k) ?? ""
+                    if g != w { return "step $i, ${std.text.join(a.view_of()[..a.len() - 1].to_vec(), " ")}: $g, not $w" }
+                }
+            } else if fnv(got) != want { return "step $i, ${a[0]}" }
+        }
+    }
+    if steps.len() < 1500 { "only ${steps.len()} steps" } else { "" }
+}
+
+test "dates: 2.8.1's own code does the same at every step" {
+    provide { std.sys.SystemFs } { assert replay("oracle/player_net/swift/dates.txt")? == "" }
+}
+
+test "dates: names in a person's order, and the words, as 2.8.1 has them" {
+    provide { std.sys.SystemFs } {
+        for l in lines("names")? {
+            let got = match l[0] {
+                "order" => match dates.order.compare(l[1], l[2]) { .Less => "-1", .Equal => "0", .Greater => "1" }
+                "words" => dates.in_words(l[1])
+                "time" => dates.time(std.num.parse_f64(l[1])?)
+                _ => dates.albums(std.num.parse_u64(l[1])?)
+            }
+            assert got == l[l.len() - 1]
+        }
+    }
+}
+
+/// As 2.8.1 wrote it.
+const THEIRS: str = r#"{"\/Music\/0\/\nlow tide":{"why":"","date":"1977-02-04","on":false,"look":[],"when":878403573.25,"musicbrainz":"1977","asked":"found","discogs":"","name":"Harbor – Name","by":"musicbrainz","words":[],"tags":["Velvet 2","Low Tide","1998"],"page":""}}"#
+
+test "dates: the file of 2.8.1, and one that is broken" {
+    provide { std.sys.MemFs } {
+        assert dates.read(KEPT).is_empty()
+        std.sys.Fs.make_dir_all("/eta/new")?
+        std.sys.Fs.write(KEPT, std.bytes.of_str(THEIRS))?
+        let all = dates.read(KEPT)
+        let .Some(f) = all.get_cloned("/Music/0/\nlow tide") else { fail NotFound {} }
+        // ticked as after a search
+        assert f.on && f.asked == .Found && f.when == .Some(878403573.25) && f.name == "Harbor – Name"
+        assert dates.write(all, KEPT) && dates.read(KEPT) == all
+        for bad in ["{broken", "", "[]", r#"{"a":{}}"#, r#"{"a":{"asked":"maybe"}}"#] {
+            std.sys.Fs.write(KEPT, std.bytes.of_str(bad))?
+            assert dates.read(KEPT).is_empty()
+        }
+    }
+}
+
+test "dates: a full disk loses nothing that was kept" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/eta/new")?
+        std.sys.Fs.write(KEPT, std.bytes.of_str(THEIRS))?
+        let all = dates.read(KEPT)
+        all.insert("more", all.get_cloned("/Music/0/\nlow tide") ?? dates.Find.new())
+        provide { Full(10) } { assert !dates.write(all, KEPT) }
+        assert dates.read(KEPT).len() == 1
+    }
+}

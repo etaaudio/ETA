@@ -1,0 +1,67 @@
+/// The words of Release Dates.
+namespace dates
+
+/// What ETA Meta's reason means for a person. Some are sentences already.
+pub fn why(r: str) -> str {
+    match r {
+        "no-folder" => "Can't find the folder."
+        "unread" => "Some of the folder can't be read."
+        "no-title" => "The files have no artist or album name. Click to type them."
+        "no-format" => "This kind of file can't keep the date."
+        "no-date" => "That date can't be right. It must be from 1860 to next year."
+        "no-room" => "There isn't enough room on the disk."
+        "no-album" => "That album isn't there any more."
+        "not-moved" => "The files couldn't be changed. Is the disk write-protected?"
+        "key-refused" => "Discogs doesn't accept your key."
+        _ => if r.contains(" ") { r.clone() } else { "It didn't work ($r)." }
+    }
+}
+
+/// Why a date should be checked.
+pub fn look(all: [str]) -> str {
+    let said = [match l {
+        "sources" => "The two sources disagree"
+        "compilation" => "Compilation"
+        "live" => "Live album"
+        "match" => "Not a sure match"
+        "later" => "Later than the year in your files"
+        "changes" => "Would replace another date"
+        _ => "Check this one"
+    } for l in all]
+    std.text.join(said, ". ")
+}
+
+/// "Feb 4, 1977" of 1977-02-04, as the library writes it.
+pub fn in_words(date: str) -> str {
+    let p: Vec<i64> = []
+    for part in date.split("-") {
+        let n: Option<i64> = try std.num.parse_i64(part)
+        if n is .Some(n) { p.push(n) }
+    }
+    if p.is_empty() { return date.clone() }
+    let month = if p.len() > 1 { p[1] } else { 0 }
+    if month < 1 || month > 12 { return "${p[0]}" }
+    let from = (month - 1).to_u64() * 3
+    let name = "JanFebMarAprMayJunJulAugSepOctNovDec"[from..from + 3].clone()
+    if p.len() > 2 && p[2] != 0 { "$name ${p[2]}, ${p[0]}" } else { "$name ${p[0]}" }
+}
+
+/// "1,234 albums"
+// ponytail: a comma always. 2.8.1 follows the Mac's settings
+pub fn albums(n: u64) -> str {
+    let s = "$n"
+    let out = ""
+    for i in 0..s.len() {
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(",") }
+        out.push(s[i..i + 1])
+    }
+    "$out album${if n == 1 { "" } else { "s" }}"
+}
+
+pub fn time(seconds: f64) -> str {
+    let m = std.f64.round(seconds / 60.0).to_i64()
+    if m < 1 { return "less than a minute" }
+    if m < 90 { return "about $m minute${if m == 1 { "" } else { "s" }}" }
+    let half = std.f64.round(seconds / 1800.0).to_i64()
+    "about ${half / 2}${if half % 2 == 0 { "" } else { ".5" }} hours"
+}

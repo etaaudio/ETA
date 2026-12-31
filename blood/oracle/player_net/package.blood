@@ -2,5 +2,5 @@
 Package {
     name: "oracle.player_net"
     caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
-    deps: [Dep { name: "eta" }, Dep { name: "web", caps: [.Clock, .Process] }, Dep { name: "updates", caps: [.Clock, .Fs, .Process, .Random] }]
+    deps: [Dep { name: "eta" }, Dep { name: "web", caps: [.Clock, .Process] }, Dep { name: "updates", caps: [.Clock, .Fs, .Process, .Random] }, Dep { name: "dates", caps: [.Clock, .Fs] }]
 }
