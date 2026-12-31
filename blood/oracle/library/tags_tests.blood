@@ -19,7 +19,8 @@ priv struct Theirs {
 priv fn theirs(file: [u8], ending: str, path: str, picture: bool) -> Theirs needs { C } {
     let numbers: [i64; 10] = [0; 10]
     let real: [f64; 2] = [0.0; 2]
-    let out = Vec.filled(1 << 18, 0u8)
+    // as large as it can need, and no larger: a Mac takes long over 256 KB, 60,000 times
+    let out = Vec.filled(4 * (file.len() + path.len()) + 4096, 0u8)
     let n = C.tags(file, ending, path, if picture { 1 } else { 0 }, mut numbers, mut real, mut out)
     let parts: Vec<Vec<u8>> = []
     let i: u64 = 0
@@ -261,20 +262,23 @@ test "files as they should be" {
     }
 }
 
-test "files that are damaged, cut short, or lie" {
-    provide { C } {
-        let r = std.rand.seeded(2)
-        let understood: u64 = 0
-        for i in 0u64..72_000 {
-            let kind = KINDS[i % 9]
-            let b = file_of(mut r, if kind == "alac" { "m4a" } else { kind })
-            damage(mut r, mut b)
-            let t = assert_same(b, kind, "", true)?
-            if t.understood { understood += 1 }
-        }
-        assert understood > 20_000 && understood < 70_000
+/// 24,000 files, a third of what is compared: three tests share it, so that none is near the limit of 30 s on a slow computer.
+priv fn damaged(seed: u64) needs { C } fails { std.sys.IoError } {
+    let r = std.rand.seeded(seed)
+    let understood: u64 = 0
+    for i in 0u64..24_000 {
+        let kind = KINDS[i % 9]
+        let b = file_of(mut r, if kind == "alac" { "m4a" } else { kind })
+        damage(mut r, mut b)
+        let t = assert_same(b, kind, "", true)?
+        if t.understood { understood += 1 }
     }
+    assert understood > 6_600 && understood < 23_400
 }
+
+test "files that are damaged, cut short, or lie, 1 of 3" { provide { C } { damaged(2)? } }
+test "files that are damaged, cut short, or lie, 2 of 3" { provide { C } { damaged(7)? } }
+test "files that are damaged, cut short, or lie, 3 of 3" { provide { C } { damaged(8)? } }
 
 test "files under another's name, and noise" {
     provide { C } {
