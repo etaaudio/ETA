@@ -1,0 +1,213 @@
+/// The file around the sound, ASF: objects of 16 bytes of name and 8 of length, one with what the streams are, one with packets of their pieces.
+namespace eta.wma
+
+const HEAD: [u8; 16] = [0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C]
+const DATA: [u8; 16] = [0x36, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C]
+const FILE: [u8; 16] = [0xA1, 0xDC, 0xAB, 0x8C, 0x47, 0xA9, 0xCF, 0x11, 0x8E, 0xE4, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65]
+const STREAM: [u8; 16] = [0x91, 0x07, 0xDC, 0xB7, 0xB7, 0xA9, 0xCF, 0x11, 0x8E, 0xE6, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65]
+const AUDIO: [u8; 16] = [0x40, 0x9E, 0x69, 0xF8, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B]
+const SPREAD: [u8; 16] = [0x50, 0xCD, 0xC3, 0xBF, 0x8F, 0x61, 0xCF, 0x11, 0x8B, 0xB2, 0x00, 0xAA, 0x00, 0xB4, 0xE2, 0x20]
+/// Two ways to say that the file is protected.
+const LOCKED: [[u8; 16]; 2] = [
+    [0xFB, 0xB3, 0x11, 0x22, 0x23, 0xBD, 0xD2, 0x11, 0xB4, 0xB7, 0x00, 0xA0, 0xC9, 0x55, 0xFC, 0x6E]
+    [0x14, 0xE6, 0x8A, 0x29, 0x22, 0x26, 0x17, 0x4C, 0xB9, 0x35, 0xDA, 0xE0, 0x7E, 0xE9, 0x28, 0x9C]
+]
+
+const DAMAGED: str = "a damaged file"
+
+priv struct Sound {
+    format: Format
+    /// All of them, one after the other.
+    packets: Vec<u8>
+}
+
+/// A stream of sound.
+priv enum Stream {
+    Ours { id: u8, format: Format, spread: Option<Spread> }
+    /// Not one that is played here, and what it is.
+    Other(str)
+}
+
+/// The sound isn't in order, so that a lost packet hurts less: `rows` rows of `row` bytes are written column by column, `chunk` bytes wide.
+@derive(Copy)
+priv struct Spread {
+    rows: u64
+    row: u64
+    chunk: u64
+}
+
+@derive(Copy)
+priv struct Object {
+    name: [u8]
+    inside: [u8]
+    /// What is behind it.
+    rest: [u8]
+}
+
+/// The first object in `b`, if it is whole.
+priv fn object(b: [u8]) -> Option<Object> {
+    if b.len() < 24 { return .None }
+    let len = std.bytes.load_u64_le(b, 16)
+    if len < 24 || len > b.len() { return .None }
+    .Some(.{ name: b[..16], inside: b[24..len], rest: b[len..] })
+}
+
+priv fn find_sound(file: [u8]) -> Sound fails { Refused } {
+    let why = "not a WMA file"
+    // the head's own length can end inside one of its objects
+    let len = if file.len() >= 30 && file[..16].eq(HEAD) { std.bytes.load_u64_le(file, 16) } else { 0 }
+    if len < 30 || len > file.len() { fail Refused { why } }
+    let head = file[30..len]
+    let packet: u64 = 0
+    let ours: Option<Stream> = .None
+    while object(head) is .Some(o) {
+        head = o.rest
+        if LOCKED.any({ name => o.name.eq(name) }) { fail Refused { why: "protected" } }
+        if o.name.eq(FILE) { packet = if o.inside.len() < 72 { 0 } else { std.bytes.load_u32_le(o.inside, 68).to_u64() } }
+        if !o.name.eq(STREAM) || ours.is_some() { continue }
+        let found = stream(o.inside)?
+        if found is .Some(.Other(name)) { why = name.clone() } else { ours = move found }
+    }
+    let .Some(.Ours { id, format, spread }) = ours else { fail Refused { why } }
+    if format.flags & LOUDNESS_IN_CODES == 0 { fail Refused { why: "WMA of the oldest kind, with its loudness as a curve" } }
+    let data = file[len..]
+    if packet < 16 || packet > file.len() || data.len() < 50 || !data[..16].eq(DATA) { fail Refused { why: DAMAGED } }
+    // a length or a number of packets that isn't there: written as it was recorded
+    let long = std.bytes.load_u64_le(data, 16)
+    let count = std.bytes.load_u64_le(data, 40)
+    if long > 50 && long < data.len() { data = data[..long] }
+    let packets = data[50..]
+    let n = packets.len() / packet
+    let g = Gathering { sound: Vec.with_capacity(packets.len()) }
+    for i in 0..if count == 0 { n } else { std.num.min(n, count) } { let _ = g.add(packets[i * packet..(i + 1) * packet], id, spread) }
+    g.sound.truncate(g.finished)
+    .{ format, packets: move g.sound }
+}
+
+/// What a stream's object says. None: it isn't sound, or cut short.
+priv fn stream(b: [u8]) -> Option<Stream> fails { Refused } {
+    if b.len() < 54 || !b[..16].eq(AUDIO) { return .None }
+    let len = std.bytes.load_u32_le(b, 40).to_u64()
+    let more = std.bytes.load_u32_le(b, 44)
+    let flags = std.bytes.load_u16_le(b, 48)
+    if len < 18 || len > b.len() - 54 { return .None }
+    let r = std.bytes.Reader.new(b[54..54 + len])
+    let version = match r.u16_le()? {
+        0x160 => Version.One
+        0x161 => Version.Two
+        0x162 => { return .Some(.Other("WMA Pro")) }
+        0x163 => { return .Some(.Other("WMA Lossless")) }
+        0x00A => { return .Some(.Other("WMA Voice")) }
+        _ => { return .Some(.Other("not WMA")) }
+    }
+    if flags & 0x8000 != 0 { fail Refused { why: "protected" } }
+    let channels = r.u16_le()?.to_u64()
+    let rate = r.u32_le()?.to_u64()
+    let bytes = r.u32_le()?.to_u64()
+    let align = r.u16_le()?.to_u64()
+    if rate > 48000 || bytes > 1 << 24 { fail Refused { why: DAMAGED } }
+    // behind the bits of a sample, the length of what comes, and in it something else
+    let coding = if r.skip(if version == .One { 6 } else { 8 }).is_some() { r.u16_le() ?? 0 } else { 0 }
+    let format = Format { version, rate, channels, bitrate: bytes * 8, align, flags: coding.to_u64() }
+    let spread = if b[16..32].eq(SPREAD) && more >= 5 { spread(b[54 + len..]) } else { Option<Spread>.None }
+    .Some(.Ours { id: (flags & 127).to_u8(), format, spread })
+}
+
+priv fn spread(b: [u8]) -> Option<Spread> {
+    let r = std.bytes.Reader.new(b)
+    let rows = r.u8()?.to_u64()
+    let row = r.u16_le()?.to_u64()
+    let chunk = r.u16_le()?.to_u64()
+    if rows < 2 || row == 0 || chunk == 0 || row % chunk != 0 { return .None }
+    .Some(.{ rows, row, chunk })
+}
+
+/// The sound as it is put together. Pieces make objects; an object with a piece missing is left out.
+priv struct Gathering {
+    sound: Vec<u8>
+    /// So much of it is whole objects. What is behind them begins one of `want` bytes.
+    finished: u64 = 0
+    want: u64 = 0
+}
+
+/// A number in none, 1, 2 or 4 bytes, by the low two bits of `kind`.
+priv fn number(mut r: std.bytes.Reader, kind: u8) -> Option<u64> {
+    .Some(match kind & 3 { 0 => 0, 1 => r.u8()?.to_u64(), 2 => r.u16_le()?.to_u64(), _ => r.u32_le()?.to_u64() })
+}
+
+/// All pieces of stream `id` in a packet. None: it is damaged from some place on.
+priv fn Gathering.add(mut g: Gathering, packet: [u8], id: u8, spread: Option<Spread>) -> Option<()> {
+    let r = std.bytes.Reader.new(packet)
+    let flags = r.u8()?
+    if flags & 0x80 != 0 {
+        r.skip((flags & 15).to_u64())?
+        flags = r.u8()?
+    }
+    let kinds = r.u8()?
+    let len = number(mut r, flags >> 5)?
+    let _ = number(mut r, flags >> 1)?
+    let padding = number(mut r, flags >> 3)?
+    // its time
+    r.skip(6)?
+    let end = if len == 0 { packet.len() } else { std.num.min(len, packet.len()) }
+    if r.pos() + padding > end { return .None }
+    r = std.bytes.Reader.new(packet[r.pos()..end - padding])
+    let several = flags & 1 != 0
+    let count = if several { r.u8()? } else { 1 }
+    for _ in 0..count & 63 {
+        let stream = r.u8()? & 127
+        let _ = number(mut r, kinds >> 4)?
+        let offset = number(mut r, kinds >> 2)?
+        let extra = number(mut r, kinds)?
+        let object = if extra >= 4 { r.u32_le()?.to_u64() } else { 0 }
+        r.skip(if extra >= 4 { extra - 4 } else { extra })?
+        let size = if several { number(mut r, count >> 6)? } else { r.remaining() }
+        let piece = r.take(size)?
+        if stream != id { continue }
+        if extra == 1 { g.put_small(piece) } else { g.put(piece, offset, object, spread) }
+    }
+    .Some(())
+}
+
+/// A piece that begins `offset` bytes into its object. `len`: the whole object's, 0 if this is all of it.
+priv fn Gathering.put(mut g: Gathering, piece: [u8], offset: u64, len: u64, spread: Option<Spread>) {
+    if offset == 0 {
+        g.sound.truncate(g.finished)
+        g.want = if len == 0 { piece.len() } else { len }
+    }
+    let have = g.sound.len() - g.finished
+    if offset != have || piece.len() > g.want - have {
+        g.sound.truncate(g.finished)
+        g.want = 0
+        return
+    }
+    g.sound.push_bytes(piece)
+    if have + piece.len() < g.want { return }
+    if spread is .Some(s) { put_in_order(mut g.sound[g.finished..], s) }
+    g.finished = g.sound.len()
+    g.want = 0
+}
+
+/// Several small objects, each with its length in a byte.
+priv fn Gathering.put_small(mut g: Gathering, piece: [u8]) {
+    g.sound.truncate(g.finished)
+    g.want = 0
+    let r = std.bytes.Reader.new(piece)
+    while r.u8() is .Some(len) {
+        let .Some(object) = r.take(len.to_u64()) else { break }
+        g.sound.push_bytes(object)
+    }
+    g.finished = g.sound.len()
+}
+
+priv fn put_in_order(mut object: [u8], s: Spread) {
+    let block = s.rows * s.row
+    let columns = s.row / s.chunk
+    for b in 0..object.len() / block {
+        let from = object[b * block..(b + 1) * block].to_vec()
+        for i in 0..s.rows * columns {
+            let at = (i / s.rows + i % s.rows * columns) * s.chunk
+            let _ = std.slice.copy_bytes(mut object[b * block + i * s.chunk..], from[at..at + s.chunk])
+        }
+    }
+}
