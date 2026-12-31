@@ -98,11 +98,18 @@ while todo:
             bad.append("storage of the thread's own: " + where)
         x86_call = op.startswith("call") or op.startswith("jmp")
         if (x86_call and args.startswith("*")) or op.startswith(("blr", "bra", "br\0")):
-            # x86 holds the address of a function in a register: what was put there last must come from the table of names
-            register = args.lstrip("*").split()[0]
-            loads = [args]
-            if register.startswith("%"):
-                loads = [a for _, o, a in reversed(code[:i]) if not o.startswith(("cmp", "test")) and a.split("#")[0].rstrip().endswith(", " + register)][:1] or ["nothing"]
+            # x86 holds the address of a function in a register. ponytail: the last one that was read from the table of names into it, or into
+            # one that was copied to it; not every way to get there. The Mac's code calls by name.
+            wanted, loads = {args.lstrip("*").split()[0]}, [args]
+            if args.startswith("*%"):
+                loads = ["nothing"]
+                for _, o, a in reversed(code[:i]):
+                    source, _, to = a.split("#")[0].rstrip().rpartition(", ")
+                    if to in wanted and o == "movq" and "(%rip)" in a:
+                        loads = [a]
+                        break
+                    if to in wanted and o == "movq" and source.startswith("%"):
+                        wanted.add(source)
             for load in loads:
                 m = re.search(r"\(%rip\).*# 0x([0-9a-f]+)", load)
                 outside = names.get(int(m[1], 16)) if m else None

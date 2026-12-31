@@ -169,6 +169,7 @@ static void offer(bool wild)
     memset(name, wild && one_in(3) ? 'x' : 0, sizeof name);
     strcpy(name, names[below(wild ? 5 : 4)]);
     if (wild && one_in(4)) for (int i = 0; i < 64; i++) name[i] = (char)rnd();
+    if (wild && one_in(4)) memset(name, 'a' + (int)below(26), sizeof name);   /* without its end */
     uint32_t n = one_in(8) ? 0 : 1 + below(one_in(4) ? 64 : 12);
     memset(f, 0, sizeof f);
     for (uint32_t i = 0; i < 64; i++) f[i] = (eta_shm_format){ .phys = (uint8_t)(wild && one_in(5) ? below(256) : below(5)), .rate = some_rate(wild) };
@@ -220,6 +221,7 @@ static void cycle(void)
     uint32_t other = ops[below(4)];
     uint64_t before = macs[0].shm ? atomic_load(&macs[0].shm->write_pos) : 0;
     uint64_t late = macs[0].shm ? atomic_load(&macs[0].shm->late_io) : 0, over = macs[0].shm ? atomic_load(&macs[0].shm->overwrites) : 0;
+    if (macs[0].shm && macs[0].shm->ring_frames && at >= 0 && one_in(3)) SHM64(read_pos, (uint64_t)at + frames - macs[0].shm->ring_frames - 2 + below(4));   /* just read, or just not */
     BOTH("plays")
         memcpy(work[w_], src, frames * 8);
         if (CALL(WillDoIOOperation, 2, 0, other, &will[w_][0], &will[w_][1]) || CALL(BeginIOOperation, 2, 0, other, frames, &c)) differ("a step refused");
@@ -280,6 +282,7 @@ void rig_random(uint64_t seed, int steps, int wild)
     M = &macs[1]; AudioServerPlugInDriverRef b = ours_new();
     mac_begin(&macs[0], a, 0);
     mac_begin(&macs[1], b, 1);
+    macs[0].replies_first = macs[1].replies_first = one_in(2);
     timeline_at = last_cycle = 0; io_on = false; the_step = -1;
     if (one_in(2)) { for (uint32_t i = 0; i < NSEL; i++) ask(1 + below(4), selectors[i], scopes[0]); zero_time(); cycle(); }   /* before Initialize; the C divides by 0 there if an app starts */
     BOTH("begins") if (CALL(Initialize, m->host)) differ("refused"); END;

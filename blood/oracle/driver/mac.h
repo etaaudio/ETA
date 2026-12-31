@@ -22,6 +22,7 @@ typedef struct {
     xpc_connection_t live;
     mac_job jobs[64];
     int njobs;
+    bool replies_first;                /* before what happened to a connection: XPC promises no order between two */
     int strings, objects, connections, blocks;   /* alive */
     const AudioServerPlugInHostInterface *host;
     AudioServerPlugInDriverRef driver;

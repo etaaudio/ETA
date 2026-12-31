@@ -226,6 +226,7 @@ void mac_jobs(mac *m)
 {
     M = m;
     for (int i = 0; i < m->njobs; i++) {   /* one may bring others */
+        for (int k = i; m->replies_first && k < m->njobs; k++) if (!m->jobs[k].on) { mac_job j = m->jobs[k]; memmove(&m->jobs[i + 1], &m->jobs[i], (size_t)(k - i) * sizeof j); m->jobs[i] = j; break; }
         mac_job j = m->jobs[i];
         j.run(j.with);
         if (mac_after) mac_after();
