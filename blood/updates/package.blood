@@ -2,6 +2,6 @@
 Package {
     name: "updates"
     version: "2.8.1"
-    caps: [.Clock, .Fs, .Process]
+    caps: [.Clock, .Fs, .Process, .Random]
     deps: [Dep { name: "eta" }, Dep { name: "web", caps: [.Clock, .Process] }]
 }

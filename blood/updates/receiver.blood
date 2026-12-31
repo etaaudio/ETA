@@ -1,0 +1,294 @@
+/// A receiver's update, and its switch to ODE: what the row in the panel and the window with a dropped file say and do. The slow part of each step is a
+/// [[Job]] for a thread of its own ([[run]]); its end comes back to whoever gave it.
+namespace updates
+
+/// What the background service (etad) says of the receiver and of what is under way there.
+@derive(Eq, Show, std.Json)
+pub struct Receiver {
+    pub paired: bool = false
+    /// Its name.
+    pub receiver: Option<str>
+    pub rx_system: str = ""
+    pub rx_version: str = ""
+    /// The other system on its card.
+    pub rx_other: str = ""
+    /// βETA OS says that ODE had its one trial start on this card and didn't stay. A new file with ODE still gets one.
+    pub rx_no_way_back: bool = false
+    pub update: Option<Step>
+    pub switch: Option<Step>
+}
+
+/// How far an update or a switch is.
+@derive(Eq, Show, std.Json)
+pub struct Step {
+    /// asking, sending, writing, restarting, keeping, done or failed.
+    pub state: str = ""
+    pub version: str = ""
+    pub percent: u64 = 0
+    pub error: Option<str>
+}
+
+/// Without an answer nothing is known.
+pub fn Receiver.parse(json: [u8]) -> Receiver { std.json.decode_bytes(json) catch { std.json.Bad { .. } => Receiver { receiver: .None, update: .None, switch: .None } } }
+
+priv fn Step.runs(s: Step) -> bool { !(s.state == "done" || s.state == "failed") }
+/// Whether this is still under way.
+pub fn runs(s: Option<Step>) -> bool { if s is .Some(x) { x.runs() } else { false } }
+
+/// Why it failed.
+priv fn cause(s: Option<Step>, unknown: str) -> str { if s is .Some(x) { x.error.clone() ?? unknown.clone() } else { unknown.clone() } }
+
+/// Which receiver, with which version: another one starts afresh.
+priv fn Receiver.key(r: Receiver) -> str { "${r.rx_system}${r.rx_version}" }
+priv fn system_name(system: str) -> str { match system { "beta-os" => "βETA OS", "lyte-os" => "Lyte OS", "ode-os" => "ODE", _ => system.clone() } }
+
+/// ETA's background service. It checks an update file once more, and has the receiver check it, before it stops the music.
+pub service Etad {
+    /// Hands over an update file, and says which version it installs. `ask`: only says it, and starts nothing.
+    fn update(path: str, ask: bool) -> str fails { Wrong };
+    /// The answer to one command, as JSON: also when there is none ("ok": false, "error").
+    fn ask(cmd: str) -> Vec<u8>;
+}
+
+@derive(std.Json)
+struct Reply {
+    ok: bool = false
+    error: Option<str>
+}
+
+// ---- what takes a while ----
+
+pub enum Job {
+    /// Look for a newer version. `key` comes back with the end.
+    Check { repo: Option<str>, running: str, key: str }
+    Get(File)
+    /// Give the file to etad, and remove it.
+    Give(str)
+    /// Only remove it.
+    Drop(str)
+    /// Have the receiver start ODE.
+    SwitchToOde
+}
+
+pub enum Done {
+    Checked { found: Found, key: str }
+    Got(Result<str, Wrong>)
+    /// Why it didn't start, and what etad says now.
+    Given { error: Option<str>, now: Receiver }
+    Dropped
+    Switched { error: Option<str>, now: Receiver }
+}
+
+/// `keys`: ETA's public ones, for receivers. `temp`: where a file waits until etad has read it.
+pub fn run(job: Job, mut g: GitHub, keys: [[u8; 32]], temp: str) -> Done needs { web.Web, std.sys.Clock, std.sys.Fs, std.sys.Random, Etad } {
+    match job {
+        .Check { repo, running, key } => .Checked { found: g.check(repo, running, .Update), key: key.clone() }
+        .Get(f) => .Got(try { get_update(f, keys, new_folder(temp)?)? })
+        .Give(path) => {
+            let error = (try Etad.update(path, false)).err()
+            remove(path)
+            .Given { error: if error is .Some(e) { .Some(e.why.clone()) } else { .None }, now: Receiver.parse(Etad.ask("status")) }
+        }
+        .Drop(path) => { remove(path); .Dropped }
+        .SwitchToOde => {
+            let r = std.json.decode_bytes<Reply>(Etad.ask("rx switch ode-os")) catch { std.json.Bad { .. } => Reply { error: .None } }
+            .Switched { error: if r.ok { .None } else { .Some(r.error ?? "The switch failed.") }, now: Receiver.parse(Etad.ask("status")) }
+        }
+    }
+}
+
+priv fn remove(path: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(std.path.parent(path) ?? path) ?? () }
+
+/// A name that nobody can guess.
+priv fn new_folder(temp: str) -> str needs { std.sys.Random } fails { Wrong } {
+    let id = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => { fail UNSAVED } }
+    std.path.join(temp, std.enc.hex_str(id))
+}
+
+// ---- the row in the panel ----
+
+/// How a switch to ODE from here goes. How an older one ended isn't shown.
+@derive(Eq, Show)
+pub enum Switch { None, Asking, Asked, Refused(str) }
+
+@derive(Copy, Eq, Show)
+pub enum Button { Check, Install, SwitchToOde }
+pub fn Button.text(b: Button) -> str { match b { .Check => "Check for Update", .Install => "Install", .SwitchToOde => "Switch to ODE" } }
+
+@derive(Eq, Show)
+pub struct Row {
+    pub title: str = ""
+    pub note: str = ""
+    pub red: bool = false
+    pub button: Option<Button>
+    /// Something is under way.
+    pub spins: bool = false
+}
+
+/// How far the update from the panel's row is. Not the row's own: the panel can be closed meanwhile.
+pub struct ReceiverUpdate {
+    /// By the last status, and at once by what is done here.
+    pub now: Receiver
+    /// Switches to ODE that etad took: a status asked for before one has the older switch, and doesn't count.
+    pub switches: u64 = 0
+    pub to_ode: Switch = .None
+    priv found: Option<Found>
+    priv found_for: str = ""
+    priv checking: bool = false
+    /// The version that is being downloaded.
+    priv getting: Option<str>
+    priv error: Option<str>
+    /// From the row: an older update's failure isn't shown.
+    priv started: bool = false
+}
+
+pub fn ReceiverUpdate.new() -> ReceiverUpdate { .{ now: Receiver.parse(b"{}"), found: .None, getting: .None, error: .None } }
+
+pub fn ReceiverUpdate.check(mut u: ReceiverUpdate) -> Option<Job> {
+    if u.checking || u.getting.is_some() { return .None }
+    u.checking = true
+    u.error = .None
+    u.found = .None
+    u.started = false
+    .Some(.Check { repo: repo(u.now.rx_system), running: u.now.rx_version.clone(), key: u.now.key() })
+}
+
+/// Gets the file and starts: the row has said that the music stops.
+pub fn ReceiverUpdate.install(mut u: ReceiverUpdate) -> Option<Job> {
+    if u.getting.is_some() { return .None }
+    let .Some(f) = u.found.clone() else { return .None }
+    let .New { version, file, .. } = f else { return .None }
+    u.getting = .Some(version)
+    u.error = .None
+    .Some(.Get(file))
+}
+
+/// The user has agreed that the music stops.
+pub fn ReceiverUpdate.switch_to_ode(mut u: ReceiverUpdate) -> Option<Job> {
+    if u.to_ode == .Asking { return .None }
+    u.to_ode = .Asking
+    .Some(.SwitchToOde)
+}
+
+/// A job's end, and what comes after it.
+pub fn ReceiverUpdate.done(mut u: ReceiverUpdate, move d: Done) -> Option<Job> {
+    match move d {
+        .Checked { found, key } => {
+            u.found = .Some(found)
+            u.found_for = key
+            u.checking = false
+        }
+        .Got(.Ok(path)) => {
+            if u.now.key() == u.found_for { return .Some(.Give(path)) }
+            u.fail_with("This receiver isn't connected any more. Nothing was changed.")
+            return .Some(.Drop(path))
+        }
+        .Got(.Err(e)) => u.fail_with(e.why)
+        .Given { error, now } => {
+            if error is .Some(e) { u.fail_with(e) } else {
+                u.now.update = now.update.clone()
+                u.started = true
+                u.found = .None
+                u.getting = .None
+            }
+        }
+        .Dropped => {}
+        .Switched { error, now } => {
+            if error is .Some(e) { u.to_ode = .Refused(e.clone()) } else {
+                u.switches += 1
+                u.now.switch = now.switch.clone()
+                u.to_ode = .Asked
+            }
+        }
+    }
+    .None
+}
+
+priv fn ReceiverUpdate.fail_with(mut u: ReceiverUpdate, why: str) {
+    u.error = .Some(why.clone())
+    u.getting = .None
+}
+
+/// Whether a switch to ODE is being asked for or is under way.
+pub fn ReceiverUpdate.switching(u: ReceiverUpdate) -> bool { u.to_ode == .Asking || runs(u.now.switch) }
+
+/// The panel is closed: next time the rows start afresh, unless something is still under way.
+pub fn ReceiverUpdate.closed(mut u: ReceiverUpdate) {
+    if !u.checking && u.getting.is_none() && !(u.started && runs(u.now.update)) {
+        u.found = .None
+        u.error = .None
+        u.started = false
+    }
+    if !u.switching() { u.to_ode = .None }
+}
+
+/// The paired receiver's row: its version and the update. The status comes from etad: an update from a dropped file shows here too. None: this
+/// system can't be updated from here.
+pub fn ReceiverUpdate.row(u: ReceiverUpdate) -> Option<Row> {
+    let r = u.now
+    if repo(r.rx_system).is_none() { return .None }
+    let title = "${system_name(r.rx_system)} ${r.rx_version}"
+    let state = if r.update is .Some(s) { s.state.clone() } else { "" }
+    let check: Option<Button> = .Some(.Check)
+    if u.getting is .Some(v) { return .Some(.{ title: "Updating to $v…", note: "Downloading", button: .None, spins: true }) }
+    if r.update is .Some(s) && s.runs() {
+        let percent = if s.state == "sending" { " ${s.percent}%" } else { "" }
+        return .Some(.{ title: "Updating to ${s.version}…$percent", note: "Keep the receiver switched on.", button: .None, spins: true })
+    }
+    if u.checking { return .Some(.{ title, note: "Checking", button: .None, spins: true }) }
+    let found: Option<Found> = if u.found_for == r.key() { u.found.clone() } else { .None }
+    if found is .Some(.New { version, early, .. }) {
+        let note = u.error.clone() ?? "${if early { "This is a test version. " } else { "" }}The music stops for about a minute."
+        return .Some(.{ title: "$version is available", note, red: u.error.is_some(), button: .Some(.Install) })
+    }
+    if u.error is .Some(e) { return .Some(.{ title, note: e.clone(), red: true, button: check }) }
+    if found is .Some(f) {
+        let note = match f {
+            .NoFile(v) => "$v is available, but you can't install it from here. Write it to the receiver's card on your computer."
+            .Failed(why) => why.clone()
+            .UpToDate | .New { .. } => UP_TO_DATE
+        }
+        return .Some(.{ title, note, button: check })
+    }
+    if u.started && state == "failed" {
+        return .Some(.{ title, note: cause(r.update, "The update failed."), red: true, button: check })
+    }
+    .Some(.{ title, note: if u.started && state == "done" { UP_TO_DATE } else { "Installed" }, button: check })
+}
+
+const UP_TO_DATE: str = "Up to date"
+
+/// What the row shows under the receiver's name: the version only once the button was pressed.
+pub fn Row.lines(r: Row) -> Vec<str> {
+    if r.note == "Installed" { [] } else if r.note == UP_TO_DATE || r.note == "Checking" { [r.title.clone()] } else { [r.title.clone(), r.note.clone()] }
+}
+/// What stands on its button.
+pub fn Row.label(r: Row) -> str { if r.note == UP_TO_DATE { UP_TO_DATE } else if r.button is .Some(b) { b.text() } else { "" } }
+
+/// "Switch to ODE" at the panel's foot, only while βETA OS says that ODE is on its card; and what came of it. None: neither.
+pub fn ReceiverUpdate.ode_row(u: ReceiverUpdate) -> Option<Row> {
+    if u.switching() { return .Some(.{ note: "Switching to ODE…", button: .None, spins: true }) }
+    let r = Row { button: .None }
+    let state = if u.now.switch is .Some(s) { s.state.clone() } else { "" }
+    if u.to_ode is .Refused(e) {
+        r.note = e.clone()
+        r.red = true
+    } else if u.to_ode == .Asked && state == "done" {
+        r.note = "ODE is running."
+    } else if u.to_ode == .Asked && state == "failed" {
+        // etad's own: "ODE didn't start. βETA OS is running again.", or why it wasn't begun
+        let why = cause(u.now.switch, "The switch failed.")
+        r.note = if !why.starts_with("ODE doesn't answer") { why } else {
+            "ETA can't reach the Pi. Open ODE's page: if it is there, ODE runs, and ETA may be switched off on it. If there is no page, switch the Pi off and on: βETA OS comes back, or ODE starts again."
+        }
+        r.red = true
+    }
+    if u.now.rx_other == "ode-os" && u.getting.is_none() && !runs(u.now.update) { r.button = .Some(.SwitchToOde) }
+    if r.note.is_empty() && r.button.is_none() { .None } else { .Some(r) }
+}
+
+/// What the user is asked before the switch.
+pub fn Receiver.ode_question(r: Receiver) -> str {
+    let more = if r.rx_no_way_back { "\n\nODE didn't come up last time. If it doesn't show up within 5 minutes, switch the Pi off and on, and βETA OS is back." } else { "" }
+    "The music stops and the Pi restarts. ODE then starts every time. You can go back on ODE's page: System → βETA OS.$more"
+}
