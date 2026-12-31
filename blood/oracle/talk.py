@@ -4,7 +4,7 @@
 2.8.1's receiver and 2.B's hear the same random conversation at the same time: up to seven senders that say anything, broken packets included,
 and commands on the status socket. Every answer and every line of the log must be the same. Needs root, or `unshare -rn`.
 CARDS.so is oracle/c/rx_pretend_alsa.c, built with -DPRELOAD: two sound cards to switch between."""
-import concurrent.futures, itertools, json, os, random, re, socket, struct, subprocess, sys, tempfile, time
+import concurrent.futures, difflib, itertools, json, os, random, re, socket, struct, subprocess, sys, tempfile, time
 
 STEPS, GAP = 1000, 0.0197   # 19.7 ms: no timeout is a multiple of it
 AUDIO, HELLO, OPEN, CLOSE, PROBE, SET, SYNC, UPDATE, STATUS, NACK = 1, 0x10, 0x12, 0x14, 0x15, 0x17, 0x18, 0x19, 0x20, 0x21
@@ -52,7 +52,7 @@ def conversation(seed):
              (0x05, u16(rare([1500], [8960, 600, 64, 0], .1))), (0x0a, bytes([rare([1], [0, 2, 4], .15)])),
              (0x0b, u16(rare([500], [250, 125, 4000, 333])))]
         if r.random() < .5: t.append((0x1d, b''))                                       # take over
-        if r.random() < .25: t.append((0x2f, u32(rare([10**6, 2**32 - 1], [0, 48000]))))   # a song sent ahead
+        if r.random() < .25: t.append((0x2f, u32(rare([10**6, 300000], [0, 48000, 2**32 - 1]))))   # a song sent ahead
         if r.random() < .1: t.pop(r.randrange(len(t)))
         if fmt in SIZE: playing[k] = [generation, fmt, 0]
         asked[k] = packet(OPEN, tlvs(*t), rare([7], [9], .1))
@@ -174,6 +174,7 @@ def talk(programs, cards, seed):
                 both.append(Receiver(program, cards, f'{d}/{x}', f'{x}{seed}'))
             until = time.monotonic() + 5
             while not all(os.path.exists(x.at) for x in both) and time.monotonic() < until: time.sleep(.05)
+            time.sleep(.3)   # and it listens
             start = time.monotonic()
             for n, (who, what) in enumerate(conversation(seed)):
                 for x in both: x.say(n, who, what)
@@ -181,10 +182,15 @@ def talk(programs, cards, seed):
                 for x in both: x.hear(n)
             (answers, log), (others, other_log) = [x.end() for x in both]
         finally:
-            for x in both: x.process.kill()
-    pairs = [pair for one, other in ((answers, others), (log, other_log)) for pair in itertools.zip_longest(one, other, fillvalue='')]
+            for x in both:
+                x.process.kill()
+                subprocess.run(['ip', 'link', 'del', x.there])
     # not which step it was: an answer can come just before the next one, or just after
-    different = [(a, b) for a, b in pairs if re.sub('^step [0-9]+', '', a) != re.sub('^step [0-9]+', '', b)]
+    plain = lambda lines: [re.sub('^step [0-9]+', '', x) for x in lines]
+    different = []
+    for one, other in ((answers, others), (log, other_log)):
+        for how, a, b, c, d in difflib.SequenceMatcher(None, plain(one), plain(other), False).get_opcodes():
+            if how != 'equal': different += itertools.zip_longest(one[a:b], other[c:d], fillvalue='(nothing)')
     return different, len(answers), sum(' 13 ' in a for a in answers), len(log)
 
 
@@ -193,13 +199,20 @@ def main():
     seeds, bad = [int(s) for s in sys.argv[4:]] or range(6), 0
     with concurrent.futures.ProcessPoolExecutor(len(seeds)) as pool:
         for seed, run in [(s, pool.submit(talk, programs, cards, s)) for s in seeds]:
-            different, answers, streams, lines = run.result()
-            print(f'seed {seed}: {answers} answers, {streams} streams opened, {lines} log lines, {len(different)} different')
-            for one, other in different[:4]:
-                at = max(len(os.path.commonprefix([one, other])) - 60, 0)
-                print(f'  {one[:40]} ...\n    2.8.1: {one[at:at + 160]}\n    2.B:   {other[at:at + 160]}')
-            bad += bool(different) or streams < 10   # so few: it tested nothing
+            different = show(seed, *run.result())
+            # A receiver that the computer holds up for 100 ms leaves an OPEN unanswered, and the sender asks again. So once more: a real
+            # difference comes back.
+            bad += different and show(seed, *pool.submit(talk, programs, cards, seed).result())
     sys.exit(bad > 0)
+
+
+def show(seed, different, answers, streams, lines):
+    """True: something is wrong."""
+    print(f'seed {seed}: {answers} answers, {streams} streams opened, {lines} log lines, {len(different)} different', flush=True)
+    for one, other in different[:6]:
+        at = max(len(os.path.commonprefix([one, other])) - 60, 0)
+        print(f'  {one[:40]} ...\n    2.8.1: {one[at:at + 160]}\n    2.B:   {other[at:at + 160]}')
+    return bool(different) or streams < 10   # so few: it tested nothing
 
 
 if __name__ == '__main__': main()

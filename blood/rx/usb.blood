@@ -85,22 +85,24 @@ pub struct UsbNews {
     pub direct: Atomic<bool>
     pub live: Atomic<bool>
     pub dead: Atomic<bool>
-    pub odd: Atomic<bool>
+    /// 1: it asked for a rate far from the one that plays; 2: and the log has it, which is enough for as long as we run.
+    pub odd: Atomic<u8>
     pub bad: Atomic<u32>
     pub fill_us: Atomic<u32>
 }
 
 pub fn UsbNews.new() -> UsbNews {
-    UsbNews { direct: Atomic.new(false), live: Atomic.new(false), dead: Atomic.new(false), odd: Atomic.new(false), bad: Atomic.new(0), fill_us: Atomic.new(0) }
+    UsbNews { direct: Atomic.new(false), live: Atomic.new(false), dead: Atomic.new(false), odd: Atomic.new(0), bad: Atomic.new(0), fill_us: Atomic.new(0) }
 }
 
-pub fn UsbNews.tell(n: UsbNews, u: UsbOut) {
+pub fn UsbNews.tell(n: UsbNews, mut u: UsbOut) {
     n.live.store(u.live, .Relaxed)
     n.dead.store(u.dead, .Relaxed)
     n.bad.store(u.bad, .Relaxed)
     n.fill_us.store(u.fill_us, .Relaxed)
     n.direct.store(u.direct, .Relaxed)
-    n.odd.store(u.odd, .Relaxed)
+    if u.odd { let _ = n.odd.compare_exchange(0, 1, .Relaxed, .Relaxed) }
+    u.odd = false
 }
 
 /// Once per reason: a DAC is looked for every second while there is none.
@@ -318,9 +320,7 @@ priv fn UsbOut.try_to_take(mut u: UsbOut, alsa: Vec<eta.format.Cap>, name: str, 
 }
 
 /// The helper, all the time: does it take no more sound?
-pub fn UsbOut.lost(mut u: UsbOut) -> bool needs { Usb, Time, std.sys.Stdio } {
-    if u.odd { u.say("the DAC asks for a rate far from the one that plays: ignored") }
-    u.odd = false
+pub fn UsbOut.lost(mut u: UsbOut) -> bool needs { Usb, Time } {
     // taken, not played yet: the poll thread doesn't look, so nobody else sees it go
     if u.direct && !u.live { u.reap(false) }
     u.direct && u.dead

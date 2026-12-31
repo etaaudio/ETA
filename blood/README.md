@@ -54,4 +54,7 @@ commands for both.
   never said its name has none; 2.8.1 can give it the name of the one it pushed out of the list. Card names are cut at 63 bytes, not 79.
 - **An unplugged second DAC** is taken out of use first and closed then; 2.8.1 does it the other way round. A USB DAC that fails is noticed up to half a
   millisecond later.
+- **A USB DAC that asks for a rate far from the one that plays** is in the log once per run of `eta-rx`. 2.8.1 can say it again after another message
+  about that DAC.
+- **The command line:** `-h` prints only the usage, a wrong option's message is worded differently, and `--seconds` takes plain numbers only.
 - **Sound is copied once more** on its way: a packet leaves the network's buffer at once, and doesn't wait there until it is played.

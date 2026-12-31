@@ -131,6 +131,8 @@ pub struct Helper {
     pub dac_name: str
     /// The DACs in use, the leader first.
     pub dacs: Vec<str>
+    /// The configuration's first as it is written there.
+    priv written: str
     pub latencies: Vec<Latency>
     pub sending: Sending
     pub start: u64
@@ -500,7 +502,7 @@ priv fn Helper.leader(mut h: Helper, rx: Rx) -> (Vec<eta.format.Cap>, str) needs
         let found = if o.usb.still() { (o.usb.caps.clone(), o.usb.output.name.clone()) } else { alsa_caps(id) }
         if !o.usb.direct && !found.0.is_empty() && !o.usb.take(found.0, found.1, mut id, rx.busy, alone) { found.0.clear() }
         h.held_usb = o.usb.output.clone()
-        rx.usb.tell(o.usb)
+        rx.usb.tell(mut o.usb)
         found
     }
     // dac_label goes by it
@@ -519,12 +521,13 @@ pub fn Helper.outputs(h: Helper, rx: Rx, most: u64) -> Vec<Output> needs { Alsa,
 /// The leader DAC that ETA drives itself takes no more sound.
 priv fn usb_lost(rx: Rx) -> bool needs { Works } {
     if rx.sink != .Usb { return false }
+    if rx.usb.odd.compare_exchange(1, 2, .Relaxed, .Relaxed).1 { log("direct USB: the DAC asks for a rate far from the one that plays: ignored") }
     let direct = rx.usb.direct.load(.Relaxed)
-    // while it plays, the poll thread says it
-    if !rx.usb.odd.load(.Relaxed) && (!direct || rx.usb.live.load(.Relaxed)) { return direct && rx.usb.dead.load(.Relaxed) }
+    // While it plays, the poll thread says it. Its lock isn't for us then: without it the poll thread takes the DAC for an empty one.
+    if !direct || rx.usb.live.load(.Relaxed) { return direct && rx.usb.dead.load(.Relaxed) }
     rx.dac[0].with { mut o =>
         let lost = o.usb.lost()
-        rx.usb.tell(o.usb)
+        rx.usb.tell(mut o.usb)
         lost
     }
 }
@@ -601,7 +604,15 @@ priv fn Helper.mind_outputs(mut h: Helper, rx: Rx, playing: bool) needs { Works 
 pub fn Helper.apply_latencies(h: Helper, rx: Rx) {
     for d in 0..MAX_DACS {
         let ns = h.setup.dac_latency_ns
-        for l in h.latencies { if d < h.dacs.len() && l.id == h.dacs[d] { ns = l.us.wrapping_mul(1000) } }
+        let own = false
+        // direct USB names the configuration's "hw:0" by the DAC's id: one saved as "hw:0" counts too, after the DAC's own
+        let first = d == 0 && h.dacs[0] == h.setup.configured
+        for l in h.latencies {
+            if d < h.dacs.len() && l.id == h.dacs[d] {
+                ns = l.us.wrapping_mul(1000)
+                own = true
+            } else if first && !own && l.id == h.written { ns = l.us.wrapping_mul(1000) }
+        }
         rx.latency[d].store(ns, .Relaxed)
     }
 }
@@ -609,7 +620,7 @@ pub fn Helper.apply_latencies(h: Helper, rx: Rx) {
 priv fn close_dac(rx: Rx, d: u64) needs { Play } {
     rx.dac[d].with { mut o =>
         o.close()
-        if d == 0 { rx.usb.tell(o.usb) }
+        if d == 0 { rx.usb.tell(mut o.usb) }
     }
     rx.gone[d].store(false, .Relaxed)
 }
@@ -618,7 +629,7 @@ priv fn Helper.open_dac(h: Helper, rx: Rx, d: u64, f: eta.proto.Format, rate: u3
     let level = rx.buffer_us.load(.Relaxed)
     let failed = rx.dac[d].with { mut o =>
         let failed = o.open(h.dacs[d], f, rate, level)
-        if d == 0 { rx.usb.tell(o.usb) }
+        if d == 0 { rx.usb.tell(mut o.usb) }
         failed
     }
     rx.gone[d].store(false, .Relaxed)
@@ -1115,7 +1126,7 @@ pub fn Helper.new(rx: Rx, setup: Setup, update: Updater) -> Helper needs { Works
     let r = (try std.sys.Random.bytes(2)).ok() ?? []
     let epoch = if r.len() == 2 { std.bytes.load_u16_le(r, 0) } else { now.to_u16() }
     let h = Helper {
-        dacs: setup.dacs.clone(), setup: setup.clone(), state: .Unpaired, epoch, id: [0; 16], peers: Peers.new(), peer: .Mac([0; 6]), peer_name: "", out: [[0; 16]; 8]
+        dacs: setup.dacs.clone(), setup: setup.clone(), written: setup.configured.clone(), state: .Unpaired, epoch, id: [0; 16], peers: Peers.new(), peer: .Mac([0; 6]), peer_name: "", out: [[0; 16]; 8]
         next_out: 0, seen: [], told: 0, caps: [], dac_name: "", latencies: [], sending: .{ max_packet: 0, packets: 0, cycle_us: 0 }, start: now, next_status: 0
         next_dac_try: 0, next_outputs: 0, next_port: 0, next_mind: 0, verify_done: .None, dac_open: false, away: 0, open_for: .None, idle_at: 0, target_at: 0
         said_cant: false, listed: .None, update: update.clone(), announcer: Announcer.new(), held_usb: .{ id: "", name: "", card: -1 }, song_epoch: 0, song_end: 0, held: .None, second: .None, packets_per_s: 0.0, bytes_per_s: 0.0, rate_at: now

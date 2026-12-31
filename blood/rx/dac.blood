@@ -102,7 +102,7 @@ pub fn Dac.reset(mut o: Dac) needs { Play } {
 /// What DAC `d` has queued, asked under its lock; the other thread hears how a DAC of ETA's own does.
 pub fn Rx.hear(rx: Rx, mut o: Dac, d: u64) -> Queued needs { Play } {
     let q = o.delay()
-    if d == 0 && rx.sink == .Usb { rx.usb.tell(o.usb) }
+    if d == 0 && rx.sink == .Usb { rx.usb.tell(mut o.usb) }
     q
 }
 
