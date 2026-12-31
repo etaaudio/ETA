@@ -1,0 +1,107 @@
+/// Standard Windows Media Audio, versions 1 and 2, what most .wma files are: decoded without the system's libraries, the same sound on every
+/// computer, to the last bit. Refused, with why: WMA Pro, Lossless and Voice, protected files, and the oldest kind, with its loudness as a curve.
+///
+/// Files come from anyone: whatever is in one, a reader doesn't trap, and takes no more memory than the file and a few megabytes.
+namespace eta.wma
+
+/// Why a file isn't played, as the log and the status have it.
+@derive(Eq, Show)
+pub struct Refused {
+    pub why: str
+}
+
+/// An open file.
+pub struct Reader {
+    pub rate: u32
+    /// 1 or 2.
+    pub channels: u32
+    /// About how many there are, from the packets' own heads.
+    pub frames: u64
+    priv decoder: Decoder
+    /// The sound's packets, one after the other, and the next to decode.
+    priv packets: Vec<u8>
+    priv next: u64 = 0
+    /// Samples of the last packet, read up to `at`.
+    priv sound: Vec<f32> = []
+    priv at: u64 = 0
+    /// Frames still to leave out.
+    priv drop: u64
+}
+
+/// `file`: all of it.
+pub fn open(move file: Vec<u8>) -> Reader fails { Refused } {
+    let Sound { format, packets } = find_sound(file)?
+    let .Some(decoder) = Decoder.new(format) else { fail Refused { why: DAMAGED } }
+    if packets.len() < format.align { fail Refused { why: DAMAGED } }
+    // the first frame has nothing before it to join: Windows leaves it out as well
+    let w = Reader { rate: format.rate.to_u32(), channels: format.channels.to_u32(), frames: 0, drop: decoder.len, decoder, packets }
+    let all = 0u64
+    for i in 0..w.count() { all += w.frames_in(i) }
+    w.frames = all.saturating_sub(w.decoder.len)
+    w
+}
+
+/// How many packets there are.
+priv fn Reader.count(w: Reader) -> u64 { w.packets.len() / w.decoder.align }
+
+/// How much sound packet `i` finishes, by its head: time holds even where it is damaged.
+priv fn Reader.frames_in(w: Reader, i: u64) -> u64 {
+    if !w.decoder.reservoir { return w.decoder.len }
+    let n = (w.packets[i * w.decoder.align] & 15).to_u64()
+    (if i == 0 { n.saturating_sub(1) } else { n }) * w.decoder.len
+}
+
+/// Up to `frames` frames, interleaved, -1 to 1 and a little over. `out` has room for them. Fewer only at the end.
+pub fn Reader.read(mut w: Reader, mut out: [f32], frames: u32) -> u32 {
+    let want = frames.to_u64() * w.channels.to_u64()
+    let done = 0u64
+    while done < want {
+        if w.at == w.sound.len() {
+            if w.next == w.count() { break }
+            w.decode()
+            continue
+        }
+        let n = std.num.min(want - done, w.sound.len() - w.at)
+        done += std.slice.copy_from(mut out[done..], w.sound[w.at..w.at + n])
+        w.at += n
+    }
+    (done / w.channels.to_u64()).to_u32()
+}
+
+/// The next packet's sound. What is missing or damaged is silence.
+priv fn Reader.decode(mut w: Reader) {
+    let channels = w.channels.to_u64()
+    let want = w.frames_in(w.next) * channels
+    let from = w.next * w.decoder.align
+    Decoder.decode(mut w.decoder, w.packets[from..from + w.decoder.align], mut w.sound) catch { Damaged {} => w.sound.clear() }
+    if w.sound.len() < want {
+        let late = std.mem.take(mut w.sound)
+        w.sound = Vec.filled(want - late.len(), 0.0)
+        w.sound.append_copy(late)
+    }
+    let skip = std.num.min(w.drop * channels, want)
+    w.at = w.sound.len() - want + skip
+    w.drop -= skip / channels
+    w.next += 1
+}
+
+/// Goes to `frame`. False: past the end.
+pub fn Reader.seek(mut w: Reader, frame: u64) -> bool {
+    let to = frame.saturating_add(w.decoder.len)
+    // where the packet begins that has it, and the three before
+    let starts: [u64; 4] = [0; 4]
+    let at = 0u64
+    for i in 0..w.count() {
+        starts[i & 3] = at
+        at += w.frames_in(i)
+        if at <= to { continue }
+        // some before: a frame needs the one before it, and that perhaps the packet before
+        w.next = i.saturating_sub(3)
+        w.drop = to - starts[w.next & 3]
+        w.sound.clear()
+        w.at = 0
+        Decoder.reset(mut w.decoder)
+        return true
+    }
+    false
+}

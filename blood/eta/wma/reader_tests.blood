@@ -1,0 +1,101 @@
+/// Files made here, for what is refused and what does no harm. That the sound is right, oracle/wma shows, with 2.8.1's own decoder.
+namespace eta.wma
+
+/// What a stream's head says of it.
+@derive(Copy)
+priv struct Head {
+    codec: u16 = 0x161
+    /// Its number; the top bit: protected.
+    id: u16 = 1
+    channels: u16 = 2
+    bytes: u32 = 16000
+    align: u16 = 743
+    flags: u16 = 3
+}
+
+priv fn make_object(name: [u8], inside: [u8]) -> Vec<u8> {
+    let b = name.to_vec()
+    b.push_u64_le(24 + inside.len())
+    b.push_bytes(inside)
+    b
+}
+
+/// A file with `sound` in one packet, at 44100 Hz.
+priv fn file(h: Head, sound: [u8]) -> Vec<u8> {
+    let stream = AUDIO.to_vec()
+    stream.push_bytes([0; 24])
+    stream.push_u32_le(28)
+    stream.push_u32_le(0)
+    stream.push_u16_le(h.id)
+    stream.push_u32_le(0)
+    stream.push_u16_le(h.codec)
+    stream.push_u16_le(h.channels)
+    stream.push_u32_le(44100)
+    stream.push_u32_le(h.bytes)
+    stream.push_u16_le(h.align)
+    stream.push_u16_le(16)
+    stream.push_u16_le(10)
+    stream.push_u32_le(0)
+    stream.push_u16_le(h.flags)
+    stream.push_u32_le(0)
+    let about = Vec.filled(68, 0u8)
+    about.push_u32_le(9 + sound.len().to_u32())
+    let inside = Vec.filled(6, 0u8)
+    inside.push_bytes(make_object(FILE, about))
+    inside.push_bytes(make_object(STREAM, stream))
+    let b = make_object(HEAD, inside)
+    let data = Vec.filled(26, 0u8)
+    // nothing said of the packet, its time, and the stream of the only piece
+    data.push_bytes([0, 0, 0, 0, 0, 0, 0, 0, 1])
+    data.push_bytes(sound)
+    b.push_bytes(make_object(DATA, data))
+    b
+}
+
+priv fn why(move file: Vec<u8>) -> str { match move (try open(move file)) { .Ok(_) => "", .Err(e) => e.why } }
+
+/// How many frames come out, all of them silent.
+priv fn silence(mut w: Reader) -> u64 {
+    let x = Vec.filled(2000, 0.0f32)
+    let all = 0u64
+    loop {
+        let n = w.read(mut x, 1000)
+        assert !x.any({ v => v != 0.0 })
+        all += n.to_u64()
+        if n < 1000 { return all }
+    }
+}
+
+test "what isn't played says why" {
+    let sound = Vec.filled(743, 0u8)
+    assert why([]) == "not a WMA file"
+    assert why(file(Head { codec: 1 }, sound)) == "not WMA"
+    assert why(file(Head { codec: 0x162 }, sound)) == "WMA Pro"
+    assert why(file(Head { codec: 0x163 }, sound)) == "WMA Lossless"
+    assert why(file(Head { codec: 10 }, sound)) == "WMA Voice"
+    assert why(file(Head { id: 0x8001 }, sound)) == "protected"
+    assert why(file(Head { flags: 2 }, sound)) == "WMA of the oldest kind, with its loudness as a curve"
+    assert why(file(Head { channels: 3 }, sound)) == "a damaged file"
+    assert why(file(Head { align: 744 }, sound)) == "a damaged file"
+    assert why(file(Head {}, sound)) == ""
+}
+
+test "a damaged packet is as much silence as its head says" {
+    // six frames begin in it, the first without one before; nothing in it is right
+    let sound = Vec.filled(743, 0xFFu8)
+    sound[0] = 6
+    let w = open(file(Head {}, sound))?
+    assert w.frames == 4 * 2048
+    assert silence(mut w) == w.frames
+    assert w.seek(8000) && silence(mut w) == 192
+    assert !w.seek(w.frames)
+}
+
+test "packets without room for their own heads do no harm" {
+    for align in 1u16..6 {
+        let sound = Vec.filled(600, 0u8)
+        for i in 0u64..600 { sound[i] = (i * 37 & 0xFF).to_u8() }
+        let w = open(file(Head { align, bytes: 1 << 24 }, sound))?
+        assert silence(mut w) == w.frames && w.frames > 0
+    }
+}

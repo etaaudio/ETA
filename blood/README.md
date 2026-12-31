@@ -16,6 +16,7 @@ One folder, without submodules or links:
 | `eta/` | what every part shares: packets, timeline, clock and group sync, formats, dither, crossfeed, songs sent ahead, settings, signed updates. No access to files, network or threads |
 | `eta/disk/` | settings and saved state on the disk |
 | `eta/decode/` | music files: FLAC, WAV, AIFF, DSF and DFF; long DSD files are loaded while they play |
+| `eta/wma/` | WMA files, versions 1 and 2 |
 | `rx/` | the receiver for Linux: raw Ethernet and UDP, ALSA, direct USB, several DACs, groups, pairing, songs sent ahead, updates |
 | `rx/main/` | its program, `eta-rx` |
 | `library/` | ETA Player's music library: tags and covers of eight kinds of files, search, order, albums that are one, tempo, key, colours |
