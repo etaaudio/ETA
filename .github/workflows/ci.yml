@@ -100,6 +100,8 @@ jobs:
     runs-on: ${{ vars.MAC_RUNNER == 'ours' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","eta-mac"]') || 'macos-15-intel' }}
     timeout-minutes: 90
     steps:
+      - name: Keep our own Mac's user name out of this public log
+        run: '[ "$RUNNER_ENVIRONMENT" = github-hosted ] || echo "::add-mask::$(id -un)"'
       - uses: actions/checkout@v5
         with: { submodules: recursive, ref: '${{ inputs.ref }}' }
       - name: Build and test everything, both packages included
