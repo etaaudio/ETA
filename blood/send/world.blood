@@ -1,0 +1,148 @@
+/// What the session needs from outside. The program's layers are in os.blood, player.blood and aloop.blood; the tests bring their own.
+namespace send.session
+
+/// What a look at the network brought. `Failed`: an errno.
+@derive(Copy)
+pub enum Got { Nothing, Packet { len: u64 }, Failed { errno: i32 } }
+
+pub service World {
+    /// To the log.
+    fn line(text: str)
+    /// What an errno means.
+    fn errno(e: i32) -> str
+    fn hostname() -> str
+    /// This computer's id (/etc/machine-id), hashed; `.None`: it has none.
+    fn host_id() -> Option<[u8; 16]>
+    /// 0, or an errno.
+    fn send(n: send.net.Net, to: send.net.Addr, b: [u8]) -> i32
+    /// Never waits.
+    fn recv(n: send.net.Net, mut from: send.net.Addr, mut b: [u8]) -> Got
+    /// `.Err`: an errno.
+    fn open_net(udp: bool, name: str) -> Result<send.net.Net, i32>
+    fn close_net(n: send.net.Net)
+    fn is_wifi(name: str) -> bool
+    fn has_link(name: str) -> bool
+    fn interfaces() -> Vec<send.net.Interface>
+    /// A small state file next to the DEVICE_ID, later, on another thread.
+    fn save(name: str, text: [u8])
+}
+
+/// What the ETA device plays.
+@derive(Copy)
+pub struct DeviceFormat {
+    pub rate: u32
+    pub phys: eta.format.Phys
+    /// Something has played to it once.
+    pub known: bool
+    pub running: bool
+}
+
+@derive(Copy)
+pub struct DeviceStats {
+    /// Frames padded with silence, and times the read point jumped.
+    pub silent: u64
+    pub resyncs: u64
+    /// Audio it holds ahead of us.
+    pub level_ms: f64
+}
+
+/// The ETA sound device: a source like the player.
+pub service Device {
+    fn format() -> DeviceFormat
+    /// `owed`: frames due after these that the next calls will ask for, so they are kept.
+    fn read(w: eta.proto.Format, mut shape: eta.feed.Shape, mut out: Vec<u8>, frames: u32, owed: u32)
+    /// It plays at nominal * (1 + ppb / 1e9).
+    fn set_ppb(ppb: i64)
+    fn stats() -> DeviceStats
+}
+
+/// The file player. What the main loop asks of it; it never waits.
+pub service Player {
+    /// What to send now: the track that is due. `.None`: nothing plays, or it is still loading.
+    fn want() -> Option<(eta.format.Phys, u32)>
+    /// Fewer at the end of the queue, or where the next track has another format.
+    fn read(mut out: Vec<u8>, frames: u32) -> u32
+    /// Send this DSD track, and following ones at its rate, as DoP.
+    fn dop()
+    /// The same as PCM. False: it can't be made into that.
+    fn pcm(phys: eta.format.Phys, rate: u32, dither: bool) -> bool
+    /// The rate of the track due, if it is a lossy one and nobody has said yet at which rate those go.
+    fn lossy() -> Option<u32>
+    fn up(rate: u32, to: u32, dither: bool)
+    /// The track due was made for a DAC that is gone: load it anew, at the same place.
+    fn dsd_anew() -> bool
+    fn dsd_changed()
+    /// The DAC takes no form of this track: skip it, saying why.
+    fn unplayable(why: str)
+    fn json(mut out: std.bytes.Bytes)
+    /// A new list was started, once.
+    fn take_started() -> bool
+    fn take_pressed() -> bool
+    fn stop()
+    fn songs_begin(phys: eta.format.Phys, rate: u32)
+    fn songs_heard(frame: u64, unsure: bool)
+    fn songs_stop() -> bool
+    fn songs_jump() -> bool
+    fn songs_over(frame: u64)
+    /// `play album-queue`: the lists come from an album.
+    fn album_queue() -> bool
+}
+
+/// `sender`: how eager this sender is.
+@derive(Copy, Eq, Show)
+pub enum Mode { Normal, Priority, Standby }
+
+/// What clients of the status socket asked for since the last look; the last one of each kind counts. All checked.
+pub struct Requests {
+    pub unpair: bool
+    pub cycle_us: Option<u32>
+    pub buffer_us: Option<u32>
+    /// 0: automatic.
+    pub block_us: Option<u32>
+    pub dsd: Option<eta.format.Dsd>
+    pub dither: Option<eta.feed.DitherMode>
+    pub feed: Option<str>
+    pub mode: Option<Mode>
+    pub auto_switch: Option<bool>
+    pub ahead: Option<bool>
+    /// A name, or "auto".
+    pub interface: Option<str>
+    /// A waiting sender's DEVICE_ID.
+    pub pair: Option<[u8; 16]>
+    /// Up to four ids, with spaces between.
+    pub outputs: Option<str>
+    pub group: Option<str>
+    pub update: Option<send.update.Run>
+    /// The other system on the receiver's card, to be started.
+    pub start: Option<str>
+}
+
+pub fn Requests.new() -> Requests {
+    Requests {
+        unpair: false, cycle_us: .None, buffer_us: .None, block_us: .None, dsd: .None, dither: .None, feed: .None, mode: .None
+        auto_switch: .None, ahead: .None, interface: .None, pair: .None, outputs: .None, group: .None, update: .None, start: .None
+    }
+}
+
+/// Who would get an update.
+pub struct Offer {
+    /// Why none can be sent now.
+    pub no: Option<str>
+    pub to: send.update.Target
+    /// The other system on its card, or "".
+    pub other: str
+    /// An update or a switch is on its way.
+    pub running: bool
+    /// It is a switch.
+    pub switching: bool
+}
+
+/// The status socket's thread, as the main loop sees it.
+pub service Board {
+    /// The replies to `status`, `peers` and `interfaces`.
+    fn publish(status: [u8], peers: [u8], interfaces: [u8])
+    fn take(mut r: Requests)
+    /// What was chosen, "auto" or a name, and the interface in use.
+    fn interface(mode: str, name: str)
+    fn offer(move o: Offer)
+}

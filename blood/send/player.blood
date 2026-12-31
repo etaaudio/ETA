@@ -1,0 +1,525 @@
+/// The file player. Three threads touch it, all under one mutex: the status socket's (commands), the loader (reads files and opens decoders,
+/// and holds the lock only to look and to hand over) and the main loop (decodes from memory, a cycle's worth at a time). The loader also frees
+/// the decoders the main loop is done with, so a cycle never waits for that.
+namespace send.player
+
+const TRACKS: u64 = 200
+/// Room for decoders that wait for the loader, which frees them every 10 ms: each command can bring three.
+const TRASH: u64 = 512
+/// Of a frame: the way from a position to seconds and back must not end one short.
+const BIT: f64 = 0.25
+
+/// Whose files they are: the client of the status socket. eta-send runs as root.
+@derive(Copy)
+pub struct Who {
+    pub uid: u32
+    pub gid: u32
+}
+
+@derive(Eq)
+priv enum State { None, Loading, Ready, Failed { why: str }, Taken }
+
+priv linear struct Track {
+    path: str
+    /// The file's name.
+    name: str
+    state: State
+    /// `Ready`.
+    dec: Option<eta.decode.Decoder>
+    lossy: bool
+}
+
+/// The track the main loop is reading.
+@derive(Copy)
+priv struct Now {
+    idx: u64
+    /// As decoded: DSD words, or 24 bits once it goes as DoP, which runs at twice their rate.
+    phys: eta.format.Phys
+    rate: u32
+    frames: u64
+    pos: u64
+    dop: bool
+    /// A DSD file: its DSD rate, else 0.
+    dsd: u64
+    lossy: bool
+    /// `rate` is this many times the file's; 1: its own.
+    times: u32
+    /// So many frames of the one before come first.
+    lag: u64
+}
+
+/// A track in a stream sent ahead, or the place that plays: where it begins there, and in itself.
+priv struct Mark {
+    at: u64
+    from: u64
+    now: Now
+}
+
+@derive(Copy)
+priv struct Seek {
+    idx: u64
+    seconds: f64
+}
+
+/// DSD at this word rate goes as PCM in this format, or as DoP (`phys` Dsd32).
+@derive(Copy)
+priv struct DsdAs {
+    word_rate: u32
+    phys: eta.format.Phys
+    rate: u32
+    dither: bool
+}
+
+/// Lossy songs of this rate go at that one.
+@derive(Copy)
+priv struct UpAs {
+    from: u32
+    to: u32
+    dither: bool
+}
+
+pub linear struct Player {
+    /// The queue, and the track that is due.
+    priv q: Vec<Track>
+    priv cur: u64
+    priv on: bool
+    priv paused: bool
+    priv started: bool
+    priv pressed: bool
+    priv who: Option<Who>
+    /// Of the queue: loads for an old one are dropped.
+    priv gen: u64
+    priv seek: Option<Seek>
+    priv trash: Vec<eta.decode.Decoder>
+    /// The decoder of `now`: one, or none.
+    priv dec: Vec<eta.decode.Decoder>
+    priv now: Option<Now>
+    /// `.None`: not asked yet.
+    priv dsd_as: Option<DsdAs>
+    priv up_as: Option<UpAs>
+    priv up: send.up.Up
+    /// The lossy song due goes on where the one before ended.
+    priv up_on: bool
+    /// It has nothing to go on with, and the filter's rest is due.
+    priv up_last: bool
+    /// The queue, the format and the rate of the last answer to `want`: `read` goes on with that alone.
+    priv said: (u64, eta.format.Phys, u32)
+    /// The last track skipped, and why.
+    priv err: str
+    /// A stream sent ahead [SPEC 10.4]: `cur` and `now` are what is decoded, minutes before the DAC plays it.
+    priv songs: bool
+    /// The user went elsewhere, so where the DAC stops doesn't matter.
+    priv jump: bool
+    priv unsure: bool
+    /// Frames of that stream: decoded, and played by the DAC.
+    priv put: u64
+    priv heard: u64
+    priv marks: Vec<Mark>
+    /// Where the DAC stopped: shown until its track is loaded again.
+    priv held: Option<Mark>
+    /// `play album-queue`: a long DSD file is loaded while it plays.
+    pub album_queue: bool
+    /// The program ends.
+    pub quit: bool
+}
+
+pub fn Player.new(album_queue: bool) -> Player {
+    Player {
+        q: Vec.new_linear<Track>(), cur: 0, on: false, paused: false, started: false, pressed: false, who: .None, gen: 0, seek: .None
+        trash: Vec.with_capacity<eta.decode.Decoder>(TRASH), dec: Vec.with_capacity<eta.decode.Decoder>(1), now: .None, dsd_as: .None, up_as: .None
+        up: send.up.Up.new(), up_on: false, up_last: false, said: (0, .S16, 0), err: "", songs: false, jump: false, unsure: false, put: 0, heard: 0
+        marks: Vec.with_capacity(TRACKS), held: .None, album_queue, quit: false
+    }
+}
+
+pub fn Player.toss(mut p: Player, move d: Option<eta.decode.Decoder>) {
+    // no room for more is needed: the loader empties it all the time
+    if move d is .Some(x) { p.trash.push_linear(move x) }
+}
+
+/// The main loop's track is another one from here.
+pub fn Player.drop_now(mut p: Player) {
+    p.toss((try p.dec.pop_linear()).ok())
+    p.now = .None
+}
+
+priv fn Player.skipped(mut p: Player, i: u64, why: str) needs { send.os.Libc } {
+    p.err = send.text.cut("skipped ${p.q[i].name}: $why", 192)
+    send.os.say("eta-send: player: ${p.err}")
+}
+
+/// The DSD track being read goes as `a` says from here on.
+priv fn Player.dsd_goes(mut p: Player, a: DsdAs) -> bool {
+    let .Some(n) = p.now else { return false }
+    let dop = a.phys == .Dsd32
+    if dop { p.dec[0].set_dop() } else if !p.dec[0].set_pcm(a.phys, a.rate, a.dither) { return false }
+    let d = p.dec[0]
+    n.dop = dop
+    n.phys = d.phys
+    n.frames = d.frames
+    n.pos = n.pos.saturating_mul(d.rate.to_u64()) / n.rate.to_u64()
+    n.rate = d.rate
+    p.now = .Some(n)
+    true
+}
+
+/// The lossy track being read goes as `a` says from here on.
+priv fn Player.up_goes(mut p: Player, a: UpAs) {
+    let .Some(n) = p.now else { return }
+    let times = a.to / n.rate
+    let on = p.up_on && p.up.times == times
+    p.up_on = false
+    p.up_last = false
+    n.lag = if on { p.up.rest() } else { 0 }
+    if times >= 2 {
+        if !on { p.up.open(times, a.dither) }
+        n.times = times
+        n.rate *= times
+        n.frames = n.frames.saturating_mul(times.to_u64())
+        n.pos *= times.to_u64()
+    }
+    p.now = .Some(n)
+}
+
+/// The track being read has ended: does the next one go on through the same filter?
+priv fn Player.up_goes_on(p: Player, n: Now) -> bool {
+    let i = p.cur + 1
+    if i >= p.q.len_linear() || p.q[i].state is .None | .Loading | .Failed { .. } | .Taken || !p.q[i].lossy { return false }
+    let .Some(a) = p.up_as else { return false }
+    let rate = p.q[i].rate()
+    rate.saturating_mul(n.times) == n.rate && a.from == rate && a.to == n.rate
+}
+
+priv fn Track.rate(t: Track) -> u32 { if t.dec is .Some(d) { d.rate } else { 0 } }
+
+/// The track due becomes the main loop's. False: nothing to send yet.
+priv fn Player.take_due(mut p: Player) -> bool {
+    p.drop_now()
+    let i = p.cur
+    if p.q[i].state == .Taken { p.q[i].state = .None }
+    // the loader is on it
+    if p.q[i].state != .Ready { return false }
+    let .Some(d) = std.mem.take(mut p.q[i].dec) else { return false }
+    p.q[i].state = .Taken
+    let dsd = if d.phys == .Dsd32 { d.rate.to_u64() * 32 } else { 0 }
+    let n = Now { idx: i, phys: d.phys, rate: d.rate, frames: d.frames, pos: 0, dop: false, dsd, lossy: p.q[i].lossy, times: 1, lag: 0 }
+    p.dec.push_linear(move d)
+    p.now = .Some(n)
+    if p.dsd_as is .Some(a) && dsd != 0 && a.word_rate == n.rate { let _ = p.dsd_goes(a) }
+    if p.up_as is .Some(a) && n.lossy && a.from == n.rate { p.up_goes(a) }
+    p.up_on = false
+    true
+}
+
+/// The main loop's track is the one due, at the place sought. False: nothing to send.
+priv fn Player.settle(mut p: Player) -> bool needs { send.os.Libc } {
+    loop {
+        if !p.on || p.paused { return false }
+        if p.cur >= p.q.len_linear() {
+            // sent ahead: all decoded, not all played
+            if p.songs { return false }
+            p.on = false
+            p.drop_now()
+            send.os.say("eta-send: player: end of the queue")
+            return false
+        }
+        let i = p.cur
+        if !p.now_is(i) {
+            if p.q[i].state is .Failed { why } {
+                p.drop_now()
+                p.skipped(i, why)
+                p.q[i].state = .None
+                p.cur += 1
+                continue
+            }
+            if !p.take_due() { return false }
+        }
+        // one for a track that isn't due any more goes with it
+        let seek = std.mem.take(mut p.seek)
+        if seek is .Some(k) && k.idx == i { p.go(k.seconds) }
+        p.held = .None
+        return true
+    }
+}
+
+pub fn Player.now_is(p: Player, i: u64) -> bool { p.now is .Some(n) && n.idx == i }
+
+/// The track being read goes on at this second.
+priv fn Player.go(mut p: Player, seconds: f64) {
+    let .Some(n) = p.now else { return }
+    let f = std.num.clamp(seconds * n.rate.to_f64(), 0.0, 1e18).to_u64()
+    // DoP starts on a frame with the marker 0x05
+    if n.dop { f = f & ~1u64 }
+    if n.frames != 0 { f = std.num.min(f, n.frames) }
+    if n.times > 1 {
+        if !p.dec[0].seek(p.up.from(f)) { return }
+        p.up.at(f, mut p.dec[0])
+        p.up_last = false
+        n.lag = 0
+    } else if !p.dec[0].seek(f) {
+        return
+    }
+    n.pos = f
+    p.now = .Some(n)
+}
+
+pub fn Player.want(mut p: Player) -> Option<(eta.format.Phys, u32)> needs { send.os.Libc } {
+    if !p.settle() { return .None }
+    let .Some(n) = p.now else { return .None }
+    p.said = (p.gen, n.phys, n.rate)
+    .Some((n.phys, n.rate))
+}
+
+/// The next DSD track, and the next lossy one, ask again.
+pub fn Player.dsd_changed(mut p: Player) {
+    p.dsd_as = .None
+    p.up_as = .None
+}
+
+pub fn Player.dop(mut p: Player) needs { send.os.Libc } {
+    let .Some(n) = p.now else { return }
+    if n.phys != .Dsd32 { return }
+    let a = DsdAs { word_rate: n.rate, phys: .Dsd32, rate: 0, dither: false }
+    p.dsd_as = .Some(a)
+    let _ = p.dsd_goes(a)
+    send.os.say("eta-send: player: the DAC lists no native DSD at ${n.dsd} Hz: sending DoP")
+}
+
+pub fn Player.pcm(mut p: Player, phys: eta.format.Phys, rate: u32, dither: bool) -> bool needs { send.os.Libc } {
+    // another track meanwhile: it is asked for again
+    let .Some(n) = p.now else { return true }
+    if n.phys != .Dsd32 { return true }
+    let a = DsdAs { word_rate: n.rate, phys, rate, dither }
+    p.dsd_as = .Some(a)
+    if !p.dsd_goes(a) { return false }
+    send.os.say("eta-send: player: DSD at ${n.dsd} Hz made into PCM${if dither { ", with dither" } else { "" }}")
+    true
+}
+
+pub fn Player.lossy(p: Player) -> Option<u32> {
+    let .Some(n) = p.now else { return .None }
+    if !n.lossy || n.times > 1 || (p.up_as is .Some(a) && a.from == n.rate) { return .None }
+    .Some(n.rate)
+}
+
+pub fn Player.up(mut p: Player, rate: u32, to: u32, dither: bool) needs { send.os.Libc } {
+    let a = UpAs { from: rate, to, dither }
+    p.up_as = .Some(a)
+    // another track meanwhile: it is asked for again
+    if !p.lossy_at(rate) { return }
+    p.up_goes(a)
+    let .Some(n) = p.now else { return }
+    if n.times == 1 { return }
+    send.os.say("eta-send: player: a lossy song at $rate Hz made into $to Hz${if dither { ", with dither" } else { "" }}")
+    if n.pos != 0 { p.again(n) }
+}
+
+priv fn Player.lossy_at(p: Player, rate: u32) -> bool { p.now is .Some(n) && n.lossy && n.times == 1 && n.rate == rate }
+
+/// To the place where it is, unless a seek waits already.
+priv fn Player.again(mut p: Player, n: Now) {
+    if n.idx != p.cur || (p.seek is .Some(k) && k.idx == p.cur) { return }
+    p.seek = .Some(.{ idx: p.cur, seconds: (n.pos.to_f64() + BIT) / n.rate.to_f64() })
+}
+
+pub fn Player.dsd_anew(mut p: Player) -> bool {
+    let .Some(n) = p.now else { return false }
+    if !(n.dsd != 0 && n.phys != .Dsd32) && n.times == 1 { return false }
+    p.dsd_changed()
+    p.again(n)
+    p.drop_now()
+    true
+}
+
+pub fn Player.unplayable(mut p: Player, why: str) needs { send.os.Libc } {
+    let .Some(n) = p.now else { return }
+    p.skipped(n.idx, why)
+    p.drop_now()
+    p.cur += 1
+}
+
+/// Fewer at the end of the queue, or where the next track has another format.
+pub fn Player.read(mut p: Player, mut out: [u8], frames: u32) -> u32 needs { send.os.Libc } {
+    let done = 0u32
+    // that stream is about to be closed: what is read now belongs into the next one
+    if p.songs && p.jump { return 0 }
+    let (gen, phys, rate) = p.said
+    let size = phys.frame_bytes()
+    while done < frames && p.settle() {
+        let .Some(n) = p.now else { break }
+        // a command came since: this is for the next stream
+        if n.phys != phys || n.rate != rate || p.gen != gen { break }
+        if p.songs && p.marks.len() < TRACKS && (p.marks.is_empty() || p.marks[p.marks.len() - 1].now.idx != n.idx) {
+            p.marks.push(.{ at: p.put + n.lag, from: n.pos, now: n })
+        }
+        // sent ahead: what isn't loaded yet comes later. Live: it is silent
+        let there = if p.songs { p.dec[0].ready() } else { std.u32.MAX }
+        let want = std.num.min(frames - done, there)
+        let at = done.to_u64() * size
+        let k = if want == 0 {
+            0
+        } else if n.times > 1 {
+            p.up.read(mut p.dec[0], mut out[at..], want, p.up_last)
+        } else {
+            p.dec[0].read(mut out[at..], want)
+        }
+        let lag = std.num.min(k.to_u64(), n.lag)
+        n.lag -= lag
+        n.pos += k.to_u64() - lag
+        p.now = .Some(n)
+        p.put += k.to_u64()
+        done += k
+        if done == frames || (k == want && p.songs && there != std.u32.MAX) { break }
+        if n.times > 1 && !p.up_last {
+            p.up_on = p.up_goes_on(n)
+            if !p.up_on {
+                p.up_last = true
+                continue
+            }
+        }
+        // the end of this track: the next one goes on without a gap if it is loaded and in the same format
+        p.cur += 1
+    }
+    done
+}
+
+/// The track the DAC plays now, and where in it; a stream sent ahead.
+pub fn Player.playing_now(p: Player) -> Option<Mark> {
+    if !p.songs || p.jump || p.marks.is_empty() { return .None }
+    let i = p.marks.len() - 1
+    while i > 0 && p.marks[i].at > p.heard { i -= 1 }
+    let m = p.marks[i]
+    // before its first frame, while the lossy song before it plays out (2 ms), this wraps: the song's end is shown, as in C
+    m.from = m.from.wrapping_add(p.heard).wrapping_sub(m.at)
+    if m.now.frames != 0 { m.from = std.num.min(m.from, m.now.frames) }
+    .Some(m)
+}
+
+pub fn Player.songs_begin(mut p: Player, phys: eta.format.Phys, rate: u32) needs { send.os.Libc } {
+    p.songs = true
+    p.unsure = false
+    p.put = 0
+    p.heard = 0
+    p.marks.clear()
+    // or was something else chosen since OPEN?
+    let same = p.settle() && p.now is .Some(n) && n.phys == phys && n.rate == rate
+    p.jump = !same
+}
+
+pub fn Player.songs_heard(mut p: Player, frame: u64, unsure: bool) {
+    if !p.songs { return }
+    p.heard = frame
+    p.unsure = unsure
+}
+
+pub fn Player.songs_stop(p: Player) -> bool { !p.on || p.paused || p.jump }
+pub fn Player.songs_jump(p: Player) -> bool { p.jump }
+
+/// Goes on in track `idx` at this second, whatever is decoded.
+pub fn Player.go_to(mut p: Player, idx: u64, seconds: f64) {
+    p.cur = idx
+    p.seek = .Some(.{ idx, seconds })
+}
+
+pub fn Player.songs_over(mut p: Player, frame: u64) {
+    p.heard = frame
+    if frame < p.put && p.playing_now() is .Some(m) {
+        p.go_to(m.now.idx, (m.from.to_f64() + BIT) / m.now.rate.to_f64())
+        p.held = .Some(m)
+    }
+    p.songs = false
+    p.jump = false
+    p.marks.clear()
+}
+
+pub fn Player.take_started(mut p: Player) -> bool { std.mem.replace(mut p.started, false) }
+pub fn Player.take_pressed(mut p: Player) -> bool { std.mem.replace(mut p.pressed, false) }
+
+/// The main loop's side.
+pub layer Main(p: view std.sync.Shared<std.sync.Mutex<Player>>): send.session.Player needs { send.os.Libc } {
+    fn want() -> Option<(eta.format.Phys, u32)> { p.with_mutex { x => x.want() } }
+    fn read(mut out: Vec<u8>, frames: u32) -> u32 { p.with_mutex { x => x.read(mut out, frames) } }
+    fn dop() { p.with_mutex { x => x.dop() } }
+    fn pcm(phys: eta.format.Phys, rate: u32, dither: bool) -> bool { p.with_mutex { x => x.pcm(phys, rate, dither) } }
+    fn lossy() -> Option<u32> { p.with_mutex { x => x.lossy() } }
+    fn up(rate: u32, to: u32, dither: bool) { p.with_mutex { x => x.up(rate, to, dither) } }
+    fn dsd_anew() -> bool { p.with_mutex { x => x.dsd_anew() } }
+    fn dsd_changed() { p.with_mutex { x => x.dsd_changed() } }
+    fn unplayable(why: str) { p.with_mutex { x => x.unplayable(why) } }
+    fn json(mut out: std.bytes.Bytes) { p.with_mutex { x => x.json(mut out) } }
+    fn take_started() -> bool { p.with_mutex { x => x.take_started() } }
+    fn take_pressed() -> bool { p.with_mutex { x => x.take_pressed() } }
+    fn stop() { p.with_mutex { x => x.clear() } }
+    fn songs_begin(phys: eta.format.Phys, rate: u32) { p.with_mutex { x => x.songs_begin(phys, rate) } }
+    fn songs_heard(frame: u64, unsure: bool) { p.with_mutex { x => x.songs_heard(frame, unsure) } }
+    fn songs_stop() -> bool { p.with_mutex { x => x.songs_stop() } }
+    fn songs_jump() -> bool { p.with_mutex { x => x.songs_jump() } }
+    fn songs_over(frame: u64) { p.with_mutex { x => x.songs_over(frame) } }
+    fn album_queue() -> bool { p.with_mutex { x => x.album_queue } }
+}
+
+priv fn phys_name(p: eta.format.Phys) -> str {
+    match p { .S16 => "S16", .S24Packed => "S24_3", .S24 => "S24_4", .S32 => "S32", .F32 => "float", .Dsd32 => "DSD" }
+}
+
+/// For `status`, in place of what `out` had: other programs read it. "null": nothing plays.
+pub fn Player.json(p: Player, mut out: std.bytes.Bytes) {
+    out.clear()
+    let ahead = p.playing_now()
+    let loaded = p.now is .Some(n) && n.idx == p.cur
+    let m = ahead
+    if m.is_none() && p.held is .Some(h) && h.now.idx == p.cur { m = p.held }
+    if m.is_none() && p.now is .Some(n) && loaded { m = .Some(.{ at: 0, from: n.pos, now: n }) }
+    let idx = if m is .Some(x) { x.now.idx } else { p.cur }
+    if !p.on || idx >= p.q.len_linear() {
+        out.push_str("null")
+        return
+    }
+    let state = if p.paused {
+        if ahead.is_some() && p.unsure { "pausing" } else { "paused" }
+    } else if ahead.is_some() || loaded {
+        "playing"
+    } else {
+        "loading"
+    }
+    out.push_str("{\"state\":\"$state\",\"track\":")
+    quote(mut out, 600, p.q[idx].name)
+    out.push_str(",\"index\":$idx,\"count\":${p.q.len_linear()},\"format\":\"")
+    if m is .Some(x) {
+        let n = x.now
+        let rate = n.rate.to_f64()
+        let altered = n.times > 1 || (n.dsd != 0 && !n.dop && n.phys != .Dsd32)
+        out.push_str("${phys_name(n.phys)}\",\"rate\":${n.rate},\"dsd_rate\":${n.dsd},\"dop\":${n.dop},\"position_s\":")
+        out.push_str("${send.text.fixed(x.from.to_f64() / rate, 1)},\"duration_s\":${send.text.fixed(n.frames.to_f64() / rate, 1)}")
+        out.push_str(",\"bit_perfect\":${!altered}")
+    } else {
+        out.push_str("?\",\"rate\":0,\"dsd_rate\":0,\"dop\":false,\"position_s\":0.0,\"duration_s\":0.0,\"bit_perfect\":true")
+    }
+    if p.err != "" {
+        out.push_str(",\"error\":")
+        quote(mut out, 1200, p.err)
+    }
+    out.push_byte('}')
+}
+
+/// A JSON string that takes less than `cap` bytes; control characters as \u.
+priv fn quote(mut out: std.bytes.Bytes, cap: u64, s: str) {
+    let k: u64 = 1
+    out.push_byte('"')
+    for c in std.bytes.of_str(s) {
+        if k + 8 >= cap { break }
+        if c == '"' || c == '\\' {
+            out.push_byte('\\')
+            out.push_byte(c)
+            k += 2
+        } else if c < 0x20 {
+            out.push_str("\\u00")
+            out.push_hex(c.to_u64(), 2, .Lower)
+            k += 6
+        } else {
+            out.push_byte(c)
+            k += 1
+        }
+    }
+    out.push_byte('"')
+}

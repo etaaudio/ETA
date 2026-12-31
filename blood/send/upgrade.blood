@@ -1,0 +1,104 @@
+/// An update file to the receiver, or its switch to the other system on its card: when one that was asked for starts, and its packets.
+namespace send.session
+
+pub fn Sender.updating(s: Sender) -> bool { s.upd.active() || s.osw.active() }
+
+/// cbuf's first `n` bytes to the first receiver. While that restarts its cable may be dead: it is sent again.
+priv fn Sender.send_first(s: Sender, n: u64) needs { World } {
+    if n != 0 { let _ = World.send(s.net, s.g[0].peer, s.cbuf[..n]) }
+}
+
+pub fn Sender.update_pump(mut s: Sender, now: u64) needs { World } {
+    if s.upd.stage == .None { return }
+    s.send_first(s.upd.next(now, s.epoch, mut s.cbuf))
+    if s.upd.stage == s.upd_was { return }
+    s.upd_was = s.upd.stage
+    let what = match s.upd.stage {
+        .None => "", .Begin => "asking the receiver", .Sending => "sending", .Writing => "the receiver writes its card"
+        .Restarting => "waiting for the new version", .Keeping => "keeping the new version", .Done => "done"
+        .Failed => "failed: ${s.upd.error}"
+    }
+    World.line("eta-send: update to ${s.upd.u.system} ${s.upd.u.version}: $what")
+}
+
+/// Why the receiver can't be updated or switched now.
+priv fn Sender.no_receiver(s: Sender) -> Option<str> {
+    if !s.g[0].paired || !s.g[0].answers() { return .Some("No receiver is connected.") }
+    if s.g.len() > 1 { .Some("Choose one receiver first: a group can't be updated at once.") } else { .None }
+}
+
+/// Every tick: one that was asked for over the status socket starts, or goes on.
+pub fn Sender.update_tick(mut s: Sender, now: u64) needs { World, Player } {
+    if std.mem.take(mut s.asked.update) is .Some(r) {
+        s.upd = r
+        s.upd.start(now)
+        // since it was asked for
+        if s.no_receiver().is_some() {
+            s.upd.fail_with("The receiver stopped answering. Nothing was changed.")
+        } else {
+            s.upd.epoch = s.g[0].epoch ?? 0
+            // how the last one ended is old news
+            s.osw.phase = .None
+            // its music would start again by itself after the update
+            Player.stop()
+            // it lets go of the DAC first
+            if s.streaming || s.g[0].st is .Opening | .Closing { s.upd.rest = now + 500 * MS }
+            s.stop_group(now, true)
+        }
+    }
+    s.update_pump(now)
+}
+
+pub fn Sender.switch_pump(mut s: Sender, now: u64) needs { World } {
+    let playing = s.streaming || s.g[0].st is .Probing | .Opening | .Streaming | .Closing
+    s.send_first(s.osw.next(playing, now, s.epoch, mut s.cbuf))
+    if s.osw.phase == s.osw_was { return }
+    s.osw_was = s.osw.phase
+    World.line("eta-send: switch to ${s.osw.to}: ${s.osw.phase.name()}${if s.osw.error != "" { ": ${s.osw.error}" } else { "" }}")
+}
+
+pub fn Sender.switch_tick(mut s: Sender, now: u64) needs { World, Player } {
+    if std.mem.take(mut s.asked.start) is .Some(to) {
+        // since it was asked for
+        let no = s.no_receiver()
+        if no.is_none() { no = s.osw.cant(to, s.rx_other) }
+        if no is .Some(why) {
+            s.osw.fail_with(to, why)
+        } else {
+            s.osw.start(to, s.g[0].epoch ?? 0, now)
+            // its music would start again by itself afterwards
+            Player.stop()
+            s.stop_group(now, true)
+            s.next_look = now
+        }
+        // how the last one ended is old news
+        s.upd.stage = .None
+    }
+    // who runs that system before the restart, and who does after it?
+    if s.osw.active() && now >= s.next_look {
+        s.hello_all()
+        s.next_look = now + 1000 * MS
+    }
+    s.switch_pump(now)
+}
+
+/// A CAPS during a switch, from anyone.
+pub fn Sender.switch_caps(mut s: Sender, b: [u8], t: eta.proto.Tlvs, src: send.net.Addr, epoch: u16, now: u64) needs { World, Player } {
+    let .Some(id) = id_of(t.get(b, eta.tag.DEVICE_ID)) else { return }
+    if !t.has(eta.tag.NAME) { return }
+    let .Some(x) = eta.update.System.parse(t.get(b, eta.tag.SYSTEM)) else { return }
+    let ours = if s.g[0].id.is_some() { s.g[0].id == .Some(id) } else { src.same(s.g[0].peer) }
+    if !s.osw.caps(id, ours, x.name, epoch, now) { return }
+    s.note_seen(b, t, src, now)
+    if s.seen_at(id) is .Some(k) { s.play_to(k, now) }
+}
+
+/// For the socket's thread: who would get one.
+pub fn Sender.offer(s: Sender) needs { Board } {
+    let room = std.num.max(std.num.min(s.g[0].caps_max_packet, s.net.max_packet), eta.proto.MIN_PACKET.to_u32())
+    Board.offer(.{
+        no: s.no_receiver()
+        to: .{ system: s.rx_system.clone(), version: s.rx_version.clone(), dac: !s.g[0].caps.is_empty(), epoch: s.g[0].epoch ?? 0, room }
+        other: s.rx_other.clone(), running: s.updating(), switching: s.osw.active()
+    })
+}

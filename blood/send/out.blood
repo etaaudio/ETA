@@ -1,0 +1,171 @@
+/// What the sender says: control packets, and the log lines about a receiver.
+namespace send.session
+
+/// "eta-send" with one receiver; "eta-send [Kitchen]" for a member of a group.
+pub fn Sender.who(s: Sender, i: u64) -> str {
+    if s.g.len() == 1 { return "eta-send" }
+    let m = s.g[i]
+    "eta-send [${if m.name != "" { m.name.clone() } else if m.sel != "" { m.sel.clone() } else { "?" }}]"
+}
+
+/// It joined by itself, and isn't all that is left: it never takes its receiver from another sender [SPEC 11.8].
+pub fn Sender.guest(s: Sender, i: u64) -> bool { s.g[i].aut && s.g.len() > 1 }
+
+/// 500 us with a receiver that takes no other cycle [SPEC 9.1], else the chosen one. A guest changes nobody's.
+pub fn Sender.next_cycle(s: Sender) -> u32 {
+    for i in 0..s.g.len() {
+        if s.g[i].only_500 && !s.guest(i) { return eta.proto.CYCLE_US }
+    }
+    s.cfg.cycle_us
+}
+
+/// The cycle in force, or the next stream's while none is open.
+pub fn Sender.cycle_us(s: Sender) -> u32 {
+    for i in 0..s.g.len() {
+        if s.g[i].st is .Opening | .Streaming { return s.cycle }
+    }
+    s.next_cycle()
+}
+
+/// It takes 500 us only, and the group plays at another cycle: it waits for the next stream.
+pub fn Sender.sits_out(s: Sender, i: u64) -> bool { s.g[i].only_500 && s.cycle_us() != eta.proto.CYCLE_US }
+
+const NEEDS_500: str = "needs the 500 us cycle (older than revision 1.6)"
+
+pub fn Sender.go(mut s: Sender, i: u64, to: St) needs { World } {
+    let was = s.g[i].st
+    if to != was { World.line("${s.who(i)}: ${was.name()} -> ${to.name()}") }
+    s.g[i].st = to
+    if to != .Discovering && to != .Fault { s.found() }
+}
+
+/// Our receiver answers.
+pub fn Sender.found(mut s: Sender) {
+    s.lost_rounds = 0
+    s.lost_at = 0
+}
+
+/// One receiver, and it can't play: a command line's stream has nothing left to do and ends. The installed sender and the player run on: the
+/// next song, or the receiver's next CAPS, may change it.
+pub fn Sender.ends(s: Sender) -> bool { s.g.len() == 1 && !s.cfg.driver && !s.cfg.player_only }
+
+/// cbuf to one receiver or all. Nothing if the packet couldn't be `made`, or the interface is gone.
+pub fn Sender.send_ctrl(s: Sender, made: Result<(), eta.proto.Bad>, to: send.net.Addr) needs { World } {
+    if made.is_err() || s.net.fd < 0 { return }
+    let e = World.send(s.net, to, s.cbuf[..eta.proto.packet_len(s.cbuf)])
+    if e != 0 { World.line("eta-send: send failed: ${World.errno(e)}") }
+}
+
+priv fn hello(mut b: [u8], epoch: u16, name: str, id: [u8; 16], host: Option<[u8; 16]>) fails { eta.proto.Bad } {
+    eta.proto.begin(mut b, eta.msg.HELLO, epoch)?
+    eta.proto.add_u8(mut b, eta.tag.VERSIONS, eta.proto.VERSION)?
+    eta.proto.add(mut b, eta.tag.NAME, name)?
+    eta.proto.add(mut b, eta.tag.DEVICE_ID, id)?
+    // the same computer: it pairs by itself
+    if host is .Some(h) { eta.proto.add(mut b, eta.tag.HOST_ID, h)? }
+}
+
+pub fn Sender.send_hello(mut s: Sender, to: send.net.Addr) needs { World } {
+    let made = try hello(mut s.cbuf, s.epoch, World.hostname(), s.id, World.host_id())
+    s.send_ctrl(made, to)
+}
+
+pub fn Sender.hello_all(mut s: Sender) needs { World } { s.send_hello(s.net.everyone()) }
+
+/// A PROBE whose whole packet is exactly `size` bytes [SPEC 8.3].
+priv fn probe(mut b: [u8], epoch: u16, size: u32) fails { eta.proto.Bad } {
+    eta.proto.begin(mut b, eta.msg.PROBE, epoch)?
+    eta.proto.add_u16(mut b, eta.tag.PROBE_SIZE, size.to_u16())?
+    let left = size.to_u64() - eta.proto.CONTROL_HEADER - 4
+    while left > 0 {
+        // each PAD costs 2 + n bytes; never leave 1, which nothing can fill
+        let n = std.num.min(left - 2, 255)
+        if left - (n + 2) == 1 { n -= 1 }
+        eta.proto.add_zeros(mut b, eta.tag.PAD, n)?
+        left -= n + 2
+    }
+}
+
+const RETRY: u64 = 200 * MS
+
+pub fn Sender.send_probe(mut s: Sender, i: u64, now: u64) needs { World } {
+    let made = try probe(mut s.cbuf, s.epoch, s.g[i].probe_size)
+    s.send_ctrl(made, s.g[i].peer)
+    s.g[i].timer = now + RETRY
+}
+
+priv fn open(mut b: [u8], epoch: u16, m: Member, cycle: u32, takeover: bool, ahead: u32) fails { eta.proto.Bad } {
+    eta.proto.begin(mut b, eta.msg.OPEN, epoch)?
+    eta.proto.add_u16(mut b, eta.tag.GENERATION, m.gen)?
+    eta.proto.add_u8(mut b, eta.tag.FORMAT, m.fmt.code())?
+    eta.proto.add_u32(mut b, eta.tag.RATE, m.rate)?
+    eta.proto.add_u16(mut b, eta.tag.MAX_PACKET, m.max_packet.to_u16())?
+    eta.proto.add_u8(mut b, eta.tag.PACKETS_PER_CYCLE, m.ppc.to_u8())?
+    eta.proto.add_u16(mut b, eta.tag.CYCLE_US, cycle.to_u16())?
+    if takeover { eta.proto.add(mut b, eta.tag.TAKEOVER, [])? }
+    if ahead != 0 { eta.proto.add_u32(mut b, eta.tag.AHEAD_FRAMES, ahead)? }
+}
+
+pub fn Sender.send_open(mut s: Sender, i: u64, now: u64) needs { World } {
+    // new audio wins the receiver [SPEC 1.7]
+    let takeover = !s.g[i].yielded && !s.guest(i)
+    // the same in every try of one OPEN
+    if s.g[i].tries == 1 {
+        s.ahead_ask = 0
+        if s.ahead && s.playing && s.songs_not() is .None {
+            s.songs.memory()
+            s.ahead_ask = std.num.min(s.g[i].ahead_bytes / s.bpf, std.u32.MAX.to_u64()).to_u32()
+        }
+    }
+    let made = try open(mut s.cbuf, s.epoch, s.g[i], s.cycle, takeover, if s.g.len() == 1 { s.ahead_ask } else { 0 })
+    s.send_ctrl(made, s.g[i].peer)
+    s.g[i].timer = now + RETRY
+}
+
+/// A packet about one stream: CLOSE, or SYNC with the lag to hold.
+priv fn about(mut b: [u8], kind: u8, epoch: u16, gen: u16, lag_ns: Option<i32>) fails { eta.proto.Bad } {
+    eta.proto.begin(mut b, kind, epoch)?
+    eta.proto.add_u16(mut b, eta.tag.GENERATION, gen)?
+    if lag_ns is .Some(l) { eta.proto.add_u32(mut b, eta.tag.TARGET_LAG, l.cast_unsigned())? }
+}
+
+pub fn Sender.send_close(mut s: Sender, i: u64, now: u64) needs { World } {
+    let made = try about(mut s.cbuf, eta.msg.CLOSE, s.epoch, s.g[i].gen, .None)
+    s.send_ctrl(made, s.g[i].peer)
+    s.g[i].timer = now + RETRY
+}
+
+/// Asked to close, from the first try on.
+pub fn Sender.close(mut s: Sender, i: u64, now: u64) needs { World } {
+    s.g[i].tries = 1
+    s.go(i, .Closing)
+    s.send_close(i, now)
+}
+
+/// A follower holds the leader's lag [SPEC 10.3].
+pub fn Sender.send_sync(mut s: Sender, i: u64, lag_ns: i32) needs { World } {
+    let made = try about(mut s.cbuf, eta.msg.SYNC, s.epoch, s.g[i].gen, .Some(lag_ns))
+    s.send_ctrl(made, s.g[i].peer)
+}
+
+/// The stream that runs, or ran last, is of songs sent ahead...
+pub fn Sender.songs_streaming(s: Sender) -> bool { s.streaming && s.songs.on }
+/// ...and where the DAC is, or stopped, isn't final yet.
+pub fn Sender.songs_pending(s: Sender) -> bool { s.songs.on && !s.songs.over }
+
+/// The stream is over. `played`: where the DAC stopped, if the receiver can say.
+pub fn Sender.songs_end(mut s: Sender, played: Option<u64>) needs { World, Player } {
+    if !s.songs_pending() { return }
+    s.songs.finish(played)
+    let at = s.songs.playing(0)
+    Player.songs_over(at)
+    if !s.ahead { s.songs.free() }
+    World.line("eta-send: songs ahead: the DAC stopped at ${send.text.fixed(at.to_f64() / s.songs.s.rate.to_f64(), 1)} s")
+}
+
+/// Why songs can't be sent ahead now (as the Mac says it).
+pub fn Sender.songs_not(s: Sender) -> Option<str> {
+    if s.g.len() > 1 { return .Some("several receivers play together") }
+    if s.g[0].ahead_bytes == 0 { return .Some(if s.g[0].caps.is_empty() { "no receiver" } else { "the receiver can't store songs" }) }
+    .None
+}

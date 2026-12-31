@@ -1,0 +1,169 @@
+/// Songs sent ahead [SPEC 10.4]: the sending side of one such stream. One thread decodes, sends and hears the answers. No I/O and no clock;
+/// it allocates when a stream opens. The last [[KEEP]] bytes sent are kept in wire format, for sending again.
+namespace send.songs
+
+/// Bytes kept, and most in flight; also how much must have played before it fills up again.
+const KEEP: u64 = 64 << 20
+/// Times playing speed, up to 50 Mbit/s, but never below 1.5 times playing speed.
+const SPEED: f64 = 4.0
+const MOST: f64 = 6_250_000.0
+const S: f64 = 1e9
+
+/// What a stream sent ahead is made of.
+@derive(Copy)
+pub struct Stream {
+    pub gen: u16
+    pub phys: eta.format.Phys
+    pub wire: eta.proto.Format
+    pub rate: u32
+    /// Frames in a packet.
+    pub cap: u32
+    /// Frames the receiver stores.
+    pub grant: u32
+}
+
+pub struct Songs {
+    pub t: eta.ahead.Sender
+    /// The last stream opened was one, over or not.
+    pub on: bool
+    pub over: bool
+    pub running: bool
+    /// Over: where the DAC stopped.
+    priv stopped: u64
+    pub s: Stream
+    priv ring: Vec<u8>
+    /// Frames put in.
+    pub end: u64
+    /// Where it stopped, the receiver being full. 0: it goes on.
+    pub rest: u64
+    /// The last round.
+    priv at: u64
+    /// Frames.
+    priv due: f64
+    priv seq: u32
+}
+
+pub fn Songs.new() -> Songs {
+    Songs {
+        t: eta.ahead.Sender.new(0, 0, 0)
+        on: false
+        over: false
+        running: false
+        stopped: 0
+        s: .{ gen: 0, phys: .S16, wire: .S16, rate: 1, cap: 1, grant: 0 }
+        ring: []
+        end: 0
+        rest: 0
+        at: 0
+        due: 0.0
+        seq: 0
+    }
+}
+
+/// The memory for it: before the receiver is asked.
+pub fn Songs.memory(mut a: Songs) { if a.ring.is_empty() { a.ring = Vec.filled(KEEP, 0u8) } }
+
+pub fn Songs.free(mut a: Songs) { a.ring = [] }
+
+pub fn Songs.open(mut a: Songs, s: Stream, now: u64) {
+    a.t.reset(s.grant.to_u64(), KEEP / s.wire.frame_bytes(), now)
+    a.on = true
+    a.over = false
+    a.running = false
+    a.stopped = 0
+    a.s = s
+    a.end = 0
+    a.rest = 0
+    a.at = now
+    a.due = 0.0
+    a.seq = 0
+}
+
+/// The stream ended, `played` being where the DAC stopped if the receiver said so.
+pub fn Songs.finish(mut a: Songs, played: Option<u64>) {
+    if !a.on || a.over { return }
+    a.over = true
+    a.stopped = if played is .Some(p) { std.num.min(p, a.t.next) } else { a.t.played }
+}
+
+/// `rate` frames a second for `ns`.
+@overflow(wrap)
+priv fn frames(ns: u64, rate: u32) -> u64 { ns * rate.to_u64() / 1_000_000_000 }
+
+/// The receiver may be silent until then: its music and 2 s. After that the stream is over there too.
+@overflow(wrap)
+pub fn Songs.until(a: Songs) -> u64 { a.t.heard + (a.t.arrived - a.t.played) * 1_000_000_000 / a.s.rate.to_u64() + 2_000_000_000 }
+
+/// What the DAC plays now: it goes on between two reports, and without them.
+pub fn Songs.playing(a: Songs, now: u64) -> u64 {
+    if a.over { return a.stopped }
+    let p = a.t.played
+    if a.running && now > a.t.heard { p = p.wrapping_add(frames(now - a.t.heard, a.s.rate)) }
+    if p > a.t.arrived { std.num.max(a.t.arrived, a.t.played) } else { p }
+}
+
+/// Seconds of music in the receiver.
+pub fn Songs.stored(a: Songs, now: u64) -> f64 {
+    let p = a.playing(now)
+    if a.on && !a.over && a.t.arrived > p { (a.t.arrived - p).to_f64() / a.s.rate.to_f64() } else { 0.0 }
+}
+
+/// Frames to put in now: 0.1 s at the most ahead of what is sent.
+pub fn Songs.room(a: Songs) -> u32 {
+    let to = std.num.min(a.t.next + a.s.rate.to_u64() / 10, a.t.arrived + a.t.window)
+    to.saturating_sub(a.end).to_u32()
+}
+
+/// `n` frames as decoded. `shape`: crossfeed.
+pub fn Songs.put(mut a: Songs, mut shape: eta.feed.Shape, src: [u8], n: u32) fails { eta.proto.Bad } {
+    let (fb, pb) = (a.s.wire.frame_bytes(), a.s.phys.frame_bytes())
+    let size = KEEP / fb
+    if a.end == 0 { shape.begin(a.s.rate) }
+    let from: u64 = 0
+    while from < n.to_u64() {
+        let at = a.end % size
+        let k = std.num.min(size - at, n.to_u64() - from)
+        shape.run(a.s.phys, a.s.wire, a.s.rate, src[from * pb..], mut a.ring[at * fb..], k)?
+        a.end += k
+        from += k
+    }
+}
+
+/// Once a round: what is due since the last...
+pub fn Songs.round(mut a: Songs, now: u64) {
+    let (rate, cap) = (a.s.rate.to_f64(), a.s.cap.to_f64())
+    let speed = std.f64.max(std.f64.min(SPEED * rate, MOST / a.s.wire.frame_bytes().to_f64()), 1.5 * rate)
+    a.due += speed * now.wrapping_sub(a.at).to_f64() / S
+    a.at = now
+    // a loop that woke late doesn't catch up in one rush
+    a.due = std.f64.min(a.due, std.f64.max(speed * 0.012, 2.0 * cap))
+}
+
+/// ...and its packets, one by one: the length written to `pkt`, or 0.
+pub fn Songs.packet(mut a: Songs, mut pkt: [u8], now: u64) -> u64 {
+    let fb = a.s.wire.frame_bytes()
+    let size = KEEP / fb
+    if a.due < a.s.cap.to_f64() { return 0 }
+    let full = a.t.played.wrapping_add(a.t.grant)
+    // so the network rests in between
+    if a.rest == 0 && a.t.next >= full {
+        a.rest = a.t.next
+    } else if a.rest != 0 && full >= a.rest + std.num.min(a.t.grant / 4, size) {
+        a.rest = 0
+    }
+    a.t.end = if a.rest != 0 { a.rest } else { a.end }
+    let .Some(s) = a.t.take(a.s.cap, now) else { return 0 }
+    let n = s.frames.to_u64()
+    let at = s.pos % size
+    let k = std.num.min(size - at, n)
+    let body = eta.proto.AUDIO_HEADER
+    std.slice.copy_from(mut pkt[body..], a.ring[at * fb..(at + k) * fb])
+    std.slice.copy_from(mut pkt[body + k * fb..], a.ring[..(n - k) * fb])
+    eta.proto.Audio { generation: a.s.gen, frames: s.frames.to_u16(), seq: a.seq, flags: 0, pos: s.pos }.write(mut pkt)
+    a.seq = a.seq.wrapping_add(1)
+    a.due -= n.to_f64()
+    body + n * fb
+}
+
+/// Everything put in has been played.
+pub fn Songs.played_out(a: Songs) -> bool { (if a.over { a.stopped } else { a.t.played }) >= a.end }
