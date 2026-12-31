@@ -17,7 +17,6 @@ ETA puts the parts together: installers, packages and ETA Player. The parts have
 | Step | Project | What you download |
 |---|---|---|
 | Play and send | **ETA** (this one) | [ETA for Mac and Windows](https://github.com/etaaudio/ETA/releases/latest), with ETA Player |
-| Play and send, with tone controls | [BAE Sender](https://github.com/etaaudio/bae-sender) | [BAE for Mac](https://github.com/etaaudio/bae-sender/releases/latest), next to ETA |
 | Network | [The ETA protocol](https://github.com/etaaudio/eta-protocol/blob/main/docs/SPEC.md) | nothing: it's what they all speak |
 | Receive, on your own Linux | **ETA** (this one) | [The receiver](https://github.com/etaaudio/ETA/releases/latest) |
 | Receive, a whole system | [ODE](https://github.com/etaaudio/open-design-endpoint-gentoo) | [An SD card image](https://github.com/etaaudio/open-design-endpoint-gentoo/releases): ETA, AirPlay and others, with a web page |
@@ -27,7 +26,7 @@ What each is built from (every arrow is a link in that repository, at an exact v
 
 ```
 eta-protocol ─▶ eta-sender ─┬─▶ eta-player ─▶ ETA
-     │                      └─▶ ETA, BAE Sender
+     │                      └─▶ ETA
      ├────────▶ eta-receiver ─▶ ETA, ODE
      └────────▶ Lyte OS
 eta-library ──▶ eta-player
