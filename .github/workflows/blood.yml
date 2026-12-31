@@ -79,5 +79,5 @@ jobs:
         run: *install
       - run: blood check
         working-directory: blood
-      - run: blood test
+      - run: blood test --slowest 12   # none may be near the limit of 30 s
         working-directory: blood
