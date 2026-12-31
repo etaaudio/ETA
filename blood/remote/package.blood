@@ -1,0 +1,7 @@
+/// The Mac's side of the iPhone remote: what it tells the phone, and what the phone's buttons do. Off until it is switched on.
+Package {
+    name: "remote"
+    version: "2.8.1"
+    caps: [.Fs, .Random]
+    deps: [Dep { name: "player", caps: [.Fs] }]
+}
