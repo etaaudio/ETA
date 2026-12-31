@@ -8,10 +8,11 @@ priv const CARDS: f32 = 270.0
 
 /// The window is tall enough for the cards.
 pub fn Window.roomy(w: Window) -> bool { w.h - TOP >= 640.0 }
-fn Window.numbers(w: Window) -> bool { w.log is .Some(l) && l.speaks() }
+fn Window.numbers_show(w: Window) -> bool { w.numbers.is_some() && w.log is .Some(l) && l.speaks() }
 fn Window.head_height(w: Window) -> f32 {
     let says: f32 = if w.says().is_some() { line(12.0) + GAP } else { 0.0 }
-    GAP + HEAD + GAP + 40.0 + GAP + says + line(12.0) + GAP
+    let cards: f32 = if w.cards && w.roomy() && w.numbers_show() { CARDS + GAP } else { 0.0 }
+    GAP + HEAD + GAP + 40.0 + GAP + says + line(12.0) + cards + GAP
 }
 
 fn mix(w: Window, k: Look, mut v: ui.View<Msg>) {
@@ -170,10 +171,15 @@ fn numbers(w: Window, k: Look, mut v: ui.View<Msg>) {
         if w.log is .Some(l) && l.paused {
             words(mut v, "say", "The listening log is paused, so there are no numbers.", .Hug, 12.0, ui.FACE_REGULAR, k.second())
             link(mut v, "resume", "Resume", k, .Listen)
-        } else if !w.numbers() {
+        } else if !w.numbers_show() {
             words(mut v, "say", "No numbers yet: the listening log is empty. Play a song, and it counts. The log stays on this Mac.", .Fill, 12.0, ui.FACE_REGULAR, k.second())
+        } else if w.numbers is .Some(i) {
+            let open = w.cards && w.roomy()
+            words(mut v, "span", if open { player.insights.SPAN } else { "${player.insights.SPAN}: ${many(i.span.songs, "song")}, ${hours(i.span.seconds)}" }, .Hug, 12.0, ui.FACE_SEMIBOLD, k.second())
+            if w.roomy() { link(mut v, "cards", if open { "Hide Numbers" } else { "Show Numbers" }, k, .Cards) }
         }
     }
+    if w.cards && w.roomy() && w.numbers_show() && w.numbers is .Some(i) { cards(w, i, k, mut v) }
 }
 /// Words that are a button, as a link.
 pub fn link(mut v: ui.View<Msg>, key: str, text: str, k: Look, move msg: Msg) {

@@ -18,6 +18,13 @@ pub fn Order.label(o: Order) -> str {
 /// What the program is asked to do; the answers come as messages.
 @derive(Eq, Show)
 pub enum Do {
+    /// The library: look for changed files, or read everything again.
+    Rescan { again: bool }
+    RemoveFolder(str)
+    AddFolder
+    ClearLog
+    /// An alert with two buttons. [[Msg.Answer]]
+    Ask(Question)
     PauseLog(bool)
     /// The system's own window for files and folders. [[Msg.Dropped]]
     AddMusic
@@ -65,8 +72,54 @@ pub enum Msg {
     Art
     Listen
     Browse(Browse)
+    Finder(Finder)
+    /// Opens this, or closes it.
+    Over(Over)
+    Close
+    /// A line of a menu, which closes.
+    Chosen(Box<Msg>)
+    PauseLog(bool)
+    Ask(Question)
+    Answer { to: Question, yes: bool }
+    Rescan { again: bool }
+    RemoveFolder(str)
+    AddFolder
     AddMusic
     Empty
+}
+
+/// What opens out of the bar: one at a time.
+@derive(Copy, Eq, Show)
+pub enum Over { Search, Moods, More }
+
+@derive(Copy, Eq, Show)
+pub enum Question { ClearLog }
+pub fn Question.title(q: Question) -> str { match q { .ClearLog => "Clear the listening log?" } }
+pub fn Question.text(q: Question) -> str { match q { .ClearLog => "This deletes the list of songs you played, which is only on this Mac. Your music stays as it is." } }
+pub fn Question.yes(q: Question) -> str { match q { .ClearLog => "Clear" } }
+
+/// What is typed and clicked in the search.
+pub enum Finder {
+    /// The looking glass, or Command-F.
+    Toggle
+    /// What stands behind the boxes.
+    Type(str)
+    /// The whole search.
+    Set(str)
+    Unbox(u64)
+    /// The last box goes: there is nothing more to delete.
+    Delete
+    Clear
+    /// An album in the library.
+    Show(u64)
+    /// What was found, by its place in all of it.
+    Play(u64)
+    PlayAll
+    /// The drop on the wheel of colours: from its middle, in halves of its side.
+    Wheel { x: f32, y: f32, done: bool }
+    /// A colour beside the wheel.
+    Colour(str)
+    Keep
 }
 
 /// Clicks and keys in the library.
@@ -126,6 +179,15 @@ pub struct Window {
     priv from_ground: ui.Color
     priv part: f64 = 1.0
     pub query: str = ""
+    pub over: Option<Over> = .None
+    pub finds: Found
+    pub hints: Vec<Hint>
+    /// The colour that the drop on the wheel is at, and where it is: an angle from the top, clockwise, and 0 to 1 from the middle.
+    pub wheel: Option<str> = .None
+    pub drop: (f64, f64)
+    pub numbers: Option<player.insights.Insights> = .None
+    /// What can't be read now, such as a folder on a NAS that is off.
+    pub missing: Vec<str>
     /// The row: the albums that the search finds, in order, and their sections. As places in the shelf.
     pub found: Vec<u64>
     pub parts: Vec<Part>
@@ -174,7 +236,7 @@ pub const SIDE: f32 = 28.0
 /// kept: the settings, as 2.8.1 writes them; a switch is "true" or "false".
 pub fn Window.new(move p: player.Player, move shelf: Shelf, zone: time.TimeZone, now: f64, kept: Setting -> Option<str>) -> Window {
     let w = Window { player: move p, log: .None, shelf: move shelf, zone: zone.clone(), now, ground: ui.Color.clear(), from_ground: ui.Color.clear(), pictures: Map.new(), list: ui.VList.from(0, 0, [], [], 0.0, 0.0), made: (0, 0.0), doing: []
-        found: [], parts: [], chosen: Set.new(), shown: [], trail: [], moving: [], songs: ui.VList.from(0, 0, [], [], 0.0, 0.0) }
+        finds: Found { colour: .None, covers: [], albums: [], songs: [] }, hints: [], drop: (0.0, 0.0), missing: [], found: [], parts: [], chosen: Set.new(), shown: [], trail: [], moving: [], songs: ui.VList.from(0, 0, [], [], 0.0, 0.0) }
     if kept(.Art) == .Some("false") { w.art = false }
     if kept(.Cards) == .Some("false") { w.cards = false }
     if kept(.Editions) == .Some("false") { w.editions = false }
@@ -303,7 +365,19 @@ pub fn on(mut w: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .None => {}
         }
         .Playing => w.to_album()
-        .Artist(_) => w.show(.Library)
+        // shows only this artist's albums, as a search that can be cleared
+        .Artist(name) => {
+            w.query = "artist:\"=${name.replace("\"", "")}\" "
+            w.chosen = Set.new()
+            w.arrange()
+            if w.shown.is_empty() {
+                w.query = ""
+                w.arrange()
+            } else {
+                w.opened = .None
+                w.show(.Library)
+            }
+        }
         .Song(id) => if w.player.list.row(id) is .Some(row) { w.player.play(row) }
         .PlayPause => w.player.play_pause()
         .Previous => w.player.run("play prev")
@@ -332,6 +406,22 @@ pub fn on(mut w: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Listen => w.doing.push(.PauseLog(false))
         .AddMusic => w.doing.push(.AddMusic)
+        .Finder(f) => finder(mut w, move f, mut cmds)
+        .Over(o) => w.opens(if w.over == .Some(o) { .None } else { .Some(o) })
+        .Close => w.opens(.None)
+        .Chosen(m) => {
+            w.opens(.None)
+            cmds.send(m.take())
+        }
+        .PauseLog(on) => w.doing.push(.PauseLog(on))
+        .Ask(q) => w.doing.push(.Ask(q))
+        .Answer { to, yes } => if yes { match to { .ClearLog => w.doing.push(.ClearLog) } }
+        .Rescan { again } => w.doing.push(.Rescan { again })
+        .RemoveFolder(f) => {
+            w.player.remove(f)
+            w.doing.push(.RemoveFolder(f))
+        }
+        .AddFolder => w.doing.push(.AddFolder)
         .Browse(b) => browse(mut w, move b, mut cmds)
         // a click on empty space leads to the covers
         .Empty => if w.page != .Library { w.show(.Library) }

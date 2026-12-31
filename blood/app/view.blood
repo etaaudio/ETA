@@ -12,6 +12,7 @@ pub fn draw(w: Window, mut v: ui.View<Msg>) {
         v.col("foot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: SIDE, right: SIDE, top: 0.0, bottom: 16.0 } }) { mut v =>
             player_bar(w, k.floating(), mut v)
         }
+        over(w, k, mut v)
         // the second click of a double-click on a cover, wherever that is by now
         if w.again.is_some() {
             v.col("again", ui.Box.fill()) { mut v => v.space() }
@@ -30,8 +31,29 @@ fn bar(w: Window, k: Look, mut v: ui.View<Msg>) {
         orders(w, k, mut v)
         symbol_round(mut v, "editions", "square.stack", "Editions as One Album", k, w.editions, .Editions)
         v.space()
+        buttons(w, k, mut v)
     }
 }
+
+/// The search, the rings, DSP and the More menu. The way to the DAC stands to their right.
+fn buttons(w: Window, k: Look, mut v: ui.View<Msg>) {
+    v.row("buttons", ui.Box { w: .Hug, h: .Fixed(36.0), gap: 4.0, align: .Center }) { mut v =>
+        search_bar(w, k, mut v)
+        v.row("rings", ui.Box { w: .Fixed(36.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+            v.on_click(.Over(.Moods))
+            v.describe_label("Mix")
+            v.describe(0, if w.player.list.renews() { "${w.player.mood.title()}, picking songs" } else { w.player.mood.title() })
+            rings(w, k, mut v, 20.0)
+        }
+        if w.player.loading > 0 || w.page == .Library && w.shelf.doing.is_some() { ui.kit.spinner(mut v, "busy", 14.0, k.second()) }
+        symbol_button(mut v, "more", "ellipsis", "More", 28.0, 28.0, 14.0, k.text(), .Over(.More))
+    }
+    v.spacer("way", .Fixed(WAY), .Fixed(1.0))
+}
+/// The room of the way to the DAC in the bar.
+pub const WAY: f32 = 140.0
+/// From the end of the buttons to the window's edge.
+fn end() -> f32 { WAY + 22.0 }
 
 /// Mix or Library.
 fn pages(w: Window, k: Look, mut v: ui.View<Msg>) {

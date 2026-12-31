@@ -1,0 +1,226 @@
+/// Stands in for `library`'s search until that is here: words anywhere in a song, and the filters `artist:`, `title:`, `album:`, `genre:`, `year:`, `bpm:`, `color:`
+/// and `format:`. It knows no typing errors, no composers, and nothing of what is on a cover. The field, its boxes and what it finds are drawn in `finder.blood`.
+namespace app
+
+/// An album that was found, and those of its songs that fit, as places in it.
+@derive(Eq, Show)
+pub struct Hit {
+    pub album: u64
+    pub songs: Vec<u64>
+}
+/// An album is one line, however many of its songs fit; only a song that fits alone stands by itself. covers: those with the colour that was asked for.
+pub struct Found {
+    pub colour: Option<str>
+    pub covers: Vec<Hit>
+    pub albums: Vec<Hit>
+    pub songs: Vec<Hit>
+}
+pub fn Found.is_empty(f: Found) -> bool { f.covers.is_empty() && f.albums.is_empty() && f.songs.is_empty() }
+
+/// Something to click instead of typing it. `query` is the whole search with it. A filter has a note, a value the number of its albums.
+@derive(Eq, Show)
+pub struct Hint {
+    pub label: str
+    pub query: str
+    pub icon: str
+    pub note: str = ""
+    /// A colour to show beside it.
+    pub ink: Option<Ink> = .None
+    pub count: u64 = 0
+}
+
+struct Field { name: str, key: str, icon: str, note: str }
+const FIELDS: [Field; 10] = [
+    .{ name: "Color", key: "color:", icon: "paintpalette", note: "Blue shows blue covers first, then names with blue" }
+    .{ name: "Cover", key: "cover:", icon: "photo", note: "What the cover shows, such as a hat" }
+    .{ name: "Genre", key: "genre:", icon: "guitars", note: "Jazz, electronic or another genre you have" }
+    .{ name: "Year", key: "year:", icon: "calendar", note: "A decade, or a year such as 1959" }
+    .{ name: "Tempo", key: "bpm:", icon: "metronome", note: "From slow to fast, or in beats per minute" }
+    .{ name: "Artist", key: "artist:", icon: "music.mic", note: "Albums by an artist" }
+    .{ name: "Format", key: "format:", icon: "waveform", note: "DSD256, hi-res, CD, 44.1 kHz or a file type such as FLAC" }
+    .{ name: "Composer", key: "composer:", icon: "pianokeys", note: "Albums with a composer's music" }
+    .{ name: "Album", key: "album:", icon: "square.stack", note: "Search only album names" }
+    .{ name: "Title", key: "title:", icon: "music.note", note: "Search only song titles" }
+]
+/// The colours in the order of the wheel, white, grey and black last; a hue of -1 has none.
+const NAMES: [(str, f64); 11] = [("Red", 0.0), ("Orange", 0.0833), ("Yellow", 0.1667), ("Green", 0.3333), ("Cyan", 0.5), ("Blue", 0.625), ("Purple", 0.75), ("Pink", 0.875), ("White", -1.0), ("Grey", -1.0), ("Black", -1.0)]
+pub fn name_ink(name: str) -> Option<Ink> {
+    for (n, h) in NAMES {
+        if player.text.lower(n) != player.text.lower(name) { continue }
+        return .Some(if h >= 0.0 { hue_ink(.Some(h)) } else if n == "White" { .{ r: 0.95, g: 0.95, b: 0.95 } } else if n == "Grey" { .{ r: 0.5, g: 0.5, b: 0.5 } } else { .{ r: 0.05, g: 0.05, b: 0.05 } })
+    }
+    .None
+}
+fn Album.is_all(a: Album, colours: [str]) -> bool { colours.all({ w => player.text.lower(a.colour()).starts_with(w) }) }
+fn Album.colour(a: Album) -> str { if a.hue is .Some(h) { colour(h) } else { "Grey" } }
+
+/// The search cut into words, the space at the end of each included. Quotes keep words together.
+fn cut(q: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let quoted = false
+    for i in 0..q.len() {
+        if q.byte(i) == '"' { quoted = !quoted } else if q.byte(i) == ' ' && !quoted {
+            out.push(q[from..i + 1].clone())
+            from = i + 1
+        }
+    }
+    if from < q.len() { out.push(q[from..].clone()) }
+    out
+}
+fn is_filter(w: str) -> bool { let s = player.text.lower(w); FIELDS.any({ f => s.starts_with(f.key) }) || s.starts_with("colour:") || s.starts_with("tempo:") }
+
+/// The search as its field shows it: everything up to the last filter in boxes, and the rest to type in. Together they are the search again.
+pub fn boxes(q: str) -> (Vec<str>, str) {
+    let all = cut(q)
+    let last: Option<u64> = .None
+    for i in 0..all.len() { if is_filter(all[i]) { last = .Some(i) } }
+    let .Some(l) = last else { return ([], q.clone()) }
+    let boxes = [x.clone() for x in all[..l + 1]]
+    let text = std.text.join(all[l + 1..].to_vec(), "")
+    if l + 1 == all.len() && !all[l].ends_with(" ") && (try all[l].find(":")) is .Ok(c) {
+        // still being typed: only its name in a box
+        text = all[l][c + 1..].clone()
+        boxes[l] = all[l][..c + 1].clone()
+    }
+    (boxes, text)
+}
+/// For people: without the sign for a whole name.
+pub fn shown(q: str) -> str { q.replace(":\"=", ":\"").trim().clone() }
+
+enum Term { Word(str), Artist(str), Whole(str), Title(str), Album(str), Genre(str), Format(str), Colour(str), Year(f64, f64), Tempo(f64, f64), Never }
+
+fn n(s: str) -> Option<f64> { (try std.num.parse_f64(s)).ok() }
+/// "120", "118-126", ">140" or "<90".
+fn range(s: str) -> Option<(f64, f64)> {
+    if s.starts_with(">") { return n(s[1..]).map({ move x => (x + 0.001, 1.0e9) }) }
+    if s.starts_with("<") { return n(s[1..]).map({ move x => (0.0, x - 0.001) }) }
+    if (try s.find("-")) is .Ok(i) && n(s[..i]) is .Some(a) && n(s[i + 1..]) is .Some(b) { return .Some((a, b)) }
+    n(s).map({ move x => (x, x + 0.999) })
+}
+fn terms(q: str) -> Vec<Term> {
+    let out: Vec<Term> = []
+    for w in cut(player.text.lower(q)) {
+        let s = w.trim().replace("\"", "")
+        if s.is_empty() { continue }
+        let .Ok(c) = try s.find(":") else {
+            out.push(if NAMES.any({ n => player.text.lower(n.0) == s }) { .Colour(s) } else { .Word(s) })
+            continue
+        }
+        let v = s[c + 1..].clone()
+        // nothing after it yet: it asks for nothing
+        if v.is_empty() { continue }
+        out.push(match s[..c] {
+            "artist" => if v.starts_with("=") { .Whole(v[1..].clone()) } else { .Artist(v) }
+            "title" => .Title(v)
+            "album" => .Album(v)
+            "genre" => .Genre(v)
+            "format" => .Format(v)
+            "color" | "colour" => .Colour(v)
+            "year" => if range(v) is .Some(r) { .Year(r.0, r.1) } else { .Never }
+            "bpm" | "tempo" => if range(v) is .Some(r) { .Tempo(r.0, r.1) } else { .Never }
+            "cover" | "composer" => .Never
+            _ => .Word(s)
+        })
+    }
+    out
+}
+priv fn fits(a: Album, s: Song, t: Term) -> bool {
+    let has: fn(str, str) -> bool = { text, w => player.text.lower(text).contains(w) }
+    match t {
+        .Word(w) => has("${s.title}\n${s.artist}\n${a.title}\n${a.artist}\n${a.genre}\n${a.year}", w)
+        .Artist(w) => has(s.artist, w) || has(a.artist, w)
+        .Whole(w) => player.text.lower(a.artist) == w || player.text.lower(s.artist) == w
+        .Title(w) => has(s.title, w)
+        .Album(w) => has(a.title, w)
+        .Genre(w) => has(a.genre, w)
+        .Format(w) => has(a.format, w) || has(a.kind, w)
+        // the cover's, or a word like any other
+        .Colour(w) => player.text.lower(a.colour()).starts_with(w) || has("${s.title}\n${a.title}", w)
+        .Year(x, y) => a.year.to_f64() >= x && a.year.to_f64() <= y
+        .Tempo(x, y) => (s.bpm ?? 0.0) >= x && (s.bpm ?? 0.0) <= y
+        .Never => false
+    }
+}
+/// The songs of this album that fit, as places in it.
+pub fn Album.matches(a: Album, q: str) -> Vec<u64> { let t = terms(q); [i for i in 0..a.songs.len() if t.all({ x => fits(a, a.songs[i], x) })] }
+
+/// The albums that the search finds, in this order, as places in `albums`. With a colour, those whose cover has it come first.
+pub fn Shelf.find(s: Shelf, q: str, o: Order) -> Vec<u64> {
+    let t = terms(q)
+    let row = [i for i in 0..s.albums.len() if t.is_empty() || s.albums[i].songs.any({ x => t.all({ y => fits(s.albums[i], x, y) }) })]
+    row.sort_by({ a, b => compare(o, s.albums[a], s.albums[b]) })
+    let wanted = [w.clone() for y in t if y is .Colour(w)]
+    if wanted.is_empty() { return row }
+    let first = [i for i in row if s.albums[i].is_all(wanted)]
+    for i in row { if !s.albums[i].is_all(wanted) { first.push(i) } }
+    first
+}
+
+pub fn Shelf.look(s: Shelf, q: str) -> Found {
+    let f = Found { colour: .None, covers: [], albums: [], songs: [] }
+    let t = terms(q)
+    if t.is_empty() { return f }
+    let wanted = [w.clone() for y in t if y is .Colour(w)]
+    if !wanted.is_empty() { f.colour = .Some("${std.text.join([large(w) for w in wanted], ", ")} covers") }
+    for i in s.find(q, .Genre) {
+        let a = s.albums[i]
+        let hit = Hit { album: i, songs: a.matches(q) }
+        if !wanted.is_empty() && a.is_all(wanted) { f.covers.push(hit) } else if hit.songs.len() > 1 || a.songs.len() == 1 { f.albums.push(hit) } else { f.songs.push(hit) }
+    }
+    f
+}
+fn large(w: str) -> str { if w.is_empty() { "" } else { let n = w.floor_char_boundary(1); if n == 0 { w.clone() } else { "${std.text.upper(w[..n])}${w[n..]}" } } }
+
+/// For what is being typed, the last word: "col" suggests `color:`, and `color:` the colours in the library, those with the most albums first. With nothing typed yet,
+/// the filters.
+pub fn Shelf.hints(s: Shelf, q: str) -> Vec<Hint> {
+    let all = cut(q)
+    let open = if all.len() > 0 && !all[all.len() - 1].ends_with(" ") { all[all.len() - 1].clone() } else { "" }
+    let head = q[..q.len() - open.len()].clone()
+    let word = player.text.lower(open.replace("\"", ""))
+    let .Ok(c) = try word.find(":") else {
+        let some = [i for i in 0..FIELDS.len() if player.text.lower(FIELDS[i].name).starts_with(word) || FIELDS[i].key.starts_with(word)]
+        let take: u64 = if word.is_empty() { if head.is_empty() { 6 } else { 0 } } else if word.len() < 2 { 0 } else { 10 }
+        let out: Vec<Hint> = []
+        if word.len() >= 2 {
+            // the artist meant by it
+            let seen: Set<str> = Set.new()
+            for a in s.albums { if out.len() < 3 && player.text.lower(a.artist).contains(word) && seen.insert(a.artist.clone()) {
+                let filter = "artist:${if a.artist.contains(" ") { "\"${a.artist}\"" } else { a.artist.clone() }}"
+                out.push(.{ label: filter, query: "$head$filter ", icon: "music.mic", note: "Albums by this artist", count: s.albums.filter({ b => b.artist == a.artist }).len() })
+            } }
+        }
+        for i in 0..std.num.min(some.len(), take) { out.push(.{ label: FIELDS[some[i]].name.clone(), query: "$head${FIELDS[some[i]].key}", icon: FIELDS[some[i]].icon.clone(), note: FIELDS[some[i]].note.clone() }) }
+        return out
+    }
+    let key = if word.starts_with("colour:") { "color:" } else if word.starts_with("tempo:") { "bpm:" } else { word[..c + 1].clone() }
+    let typed = word[c + 1..].clone()
+    let .Some(f) = FIELDS.find_index({ x => x.key == key }) else { return [] }
+    // for each value how many albums have it
+    let values: std.OrderedMap<str, (str, u64)> = std.OrderedMap.new()
+    for i in s.find(head, .Genre) {
+        let a = s.albums[i]
+        let v: Option<(str, str)> = match key {
+            "color:" => .Some((a.colour(), player.text.lower(a.colour())))
+            "genre:" => .Some((a.genre.clone(), a.genre.clone()))
+            "artist:" => .Some((a.artist.clone(), a.artist.clone()))
+            "format:" => .Some((a.rate.clone(), player.text.lower(a.rate).replace(" khz", "")))
+            "year:" => .Some(("${a.year / 10 * 10}s", "${a.year / 10 * 10}-${a.year / 10 * 10 + 9}"))
+            "bpm:" => a.bpm.map({ move b => if b < 90.0 { ("Under 90", "<90") } else if b <= 120.0 { ("90–120", "90-120") } else if b <= 150.0 { ("120–150", "120-150") } else { ("Over 150", ">150") } })
+            _ => .None
+        }
+        let .Some((label, value)) = v else { continue }
+        if !player.text.lower(label).contains(typed) && !value.starts_with(typed) { continue }
+        let n = if values.get_cloned(label) is .Some(x) { x.1 } else { 0 }
+        values.insert(label, (value, n + 1))
+    }
+    let out: Vec<Hint> = []
+    values.for_each({ label, v =>
+        let value = if v.0.contains(" ") { "\"${v.0}\"" } else { v.0.clone() }
+        out.push(.{ label: label.clone(), query: "$head$key$value ", icon: FIELDS[f].icon.clone(), ink: if key == "color:" { name_ink(label) } else if key == "format:" { rate_ink(label) } else { .None }, count: v.1 })
+    })
+    out.sort_by({ a, b => then(b.count.cmp(a.count), a.label.cmp(b.label)) })
+    out.truncate(40)
+    out
+}

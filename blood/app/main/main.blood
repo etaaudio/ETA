@@ -61,9 +61,56 @@ fn Program.new(words: [str], at: f64) -> Program {
     Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0 }
 }
 
-fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
+fn stamp(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(t).to_i64() * 1_000_000_000 }) }
+/// Three months of made-up listening, as the log's file has it.
+fn made_up_log(shelf: app.Shelf, at: f64) -> str {
+    let r = std.rand.seeded(21)
+    let out = ""
+    for back in 0..84u64 {
+        let day = at - (83 - back).to_f64() * 86400.0
+        if back < 72 && r.below(5) == 0 { continue }
+        for n in 0..r.below(9) + 2 {
+            let a = shelf.albums[r.below(std.num.min(shelf.albums.len(), 14))]
+            let s = a.songs[r.below(a.songs.len())]
+            let t = stamp(day - 20_000.0 + n.to_f64() * 400.0)
+            out.push("{\"key\":\"${player.log.key(s.path, s.title, s.artist, a.title).replace("\u{1f}", "\\u001f")}\",\"title\":\"${s.title}\",\"artist\":\"${s.artist}\",\"album\":\"${a.title}\",\"start\":\"$t\",\"seconds\":${s.seconds}}\n")
+            if r.below(3) == 0 { out.push("{\"choice\":\"${if r.below(5) == 0 { "skipped" } else { "heard" }}\",\"path\":\"${s.path}\",\"title\":\"${s.title}\",\"artist\":\"${s.artist}\",\"album\":\"${a.title}\",\"mood\":\"balanced\",\"time\":\"$t\"}\n") }
+        }
+    }
+    out
+}
+
+/// The numbers for the cards, when the log has changed.
+fn Program.count(mut p: Program) {
+    p.w.numbers = if p.w.log is .Some(l) && l.speaks() { .Some(player.insights.of(l, p.w.shelf.songs(), p.w.now, p.w.zone, 1)) } else { .None }
+}
+
+const LOG: str = "/listening.jsonl"
+
+fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs } {
     app.on(mut p.w, move m, mut cmds)
     p.deck.serve(mut p.w)
+    for d in move std.mem.replace(mut p.deck.asked, move []) {
+        match d {
+            .PauseLog(on) => {
+                let log = std.mem.take(mut p.w.log)
+                if move log is .Some(l) {
+                    l.pause(on)
+                    p.w.log = .Some(l)
+                }
+                p.count()
+            }
+            .ClearLog => {
+                let log = std.mem.take(mut p.w.log)
+                if move log is .Some(l) {
+                    if !l.clear() { p.w.player.message = .Some("The listening log couldn't be deleted.") }
+                    p.w.log = .Some(l)
+                }
+                p.count()
+            }
+            _ => {}
+        }
+    }
 }
 
 fn has(words: [str], one: str) -> bool { words.any({ w => w == one }) }
@@ -90,7 +137,12 @@ fn Program.prepare(mut p: Program, mut sh: ui.Window, most: u64) -> bool needs {
 }
 
 /// What the picture is to show, one step after the other.
-fn Program.stage(mut p: Program, words: [str]) {
+fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs } {
+    if has(words, "log") {
+        let _ = try std.sys.Fs.write(LOG, std.bytes.of_str(made_up_log(p.w.shelf, p.w.now)))
+        p.w.log = .Some(player.log.open(LOG, has(words, "nolog")))
+        p.count()
+    }
     let none = ui.Cmds.new<app.Msg>()
     if !has(words, "empty") {
         p.w.player.more()
@@ -104,6 +156,15 @@ fn Program.stage(mut p: Program, words: [str]) {
             "paused" => p.on(.PlayPause, mut none)
             "scrolled" => p.on(.Scroll(340.0), mut none)
             "library" => p.on(.Show { page: .Library, twice: false }, mut none)
+            "search" => p.on(.Finder(.Toggle), mut none)
+            "typed" => p.on(.Finder(.Type("orb")), mut none)
+            "found" => p.on(.Finder(.Set("color:blue orbit")), mut none)
+            "wheel" => {
+                p.on(.Finder(.Set("color:")), mut none)
+                p.on(.Finder(.Colour("Blue")), mut none)
+            }
+            "moods" => p.on(.Over(.Moods), mut none)
+            "more" => p.on(.Over(.More), mut none)
             "genre" => p.on(.Order { order: .Genre, twice: false }, mut none)
             "colour" => p.on(.Order { order: .Colour, twice: false }, mut none)
             "format" => p.on(.Order { order: .Format, twice: false }, mut none)
@@ -124,7 +185,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock } {
     let shot = args.len() >= 2 && args[0] == "--shot"
     let words = if shot && args.len() > 2 { args[2].split(",") } else { [] }
     let p = Program.new(words, if shot { 1_800_000_000.0 } else { now() })
-    provide { ui.WindowHost } {
+    provide { ui.WindowHost, std.sys.MemFs } {
         let r = if shot { ui.app.Runner.open_headless<ui.app.Main, app.Msg>() } else { ui.app.Runner.open<ui.app.Main, app.Msg>() }
         defer r.close()
         p.stage(words)
@@ -133,6 +194,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock } {
         let _ = r.with_window(ui.app.MAIN) { mut w =>
             for i in 0..p.covers.len() { p.w.pictures.insert("album $i", w.upload_image(p.covers[i].rgba, 264, 264)) }
         }
+        let wheel = app.disc(472)
+        let _ = r.with_window(ui.app.MAIN) { mut w => p.w.pictures.insert("wheel", w.upload_image(wheel.rgba, wheel.w, wheel.h)) }
         if shot {
             for _ in 0..3u64 {
                 let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = p.prepare(mut w, 100) } }

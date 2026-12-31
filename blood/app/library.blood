@@ -2,7 +2,7 @@
 namespace app
 
 fn library(w: Window, k: Look, mut v: ui.View<Msg>) {
-    v.key(.Escape, ui.Mods {}, .Browse(.Back))
+    if w.over.is_none() { v.key(.Escape, ui.Mods {}, .Browse(.Back)) }
     v.key(.Up, ui.Mods {}, .Browse(.Step(-1)))
     v.key(.Down, ui.Mods {}, .Browse(.Step(1)))
     if w.opened is .Some(a) {
@@ -228,13 +228,13 @@ fn part_names(w: Window, k: Look, mut v: ui.View<Msg>) {
 fn songs(w: Window, a: Album, large: bool, k: Look, mut v: ui.View<Msg>) {
     let at = w.songs.shown()
     let first: u64 = if large { 1 } else { 0 }
-    let fits = std.text.split_whitespace(player.text.lower(w.query))
+    let fit = a.matches(w.query)
     let playing = w.player.playing()
     v.list("songs", ui.Box { h: .Fill }, at) { mut v =>
         for r in at.first..at.end {
             if large && r == 0 { album_head(w, a, k, mut v) } else if r + 1 == at.count { v.row_ix(r, ui.Box { h: .Fixed(FOOT) }) { mut v => v.space() } } else if r - first < a.songs.len() {
                 let s = a.songs[r - first]
-                song_line(w, r, r - first, a, s, large, playing is .Some(p) && p.path == s.path, fits.is_empty() || a.has(s, fits), k, mut v)
+                song_line(w, r, r - first, a, s, large, playing is .Some(p) && p.path == s.path, fit.is_empty() || fit.contains(r - first), k, mut v)
             } else {
                 let minutes = std.f64.floor(a.songs.fold(0.0f64, { sum, s => sum + s.seconds }) / 60.0).to_u64()
                 v.row_ix(r, ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v => words(mut v, "sum", "${many(a.songs.len(), "song")}, $minutes minutes", .Hug, 13.0, ui.FACE_REGULAR, k.second()) }

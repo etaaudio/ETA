@@ -113,6 +113,19 @@ tried any of it, so none is promised.
 Each slice: state and drawing, its tests, pictures in dark and light that were looked at, then a push. What only a Mac can show is listed below, to be built and
 pictured there.
 
+### Where this is (paused on December 31, 2026)
+
+- **Slice 1, main window, Mix and the player: done**, with tests and pictures in dark and light. The alert "ETA" is only asked for (`Do.Say`); the program doesn't show it yet.
+- **Slice 3, library and album: done**, with tests and pictures. 28 tests passed at the last run, which was before slices 4 to 6 began; `blood lint` had only advice then.
+- **Slices 4, 5 and 6 (search, moods and cards, More menu): written, and they check and build. No tests yet, and nobody has looked at their pictures.** Of slice 6 the Mac's menu bar, the
+  open panels, drops and the alerts are missing; `Do` only names what the program has to do.
+- Slice 2 (real covers) and 7 to 13: not begun. Covers, albums, the search and the service are stand-ins: `shelf.blood`, `search.blood`, `deck.blood`. The program makes no sound.
+- **Next**: run all tests again, look at the pictures of slices 4 to 6 (`--shot FILE log`, `library,search,found`, `library,search,wheel`, `library,log,more`, `moods`), test them, and break the
+  code on purpose in a few places. Then slice 7.
+- **Known differences so far**: solid parts in place of Liquid Glass; songs don't show through under the bar; menus are drawn in the window; no tooltips yet.
+- **Building**: `oracle/etad` doesn't bind, which stops `blood build` for the whole workspace. A workspace of only `eta`, `eta/disk`, `player`, `app` and `app/main` builds. Pictures on Linux need
+  Clang 19, wgpu-native v29 in `/usr/local` and Mesa's Vulkan driver.
+
 ### To see on a Mac
 
-Nothing yet.
+Nothing was built or run on a Mac yet. First: `app/main` builds and opens; clicks in the bar arrive (it lies where the title bar is); the SF Symbols; how smoothly the covers glide; VoiceOver.

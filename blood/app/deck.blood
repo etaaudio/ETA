@@ -11,11 +11,12 @@ pub struct Deck {
     since: f64
     paused: bool
     pub kept: Map<str, str>
-    pub said: Vec<str>
+    /// What the window asked the program to do, and isn't done here.
+    pub asked: Vec<Do>
     rng: std.rand.Rng
 }
 
-pub fn Deck.new(seed: u64) -> Deck { Deck { songs: [], at: .None, pos: 0.0, since: 0.0, paused: false, kept: Map.new(), said: [], rng: std.rand.seeded(seed) } }
+pub fn Deck.new(seed: u64) -> Deck { Deck { songs: [], at: .None, pos: 0.0, since: 0.0, paused: false, kept: Map.new(), asked: [], rng: std.rand.seeded(seed) } }
 
 fn Deck.place(d: Deck, now: f64) -> f64 { if d.paused { d.pos } else { d.pos + now - d.since } }
 fn Deck.start(mut d: Deck, i: u64, now: f64) {
@@ -60,7 +61,7 @@ fn Deck.tell(mut d: Deck, cmd: str, now: f64) {
 /// Does what the window left to do, until nothing is left.
 pub fn Deck.serve(mut d: Deck, mut w: Window) {
     for _ in 0..100u64 {
-        for x in w.todo() { if x is .Say(s) { d.said.push(s.clone()) } else if x is .Keep(s) { d.kept.insert(s.key(), w.saved(s)) } }
+        for x in w.todo() { if x is .Keep(s) { d.kept.insert(s.key(), w.saved(s)) } else { d.asked.push(x.clone()) } }
         let all = w.player.todo()
         if all.is_empty() { break }
         for x in all { d.does(mut w, x) }

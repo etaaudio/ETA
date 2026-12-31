@@ -63,7 +63,7 @@ pub fn Order.named(o: Order) -> bool { !o.keyed() && o != .Colour }
 pub fn Order.rated(o: Order) -> bool { o == .Format || o == .Both }
 
 fn filed(artist: str) -> str { let s = player.text.lower(artist); if s.starts_with("the ") && s.len() > 4 { s[4..].clone() } else { s } }
-priv fn initial(artist: str) -> str {
+fn initial(artist: str) -> str {
     let s = filed(artist)
     if s.is_empty() { return "" }
     let c = s.byte(0)
@@ -95,20 +95,6 @@ fn compare(o: Order, a: Album, b: Album) -> Ordering {
         .Date => number(a.year.to_f64(), b.year.to_f64())
     }
     then(then(then(c, a.artist.cmp(b.artist)), a.title.cmp(b.title)), a.id.cmp(b.id))
-}
-
-/// The albums that the search finds, in this order, as places in `albums`.
-// ponytail: each word somewhere in a song or its album; `library` knows fields, colours and typing errors
-pub fn Shelf.find(s: Shelf, query: str, o: Order) -> Vec<u64> {
-    let words = std.text.split_whitespace(player.text.lower(query))
-    let row = [i for i in 0..s.albums.len() if s.albums[i].fits(words)]
-    row.sort_by({ a, b => compare(o, s.albums[a], s.albums[b]) })
-    row
-}
-fn Album.fits(a: Album, words: [str]) -> bool { words.is_empty() || a.songs.any({ x => a.has(x, words) }) }
-pub fn Album.has(a: Album, x: Song, words: [str]) -> bool {
-    let text = player.text.lower("${x.title}\n${x.artist}\n${a.title}\n${a.artist}\n${a.genre}\n${a.year}\n${if a.hue is .Some(h) { colour(h) } else { "" }}")
-    words.all({ w => text.contains(w) })
 }
 
 /// The sections of this row.
