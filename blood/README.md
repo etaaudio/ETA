@@ -9,6 +9,8 @@ release, its packages or its installers.
 
 ## Layout
 
+Only ARM has to be supported: Apple Silicon first, then ARM Linux. A job or a test for Intel is a help where it runs, never something to wait for.
+
 One folder, without submodules or links:
 
 | | |
