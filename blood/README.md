@@ -19,6 +19,7 @@ One folder, without submodules or links:
 | `eta/wma/` | WMA files, versions 1 and 2 |
 | `rx/` | the receiver for Linux: raw Ethernet and UDP, ALSA, direct USB, several DACs, groups, pairing, songs sent ahead, updates |
 | `rx/main/` | its program, `eta-rx` |
+| `send/` | the sender for Linux, `eta-send`; its program is in `send/program/` |
 | `library/` | ETA Player's music library: tags and covers of eight kinds of files, search, order, albums that are one, tempo, key, colours |
 | `radio/` | internet radio: titles in the sound, and what the player gets |
 | `oracle/` | runs 2.8.1's own C and the Blood code on the same inputs. `oracle/c/` is a copy of that C; never change it |

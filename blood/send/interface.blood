@@ -1,0 +1,176 @@
+/// Which network interface: the one named, or with `auto` one on which a receiver answers.
+namespace send.session
+
+/// No receiver answers for this long: the next interface.
+const IF_LOST: u64 = 6000 * MS
+/// On Wi-Fi, between looks for the receiver on the cable.
+const IF_ASK: u64 = 10_000 * MS
+
+/// From here on everything goes over this one; the receivers are looked for anew.
+priv fn Sender.use_interface(mut s: Sender, name: str, now: u64) -> bool needs { World, Board } {
+    let .Ok(n) = World.open_net(s.cfg.udp, name) else {
+        s.last_error = "can't use the network interface ${send.text.cut(name, 51)}"
+        return false
+    }
+    World.line("eta-send: interface $name")
+    s.last_error = ""
+    s.stop_group(now, true)
+    s.close_net()
+    s.net = n
+    s.cfg.iface = name.clone()
+    s.wifi = World.is_wifi(name)
+    for i in 0..s.g.len() {
+        s.g[i].max_packet = 0
+        s.g[i].status_armed = false
+        if s.g[i].id.is_none() { s.g[i].paired = false }
+        s.go(i, .Discovering)
+    }
+    // their addresses are the old one's; busy_at still counts
+    for k in 0..s.seen.len() { s.seen[k].at = 0 }
+    s.next_hello = now
+    s.if_heard = now
+    s.found()
+    Board.interface(if s.if_auto { "auto" } else { name }, name)
+    true
+}
+
+priv fn Sender.close_net(mut s: Sender) needs { World } {
+    if s.net.fd >= 0 { World.close_net(s.net) }
+    s.net.fd = -1
+}
+
+/// Where `auto` begins: the first with a link, else any (its cable may come later).
+pub fn first_interface() -> Option<str> needs { World } {
+    let l = World.interfaces()
+    if send.net.wired_first(l, 0) is .Some(name) { return .Some(name) }
+    if l.is_empty() { .None } else { .Some(l[0].name.clone()) }
+}
+
+/// The one after the one in use; round again at the end. `.None`: there is no other.
+priv fn Sender.next_interface(s: Sender) -> Option<str> needs { World } {
+    let l = World.interfaces()
+    let k: u64 = 0
+    loop {
+        let .Some(name) = send.net.wired_first(l, k) else { break }
+        if name == s.cfg.iface { break }
+        k += 1
+    }
+    let next = send.net.wired_first(l, k + 1)
+    if next.is_none() { next = send.net.wired_first(l, 0) }
+    if next == .Some(s.cfg.iface.clone()) { .None } else { next }
+}
+
+priv fn Sender.close_cable(mut s: Sender) needs { World } {
+    if s.cable is .Some(n) { World.close_net(n) }
+    s.cable = .None
+}
+
+/// `interface <name>|auto`
+pub fn Sender.choose_interface(mut s: Sender, name: str, now: u64) needs { World, Board } {
+    s.close_cable()
+    if name == "auto" {
+        s.if_auto = true
+        s.if_heard = now
+        let answered = false
+        for i in 0..s.g.len() { answered = answered || s.g[i].answers() }
+        // else stay: it works
+        if !answered && first_interface() is .Some(best) && best != s.cfg.iface { let _ = s.use_interface(best, now) }
+    } else if (name == s.cfg.iface && s.net.fd >= 0) || s.use_interface(name, now) {
+        s.if_auto = false
+    } else {
+        return
+    }
+    // kept with the --iface it was chosen under: setting ETA up again for another one counts more, but not for `auto`
+    World.save("interface", "${s.cfg.given}\n$name\n")
+    Board.interface(if s.if_auto { "auto" } else { s.cfg.iface }, s.cfg.iface)
+}
+
+/// A CAPS on the cable while Wi-Fi is in use: is it our receiver?
+priv fn Sender.ours_on_cable(s: Sender, b: [u8]) -> bool {
+    let .Ok(h) = try eta.proto.Control.read(b) else { return false }
+    let .Ok(t) = try eta.proto.Tlvs.read(b) else { return false }
+    let id = id_of(t.get(b, eta.tag.DEVICE_ID))
+    h.kind == eta.msg.CAPS && id.is_some() && id == s.g[0].id
+}
+
+/// `interface auto`, never while music plays: another one once no receiver answers here, and from Wi-Fi back to the cable.
+pub fn Sender.auto_interface(mut s: Sender, now: u64) needs { World, Board } {
+    if s.net.fd < 0 {
+        // it was gone
+        if now < s.if_next { return }
+        s.if_next = now + 1000 * MS
+        // none in use, until one opens
+        Board.interface("auto", "")
+        let l = World.interfaces()
+        let k: u64 = 0
+        while send.net.wired_first(l, k) is .Some(name) && !s.use_interface(name, now) { k += 1 }
+        return
+    }
+    let any = false
+    // it plays what it has stored
+    let busy = s.streaming || s.updating() || (s.songs_pending() && now < s.songs.until())
+    for i in 0..s.g.len() {
+        any = any || s.g[i].answers()
+        busy = busy || s.g[i].st is .Probing | .Opening | .Streaming | .Closing
+    }
+    if any || busy { s.if_heard = now }
+    if s.cable is .Some(cable) {
+        let ours = false
+        let failed = false
+        let src = send.net.NOBODY
+        loop {
+            match World.recv(cable, mut src, mut s.list) {
+                .Packet { len } => ours = ours || s.ours_on_cable(s.list[..len])
+                .Nothing => break
+                .Failed { .. } => {
+                    failed = true
+                    break
+                }
+            }
+        }
+        if ours || busy || failed || since(now, s.if_ask) > 1000 * MS {
+            s.close_cable()
+            if ours && !busy { let _ = s.use_interface(s.cable_name.clone(), now) }
+        }
+        return
+    }
+    if busy || now < s.if_next { return }
+    s.if_next = now + 1000 * MS
+    if !any && since(now, s.if_heard) > IF_LOST {
+        s.if_heard = now
+        if s.next_interface() is .Some(name) { let _ = s.use_interface(name, now) }
+    } else if any && s.wifi && since(now, s.if_ask) > IF_ASK {
+        s.if_ask = now
+        s.ask_cable()
+    }
+}
+
+/// HELLO on the next cable that has a link.
+priv fn Sender.ask_cable(mut s: Sender) needs { World } {
+    let l = World.interfaces()
+    let cables: u64 = 0
+    for x in l {
+        if x.link && !x.wifi { cables += 1 }
+    }
+    if cables == 0 { return }
+    let turn = s.cable_turn % cables
+    s.cable_turn += 1
+    let .Some(name) = send.net.wired_first(l, turn) else { return }
+    s.cable_name = name
+    let .Ok(cable) = World.open_net(s.cfg.udp, s.cable_name) else { return }
+    s.cable = .Some(cable)
+    let wifi = s.net
+    s.net = cable
+    s.hello_all()
+    s.net = wifi
+}
+
+/// The interface is gone (its adapter was pulled out), with `auto`: [[Sender.auto_interface]] looks for one that is there.
+pub fn Sender.interface_gone(mut s: Sender, now: u64) needs { World } {
+    s.last_error = "the network interface ${send.text.cut(s.cfg.iface, 51)} is gone"
+    World.line("eta-send: ${s.last_error}; looking for another")
+    s.stop_group(now, false)
+    for i in 0..s.g.len() { s.go(i, .Discovering) }
+    s.close_net()
+    s.if_next = now
+}

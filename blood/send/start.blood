@@ -1,0 +1,168 @@
+/// What this sender was: its DEVICE_ID, and the settings and the choices saved next to it.
+namespace send.start
+
+/// Where they are; the XDG base directories, for state that outlives a restart.
+pub fn state_dir() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_STATE_HOME") ?? ""
+    if xdg != "" { return "$xdg/eta" }
+    "${std.sys.Env.var("HOME") ?? "."}/.local/state/eta"
+}
+
+/// `mkdir -p`; what fails is said when the file is written.
+priv fn make_dirs(dir: str) needs { std.sys.Fs } {
+    for i in 1..dir.len() + 1 {
+        if i == dir.len() || dir.byte(i) == '/' { let _ = (try std.sys.Fs.create_dir_mode(dir[..i], 0o700)).is_ok() }
+    }
+}
+
+/// `.Err`: the file, and an errno.
+pub fn device_id(given: Option<str>) -> Result<[u8; 16], (str, i32)> needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let path = given.clone() ?? ""
+    if given.is_none() {
+        make_dirs(state_dir())
+        path = "${state_dir()}/device_id"
+    }
+    let d = eta.disk.device_id(path) catch { std.os.Errno { code } => return .Err((path.clone(), code)) }
+    // one that isn't kept would be another sender to every receiver after the next start
+    if d.unsaved is .Some(e) { .Err((path, send.os.code(e.kind))) } else { .Ok(d.id) }
+}
+
+/// /etc/machine-id, hashed: the same computer pairs by itself [revision 1.8].
+pub fn host_id() -> Option<[u8; 16]> needs { std.sys.Fs } {
+    let .Ok(b) = try std.sys.Fs.read("/etc/machine-id") else { return .None }
+    if b.len() < 32 { .None } else { .Some(eta.proto.host_id(b[..32])) }
+}
+
+/// The first line of a saved file; "": there is none.
+priv fn line(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let .Ok(b) = try std.sys.Fs.read("$dir/$name") else { return "" }
+    let end = std.num.min(std.bytes.find_byte(b, 0, b.len(), '\n'), std.bytes.find_byte(b, 0, b.len(), '\r'))
+    send.text.cut(b[..end], end + 1)
+}
+
+/// The first word of one.
+priv fn word(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let w = line(dir, name).split_whitespace()
+    if w.is_empty() { "" } else { w[0].clone() }
+}
+
+/// The sender the command line asks for. `src`: the whole `--file`.
+pub fn sender(o: send.options.Options, move src: Vec<u8>, id: [u8; 16], epoch: u16, next_gen: u16) -> send.session.Sender
+    needs { send.session.World } fails { send.session.Quit } {
+    let cfg = send.session.Settings {
+        iface: o.iface.clone(), given: o.iface.clone(), udp: o.udp, fmt: o.fmt ?? .S32, rate: o.rate, max_packet: o.max_packet, cycle_us: 500
+        cycle_set: 500, dsd: .Auto, feed: "", file: o.file.is_some(), driver: o.driver, player_only: o.player_only, receivers: o.receivers.is_some()
+    }
+    let wav: Option<send.wav.Wav> = .None
+    if cfg.file {
+        wav = match send.wav.read(src, o.fmt, o.rate) { .Ok(w) => w, .Err(why) => fail send.session.quit(1, why) }
+        if wav is .Some(w) {
+            cfg.fmt = w.fmt
+            cfg.rate = w.rate
+            // a stream's says 0: all of it is played
+            if w.frames != 0 { send.session.World.line("eta-send: WAV, ${send.text.fixed(w.frames.to_f64() / w.rate.to_f64(), 1)} s") }
+        } else if o.fmt.is_none() || o.rate == 0 {
+            fail send.session.quit(2, "a raw --file needs --format and --rate")
+        }
+    }
+    let s = send.session.Sender.new(move cfg, o.seed, id, epoch, next_gen)
+    s.src = move src
+    // as many frames as were asked for, and at a WAV's data chunk's end, not at trailing chunks
+    s.limit = std.num.clamp(o.seconds * s.cfg.rate.to_f64(), 0.0, 1e18).to_u64()
+    if wav is .Some(w) {
+        s.src_at = w.at
+        if w.frames != 0 && (s.limit == 0 || s.limit > w.frames) { s.limit = w.frames }
+    }
+    s
+}
+
+/// `--iface auto`'s and `interface`'s choice of last time; kept with the --iface it was made under.
+priv fn chosen(dir: str, given: str) -> Option<str> needs { std.sys.Fs } {
+    let .Ok(b) = try std.sys.Fs.read("$dir/interface") else { return .None }
+    let l = send.text.cut(b, 200).lines()
+    if l.len() < 2 || l[1] == "" || (l[0] != given && given != "auto") { return .None }
+    .Some(l[1].clone())
+}
+
+/// Opens the interface: the one chosen last time, else --iface. False: it can't. `.None`: `auto`, and there is no network yet.
+pub fn interface(dir: str, mut s: send.session.Sender) -> Option<bool> needs { send.session.World, std.sys.Fs } {
+    // `if_next`: said once
+    if s.if_next == 0 && chosen(dir, s.cfg.given) is .Some(last) {
+        s.if_auto = last == "auto"
+        if s.open(if s.if_auto { send.session.first_interface() ?? s.cfg.given } else { last }) { return .Some(true) }
+        send.session.World.line("eta-send: back to ${s.cfg.given}")
+    }
+    if s.cfg.given != "auto" { return .Some(s.open(s.cfg.given)) }
+    s.if_auto = true
+    if send.session.first_interface() is .Some(name) && s.open(name) {
+        s.if_next = 0
+        return .Some(true)
+    }
+    if s.if_next == 0 { send.session.World.line("eta-send: waiting for a network interface") }
+    s.if_next = 1
+    .None
+}
+
+priv fn send.session.Sender.open(mut s: send.session.Sender, name: str) -> bool needs { send.session.World } {
+    let .Ok(n) = send.session.World.open_net(s.cfg.udp, name) else { return false }
+    s.net = n
+    s.cfg.iface = name.clone()
+    true
+}
+
+/// `play album-queue`, for the player. The session starts with it on: a saved "off" shows in the log.
+pub fn album_queue(dir: str) -> bool needs { std.sys.Fs } { word(dir, "album_queue") != "off" }
+
+/// Everything else `status` commands chose. `cycle`: `--cycle`, which counts more.
+pub fn settings(dir: str, mut s: send.session.Sender, cycle: Option<u32>) needs { std.sys.Fs } {
+    s.ahead = word(dir, "ahead") == "on"
+    s.cfg.cycle_us = cycle ?? 500
+    let saved = send.options.word(word(dir, "cycle_us"))
+    if cycle.is_none() && eta.proto.cycle_ok(saved) { s.cfg.cycle_us = saved }
+    s.cfg.cycle_set = s.cfg.cycle_us
+    s.on_wifi = match word(dir, "on_wifi") { "0" => .Cable, "1" => .Wifi, _ => .Unknown }
+    s.mode = match word(dir, "sender_mode") { "priority" => .Priority, "standby" => .Standby, _ => .Normal }
+    s.no_switch = word(dir, "auto_switch") == "off"
+    s.cfg.dsd = match word(dir, "dsd") { "native" => .Native, "dop" => .Dop, "pcm" => .Pcm, _ => .Auto }
+    s.shape.dither = match word(dir, "dither") { "on" => .On, "off" => .Off, _ => .Auto }
+    s.use_feed(line(dir, "crossfeed"))
+    s.known = known(dir, "known")
+    s.out = known(dir, "taken_out")
+}
+
+priv fn known(dir: str, name: str) -> send.switch.Known needs { std.sys.Fs } {
+    let .Ok(b) = try std.sys.Fs.read("$dir/$name") else { return send.switch.Known.new() }
+    send.switch.Known.parse(b)
+}
+
+/// `group`, last time.
+priv fn group(dir: str) -> str needs { std.sys.Fs } { line(dir, "group") }
+
+/// The receivers: --receivers, else those of last time; and who we are.
+pub fn begin(dir: str, mut s: send.session.Sender, o: send.options.Options, now: u64)
+    needs { send.session.World, send.session.Device, send.session.Player, send.session.Board, std.sys.Fs } fails { send.session.Quit } {
+    if o.driver {
+        // its rate isn't known until an app plays to it: then the main loop follows it. Files play before
+        let d = send.session.Device.format()
+        s.cfg.rate = if d.known { d.rate } else { 48000 }
+        // for now: the receiver's CAPS picks the real one
+        s.send_as(.S32)
+        s.limit = std.num.clamp(o.seconds * s.cfg.rate.to_f64(), 0.0, 1e18).to_u64()
+    }
+    if o.receivers is .Some(list) {
+        if !s.set_group(list, now) { fail send.session.quit(2, "--receivers: at most 8, each under 65 bytes") }
+    } else {
+        let list = group(dir)
+        if list != "" && !s.set_group(list, now) { send.session.World.line("eta-send: ignoring the saved group $dir/group") }
+    }
+    send.session.Board.interface(if s.if_auto { "auto" } else { s.cfg.iface }, s.cfg.iface)
+    send.session.World.line("eta-send: device ${send.text.hex(s.id)}")
+}
+
+/// The main loop starts.
+pub fn ready(mut s: send.session.Sender, seconds: f64, now: u64) needs { send.session.World } {
+    if seconds > 0.0 { s.give_up = now + (std.num.min(seconds, 1e8) * 1e9).to_u64() + 30_000_000_000 }
+    let how = if s.cfg.udp { "UDP" } else { "raw Ethernet" }
+    let format = send.session.format_name(s.cfg.fmt)
+    send.session.World.line("eta-send: ${s.cfg.iface} ($how), $format at ${s.cfg.rate} Hz, mtu ${s.net.mtu}")
+}

@@ -1,0 +1,90 @@
+/// Who a packet comes from and goes to, and the interface it takes [SPEC 2 and 2.5]. The sockets are in os.blood.
+namespace send.net
+
+/// Until it is registered.
+pub const PORT: u16 = 47111
+/// IPv6 40 + UDP 8: off the packet size on that binding.
+pub const UDP_HEADERS: u32 = 48
+
+@derive(Copy, Show)
+pub enum Addr {
+    Raw { mac: [u8; 6] }
+    /// Link-local. `scope`: the interface's index. `port`: where to send; not part of the peer's identity.
+    Udp { ip: [u8; 16], scope: u32, port: u16 }
+}
+
+pub const NOBODY: Addr = Addr.Raw { mac: [0; 6] }
+
+pub fn Addr.same(a: Addr, b: Addr) -> bool {
+    match (a, b) {
+        (.Raw { mac: x }, .Raw { mac: y }) => x == y
+        (.Udp { ip: x, scope: s, .. }, .Udp { ip: y, scope: t, .. }) => x == y && s == t
+        _ => false
+    }
+}
+
+/// "00:00:5e:00:53:01" or "udp:[fe80:0:0:0:aaaa:bbff:fecc:ddee%3]:47111".
+pub fn Addr.text(a: Addr) -> str {
+    let b = std.bytes.Bytes.new()
+    match a {
+        .Raw { mac } => {
+            for i in 0u64..6 {
+                if i > 0 { b.push_byte(':') }
+                b.push_hex(mac[i].to_u64(), 2, .Lower)
+            }
+        }
+        .Udp { ip, scope, port } => {
+            b.push_str("udp:[")
+            for i in 0u64..8 {
+                if i > 0 { b.push_byte(':') }
+                b.push_hex(std.bytes.load_u16_be(ip, 2 * i).to_u64(), 0, .Lower)
+            }
+            b.push_str("%$scope]:$port")
+        }
+    }
+    b.into_str_lossy()
+}
+
+/// One open interface. `fd` -1: none.
+@derive(Copy)
+pub struct Net {
+    pub fd: i32
+    pub index: i32
+    pub udp: bool
+    pub mtu: u32
+    /// The largest ETA packet.
+    pub max_packet: u32
+}
+
+pub fn Net.none(udp: bool) -> Net { Net { fd: -1, index: 0, udp, mtu: 0, max_packet: 0 } }
+
+/// Where HELLO goes: every station, or ff02::1.
+pub fn Net.everyone(n: Net) -> Addr {
+    if !n.udp { return .Raw { mac: [0xFF; 6] } }
+    let ip: [u8; 16] = [0; 16]
+    ip[0] = 0xFF
+    ip[1] = 0x02
+    ip[15] = 0x01
+    .Udp { ip, scope: n.index.to_u32(), port: PORT }
+}
+
+/// The computer's own network interface, a cable's or Wi-Fi.
+pub struct Interface {
+    pub name: str
+    pub wifi: bool
+    pub link: bool
+    pub mtu: u32
+}
+
+/// The `k`-th that has a link: cables, then Wi-Fi.
+pub fn wired_first(l: [Interface], k: u64) -> Option<str> {
+    let left = k
+    for wifi in [false, true] {
+        for i in 0..l.len() {
+            if !l[i].link || l[i].wifi != wifi { continue }
+            if left == 0 { return .Some(l[i].name.clone()) }
+            left -= 1
+        }
+    }
+    .None
+}

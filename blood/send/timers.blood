@@ -1,0 +1,258 @@
+/// What happens by itself: each receiver's timers, the group's, and one turn of the main loop.
+namespace send.session
+
+/// The cycle waits this long for every member's OPEN_OK [SPEC 11.4].
+const GROUP_WAIT: u64 = 300 * MS
+/// A stream of songs sent ahead: between two looks at what is due.
+const SONGS_ROUND: u64 = 4 * MS
+/// No stream: enough for the socket, HELLO, the receivers' replies and new sound.
+const IDLE_TICK: u64 = 20 * MS
+/// Standby: nothing to start, just the socket and the receivers' replies.
+const STANDBY_TICK: u64 = 100 * MS
+
+/// `want`: there is audio to send. The group can be a smaller one afterwards.
+priv fn Sender.member_timers(mut s: Sender, i: u64, now: u64, want: bool) needs { World, Player } fails { Quit } {
+    let alone = s.g.len() == 1
+    match s.g[i].st {
+        .Fault => {
+            if now >= s.g[i].next_hello && !(i == 0 && s.switch_receiver(now)) {
+                s.send_hello(s.g[i].peer)
+                if i == 0 && !s.cfg.receivers {
+                    // is there another [SPEC 11.5]?
+                    s.lost_rounds += 1
+                    if s.lost_rounds >= send.switch.LOOK { s.hello_all() }
+                }
+                s.g[i].next_hello = now + 1000 * MS
+            }
+        }
+        .Ready => s.ready_timers(i, now, want)?
+        .Probing => {
+            if now >= s.g[i].timer {
+                if s.g[i].tries < 3 {
+                    s.g[i].tries += 1
+                    s.send_probe(i, now)
+                } else {
+                    // what a usual link carries, and never more than was proposed [SPEC 8.3]
+                    let usual = if s.net.udp { 1500 - send.net.UDP_HEADERS } else { 1500 }
+                    s.g[i].max_packet = std.num.min(usual, s.g[i].probe_size)
+                    World.line("${s.who(i)}: no PROBE_OK at ${s.g[i].probe_size} bytes; using ${s.g[i].max_packet}")
+                    s.start_open(i, now)?
+                }
+            }
+        }
+        .Opening => {
+            if now >= s.g[i].timer {
+                if s.g[i].tries < 5 {
+                    s.g[i].tries += 1
+                    s.send_open(i, now)
+                } else {
+                    World.line("${s.who(i)}: no OPEN_OK after 5 tries")
+                    if alone { s.trial.failed() }
+                    s.go(i, .Fault)
+                    if s.count_failure(i, false, now) { return }
+                }
+            }
+        }
+        .Closing => {
+            if now >= s.g[i].timer {
+                s.g[i].tries += 1
+                if s.g[i].tries <= 25 {
+                    s.send_close(i, now)
+                } else {
+                    if s.ends() { fail quit(1, "receiver never reported IDLE after CLOSE") }
+                    World.line("${s.who(i)}: never reported IDLE after CLOSE")
+                    s.go(i, .Fault)
+                }
+            }
+        }
+        .Streaming => {
+            if alone && s.streaming { s.first_stream(i, now) }
+        }
+        .Discovering => {}
+    }
+    // a receiver may send none while its DAC opens: T_OPEN ends this state [SPEC 12.3]
+    if s.g[i].st == .Opening { s.g[i].last_status = now }
+    let silent = since(now, s.g[i].last_status) > eta.tuning.STATUS_TIMEOUT_NS
+    if s.songs_streaming() && s.songs_pending() && s.g[i].st == .Streaming && now < s.songs.until() {
+        // it plays what it has stored [SPEC 10.4]; ask once a second
+        if silent && now >= s.g[i].next_hello {
+            s.send_hello(s.g[i].peer)
+            s.g[i].next_hello = now + 1000 * MS
+        }
+        return
+    }
+    if silent && s.g[i].status_armed && s.g[i].answers() {
+        World.line("${s.who(i)}: no STATUS for 500 ms; last packet ${since(now, s.g[i].ew.heard) / MS} ms ago")
+        s.fall(i, .Fault)
+        s.g[i].next_hello = now
+        let _ = s.count_failure(i, false, now)
+    }
+}
+
+priv fn Sender.ready_timers(mut s: Sender, i: u64, now: u64, want: bool) needs { World, Player } fails { Quit } {
+    if i == 0 && s.songs_pending() {
+        // where did the DAC stop? The player goes on from there
+        if s.songs_wait == 0 { s.songs_wait = now }
+        if Player.songs_jump() || since(now, s.songs_wait) > 2000 * MS { s.songs_end(.None) }
+        return
+    }
+    if s.g.len() == 1 {
+        if s.trial is .Want | .Undo { .. } {
+            s.change_settings(i, now)
+            return
+        }
+        if s.path_settings(i, now) { return }
+    }
+    if !want || !s.g[i].pair_ok || now < s.g[i].retry_at || s.sits_out(i) { return }
+    if s.g[i].max_packet == 0 { s.start_probe(i, now) } else { s.start_open(i, now)? }
+}
+
+pub fn Sender.any(s: Sender, st: St) -> bool {
+    for i in 0..s.g.len() {
+        if s.g[i].st == st { return true }
+    }
+    false
+}
+
+/// No cycle runs: is there audio, and is it time to start?
+priv fn Sender.between(mut s: Sender, now: u64) -> bool needs { World, Device, Player } fails { Quit } {
+    let starting = s.any(.Probing) || s.any(.Opening)
+    // answered OPEN; the group hasn't started yet
+    let waiting = s.any(.Streaming)
+    if s.finished && !s.any(.Closing) { fail Quit { code: 0 } }
+    // listed: want_audio() has to look, also when no member takes what is due: the device may be at another rate by now, and the player skips
+    // such a track, or has another
+    let ready = false
+    for i in 0..s.g.len() { ready = ready || (s.g[i].st == .Ready && (s.g[i].pair_ok || s.listed)) }
+    // waiting: they have only just been agreed
+    let held = s.updating() || (s.songs_pending() && !waiting)
+    // starting: a DAC can take a second to open, and the sound is followed meanwhile
+    let want = (ready || starting || waiting) && !s.finished && s.mode != .Standby && !held && s.want_audio(now)?
+    if !want && !starting && !waiting && s.playing && !s.songs_pending() && Player.want().is_none() {
+        // stopped while nothing asks for a stream: standby, or no receiver
+        s.playing = false
+        if s.cfg.driver {
+            s.choose_format()
+            s.check_members()?
+        }
+    }
+    // another track, rate or cycle since OPEN: close, and open again for it
+    for i in 0..s.g.len() {
+        if !(s.g[i].st is .Streaming | .Opening) { continue }
+        if s.g[i].fmt == s.cfg.fmt && s.g[i].rate == s.cfg.rate && s.cycle == s.next_cycle() { continue }
+        s.close(i, now)
+        waiting = false
+        s.first_ok = 0
+    }
+    // the cycle starts once every member asked has answered OPEN, or after GROUP_WAIT
+    if waiting && !want {
+        s.stop_group(now, true)
+    } else if waiting && (!starting || since(now, s.first_ok) > GROUP_WAIT) {
+        s.start_group(now)
+    }
+    want
+}
+
+/// Each follower gets the leader's lag to hold [SPEC 10.3].
+priv fn Sender.sync(mut s: Sender, now: u64) needs { World, Player } {
+    s.next_sync = now + 100 * MS
+    let fresh = false
+    let lag: i32 = 0
+    if s.leader is .Some(l) {
+        fresh = s.g[l].have_lag && since(now, s.g[l].lag_at) < 500 * MS
+        lag = s.g[l].lag_ns
+    }
+    if s.grown_at != 0 && since(now, s.grown_at) >= GROW_HOLD { s.grown_at = 0 }
+    if s.grown_at != 0 {
+        fresh = true
+        lag = s.hold_ns
+    }
+    if fresh {
+        for i in 0..s.g.len() {
+            if s.leader != .Some(i) && s.g[i].st == .Streaming { s.send_sync(i, lag) }
+        }
+    }
+    s.watch_sync(lag, fresh, now)
+}
+
+priv fn Sender.timers(mut s: Sender, now: u64) needs { World, Device, Player, Board } fails { Quit } {
+    s.gone_tick(now)
+    if s.songs_pending() { Player.songs_heard(s.songs.playing(now), since(now, s.songs.t.heard) > 1000 * MS) }
+    if s.g[0].st != .Ready { s.songs_wait = 0 }
+    if s.if_auto { s.auto_interface(now) }
+    Board.take(mut s.asked)
+    s.update_tick(now)
+    s.switch_tick(now)
+    // one HELLO to all serves every member still looking
+    if s.any(.Discovering) && now >= s.next_hello && !(s.g[0].st == .Discovering && s.switch_receiver(now)) {
+        s.hello_all()
+        s.next_hello = now + 1000 * MS
+    }
+    let want = false
+    if s.streaming {
+        s.report(now)
+        // members that come back join the running stream
+        want = s.keep_streaming(now)?
+    } else {
+        want = s.between(now)?
+    }
+    let i: u64 = 0
+    while i < s.g.len() {
+        s.member_timers(i, now, want && !s.finished)?
+        i += 1
+    }
+    if s.streaming && s.g.len() > 1 && s.leader is .Some(l) && s.group_buffer_us() > s.level_us + send.switch.GROW_MIN_US { s.grow(l, now) }
+    if s.streaming && s.g.len() > 1 && now >= s.next_sync { s.sync(now) }
+    if now >= s.next_publish {
+        s.publish(now)
+        s.next_publish = now + 200 * MS
+    }
+    s.do_asked(now)
+    if s.give_up != 0 && now > s.give_up { fail quit(1, "gave up: stream never finished") }
+}
+
+/// How long until the next turn is due, and whether that may be a little early: nothing is sent on time then.
+@derive(Copy)
+pub struct Turn {
+    pub after: u64
+    pub idle: bool
+}
+
+/// A cycle. Of songs sent ahead there is none, and nothing to spin for: the receiver's DAC keeps the time.
+priv fn Sender.round_ns(s: Sender) -> u64 { if s.songs_streaming() { SONGS_ROUND } else { s.cycle_us().to_u64() * 1000 } }
+
+/// The audio that is due, the packets that wait, and the timers.
+pub fn Sender.turn(mut s: Sender, mut packet: [u8], now: u64) -> Turn needs { World, Device, Player, Board } fails { Quit } {
+    let round = s.round_ns()
+    if s.songs_streaming() { s.songs_send(now) } else if s.streaming { s.send_cycle(now) }
+    let src = send.net.NOBODY
+    while s.net.fd >= 0 {
+        match World.recv(s.net, mut src, mut packet) {
+            .Nothing => break
+            .Packet { len } => s.on_packet(packet[..len], src, now)?
+            .Failed { errno } => {
+                World.line("eta-send: receive failed: ${World.errno(errno)}")
+                if !s.if_auto { fail quit(1, "network interface gone; restart with --iface <current interface>") }
+                s.interface_gone(now)
+            }
+        }
+    }
+    if s.stop && !s.streaming && !s.any(.Closing) { fail quit(0, "stopped") }
+    s.timers(now)?
+    // no stream opening, playing or closing: sleep, don't spin. New sound waits at most a tick
+    let busy = s.streaming || s.any(.Probing) || s.any(.Opening) || s.any(.Streaming) || s.any(.Closing)
+    if s.songs_streaming() { return .{ after: SONGS_ROUND, idle: true } }
+    if busy || s.mode == .Priority { return .{ after: round, idle: false } }
+    .{ after: if s.updating() { MS } else if s.mode == .Standby { STANDBY_TICK } else { IDLE_TICK }, idle: true }
+}
+
+/// When the cycle that woke at `now` was due `deadline`: a cycle late or more, it skips, and never bursts. One that woke a little early, which
+/// only an idle one does, counts from less than a cycle before `now`: the difference wraps, as in C.
+@overflow(wrap)
+pub fn Sender.catch_up(mut s: Sender, deadline: u64, now: u64) -> u64 {
+    let cycle = s.round_ns()
+    let late = now - deadline
+    if late < cycle { return deadline }
+    if s.streaming && !s.songs.on { s.late_cycles += 1 }
+    deadline + late / cycle * cycle
+}

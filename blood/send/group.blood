@@ -1,0 +1,270 @@
+/// The group [SPEC 11.4]: one source, one cycle and one clock for all its members, and the streams that begin and end with them.
+namespace send.session
+
+const TARGET_US: u32 = 50_000
+
+/// The clock follows the first member in the user's order that streams.
+priv fn Sender.pick_leader(s: Sender) -> Option<u64> {
+    for i in 0..s.g.len() {
+        if s.g[i].st == .Streaming { return .Some(i) }
+    }
+    .None
+}
+
+/// The smallest level every paired receiver can do.
+pub fn Sender.group_min_us(s: Sender) -> u32 {
+    let us: u32 = 0
+    for i in 0..s.g.len() {
+        if s.g[i].paired { us = std.num.max(us, s.g[i].buffer_min_us) }
+    }
+    if us != 0 { us } else { eta.tuning.BUFFER_MIN_MS * 1000 }
+}
+
+pub fn Member.asks_us(m: Member) -> u32 { if m.buffer_us != 0 { m.buffer_us } else { TARGET_US } }
+
+/// The leader holds the largest level any member asked for; at least GROUP_WIFI_US for a group on Wi-Fi [SPEC 11.8]. One that joined by itself
+/// counts while it plays.
+pub fn Sender.group_buffer_us(s: Sender) -> u32 {
+    let us: u32 = 0
+    let n: u64 = 0
+    for i in 0..s.g.len() {
+        let m = s.g[i]
+        let plays = m.st == .Streaming
+        if m.paired && (!m.aut || plays) { us = std.num.max(us, m.asks_us()) }
+        if plays { n += 1 }
+    }
+    if us == 0 { us = TARGET_US }
+    if s.wifi && n > 1 { std.num.max(us, send.switch.GROUP_WIFI_US) } else { us }
+}
+
+/// To the clock. A stream's buffer never shrinks while it plays [SPEC 11.8].
+pub fn Sender.set_level(mut s: Sender) {
+    let us = s.group_buffer_us()
+    if s.streaming && s.g.len() > 1 { us = std.num.max(us, s.level_us) }
+    s.clk.set_target_us(us)
+}
+
+priv fn lists(c: [eta.format.Cap], f: eta.proto.Format, rate: u32) -> bool {
+    for x in c {
+        if x.format == f && x.rate == rate { return true }
+    }
+    false
+}
+
+pub fn Member.takes(m: Member, f: eta.proto.Format, rate: u32) -> bool { lists(m.caps, f, rate) && !lists(m.refused, f, rate) }
+
+/// The formats every member with a DAC lists: a group plays one stream format. One that joined by itself never lowers the quality [SPEC 11.8]:
+/// it counts only when no other is left.
+pub fn Sender.group_caps(mut s: Sender) needs { Player } {
+    let all: Vec<eta.format.Cap> = Vec.with_capacity(CAPS_MAX)
+    let first = true
+    let chosen = false
+    for aut in [false, true] {
+        if chosen { break }
+        for i in 0..s.g.len() {
+            let m = s.g[i]
+            if !m.paired || m.caps.is_empty() || m.aut != aut { continue }
+            chosen = true
+            if first {
+                for c in m.caps { all.push(c) }
+                first = false
+            } else {
+                all.retain { x => lists(m.caps, x.format, x.rate) }
+            }
+        }
+    }
+    s.listed = !all.is_empty()
+    // one that nobody's DAC opens with is no choice before a CAPS [SPEC 9.1]
+    all.retain { x => s.anyone_takes(x) }
+    if all != s.caps {
+        s.caps = all
+        // another DAC may take DSD, or not
+        Player.dsd_changed()
+    }
+}
+
+priv fn Sender.anyone_takes(s: Sender, x: eta.format.Cap) -> bool {
+    for i in 0..s.g.len() {
+        if s.g[i].paired && s.g[i].takes(x.format, x.rate) { return true }
+    }
+    false
+}
+
+/// The device's format; [[Sender.device_read]] goes by the last look.
+pub fn Sender.device_format(mut s: Sender) -> DeviceFormat needs { Device } {
+    let d = Device.format()
+    s.drv_rate = if d.known { d.rate } else { 0 }
+    d
+}
+
+/// What the device plays, into gbuf for the stream at cfg.rate: silence while it plays at another rate, until the stream is opened anew.
+pub fn Sender.device_read(mut s: Sender, frames: u32, owed: u32) needs { Device } {
+    let n = frames.to_u64() * s.bpf
+    if s.drv_rate != s.cfg.rate {
+        std.slice.fill(mut s.gbuf[..n], 0)
+        return
+    }
+    Device.read(s.cfg.fmt, mut s.shape, mut s.gbuf, frames, owed)
+}
+
+/// The next stream is new audio: it takes the receiver.
+pub fn Sender.unyield_all(mut s: Sender) {
+    for i in 0..s.g.len() { s.g[i].yielded = false }
+}
+
+pub fn Sender.start_probe(mut s: Sender, i: u64, now: u64) needs { World } {
+    let sz = std.num.min(s.net.max_packet, s.g[i].caps_max_packet)
+    if s.cfg.max_packet != 0 { sz = std.num.min(sz, s.cfg.max_packet) }
+    // the receiver's MAX_PACKET is input: 24 would divide by zero
+    s.g[i].probe_size = std.num.clamp(sz, eta.proto.MIN_PACKET.to_u32(), eta.proto.MAX_PACKET.to_u32())
+    s.g[i].tries = 1
+    s.go(i, .Probing)
+    s.send_probe(i, now)
+}
+
+pub fn Sender.start_open(mut s: Sender, i: u64, now: u64) needs { World } fails { Quit } {
+    let payload = s.g[i].max_packet.to_u64() - eta.proto.AUDIO_HEADER
+    s.cycle = s.cycle_us()
+    let ppc = eta.timeline.packets_per_cycle(s.cfg.rate, s.bpf, payload, s.cycle)
+    if ppc < 1 || ppc > PACKETS { fail quit(1, "rate too high for this packet size (more than 255 packets per cycle)") }
+    s.g[i].ppc = ppc.to_u32()
+    s.g[i].cap_frames = (payload / s.bpf).to_u32()
+    s.g[i].rate = s.cfg.rate
+    s.g[i].fmt = s.cfg.fmt
+    s.g[i].gen = s.next_gen
+    s.next_gen = s.next_gen.wrapping_add(1)
+    s.g[i].tries = 1
+    s.go(i, .Opening)
+    s.send_open(i, now)
+}
+
+/// Frames in so many microseconds.
+priv fn frames_in(rate: u32, us: u32) -> u64 { rate.to_u64() * us.to_u64() / 1_000_000 }
+
+/// A lap of the clock. Never none: catching up with the time would not end then (2.8.1's doesn't, at 1 to 3 Hz).
+pub fn lap_frames(rate: u32) -> u32 { std.num.max((rate.to_u64() * eta.tuning.MAC_RING_MS.to_u64() / 1000).to_u32(), 1) }
+
+/// The cycle starts: every member that has answered OPEN starts at group position 0.
+pub fn Sender.start_group(mut s: Sender, now: u64) {
+    s.pos = 0
+    // no stream yet: it begins at the first frame, with crossfeed as it is set then
+    s.shape.begin(0)
+    s.sent_ns = now
+    s.clk = eta.clock.Clock.new(s.cfg.rate, s.saved_ppb, s.saved_integral)
+    s.cur = eta.timeline.Lap.start(now, lap_frames(s.cfg.rate), s.cfg.rate, .{ numer: 1, denom: 1 })
+    s.cur_ppb = s.clk.ppb
+    s.next = s.cur
+    s.next.advance(s.cur_ppb)
+    s.next_report = now + 1000 * MS
+    s.streaming = true
+    s.first_ok = 0
+    s.leader = s.pick_leader()
+    for i in 0..s.g.len() {
+        if s.g[i].st == .Streaming { s.g[i].base = 0 }
+        s.g[i].w.anew()
+    }
+    s.grown_at = 0
+    s.level_us = s.group_buffer_us()
+    // the leader starts at its own level: a larger one begins as silence, before the first sound
+    let own = if s.leader is .Some(l) { s.g[l].asks_us() } else { TARGET_US }
+    s.lead = if s.g.len() > 1 && s.level_us > own + send.switch.GROW_MIN_US { frames_in(s.cfg.rate, s.level_us) } else { 0 }
+    s.set_level()
+}
+
+priv fn Member.begin_stream(mut m: Member, base: u64, now: u64) {
+    m.seq = 0
+    m.base = base
+    m.underruns_seen = 0
+    m.busy_said = false
+    m.last_error = ""
+    // we hold the receiver again
+    m.yielded = false
+    m.have_lag = false
+    m.join_at = now
+}
+
+/// OPEN_OK: the member's stream starts at the group's present. `ahead`: the frames it lets us send ahead, or 0.
+pub fn Sender.member_streams(mut s: Sender, i: u64, ahead: u32, now: u64) needs { World, Player } {
+    let alone = s.g.len() == 1
+    if s.g[i].id is .Some(id) {
+        if s.known.touch(id, alone) { s.save_known("known") }
+        // chosen again, else it wouldn't play
+        if s.out.drop(id) { s.save_known("taken_out") }
+        let _ = s.failed.drop(id)
+    }
+    let who = s.who(i)
+    let base = s.pos + s.lead
+    s.g[i].begin_stream(base, now)
+    let m = s.g[i]
+    World.line("$who: streaming generation ${m.gen}: ${m.ppc} packets/cycle, max_packet ${m.max_packet}${if s.streaming { ", joining the group" } else { "" }}")
+    if s.streaming { World.line("$who: joining the group at frame $base") }
+    s.go(i, .Streaming)
+    if !s.streaming && s.first_ok == 0 { s.first_ok = now }
+    let grant = std.num.min(ahead, s.ahead_ask)
+    // a new stream, a group's too: live, unless it is opened as one of songs here
+    if alone || !s.streaming { s.songs.on = false }
+    if !s.ahead && grant == 0 && !s.songs.on { s.songs.free() }
+    if alone && grant != 0 {
+        s.songs.open(.{ gen: s.g[i].gen, phys: s.pfmt, wire: s.cfg.fmt, rate: s.cfg.rate, cap: s.g[i].cap_frames, grant }, now)
+        s.songs_wait = 0
+        Player.songs_begin(s.pfmt, s.cfg.rate)
+        World.line("eta-send: songs ahead: up to ${send.text.fixed(grant.to_f64() / s.cfg.rate.to_f64(), 0)} s stored at the receiver")
+    }
+    if s.g[i].aut && !s.g[i].told {
+        s.g[i].told = true
+        let us = s.group_buffer_us()
+        let grows = us > s.level_us.saturating_add(send.switch.GROW_MIN_US)
+        let name = send.text.cut(s.g[i].name, 41)
+        s.say(now, if grows { "$name joined; the buffer is ${ms(us)} ms until a pause" } else { "$name joined" })
+    }
+}
+
+/// Microseconds as a log line and the status say them, in ms.
+priv fn ms(us: u32) -> str { send.text.short(us.to_f64() / 1000.0) }
+
+priv fn Sender.save_clock(mut s: Sender) {
+    if s.songs_streaming() { return }
+    let (ppb, integral) = s.clk.saved()
+    s.saved_ppb = ppb
+    s.saved_integral = integral
+}
+
+/// Stops the cycle, keeping the clock's offset for the next stream. `close`: CLOSE to every member that streams.
+pub fn Sender.stop_group(mut s: Sender, now: u64, close: bool) needs { World } {
+    if s.streaming { s.save_clock() }
+    s.streaming = false
+    s.first_ok = 0
+    s.leader = .None
+    for i in 0..s.g.len() {
+        if s.g[i].st != .Streaming { continue }
+        if close { s.close(i, now) } else { s.go(i, .Ready) }
+    }
+}
+
+/// One member leaves the stream (an error, a lost link, a restart); the others play on. Its next OPEN goes on with the same audio, so without
+/// TAKEOVER: who has the receiver by then keeps it [SPEC 11].
+pub fn Sender.member_stop(mut s: Sender, i: u64, next: St) needs { World } {
+    s.g[i].yielded = true
+    s.go(i, next)
+    if !s.streaming { return }
+    match s.pick_leader() {
+        // nobody left to play to
+        .None => {
+            s.save_clock()
+            s.streaming = false
+            s.leader = .None
+        }
+        .Some(l) => {
+            if s.leader == .Some(l) { return }
+            World.line("eta-send: ${if s.g[l].name != "" { s.g[l].name.clone() } else { "the next receiver" }} now leads the group's clock")
+            s.leader = .Some(l)
+            s.grown_at = 0
+            s.set_level()
+        }
+    }
+}
+
+/// It streams: it stops; else it just changes its state.
+pub fn Sender.fall(mut s: Sender, i: u64, next: St) needs { World } {
+    if s.g[i].st == .Streaming { s.member_stop(i, next) } else { s.go(i, next) }
+}
