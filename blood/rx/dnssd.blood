@@ -1,0 +1,63 @@
+/// The announcement on the network [SPEC 2.6]: _eta._udp, under our NAME, on the configured interface, through Avahi. Without its library the
+/// receiver works, and says once that it isn't announcing. The helper thread only.
+namespace rx
+
+shareable extern service Avahi {
+    fn load() -> i32 = "etarx_dnssd_load"
+    fn register(@ptr interface: [u8], index: u32, @ptr name: [u8], port: u16, txt: [u8]) -> i32 = "etarx_dnssd_register"
+    fn poll(mut error: i32) -> i32 = "etarx_dnssd_poll"
+    fn stop() -> () = "etarx_dnssd_stop"
+}
+
+const UDP_PORT: u16 = 47111
+/// After an error (avahi-daemon restarting, say).
+const ANNOUNCE_AGAIN_NS: u64 = 10_000 * MS
+/// A DNS label, bytes.
+const LABEL_MAX: u64 = 63
+/// kDNSServiceErr_ServiceNotRunning
+const NOT_RUNNING: i32 = -65563
+
+pub struct Announcer {
+    /// `.None`: not looked for yet.
+    priv library: Option<bool>
+    priv registered: bool
+    /// After an error: not before then.
+    priv again: u64
+    /// Said last; 0: none.
+    priv error: i32
+}
+
+pub fn Announcer.new() -> Announcer { Announcer { library: .None, registered: false, again: 0, error: 0 } }
+
+/// Announces, if that isn't done, and hears what the daemon says. `id`: our DEVICE_ID.
+pub fn Announcer.step(mut a: Announcer, name: str, interface: str, id: [u8; 16], udp: bool) needs { Avahi, Linux, Time, std.sys.Stdio } {
+    let there = a.library ?? Avahi.load() != 0
+    if a.library.is_none() && !there { log("no DNS-SD library (libdns_sd.so.1 from Avahi's compat package): not announcing on the network") }
+    a.library = .Some(there)
+    if !there { return }
+    if !a.registered && Time.mono() >= a.again {
+        let txt: Vec<u8> = []
+        for s in ["txtvers=1", "id=${std.enc.hex_str(id)}", "v=1", "udp=${if udp { "1" } else { "0" }}", "raw=1"] {
+            txt.push(s.len().to_u8())
+            for b in std.bytes.of_str(s) { txt.push(b) }
+        }
+        a.registered = true
+        let e = Avahi.register(zero_ended(interface), interface_index(interface), zero_ended(cut(name, LABEL_MAX)), UDP_PORT, txt)
+        if e != 0 { a.failed(e, "register") }
+    }
+    let e: i32 = 0
+    match Avahi.poll(mut e) {
+        1 => a.error = 0
+        -1 => a.failed(e, "daemon connection")
+        -2 => a.failed(e, "registration")
+        _ => {}
+    }
+}
+
+priv fn Announcer.failed(mut a: Announcer, e: i32, what: str) needs { Avahi, Time, std.sys.Stdio } {
+    Avahi.stop()
+    a.registered = false
+    a.again = Time.mono().wrapping_add(ANNOUNCE_AGAIN_NS)
+    if e != a.error { log("DNS-SD: $what failed (error $e)${if e == NOT_RUNNING { ": is avahi-daemon running?" } else { "" }}; retrying every 10 s") }
+    a.error = e
+}

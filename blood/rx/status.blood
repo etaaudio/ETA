@@ -1,0 +1,387 @@
+/// The status socket (docs/status-socket.md): one command line in, one line of JSON out, then it closes. Served by the helper between its other
+/// work, so it never waits long for a client.
+namespace rx
+
+/// The largest command and reply.
+const COMMAND_MAX: u64 = 319
+const REPLY_MAX: u64 = 8191
+/// A slow client can't hold up the helper for longer.
+const CLIENT_NS: u64 = 100 * MS
+
+// ---- JSON ----
+
+/// As a JSON string, 159 bytes of it at most. Names come from the network, a device or the config: control characters and what isn't text
+/// become `?`, so the JSON is always valid.
+priv fn quote(mut o: str, s: str) {
+    let b = std.bytes.of_str(s)
+    let n: u64 = 1
+    let at: u64 = 0
+    o.push("\"")
+    while at < b.len() && n + 3 < 160 {
+        let c = b[at]
+        let k = if c >= 0x80 { eta.proto.utf8_len(b, at) } else { 1 }
+        if c == '"' || c == '\\' {
+            o.push("\\")
+            o.push(s[at..at + 1])
+            n += 2
+        } else if c >= 0x20 && c != 0x7F && (c < 0x80 || (k != 0 && n + k + 2 < 160)) {
+            o.push(s[at..at + k])
+            n += k
+            at += k
+            continue
+        } else {
+            o.push("?")
+            n += 1
+        }
+        at += 1
+    }
+    o.push("\"")
+}
+
+priv fn quoted(s: str) -> str {
+    let o = ""
+    quote(mut o, s)
+    o
+}
+
+/// `null` for a name that isn't known.
+priv fn name_or_null(s: str) -> str { if s.is_empty() { "null" } else { quoted(s) } }
+
+/// C's "%.<n>f".
+priv fn fixed(v: f64, decimals: u8) -> str {
+    let s = ""
+    std.text.push_f64_ties_even(mut s, v, if decimals > 18 { 18 } else { decimals })
+    s
+}
+
+priv fn format_name(f: eta.proto.Format) -> str {
+    match f { .S16 => "S16_LE", .S24Packed => "S24_3LE", .S24 => "S24_LE", .S32 => "S32_LE", .DsdBe => "DSD_U32_BE", .DsdLe => "DSD_U32_LE" }
+}
+
+priv fn histo_json(g: eta.histo.Histo) -> str {
+    let h = g.snapshot()
+    let s = h.summary()
+    "{\"p50\":${s.p50},\"p99\":${s.p99},\"p999\":${s.p999},\"max\":${s.max},\"count\":${h.n}}"
+}
+
+/// Who a peer is: "id" is its DEVICE_ID if known, else its address, as before revision 1.3; "address" is where it was last heard; "mac" is that
+/// on raw Ethernet, else "".
+priv fn peer_json(a: Addr, id: Option<[u8; 16]>) -> str needs { Linux } {
+    let at = a.id()
+    "\"id\":\"${peer_name(a, id)}\",\"address\":\"$at\",\"mac\":\"${if a.is_udp() { "" } else { at }}\""
+}
+
+/// The active sender's DEVICE_ID.
+priv fn Helper.active_id(h: Helper) -> Option<[u8; 16]> { h.peers.list[h.peers.by_addr(h.peer)?].id }
+
+/// Which place of the test signal plays.
+priv fn play_json(p: Playing, v: Verify, checks: bool) -> str {
+    let signal = if checks && v.signal is .Some(g) { fixed(p.pos - v.first.to_f64() + g.start.to_f64(), 3) } else { "null" }
+    "{\"raw_ns\":${p.raw_ns},\"pos\":${fixed(p.pos, 3)},\"signal\":$signal}"
+}
+
+/// Revision 1.10: one DAC in use.
+priv fn Helper.dac_json(h: Helper, rx: Rx, d: u64, s: Snap, c: Cfg) -> str {
+    let on = h.state == .Streaming && s.cfg_seq == c.seq && c.has_dac(d)
+    let k = s.dac[d]
+    let doing = if h.state != .Streaming {
+        "idle"
+    } else if h.away >> d.to_u8() & 1 != 0 {
+        "unplugged or in use: the leader plays alone"
+    } else if !on {
+        "format not shared: the leader plays alone"
+    } else if k.running {
+        "playing"
+    } else {
+        "starting"
+    }
+    let o = "{\"id\":${quoted(h.dacs[d])},\"leader\":${d == 0},\"state\":\"$doing\",\"latency_us\":${rx.latency[d].load(.Relaxed) / 1000}"
+    if d != 0 {
+        let error = if on && k.error_ns is .Some(ns) { "$ns" } else { "null" }
+        o.push(",\"error_ns\":$error,\"slips\":${k.slips},\"drops\":${k.drops},\"repeats\":${k.repeats},\"drift_ppm\":${fixed(k.drift_ppm, 1)}")
+        o.push(",\"underruns\":${k.underruns},\"restarts\":${k.restarts}")
+    }
+    if rx.sink == .Sim && on && k.running { o.push(",\"sim_play\":${play_json(k.playing, s.verify, rx.verify)}") }
+    o.push("}")
+    o
+}
+
+priv fn Helper.stream_json(h: Helper, s: Snap, c: Cfg) -> str {
+    let buffered = s.delay.saturating_add(std.num.max(s.ring_level, 0)).to_f64() * 1000.0
+    let ms = if c.rate != 0 { buffered / c.rate.to_f64() } else { 0.0 }
+    let o = "{\"generation\":${c.gen},\"format\":\"${format_name(c.format)}\",\"rate\":${c.rate},\"max_packet\":${h.sending.max_packet}"
+    o.push(",\"packets_per_cycle\":${h.sending.packets},\"cycle_us\":${h.sending.cycle_us},\"played_pos\":${s.committed.wrapping_sub(s.delay.to_u64())}")
+    o.push(",\"committed_pos\":${s.committed},\"output_delay_frames\":${s.delay},\"ring_level_frames\":${s.ring_level}")
+    o.push(",\"buffered_ms\":${fixed(ms, 2)},\"output_running\":${s.running}}")
+    o
+}
+
+priv fn Helper.status_json(h: Helper, rx: Rx) -> str needs { Works } {
+    let s = get_snap(rx)
+    let c = get_cfg(rx)
+    let streams = h.state == .Streaming
+    let paired = !h.peers.list.is_empty()
+    let up = Time.mono().wrapping_sub(h.start).to_f64() * 1e-9
+    let o = "{\"ok\":true,\"version\":1,\"role\":\"receiver\",\"uptime_s\":${fixed(up, 1)},\"state\":\"${h.state.name()}\""
+    o.push(",\"buffer_ms\":${ms_text(rx.buffer_us.load(.Relaxed))},\"buffer_min_ms\":${ms_text(smallest_us(rx))},\"name\":${quoted(h.setup.name)}")
+    o.push(",\"mode\":\"${h.setup.mode}\",\"realtime\":${rx.busy},\"realtime_reason\":${quoted(h.setup.busy_reason)},\"interface\":${quoted(h.setup.interface)}")
+    let binding = if !paired { "null" } else if h.peer.is_udp() { "\"udp\"" } else { "\"raw\"" }
+    o.push(",\"mtu\":${Wire.mtu()},\"udp\":${Wire.udp()},\"net_collect\":${Linux.collects() != 0},\"binding\":$binding,\"peer\":")
+    o.push(if paired { "{${peer_json(h.peer, h.active_id())},\"name\":${name_or_null(h.peer_name)}}" } else { "null" })
+    // every paired sender; "peer" is the active one
+    o.push(",\"senders\":[")
+    for i in 0..h.peers.list.len() {
+        let p = h.peers.list[i]
+        o.push("${if i == 0 { "" } else { "," }}{${peer_json(p.addr, p.id)},\"name\":${name_or_null(p.name)},\"active\":${p.addr.same(h.peer)}}")
+    }
+    let output = if rx.sink == .Sim { "simulated" } else if rx.usb.direct.load(.Relaxed) { "usb" } else { "alsa" }
+    o.push("],\"dac\":{\"name\":${name_or_null(h.dac_name)},\"output\":\"$output\",\"usb_bad\":${rx.usb.bad.load(.Relaxed)}},\"dacs\":[")
+    for d in 0..h.dacs.len() { o.push("${if d == 0 { "" } else { "," }}${h.dac_json(rx, d, s, c)}") }
+    o.push("],\"stream\":${if streams && s.cfg_seq == c.seq { h.stream_json(s, c) } else { "null" }}")
+    // revision 1.9 [SPEC 10.3]
+    if streams && s.lag_ns is .Some(lag) {
+        o.push(",\"sync\":{\"role\":\"${if c.target.is_some() { "follower" } else { "leader" }}\",\"lag_ns\":$lag,\"slips\":${s.slips},\"target_ns\":")
+        o.push(if c.target is .Some(ns) { "$ns,\"error_ns\":${lag.wrapping_sub(ns)},\"can_follow\":${!s.cant_follow}}" } else { "null,\"error_ns\":null}" })
+    } else {
+        o.push(",\"sync\":null")
+    }
+    // CI's sync check: which place of the test signal plays at a CLOCK_MONOTONIC_RAW time
+    if rx.sink == .Sim && s.dac[0].playing.raw_ns != 0 { o.push(",\"sim_play\":${play_json(s.dac[0].playing, s.verify, rx.verify)}") }
+    o.push(",\"net\":{\"packets_per_s\":${fixed(h.packets_per_s, 1)},\"bytes_per_s\":${fixed(h.bytes_per_s, 1)}}")
+    let k = s.counters
+    o.push(",\"counters\":{\"packets\":${s.packets},\"bytes\":${s.bytes},\"gaps\":${k.gaps},\"late\":${k.late},\"too_far\":${k.far},\"underruns\":${k.underruns}")
+    o.push(",\"sw_timestamps\":${k.software_stamps},\"wrong_generation\":${k.wrong_gen},\"missing_cycles\":${s.missing_cycles}}")
+    let x = s.drops
+    o.push(",\"drops\":{\"stranger\":${x.stranger},\"no_stream\":${x.closed},\"bad_header\":${x.header},\"short\":${x.short}}")
+    o.push(",\"arrival_us\":${histo_json(rx.arrival)},\"write_us\":${histo_json(rx.write)},\"verify\":")
+    let v = s.verify
+    let synced = v.signal.is_some()
+    o.push(if rx.verify { "{\"synced\":$synced,\"checked\":${v.checked},\"mismatches\":${v.mismatches},\"missing\":${v.missing}}" } else { "null" })
+    o.push("}\n")
+    o
+}
+
+priv fn Helper.peers_json(h: Helper) -> str needs { Works } {
+    let now = Time.mono()
+    let o = "{\"ok\":true,\"paired\":"
+    o.push(if h.peers.list.is_empty() { "null" } else { "{${peer_json(h.peer, h.active_id())},\"name\":${quoted(h.peer_name)}}" })
+    o.push(",\"paired_all\":[")
+    for i in 0..h.peers.list.len() {
+        let p = h.peers.list[i]
+        o.push("${if i == 0 { "" } else { "," }}{${peer_json(p.addr, p.id)},\"name\":${quoted(p.name)},\"active\":${p.addr.same(h.peer)}}")
+    }
+    o.push("],\"max_paired\":$MAX_PEERS,\"seen\":[")
+    let first = true
+    for s in h.seen {
+        let ago = now.wrapping_sub(s.last)
+        if ago > HEARD_NS { continue }
+        let is = if h.peers.by_hello(s.addr, s.id).is_some() { "paired" } else if h.peers.list.len() == MAX_PEERS { "refused" } else { "available" }
+        o.push("${if first { "" } else { "," }}{${peer_json(s.addr, s.id)},\"name\":${quoted(s.name)},\"detail\":\"\",\"status\":\"$is\"")
+        o.push(",\"last_seen_s\":${fixed(ago.to_f64() * 1e-9, 1)}}")
+        first = false
+    }
+    o.push("]}\n")
+    o
+}
+
+/// Which DAC in use this device is, 0 the leader: by its id, by its card's number, or by its card's name without DEV.
+pub fn Helper.dac_of(h: Helper, o: Output) -> Option<u64> {
+    let card = "hw:${o.card}"
+    h.dacs.find_index { d => d == o.id || d == card || o.id.starts_with("$d,") }
+}
+
+priv fn Helper.outputs_json(h: Helper, rx: Rx) -> str needs { Alsa, Linux } {
+    let o = "{\"ok\":true,\"current\":${quoted(h.dacs[0])},\"in_use\":["
+    for d in 0..h.dacs.len() { o.push("${if d == 0 { "" } else { "," }}${quoted(h.dacs[d])}") }
+    o.push("],\"dac\":${name_or_null(h.dac_name)},\"outputs\":[")
+    let first = true
+    for x in h.outputs(rx, 16) {
+        let d = h.dac_of(x)
+        let latency = if d is .Some(i) { rx.latency[i].load(.Relaxed) } else { h.setup.dac_latency_ns }
+        o.push("${if first { "" } else { "," }}{\"id\":${quoted(x.id)},\"name\":${quoted(x.name)},\"card\":${x.card}")
+        o.push(",\"current\":${d.is_some()},\"leader\":${d == .Some(0)},\"latency_us\":${latency / 1000}}")
+        first = false
+    }
+    o.push("]}\n")
+    o
+}
+
+// ---- commands ----
+
+const OK: str = "{\"ok\":true}\n"
+
+priv fn refused(why: str) -> str { "{\"ok\":false,\"error\":\"$why\"}\n" }
+priv fn answer(wrong: Option<str>) -> str { if wrong is .Some(why) { refused(why) } else { OK.clone() } }
+
+/// What follows "<command> ", if that is the command.
+priv fn after(line: str, command: str) -> Option<str> { if line.starts_with(command) { .Some(line[command.len()..].clone()) } else { .None } }
+
+/// The reply to one line.
+pub fn Helper.command(mut h: Helper, rx: Rx, line: str) -> str needs { Works } {
+    if after(line, "latency ") is .Some(a) { return h.set_latency(rx, a) }
+    if after(line, "buffer ") is .Some(a) {
+        let .Some(us) = eta.proto.buffer_parse(a) else { return refused("buffer must be 10..500 ms, or 1 to 10 in busy mode (1.5)") }
+        return answer(h.apply_buffer(rx, us))
+    }
+    if after(line, "output ") is .Some(a) { return h.switch_output(rx, a) }
+    if after(line, "unpair ") is .Some(a) { return h.unpair(rx, a) }
+    if after(line, "pair ") is .Some(a) { return h.pair_seen(rx, a) }
+    match line {
+        "outputs" => h.outputs_json(rx)
+        "status" => h.status_json(rx)
+        "peers" => h.peers_json()
+        "unpair" => h.unpair_all(rx)
+        _ => refused("unknown command")
+    }
+}
+
+priv fn Helper.switch_output(mut h: Helper, rx: Rx, line: str) -> str needs { Works } {
+    let ids = device_ids(line) ?? []
+    if ids.is_empty() { return refused("1 to 4 outputs, space-separated") }
+    if rx.sink == .Sim { return refused("simulated DACs (--no-alsa): set sim_ppm instead") }
+    if h.apply_output(rx, ids) is .Some(why) { return refused(why) }
+    if h.caps.is_empty() { refused("switched; the device is busy or offers no usable format (retrying every second)") } else { OK.clone() }
+}
+
+/// Revision 1.10: `latency <id> <us>`, one DAC's latency past its driver, instead of dac_latency_us. It is saved. A follower DAC plays its
+/// difference to the leader early; the leader's goes into group sync.
+priv fn Helper.set_latency(mut h: Helper, rx: Rx, line: str) -> str needs { Works } {
+    let sp = std.bytes.find_byte(line, 0, line.len(), ' ')
+    if sp == 0 || sp >= 64 || sp == line.len() { return refused("usage: latency <id> <us>") }
+    let id = line[..sp].clone()
+    let text = line[sp + 1..].clone()
+    let (us, end) = whole(text)
+    if end == 0 || end != text.len() || us < -100_000 || us > 100_000 { return refused("latency must be -100000..100000 us") }
+    let at = h.latencies.find_index { l => l.id == id }
+    if at is .Some(i) {
+        h.latencies[i].us = us.to_i32()
+    } else {
+        if h.latencies.len() == LATENCIES { return refused("at most 16 latencies kept") }
+        h.latencies.push(.{ id: id.clone(), us: us.to_i32() })
+    }
+    let all = ""
+    for l in h.latencies { all.push("${l.id} ${l.us}\n") }
+    if (try eta.disk.save(h.path("latency"), all)).is_err() { return refused("could not save the latency") }
+    h.apply_latencies(rx)
+    log("$id latency $us us")
+    OK.clone()
+}
+
+priv fn Helper.forget_active(mut h: Helper, rx: Rx) needs { Works } {
+    h.peer = .Mac([0; 6])
+    h.peer_name = ""
+    // the poll thread takes no more sound from the old ones
+    h.set_cfg(rx, .{ seq: 0, ..Cfg.new() }, false, false)
+    h.go(.Unpaired)
+}
+
+priv fn Helper.unpair_all(mut h: Helper, rx: Rx) -> str needs { Works } {
+    if !remove(h.path("peer")) { return refused("could not remove the pairing file") }
+    h.stop_stream(rx)
+    h.held = .None
+    h.peers.list.clear()
+    h.out = [[0; 16]; 8]
+    h.forget_active(rx)
+    log("unpaired every sender from the status socket")
+    OK.clone()
+}
+
+/// One sender, by its DEVICE_ID or address.
+priv fn Helper.unpair(mut h: Helper, rx: Rx, who: str) -> str needs { Works } {
+    let .Some(i) = h.peers.by_text(who) else { return refused("not a paired device") }
+    let active = h.peers.list[i].addr.same(h.peer)
+    let .Ok(gone) = try h.peers.list.remove(i) else { return refused("not a paired device") }
+    let id = gone.id
+    if !h.save_peers() {
+        // it would be back after a restart: nothing changes
+        let _ = try h.peers.list.insert(i, move gone)
+        return refused("could not save the pairing file")
+    }
+    if id is .Some(x) {
+        h.out[h.next_out] = x
+        h.next_out = (h.next_out + 1) % h.out.len()
+    }
+    log("unpaired $who from the status socket (${h.peers.list.len()} paired)")
+    if active {
+        h.stop_stream(rx)
+        // the OPEN that waits is the active sender's
+        h.held = .None
+        if h.peers.list.is_empty() {
+            h.forget_active(rx)
+        } else {
+            h.set_active(rx, 0)
+            if h.state == .Streaming { h.go(if h.caps.is_empty() { .NoDac } else { .Idle }) }
+        }
+    }
+    OK.clone()
+}
+
+/// Adds a sender heard lately, by its DEVICE_ID or address; those already paired stay.
+priv fn Helper.pair_seen(mut h: Helper, rx: Rx, who: str) -> str needs { Works } {
+    let at: Option<u64> = .None
+    for i in 0..h.seen.len() { if at.is_none() && peer_is(h.seen[i].addr, h.seen[i].id, who) { at = .Some(i) } }
+    let .Some(i) = at else { return refused("unknown device") }
+    let s = h.seen[i].clone()
+    let first = h.peers.list.is_empty()
+    if h.pair(rx, s.addr, s.id, s.host, s.name).is_none() { return refused(FULL) }
+    if first { h.go(if h.caps.is_empty() { .NoDac } else { .Idle }) }
+    // it learns at once
+    h.send_caps(rx, s.addr)
+    OK.clone()
+}
+
+// ---- the socket ----
+
+/// Group eta may use it. `.None`: there is no socket, and the log says why.
+pub fn open_socket(path: str) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, Linux } {
+    // of a run before
+    let _ = remove(path)
+    let fd = std.sys.Unix.listen_with_mode(path, 8, 0o660) catch { e => {
+        std.sys.Stdio.eprintln("$path: ${e.kind.message()}")
+        log("warning: no status socket at $path")
+        return .None
+    } }
+    let z = std.bytes.of_str(path)
+    z.push(0)
+    Linux.give_to_group(z)
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    .Some(move fd)
+}
+
+/// Every client that waits.
+pub fn Helper.serve(mut h: Helper, rx: Rx, listener: std.os.Fd) needs { Works, std.sys.Net } {
+    loop {
+        let .Ok(fd) = try std.sys.Net.accept(listener) else { return }
+        defer { let _ = try std.sys.Net.close(move fd) }
+        Linux.client_timeout(fd.borrow().raw_fd(), CLIENT_NS / 1000)
+        let line = std.bytes.Bytes.with_capacity(COMMAND_MAX + 1)
+        while line.len() < COMMAND_MAX && std.bytes.find_byte(line, 0, line.len(), '\n') == line.len() {
+            let n = (try std.sys.Net.recv_upto(fd, mut line, COMMAND_MAX - line.len())).ok() ?? 0
+            if n == 0 { break }
+        }
+        let text = std.text.from_utf8_lossy(line)
+        let reply = h.command(rx, until_nul(first_line(text)))
+        if reply.len() > REPLY_MAX { reply = refused("reply too large") }
+        // the client may be gone
+        let _ = try std.sys.Net.send(fd, reply)
+    }
+}
+
+priv fn until_nul(s: str) -> str { s[..std.bytes.find_byte(s, 0, s.len(), 0)].clone() }
+
+/// --status: prints the JSON line as it is. The exit code.
+pub fn query(path: str, command: str) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    let fd = std.sys.Unix.connect(path) catch { e => {
+        log("can't reach $path: ${e.kind.message()} (is eta-rx running?)")
+        return 1
+    } }
+    defer { let _ = try std.sys.Net.close(move fd) }
+    if (try std.sys.Net.send(fd, "$command\n")).is_err() { return 1 }
+    let reply = std.bytes.Bytes.new()
+    loop {
+        reply.clear()
+        let n = (try std.sys.Net.recv_upto(fd, mut reply, 8192)).ok() ?? 0
+        if n == 0 { return 0 }
+        if (try std.sys.Stdio.write_out(reply)).is_err() { return 1 }
+    }
+}

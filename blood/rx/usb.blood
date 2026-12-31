@@ -1,0 +1,493 @@
+/// Direct USB output, experimental (hog = on and usb_direct = on). A USB Audio Class 2 DAC is taken from snd-usb-audio through usbfs and fed
+/// from memory its controller reads: no ALSA queue in between, 2-4 ms per interrupt instead of a fraction of one, and 4-12 ms queued, so
+/// packets may come later. The DAC's feedback sets how many frames each packet carries (usb_dac.blood).
+///
+/// Whatever it can't drive (several DACs, no feedback endpoint, UAC1, no permission, formats only ALSA offers, more audio or MIDI interfaces)
+/// plays through ALSA as always. So does a DAC that was taken and then failed, until another output is chosen. The poll thread submits and
+/// reaps transfers (short system calls; it never waits for the DAC); the helper takes it, opens and closes it. It goes back to snd-usb-audio
+/// on close; after a crash eta-tune gives it back.
+namespace rx
+
+/// Transfers for sound, then those for feedback. As in usb.c.
+const OUT: u64 = 8
+const TRANSFERS: u64 = 12
+/// Descriptors read, bytes.
+const DESCRIPTORS: u64 = 16384
+/// Tries in a row before a DAC we may not open is left to ALSA: just plugged in, udev may still have to hand it over.
+const DENIED: u32 = 3
+const EACCES: i32 = 13
+
+@derive(Copy)
+priv struct Transfer {
+    frames: u64
+    filled: u64
+    /// The kernel has it.
+    busy: bool
+}
+
+/// The DAC that ETA drives itself. All of it belongs to whoever holds its lock (state.blood); the other thread hears through [[UsbNews]].
+pub struct UsbOut {
+    /// Where ALSA lists its cards, and Linux its USB devices.
+    pub cards: str
+    pub devices: str
+    /// The DAC is ours; false: ALSA plays.
+    pub direct: bool
+    pub dac: UsbDac
+    /// What it was when it was taken.
+    pub output: Output
+    pub caps: Vec<eta.format.Cap>
+    /// The output that was taken and couldn't be driven: left to ALSA.
+    pub refused: str
+    /// What its raw setting takes, if any.
+    priv dsd: Option<eta.proto.Format>
+    /// The last reason logged.
+    pub said: str
+    pub denied: u32
+    /// It is open for a stream.
+    pub live: bool
+    /// It doesn't take transfers any more: the helper lets go of it.
+    pub dead: bool
+    /// It asked for a rate far from the one that plays.
+    pub odd: bool
+    /// Packets that failed.
+    pub bad: u32
+    /// How much it is to queue, us.
+    pub fill_us: u32
+    /// In order from `head`: `count` hold frames, `ready` of them are full, `inflight` are the kernel's.
+    priv x: [Transfer; 12]
+    priv head: u64
+    priv count: u64
+    priv ready: u64
+    priv inflight: u64
+    /// How long one lasts, and a frame's bytes.
+    priv us: u32
+    priv stride: u64
+    /// When the transfer now playing started, as well as is known.
+    priv last_done: u64
+    /// When finished ones were last looked for.
+    priv looked: u64
+    /// Frames in transfers not yet played, the one being filled included.
+    priv queued: u64
+    priv running: bool
+}
+
+pub fn UsbOut.new(cards: str, devices: str) -> UsbOut {
+    let x = Transfer { frames: 0, filled: 0, busy: false }
+    UsbOut {
+        cards: cards.clone(), devices: devices.clone(), direct: false, dac: UsbDac.none(), output: .{ id: "", name: "", card: -1 }, caps: [], refused: "", dsd: .None, said: "", denied: 0
+        live: false, dead: false, odd: false, bad: 0, fill_us: 0, x: [x, x, x, x, x, x, x, x, x, x, x, x], head: 0, count: 0, ready: 0, inflight: 0, us: 4000
+        stride: 8, last_done: 0, looked: 0, queued: 0, running: false
+    }
+}
+
+/// What the other thread knows of it. Written by whoever holds its lock.
+pub struct UsbNews {
+    pub direct: Atomic<bool>
+    pub live: Atomic<bool>
+    pub dead: Atomic<bool>
+    /// 1: it asked for a rate far from the one that plays; 2: and the log has it, which is enough for as long as we run.
+    pub odd: Atomic<u8>
+    pub bad: Atomic<u32>
+    pub fill_us: Atomic<u32>
+}
+
+pub fn UsbNews.new() -> UsbNews {
+    UsbNews { direct: Atomic.new(false), live: Atomic.new(false), dead: Atomic.new(false), odd: Atomic.new(0), bad: Atomic.new(0), fill_us: Atomic.new(0) }
+}
+
+pub fn UsbNews.tell(n: UsbNews, mut u: UsbOut) {
+    n.live.store(u.live, .Relaxed)
+    n.dead.store(u.dead, .Relaxed)
+    n.bad.store(u.bad, .Relaxed)
+    n.fill_us.store(u.fill_us, .Relaxed)
+    n.direct.store(u.direct, .Relaxed)
+    if u.odd { let _ = n.odd.compare_exchange(0, 1, .Relaxed, .Relaxed) }
+    u.odd = false
+}
+
+/// Once per reason: a DAC is looked for every second while there is none.
+priv fn UsbOut.say(mut u: UsbOut, why: str) needs { std.sys.Stdio } {
+    if why == u.said { return }
+    u.said = why.clone()
+    log("direct USB: $why")
+}
+
+// ---- taking it: the helper ----
+
+/// `.None`: not one of ours.
+priv fn UsbOut.samples(u: UsbOut, f: eta.proto.Format) -> Option<Samples> {
+    match f {
+        .S16 => .Some(.Two)
+        .S24Packed => .Some(.Three)
+        .S32 => .Some(.Four)
+        _ => if u.dac.dsd && u.dsd == .Some(f) { .Some(.Dsd) } else { .None }
+    }
+}
+
+/// Why ALSA plays: it offers something that we can't send. `listed`: go by what the DAC's clock said, not only by its settings.
+priv fn UsbOut.lacks(u: UsbOut, alsa: Vec<eta.format.Cap>, listed: bool) -> Option<str> {
+    for c in alsa {
+        let can = u.samples(c.format) is .Some(s) && (if listed { u.dac.formats.contains((s, c.rate)) } else { u.dac.fits(s, c.rate) })
+        if !can { return .Some("it can't play all this DAC takes (format 0x${std.enc.hex_str([c.format.code()])} at ${c.rate} Hz): ALSA plays") }
+    }
+    .None
+}
+
+/// Nothing is under way.
+priv fn UsbOut.give_back(mut u: UsbOut) needs { Usb } {
+    let _ = u.dac.stop()
+    Usb.give_back(u.dac.control, u.dac.sound)
+    u.direct = false
+    u.live = false
+}
+
+/// Lets go of a DAC that failed. Unless it was unplugged, ALSA plays it from now on.
+priv fn UsbOut.drop(mut u: UsbOut) needs { Usb, std.sys.Stdio } {
+    let r = no_news()
+    if Usb.reap(mut r) == ENODEV {
+        u.say("the DAC is gone")
+    } else {
+        u.refused = u.output.id.clone()
+        u.say("the DAC stopped taking sound this way: ALSA plays, until another output is chosen or eta-rx starts again")
+    }
+    u.give_back()
+}
+
+/// What /proc says in one line; "": there is no such file.
+priv fn said_in(path: str) -> str needs { std.sys.Fs } { first_line(std.text.from_utf8_lossy((try std.sys.Fs.read(path)).ok() ?? [])) }
+
+priv fn three(n: i64) -> str { if n >= 0 && n < 10 { "00$n" } else if n >= 0 && n < 100 { "0$n" } else { "$n" } }
+
+/// Where Linux has this output's USB device: "hw:CARD=E2,DEV=0" -> /dev/bus/usb/001/003. `.None`: it is no USB DAC. "hw:1" becomes the first
+/// form: the numbers may change while the DAC is away from ALSA.
+priv fn UsbOut.device_of(u: UsbOut, mut id: str) -> Option<str> needs { std.sys.Fs } {
+    let card = ""
+    let sub: i64 = 0
+    let by_number = false
+    if (try id.find("CARD=")) is .Ok(at) {
+        let rest: str = id[at + 5..].clone()
+        card = rest.split(",")[0].clone()
+    } else if id.starts_with("hw:") {
+        let (n, end) = whole(id[3..])
+        if end == 0 { return .None }
+        card = "card$n"
+        by_number = true
+        let rest = id[3 + end..]
+        if rest.starts_with(",") { sub = whole(rest[1..]).0 }
+    }
+    if card.is_empty() || card.contains("/") { return .None }
+    let place = said_in("${u.cards}/$card/usbbus")
+    let (bus, end) = whole(place)
+    if end == 0 || !place[end..].starts_with("/") { return .None }
+    let (address, more) = whole(place[end + 1..])
+    if more == 0 { return .None }
+    if by_number {
+        let name = said_in("${u.cards}/$card/id")
+        if name.is_empty() { return .None }
+        id = "hw:CARD=$name,DEV=$sub"
+    }
+    .Some("${u.devices}/${three(bus)}/${three(address)}")
+}
+
+/// Makers whose DACs switch between PCM and DSD with a request of their own (snd_usb_select_mode_quirk): TEAC and Esoteric, Denon and
+/// Marantz, Luxman (two), HiBy. ponytail: by maker, as Linux 6.18 has them; ALSA doesn't tell.
+const ASK_FOR_DSD: [u16; 5] = [0x0644, 0x154e, 0x1852, 0x3255, 0xc502]
+
+/// Native DSD. The descriptors say "raw data" at most; that it is DSD, and in which byte order, snd-usb-audio knows from its own list of DACs,
+/// and says in stream0. Something: that is the one setting the descriptors call raw, and nothing else plays there. Anything less certain would
+/// be loud noise.
+priv fn UsbOut.find_dsd(u: UsbOut, b: [u8], id: str) -> Option<eta.proto.Format> needs { std.sys.Fs } {
+    if b.len() < 10 || ASK_FOR_DSD.to_vec().contains(std.bytes.load_u16_le(b, 8)) || !id.starts_with("hw:CARD=") { return .None }
+    let rest: str = id[8..].clone()
+    let parts = rest.split(",DEV=")
+    let sub = if parts.len() > 1 { whole(parts[1]).0 } else { 0 }
+    let .Ok(raw) = try std.sys.Fs.read("${u.cards}/${parts[0]}/stream$sub") else { return .None }
+    let interface: i64 = -1
+    let alt: i64 = -1
+    let found: Option<eta.proto.Format> = .None
+    for line in std.text.from_utf8_lossy(raw).split("\n") {
+        if line.starts_with("Capture") { break }
+        let s = line.trim()
+        if s.starts_with("Interface") && whole(s[9..]).1 != 0 {
+            interface = whole(s[9..]).0
+            continue
+        }
+        if s.starts_with("Altset") && whole(s[6..]).1 != 0 {
+            alt = whole(s[6..]).0
+            continue
+        }
+        if !s.starts_with("Format:") || !s.contains("DSD") { continue }
+        // another setting
+        if interface != u.dac.sound.to_i64() || alt != u.dac.settings[3].alt.to_i64() { return .None }
+        let words: str = s[7..].clone()
+        for word in words.split(" ") {
+            let order: Option<eta.proto.Format> = match word {
+                "DSD_U32_BE" => .Some(.DsdBe)
+                "DSD_U32_LE" => .Some(.DsdLe)
+                "SPECIAL" | "" => .None
+                _ => return .None
+            }
+            if order.is_some() {
+                // both byte orders, or a second time
+                if found.is_some() { return .None }
+                found = order
+            }
+        }
+        if found.is_none() { return .None }
+    }
+    if u.dac.settings[3].alt == 0 { .None } else { found }
+}
+
+/// Is it ours, and does it still answer? If it doesn't, ETA lets go of it.
+pub fn UsbOut.still(mut u: UsbOut) -> bool needs { Usb, Time, std.sys.Stdio } {
+    if !u.direct { return false }
+    if !u.dead && u.dac.clock_rate().0 != 0 { return true }
+    u.halt()
+    u.drop()
+    false
+}
+
+/// The leader DAC, for which ALSA offers `alsa`: taken from snd-usb-audio, if we can drive it. Then `id` is its lasting name. False: not yet,
+/// ask again in a second. True: it can be played, by us if `direct`, else through ALSA; the log says why.
+pub fn UsbOut.take(mut u: UsbOut, alsa: Vec<eta.format.Cap>, name: str, mut id: str, busy: bool, alone: bool) -> bool needs { Usb, Alsa, Linux, std.sys.Fs, std.sys.Stdio } {
+    let was = u.denied
+    // any other answer ends the row
+    u.denied = 0
+    let why = u.try_to_take(alsa, name, mut id, busy, alone, was)
+    if why.is_some() && u.denied != 0 && u.denied < DENIED { return false }
+    u.denied = 0
+    u.say(why ?? "in use: the DAC is ETA's alone")
+    true
+}
+
+/// `.None`, or why ALSA plays.
+priv fn UsbOut.try_to_take(mut u: UsbOut, alsa: Vec<eta.format.Cap>, name: str, mut id: str, busy: bool, alone: bool, denied: u32) -> Option<str>
+    needs { Usb, Alsa, Linux, std.sys.Fs }
+{
+    // asleep it would wake for every transfer, and late
+    if !busy { return .Some("it needs busy mode: ALSA plays") }
+    if !alone { return .Some("several DACs in use: they play through ALSA") }
+    let lasting = id.clone()
+    // names the DAC by its id, as `refused` does
+    let path = u.device_of(mut lasting)
+    if lasting == u.refused { return .Some("this DAC couldn't be driven before: ALSA plays") }
+    u.refused = ""
+    let .Some(device) = path else { return .Some("not a USB DAC: it plays through ALSA") }
+    let b: Vec<u8> = Vec.filled(DESCRIPTORS, 0)
+    let n = Usb.open(zero_ended(device), mut b)
+    if n < 0 {
+        if n == -EACCES { u.denied = denied + 1 }
+        return .Some("can't open $device (${std.os.Errno.message(.{ code: -n })}): ALSA plays")
+    }
+    let desc = b[..std.num.min(n.to_u64(), b.len())]
+    let parsed = UsbDac.parse(desc)
+    let no: Option<str> = if parsed is .Some(d) && !d.more {
+        u.dac = d.clone()
+        u.dsd = u.find_dsd(desc, lasting)
+        u.dac.dsd = u.dsd.is_some()
+        // before the DAC is touched: giving it back takes a moment, and a sender may be opening it
+        u.lacks(alsa, false)
+    } else {
+        .Some("this DAC isn't a high speed USB Audio 2 device with feedback and nothing but one output: ALSA plays")
+    }
+    if no.is_none() && Usb.map() == 0 { no = .Some("no USB memory: ALSA plays") }
+    if no.is_some() {
+        Usb.close()
+        return no
+    }
+    // its number, for the output lists
+    let card: i32 = -1
+    for o in outputs(16) { if o.id == lasting && card < 0 { card = o.card } }
+    let e = Usb.claim(u.dac.control)
+    if e == 0 { e = Usb.claim(u.dac.sound) }
+    if e != 0 { no = .Some("can't take the DAC (${std.os.Errno.message(.{ code: e })}): ALSA plays") } else {
+        let _ = u.dac.stop()
+        no = if u.dac.find_clock(desc) { u.lacks(alsa, true) } else { .Some("this DAC's clock can't be found: ALSA plays") }
+    }
+    if no.is_some() {
+        // not again: it would be away from ALSA for a moment every time
+        u.refused = lasting
+        u.give_back()
+        return no
+    }
+    // no more than ALSA either: it knows some DACs' faults
+    u.caps = alsa.clone()
+    id = lasting.clone()
+    u.output = Output { id: lasting, name: name.clone(), card }
+    u.direct = true
+    u.dead = false
+    .None
+}
+
+/// The helper, all the time: does it take no more sound?
+pub fn UsbOut.lost(mut u: UsbOut) -> bool needs { Usb, Time } {
+    // taken, not played yet: the poll thread doesn't look, so nobody else sees it go
+    if u.direct && !u.live { u.reap(false) }
+    u.direct && u.dead
+}
+
+/// The helper: `.None`, or the ERROR code. `level`: the buffer level, us.
+pub fn UsbOut.open(mut u: UsbOut, f: eta.proto.Format, rate: u32, level: u32) -> Option<u16> needs { Usb, Time, std.sys.Stdio } {
+    let .Some(s) = u.samples(f) else { return .Some(eta.err.UNSUPPORTED_FORMAT) }
+    if u.dac.setting(s).is_none() { return .Some(eta.err.UNSUPPORTED_FORMAT) }
+    u.halt()
+    if !u.dead && !u.dac.set(s, rate) { u.dead = true }
+    if u.dead {
+        // the helper looks for the DAC again in a second: ALSA has it then
+        u.drop()
+        return .Some(eta.err.NO_DAC)
+    }
+    // 3 x 4 ms queued, 3 x 2 for small buffers, 4 x 1 for the smallest
+    let (fill, one) = if level >= 40_000 { (12_000u32, 4000u32) } else if level >= 15_000 { (6000u32, 2000u32) } else { (4000u32, 1000u32) }
+    u.fill_us = fill
+    u.us = one
+    u.stride = s.size() * 2
+    u.live = true
+    .None
+}
+
+pub fn UsbOut.close(mut u: UsbOut) needs { Usb, Time } {
+    u.halt()
+    u.give_back()
+}
+
+// ---- transfers: the poll thread's while it is live, else the helper's ----
+
+priv fn no_news() -> Reaped { Reaped { which: 0, bad: 0, count: 0, actual: [0; 32], data: [0; 128] } }
+
+priv fn UsbOut.submit(mut u: UsbOut, i: u64) needs { Usb } {
+    if Usb.submit(i.to_u32()) != 0 {
+        u.dead = true
+        return
+    }
+    if i < OUT { u.inflight += 1 }
+    u.x[i].busy = true
+}
+
+priv fn UsbOut.ask_feedback(mut u: UsbOut, i: u64) needs { Usb } {
+    let length: [u32; 32] = [0; 32]
+    let n = u.dac.ask(4000, mut length)
+    Usb.prepare(i.to_u32(), u.dac.endpoints().1, length, n)
+    u.submit(i)
+}
+
+/// Takes the finished transfers back. `timed`: it plays, so when they finished counts.
+priv fn UsbOut.reap(mut u: UsbOut, timed: bool) needs { Usb, Time } {
+    let now = if timed { Time.mono() } else { 0 }
+    let r = no_news()
+    loop {
+        let e = Usb.reap(mut r)
+        if e != 0 {
+            if e == ENODEV { u.dead = true }
+            break
+        }
+        let i = std.num.min(r.which.to_u64(), TRANSFERS - 1)
+        u.x[i].busy = false
+        if i >= OUT {
+            if u.dac.follow(r) == .Odd { u.odd = true }
+            if u.running && !u.dead { u.ask_feedback(i) }
+            continue
+        }
+        if u.running { u.bad = u.bad.wrapping_add(r.bad) }
+        // Saturating: what comes back late, after a halt that didn't wait for it, is no longer counted.
+        u.inflight = u.inflight.saturating_sub(1)
+        u.queued = u.queued.saturating_sub(u.x[i].frames)
+        // a DAC plays them in order
+        u.head = (u.head + 1) % OUT
+        u.count = u.count.saturating_sub(1)
+        u.ready = u.ready.saturating_sub(1)
+        // It finished between the last look and now. A transfer takes its packets' time exactly, so this goes steadily, at most one look
+        // (500 us) off; without it the position would jump by that much. The time afresh: this thread may have been held up since.
+        if timed { now = Time.mono() }
+        let t = u.last_done.wrapping_add(u.us.to_u64() * 1000)
+        if t < u.looked && u.inflight == 0 { t = now }
+        u.last_done = if t > now { now } else if t < u.looked { u.looked } else { t }
+    }
+    u.looked = now
+}
+
+/// Nothing queued, nothing playing. The kernel gives every transfer back within milliseconds.
+priv fn UsbOut.halt(mut u: UsbOut) needs { Usb, Time } {
+    u.live = false
+    u.stop_all()
+}
+
+priv fn UsbOut.stop_all(mut u: UsbOut) needs { Usb, Time } {
+    u.running = false
+    for i in 0..TRANSFERS { if u.x[i].busy { Usb.discard(i.to_u32()) } }
+    let idle = false
+    for _ in 0u64..100 {
+        u.reap(false)
+        idle = true
+        for x in u.x { if x.busy { idle = false } }
+        if idle { break }
+        Time.sleep(MS / 2)
+    }
+    if !idle { u.dead = true }
+    u.head = 0
+    u.count = 0
+    u.ready = 0
+    u.inflight = 0
+    u.queued = 0
+}
+
+// ---- playing: the poll thread ----
+
+pub fn UsbOut.stop(mut u: UsbOut) needs { Usb, Time } { if u.live { u.stop_all() } }
+
+pub fn UsbOut.delay(mut u: UsbOut) -> Queued needs { Usb, Time } {
+    let q = Queued { frames: .Some(0), at: Time.mono(), gone: false }
+    if !u.live { return q }
+    u.reap(true)
+    if !u.running {
+        q.frames = .Some(u.queued.to_i64())
+    } else if u.inflight != 0 && !u.dead {
+        // the transfer at the head is playing: how far it is, by the clock
+        let all = u.x[u.head].frames
+        let part = q.at.saturating_sub(u.last_done).saturating_mul(all) / (u.us.to_u64() * 1000)
+        q.frames = .Some(u.queued.saturating_sub(std.num.min(part, all)).to_i64())
+    } else {
+        q.frames = .None
+    }
+    q
+}
+
+/// The next `frames` go from the source to the DAC. `buf`: [[scratch]].
+pub fn UsbOut.fill(mut u: UsbOut, mut s: Source, frames: u64, mut buf: Vec<u8>) needs { Usb, Linux } {
+    if !u.live { return }
+    let left = frames
+    while left != 0 && !u.dead {
+        if u.ready == u.count {
+            // the next transfer: as many frames a packet as the DAC asks for
+            if u.count == OUT { return }
+            let i = (u.head + u.count) % OUT
+            let length: [u32; 32] = [0; 32]
+            let (n, all) = u.dac.packets(u.us, mut length)
+            Usb.prepare(i.to_u32(), u.dac.endpoints().0, length, n)
+            u.x[i] = Transfer { frames: all.to_u64(), filled: 0, busy: false }
+            u.count += 1
+        }
+        let i = (u.head + u.count - 1) % OUT
+        let x = u.x[i]
+        let n = std.num.min(std.num.min(x.frames - x.filled, left), buf.len() / u.stride)
+        s.take(0, mut buf.slice_mut(0, n * u.stride))
+        Usb.put(i.to_u32(), (x.filled * u.stride).to_u32(), buf[..n * u.stride])
+        u.x[i].filled += n
+        u.queued += n
+        left -= n
+        if u.x[i].filled == x.frames {
+            u.ready += 1
+            if u.running { u.submit(i) }
+        }
+    }
+}
+
+pub fn UsbOut.start(mut u: UsbOut) needs { Usb, Time } {
+    if !u.live || u.running { return }
+    u.running = true
+    for i in OUT..TRANSFERS { if !u.dead { u.ask_feedback(i) } }
+    for i in 0..u.ready { if !u.dead { u.submit((u.head + i) % OUT) } }
+    u.looked = Time.mono()
+    // it starts within a millisecond; the first ones back say when
+    u.last_done = u.looked + MS / 2
+}

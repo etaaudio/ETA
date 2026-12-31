@@ -1,0 +1,174 @@
+/// Lossless audio files for the players, without the system's libraries.
+///
+/// FLAC, WAV and AIFF/AIFC come out as whole numbers at their own depth; one between two sizes, such as 20 bits, is left-justified: the same
+/// values, zeros below. DSF and plain DFF come out as native DSD words ([[eta.format.Phys]].Dsd32: the file's bits, exactly), as DoP after
+/// [[Decoder.set_dop]], or as PCM after [[Decoder.set_pcm]]. Float and lossy files are refused: nothing about them can be bit-perfect. Stereo
+/// only, like the rest of ETA. A damaged FLAC frame is skipped and counted.
+///
+/// Files come from anyone: whatever is in one, a decoder doesn't trap, and takes little memory of its own.
+namespace eta.decode
+
+/// Why a file isn't played, as the log and the status have it.
+@derive(Eq, Show)
+pub struct Refused {
+    pub why: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Flac, Wav, Aiff, Dsf, Dff }
+
+@derive(Copy, Eq)
+priv enum Order {
+    Little
+    Big
+    /// 8 bits, 128 for silence.
+    Unsigned
+}
+
+/// WAV and AIFF: samples from `at` on.
+@derive(Copy)
+priv struct Samples {
+    at: u64
+    bytes: u64
+    order: Order
+}
+
+/// How DSD goes out.
+@derive(Copy, Eq)
+priv enum Way { Native, Dop, Pcm }
+
+/// The sound of a file. What changes while it plays is in the decoder.
+@derive(Copy)
+priv enum Body {
+    Flac
+    Samples(Samples)
+    Dsd(Dsd, Way)
+}
+
+/// An open file. [[Decoder.close]] ends it.
+pub linear struct Decoder {
+    pub kind: Kind
+    /// What comes out, how fast, and how many frames there are; [[Decoder.set_dop]] and [[Decoder.set_pcm]] change them.
+    pub phys: eta.format.Phys
+    pub rate: u32
+    /// 0 for a FLAC file that doesn't say. One that does can say anything up to 2^36, also when it was cut short.
+    pub frames: u64
+    priv pos: u64
+    priv file: File
+    priv body: Body
+    /// Empty for other files.
+    priv flac: eta.decode.flac.Flac
+    priv channels: Channels
+    /// Empty but for DSD as PCM.
+    priv low: Low
+    /// Silence until enough is loaded again: frames of it so far, but as PCM, where nothing goes on in turn.
+    priv gap: Option<u64>
+}
+
+/// `file`: all of it.
+pub fn open(move file: Vec<u8>) -> Decoder fails { Refused } {
+    let .Some(kind) = sniff(file) else { fail Refused { why: "not FLAC, WAV, AIFF, DSF or DFF" } }
+    if kind != .Flac {
+        let found = parse(kind, file, file.len())?
+        return decoder(kind, found, .{ ram: move file, part: .None })
+    }
+    let flac = eta.decode.flac.Flac.open(file)?
+    let found = Found { body: .Flac, phys: container((flac.bits.to_u64() + 7) / 8), rate: flac.rate, frames: flac.frames }
+    let d = decoder(kind, found, .{ ram: move file, part: .None })
+    d.flac = move flac
+    d
+}
+
+priv fn decoder(kind: Kind, x: Found, move file: File) -> Decoder {
+    Decoder {
+        kind, phys: x.phys, rate: x.rate, frames: x.frames, pos: 0, file: move file, body: x.body, flac: eta.decode.flac.Flac.default(),
+        channels: channels(if x.body is .Dsd(_, _) { CHUNK } else { 0 }), low: Low.default(), gap: .None,
+    }
+}
+
+/// Up to `frames` frames as `phys` has them. Fewer only at the end. Never waits: silence for what isn't loaded yet ([[open_part]]), and
+/// the music goes on after it.
+pub fn Decoder.read(mut d: Decoder, mut out: [u8], frames: u32) -> u32 {
+    let .Dsd(x, _) = d.body else { return d.read_there(mut out, frames) }
+    if d.file.part.is_none() { return d.read_there(mut out, frames) }
+    let size = d.phys.frame_bytes()
+    let done = 0u32
+    if d.gap is .Some(n) && n & 1 != 0 && frames > 0 {
+        // DoP's markers go on in turn
+        silence(mut d, mut out[..size])
+        done = 1
+    }
+    let (ready, gone) = ready_now(d)
+    let rest = std.num.min(frames - done, ready)
+    // what there is, then the end
+    if gone { return if ready == std.u32.MAX { done } else { done + d.read_there(mut out[done.to_u64() * size..], rest) } }
+    // not in crumbs
+    if ready >= x.words / 2 { d.gap = .None }
+    if d.gap.is_none() {
+        let got = d.read_there(mut out[done.to_u64() * size..], rest)
+        done += got
+        if got < rest || done == frames { return done }
+        d.gap = .Some(0)
+    }
+    silence(mut d, mut out[done.to_u64() * size..frames.to_u64() * size])
+    frames
+}
+
+/// [[Decoder.read]] when it is all loaded.
+priv fn Decoder.read_there(mut d: Decoder, mut out: [u8], frames: u32) -> u32 {
+    let n = std.num.min(frames.to_u64(), d.frames.saturating_sub(d.pos))
+    match d.body {
+        .Flac => { n = d.flac.read(d.file.ram, d.phys, mut out, frames.to_u64()) }
+        .Samples(x) => {
+            let from = x.at + d.pos * 2 * x.bytes
+            copy_samples(x, d.file.ram.view_of()[from..from + n * 2 * x.bytes], mut out)
+        }
+        .Dsd(x, .Native) => read_words(mut d, x, mut out, n)
+        .Dsd(x, .Dop) => read_dop(mut d, x, mut out, n)
+        .Dsd(x, .Pcm) => read_pcm(mut d, x, mut out, n)
+    }
+    d.pos += n
+    n.to_u32()
+}
+
+/// As little-endian samples of the size that `container` says.
+priv fn copy_samples(x: Samples, from: [u8], mut out: [u8]) {
+    let n = from.len() / x.bytes
+    match (x.bytes, x.order) {
+        (1, _) => {
+            let flip = if x.order == .Unsigned { 0x80u8 } else { 0 }
+            for i in 0..n { std.bytes.store_u16_le_slice(mut out, 2 * i, (from[i] ^ flip).to_u16() << 8) }
+        }
+        (2, .Big) => { for i in 0..n { std.bytes.store_u16_le_slice(mut out, 2 * i, std.bytes.load_u16_be(from, 2 * i)) } }
+        (3, .Big) => { for i in 0..n { eta.format.put(.S24Packed, mut out, i, std.bytes.load_u24_be(from, 3 * i) << 8) } }
+        (_, .Big) => { for i in 0..n { std.bytes.store_u32_le_slice(mut out, 4 * i, std.bytes.load_u32_be(from, 4 * i)) } }
+        _ => { let _ = std.slice.copy_bytes(mut out, from) }
+    }
+}
+
+/// Goes to `frame`. False: past the end, or a damaged FLAC file has nothing from there on.
+pub fn Decoder.seek(mut d: Decoder, frame: u64) -> bool {
+    if d.kind == .Flac {
+        if !d.flac.seek(d.file.ram, frame) { return false }
+    } else if frame > d.frames {
+        return false
+    }
+    d.pos = frame
+    // it is loaded from there on
+    let _ = d.ready()
+    true
+}
+
+/// Frames skipped because the file is damaged. Only FLAC can say.
+pub fn Decoder.damaged(d: Decoder) -> u32 { d.flac.damaged }
+
+/// Frees all of it, without waiting. The thread that loaded the file ([[open_part]]) can still be in a read, as a NAS may not answer: join it
+/// when it is finished.
+pub fn Decoder.close(move d: Decoder) -> Option<std.sys.Thread<()>> {
+    let Decoder { file, .. } = move d
+    let File { part, .. } = move file
+    match move part {
+        .None => .None
+        .Some(p) => .Some(stop(move p))
+    }
+}

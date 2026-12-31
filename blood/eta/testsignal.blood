@@ -1,0 +1,137 @@
+/// The test signal for bit-perfect checks: PREAMBLE frames that say what follows, then samples that each are a hash of the seed, their
+/// place and their channel, cut to the source's depth. So 16 bits sent as S32_LE still check clean against 16.
+///
+/// Preamble frame k, in the top 16 bits of each sample: left 0x5746 ^ k; right word k % 16 of the seed (0-3), the start (4-7), the depth
+/// (8), zeros and a checksum (15). Any 16 frames in a row hold all of it, so a stream's beginning can be lost.
+///
+/// DSD words carry the signal's 32 bits too. That isn't music; it only checks that every bit arrives.
+namespace eta.testsignal
+
+pub const PREAMBLE: u64 = 1024
+const MAGIC: u16 = 0x5746
+
+@derive(Copy, Eq, Show)
+pub struct Signal {
+    pub seed: u64
+    /// The place in the signal of the first frame after the preamble.
+    pub start: u64
+    /// The source's depth: 16, 24 or 32, and at most the format's.
+    pub bits: u8
+}
+
+priv fn depth(f: eta.proto.Format) -> u8 { match f { .S16 => 16, .S24Packed | .S24 => 24, _ => 32 } }
+
+priv fn fits(bits: u16, f: eta.proto.Format) -> bool { (bits == 16 || bits == 24 || bits == 32) && bits <= depth(f).to_u16() }
+
+/// Splitmix64's last step.
+priv fn sample(t: Signal, index: u64, channel: u64) -> u32 {
+    let x = std.rand.splitmix_mix(t.seed ^ (index << 1 | channel).wrapping_mul(std.rand.SPLITMIX_GAMMA))
+    (x >> 32).to_u32() & std.u32.MAX << (32 - t.bits).to_u32()
+}
+
+priv fn checksum(w: [u16; 16]) -> u16 {
+    let c = MAGIC
+    for i in 0u64..15 { c = c.rotate_left(1) ^ w[i] }
+    c
+}
+
+/// The stream's frames from `pos` on; 0 is the preamble's first. `Bad.Format`: a depth `f` can't hold.
+pub fn Signal.fill(t: Signal, f: eta.proto.Format, pos: u64, frames: u64, mut b: [u8]) fails { eta.proto.Bad } {
+    if !fits(t.bits.to_u16(), f) { fail .Format }
+    let w: [u16; 16] = [0; 16]
+    for i in 0u64..4 {
+        w[i] = (t.seed >> (16 * i)).to_u16()
+        w[4 + i] = (t.start >> (16 * i)).to_u16()
+    }
+    w[8] = t.bits.to_u16()
+    w[15] = checksum(w)
+    for i in 0..frames {
+        let at = pos.wrapping_add(i)
+        let (l, r) = if at < PREAMBLE {
+            ((MAGIC ^ at.to_u16()).to_u32() << 16, w[at % 16].to_u32() << 16)
+        } else {
+            let index = t.start.wrapping_add(at - PREAMBLE)
+            (sample(t, index, 0), sample(t, index, 1))
+        }
+        eta.format.put(f, mut b, 2 * i, l)
+        eta.format.put(f, mut b, 2 * i + 1, r)
+    }
+}
+
+/// Finds the signal in what arrives.
+@derive(Copy)
+pub struct Sync {
+    priv w: [u16; 16]
+    /// A bit for each word it has.
+    priv have: u16
+}
+
+pub fn Sync.new() -> Sync { Sync { w: [0; 16], have: 0 } }
+
+/// The signal, and how many frames past this buffer's first its `start` is; it can be in a later buffer.
+@derive(Copy, Eq, Show)
+pub struct Found {
+    pub signal: Signal
+    pub at: u64
+}
+
+/// Takes the received frames in order, in pieces of any size, until 16 of the preamble with the right checksum have come.
+pub fn Sync.feed(mut s: Sync, f: eta.proto.Format, b: [u8], frames: u64) -> Option<Found> {
+    for i in 0..frames {
+        let l = eta.format.take(f, b, 2 * i)
+        let r = eta.format.take(f, b, 2 * i + 1)
+        let k = (l >> 16 ^ MAGIC.to_u32()).to_u64()
+        if (l | r) & 0xFFFF != 0 || k >= PREAMBLE {
+            s.have = 0
+            continue
+        }
+        s.w[k % 16] = (r >> 16).to_u16()
+        s.have |= 1u16 << (k % 16).to_u16()
+        if s.have != 0xFFFF || checksum(s.w) != s.w[15] || !fits(s.w[8], f) { continue }
+        let t = Signal { seed: 0, start: 0, bits: s.w[8].to_u8() }
+        for j in 0u64..4 {
+            t.seed |= s.w[j].to_u64() << (16 * j)
+            t.start |= s.w[4 + j].to_u64() << (16 * j)
+        }
+        return .Some(.{ signal: t, at: i + PREAMBLE - k })
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct Mismatch {
+    pub index: u64
+    pub channel: u64
+    /// The format's bytes, zeros behind them.
+    pub expected: [u8; 4]
+    pub got: [u8; 4]
+}
+
+@derive(Copy, Eq, Show)
+pub struct Checked {
+    /// Samples that aren't what was sent.
+    pub bad: u64
+    pub first: Option<Mismatch>
+}
+
+/// Checks the signal's frames from `index` on, every byte, padding included.
+pub fn Signal.check(t: Signal, f: eta.proto.Format, index: u64, b: [u8], frames: u64) -> Checked {
+    let n = f.frame_bytes() / 2
+    let c = Checked { bad: 0, first: .None }
+    for i in 0..frames {
+        for channel in 0u64..2 {
+            let expected: [u8; 4] = [0; 4]
+            let place = index.wrapping_add(i)
+            eta.format.put(f, mut expected, 0, sample(t, place, channel))
+            let at = (2 * i + channel) * n
+            if expected[..n].eq(b[at..at + n]) { continue }
+            c.bad += 1
+            if c.first.is_none() {
+                let got: [u8; 4] = [0; 4]
+                let _ = std.slice.copy_bytes(mut got, b[at..at + n])
+                c.first = .Some(.{ index: place, channel, expected, got })
+            }
+        }
+    }
+    c
+}

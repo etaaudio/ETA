@@ -1,0 +1,83 @@
+/// Settings files: `key = value` lines. Blank lines and those that begin with # are skipped, spaces around keys and values don't count,
+/// and the last of the same key wins.
+namespace eta.conf
+
+/// Bytes in a value: names and interfaces. A value cut short must not run.
+pub const VALUE_MAX: u64 = 127
+/// Bytes in a line.
+const LINE_MAX: u64 = 510
+
+@derive(Eq, Show)
+pub struct Key {
+    pub name: str
+    pub value: str
+}
+
+/// Why a line didn't count.
+@derive(Eq, Show)
+pub enum Fault {
+    Long
+    NoEquals
+    Unknown { key: str }
+    /// The only one that must stop the program.
+    ValueLong { key: str }
+    NotText { key: str }
+}
+
+pub fn Fault.message(f: Fault) -> str {
+    match f {
+        .Long => "line too long, ignored"
+        .NoEquals => "no '=', ignored"
+        .Unknown { key } => "unknown key '$key', ignored"
+        .ValueLong { key } => "value for '$key' too long"
+        .NotText { key } => "value for '$key' isn't UTF-8, ignored"
+    }
+}
+
+@derive(Eq, Show)
+pub struct Note {
+    pub line: u64
+    pub fault: Fault
+}
+
+priv fn space(c: u8) -> bool { c == ' ' || (c >= '\t' && c <= '\r') }
+
+priv fn trim(b: [u8]) -> [u8] from { b } {
+    let from: u64 = 0
+    let to = b.len()
+    while from < to && space(b[from]) { from += 1 }
+    while to > from && space(b[to - 1]) { to -= 1 }
+    b[from..to]
+}
+
+/// Sets the values of `keys` from a file's text; those not in it keep theirs, the defaults. What to tell the user, for the log.
+pub fn read(text: [u8], mut keys: [Key]) -> Vec<Note> {
+    let notes: Vec<Note> = []
+    let at: u64 = 0
+    let number: u64 = 0
+    while at < text.len() {
+        let end = at
+        while end < text.len() && text[end] != '\n' { end += 1 }
+        number += 1
+        if set(text[at..end], mut keys) is .Some(fault) { notes.push(.{ line: number, fault }) }
+        at = end + 1
+    }
+    notes
+}
+
+priv fn set(line: [u8], mut keys: [Key]) -> Option<Fault> {
+    if line.len() > LINE_MAX { return .Some(.Long) }
+    let s = trim(line)
+    if s.is_empty() || s[0] == '#' { return .None }
+    let eq = std.bytes.find_byte(s, 0, s.len(), '=')
+    if eq >= s.len() { return .Some(.NoEquals) }
+    let name = trim(s[..eq])
+    let value = trim(s[eq + 1..])
+    for i in 0..keys.len() {
+        if !name.eq(keys[i].name) { continue }
+        if value.len() > VALUE_MAX { return .Some(.ValueLong { key: keys[i].name.clone() }) }
+        keys[i].value = std.bytes.to_str(value) catch { std.Malformed { .. } => { return .Some(.NotText { key: keys[i].name.clone() }) } }
+        return .None
+    }
+    .Some(.Unknown { key: std.text.from_utf8_lossy(name) })
+}

@@ -1,0 +1,39 @@
+namespace eta.conf
+
+priv fn five() -> Vec<Key> { [Key { name: "interface", value: "" }, .{ name: "name", value: "box" }, .{ name: "mode", value: "busy" }, .{ name: "poll_cpu", value: "3" }, .{ name: "sim_ppm", value: "0" }] }
+
+test "a settings file as people write them" {
+    let keys = five()
+    let notes = read("""
+        # receiver
+
+          interface =  eth1  \r
+        name=Living room DAC
+        mode = sleep
+        mode = busy # not a comment: '#' only starts a line comment
+        colour = blue
+        this line has no equals
+        sim_ppm =
+        poll_cpu = 2
+        """, mut keys)
+    assert [k.value.clone() for k in keys] == ["eth1", "Living room DAC", "busy # not a comment: '#' only starts a line comment", "2", ""]
+    assert [n.fault.message() for n in notes] == ["unknown key 'colour', ignored", "no '=', ignored"]
+}
+
+test "a value too long is a fault, not cut short; a long line doesn't eat the next" {
+    let keys = five()
+    let long = "x".repeat(128)
+    assert read("interface = $long\nname = ok\n", mut keys) == [.{ line: 1, fault: .ValueLong { key: "interface" } }]
+    assert keys[0].value == "" && keys[1].value == "ok"
+    let longer = "y".repeat(1000)
+    assert read("# $longer\nname = after\n", mut keys) == [.{ line: 1, fault: .Long }]
+    assert keys[1].value == "after"
+    // the longest that counts
+    for (spaces, name) in [(502u64, "edge"), (503, "after")] {
+        keys[1].value = "after"
+        let line = "name=".concat(" ".repeat(spaces)).concat("edg")
+        let _ = read("$line\n", mut keys)
+        assert line.len() == spaces + 8 && keys[1].value == (if name == "edge" { "edg" } else { name })
+    }
+    assert read(b"name = \xff\n", mut keys) == [.{ line: 1, fault: .NotText { key: "name" } }] && keys[1].value == "after"
+}

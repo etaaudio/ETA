@@ -1,0 +1,316 @@
+/// Songs sent ahead [SPEC 10.4]: the whole song is stored in memory, by position, and plays on without a network. The helper thread finds
+/// out how much memory there is and gives it back; the poll thread stores and plays.
+namespace rx
+
+/// For the rest of the system.
+const KEEP_FREE: u64 = 100 << 20
+/// Given back at a time.
+const PIECE: u64 = 64 << 20
+
+/// The memory. Shared: `used` and `tight` tell each thread what the other did.
+pub struct Store {
+    /// Addresses for all the memory there is; pages come as they are written. 0: no songs ahead.
+    priv at: u64
+    priv size: u64
+    /// Bytes written since it was given back, from the start.
+    priv used: Atomic<u64>
+    /// Memory is short.
+    priv tight: Atomic<bool>
+    /// /proc/meminfo; a test's own.
+    priv meminfo: str
+}
+
+pub fn Store.none() -> Store { Store { at: 0, size: 0, used: Atomic.new(0), tight: Atomic.new(false), meminfo: "/proc/meminfo" } }
+
+/// Once, after mlockall, which would otherwise fill all of it with pages: hence PROT_NONE first.
+pub fn Store.open(meminfo: str) -> Store needs { Linux } {
+    let s = Store { meminfo: meminfo.clone(), ..Store.none() }
+    let size = std.num.max(Linux.sysconf(SC_PHYS_PAGES), 0).to_u64().saturating_mul(std.num.max(Linux.sysconf(SC_PAGESIZE), 0).to_u64())
+    let at = Linux.mmap(0, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)
+    if at == MAP_FAILED { return s }
+    // no right to lock: it may be swapped out
+    if Linux.mlock2(at, size, MLOCK_ONFAULT) != 0 { let _ = Linux.munlock(at, size) }
+    if Linux.mprotect(at, size, PROT_READ | PROT_WRITE) != 0 {
+        let _ = Linux.munmap(at, size)
+        return s
+    }
+    // clearing 2 MB at once would hold up the poll thread
+    let _ = Linux.madvise(at, size, MADV_NOHUGEPAGE)
+    s.at = at
+    s.size = size
+    s
+}
+
+priv fn Store.available(s: Store) -> u64 needs { std.sys.Fs } {
+    let .Ok(text) = try std.sys.Fs.read(s.meminfo) else { return 0 }
+    let at = std.bytes.find(text, 0, text.len(), "MemAvailable:")
+    if at == text.len() { return 0 }
+    let line = std.bytes.trim_ascii_start(text[at + 13..])
+    let end: u64 = 0
+    (std.bytes.parse_u64(line, 10, mut end) ?? 0).saturating_mul(1024)
+}
+
+/// Memory no program uses, that of the last song included.
+pub fn Store.free(s: Store) -> u64 needs { std.sys.Fs } { s.available().saturating_add(s.used.load(.SeqCst)) }
+
+/// Bytes a song may take now.
+pub fn Store.room(s: Store) -> u64 needs { std.sys.Fs } { if s.at == 0 { 0 } else { std.num.min(s.free().saturating_sub(KEEP_FREE), s.size) } }
+
+/// Every now and then: looks at the memory while music plays, else gives it back a piece at a time.
+pub fn Store.mind(s: Store, playing: bool) needs { std.sys.Fs, Linux } {
+    if playing {
+        s.tight.store(s.available() < KEEP_FREE, .SeqCst)
+        return
+    }
+    let n = s.used.load(.SeqCst)
+    if n == 0 { return }
+    // `at` stays on a page's edge
+    let k = if n % PIECE != 0 { n % PIECE } else { PIECE }
+    let at = s.at + (n - k)
+    // locked pages can't be given back
+    let _ = Linux.munlock(at, k)
+    let _ = Linux.madvise(at, k, MADV_DONTNEED)
+    if Linux.mlock2(at, k, MLOCK_ONFAULT) != 0 { let _ = Linux.munlock(at, k) }
+    s.used.store(n - k, .SeqCst)
+}
+
+/// What the poll thread has of the song.
+pub struct Song {
+    priv got: eta.ahead.Ahead
+    /// The Store's; a frame's place is its position within `cap` frames.
+    priv at: u64
+    priv format: eta.proto.Format
+    priv frame_bytes: u64
+    priv rate: u64
+    priv cap: u64
+    /// The time, the newest packet, and since when it waits.
+    priv now: u64
+    priv last: u64
+    priv waits: u64
+    /// Frames queued since the last silence, and that silence.
+    priv sound: u64
+    priv quiet: u64
+    priv playing: bool
+    priv in_gap: bool
+    priv ending: bool
+    priv dop: bool
+    /// Frames of the end still to come.
+    priv fade: u64
+}
+
+/// No song.
+pub fn Song.new() -> Song {
+    Song {
+        got: eta.ahead.Ahead.new(eta.ahead.HOLES), at: 0, format: .S32, frame_bytes: 8, rate: 0, cap: 1, now: 0, last: 0, waits: 0, sound: 0, quiet: 0
+        playing: false, in_gap: false, ending: false, dop: false, fade: 0
+    }
+}
+
+/// A song of `cap` frames at most ahead of what plays; the Store has room for them.
+pub fn Song.open(mut s: Song, m: Store, format: eta.proto.Format, rate: u32, cap: u32, now: u64) {
+    s.got.reset()
+    s.at = m.at
+    s.format = format
+    s.frame_bytes = format.frame_bytes()
+    s.rate = rate.to_u64()
+    s.cap = std.num.max(cap.to_u64(), 1)
+    s.now = now
+    s.last = now
+    s.waits = now
+    s.sound = 0
+    s.quiet = 0
+    s.playing = false
+    s.in_gap = false
+    s.ending = false
+    s.dop = false
+    s.fade = 0
+}
+
+/// Where a frame is.
+priv fn Song.place(s: Song, pos: u64) -> u64 { s.at + pos % s.cap * s.frame_bytes }
+
+/// Frames there without a hole.
+priv fn Song.run(s: Song) -> u64 { s.got.arrived_to() - s.got.base }
+
+priv fn Song.ready(s: Song) -> bool { s.run() >= s.rate / 2 || (s.run() != 0 && s.now.wrapping_sub(s.last) >= 500 * MS) }
+
+/// `b` holds `count` frames from `first` on.
+@overflow(wrap)
+pub fn Song.put(mut s: Song, m: Store, first: u64, b: [u8], count: u64, now: u64) -> Put needs { Linux } {
+    let end = first + count
+    let used = m.used.load(.Relaxed)
+    s.last = now
+    if end < first || end > s.got.base + s.cap { return .Far }
+    if end <= s.got.base { return if count != 0 { .Late } else { .Ok } }
+    // memory is short: nothing new far ahead. Near, always: else it could never go on
+    if m.tight.load(.Relaxed) && first > s.got.base + 10 * s.rate && (first >= s.cap || end * s.frame_bytes > used) && used < s.cap * s.frame_bytes {
+        return .Ok
+    }
+    if s.got.add(first, end) != .Store { return .Ok }
+    let pos = std.num.max(first, s.got.base)
+    while pos < end {
+        let i = pos % s.cap
+        let k = std.num.min(s.cap - i, end - pos)
+        let from = (pos - first) * s.frame_bytes
+        let _ = Linux.memory_write(s.at + i * s.frame_bytes, b[from..from + k * s.frame_bytes], k * s.frame_bytes)
+        if (i + k) * s.frame_bytes > used {
+            used = (i + k) * s.frame_bytes
+            m.used.store(used, .Relaxed)
+        }
+        pos += k
+    }
+    .Ok
+}
+
+/// The highest byte of the sample `back` frames before the next.
+priv fn Song.marker(s: Song, back: u64) -> u8 needs { Linux } {
+    let f: [u8; 8] = [0; 8]
+    let _ = Linux.memory_read(mut f, s.place(s.got.base - back), s.frame_bytes)
+    f[top_byte(s.format) ?? 0]
+}
+
+/// The end: 5 ms that fade out, or are DSD's silence. Then the queue runs out.
+pub fn Song.end(mut s: Song, running: bool) needs { Linux } {
+    if s.ending { return }
+    s.ending = true
+    s.fade = if running && s.playing { s.rate / 200 } else { 0 }
+    s.dop = (top_byte(s.format) ?? 0) >= 2 && s.got.base >= 2 && dop_pair(s.marker(2), s.marker(1))
+}
+
+/// Frames of the end the DAC doesn't have yet.
+pub fn Song.fading(s: Song) -> u64 { s.fade }
+
+priv fn Song.fade_out(mut s: Song, mut out: [u8]) needs { Linux } {
+    std.slice.fill(mut out, s.format.silence())
+    let all = s.rate / 200
+    let i: u64 = 0
+    while i < out.len() / s.frame_bytes && s.fade != 0 {
+        if s.dop {
+            let was = s.marker(1)
+            let mark = if (all - s.fade) % 2 != 0 { was } else { ~was }
+            let top = top_byte(s.format) ?? 0
+            for c in 0u64..2 {
+                let x = (2 * i + c) * s.frame_bytes / 2 + top
+                out[x] = mark
+                out[x - 1] = 0x69
+                out[x - 2] = 0x69
+            }
+        } else if top_byte(s.format).is_some() {
+            if s.run() == 0 {
+                s.fade = 0
+                return
+            }
+            let f: [u8; 8] = [0; 8]
+            let _ = Linux.memory_read(mut f, s.place(s.got.base), s.frame_bytes)
+            for c in 0u64..2 {
+                let v = eta.format.take(s.format, f, c).to_i32().to_i64() * s.fade.to_i64() / all.to_i64()
+                eta.format.put(s.format, mut out, 2 * i + c, v.to_i32().to_u32())
+            }
+            s.got.pass(s.got.base + 1)
+            s.sound += 1
+        }
+        s.fade -= 1
+        i += 1
+    }
+}
+
+/// What the DAC gets next: the song, or silence while it waits for more of it. `gaps` counts what is missing.
+pub fn Song.take(mut s: Song, mut out: [u8], mut gaps: u32, mut verify: Verify, check: bool) needs { Linux } {
+    if s.ending { return s.fade_out(mut out) }
+    let b = s.frame_bytes
+    let frames = out.len() / b
+    let at: u64 = 0
+    if !s.playing {
+        if !s.ready() {
+            std.slice.fill(mut out, s.format.silence())
+            s.quiet += frames
+            return
+        }
+        s.playing = true
+        s.sound = 0
+        // it had to wait
+        if s.got.base != 0 { gaps = gaps.wrapping_add(1) }
+    }
+    while at < frames {
+        let got = s.run()
+        let hole = if got == 0 && !s.got.holes.is_empty() { s.got.holes[0].to - s.got.base } else { 0 }
+        let rest = frames - at
+        if got == 0 && (hole == 0 || hole > s.rate / 10) {
+            // nothing, or too much is missing: stand still here
+            s.playing = false
+            s.waits = s.now
+            s.quiet = rest
+            std.slice.fill(mut out[at * b..], s.format.silence())
+            return
+        }
+        let k = std.num.min(if got != 0 { got } else { hole }, rest)
+        if got != 0 {
+            k = std.num.min(k, s.cap - s.got.base % s.cap)
+            let _ = Linux.memory_read(mut out[at * b..(at + k) * b], s.place(s.got.base), k * b)
+            if check { verify.packet(s.format, s.got.base, out[at * b..(at + k) * b], k) }
+        } else {
+            std.slice.fill(mut out[at * b..(at + k) * b], s.format.silence())
+            if !s.in_gap { gaps = gaps.wrapping_add(1) }
+        }
+        s.in_gap = got == 0
+        s.got.pass(s.got.base + k)
+        s.sound += k
+        at += k
+    }
+}
+
+/// How many of the `want` frames the DAC has room for to give it now; `low`: half its queue is empty. 0 before the start.
+pub fn Song.want(mut s: Song, want: u64, running: bool, low: bool, now: u64) -> u64 {
+    s.now = now
+    if !s.playing && now.wrapping_sub(s.waits) > 2000 * MS && !s.got.holes.is_empty() && s.run() == 0 {
+        // nobody fills the hole: play what is behind it
+        s.got.pass(s.got.holes[0].to)
+        s.waits = now
+    }
+    if !running { return if s.ready() { want } else { 0 } }
+    // wait for the rest as long as the queue lasts
+    if s.playing && !low { std.num.min(s.run(), want) } else { want }
+}
+
+/// The DAC ran out: all it had has been played.
+pub fn Song.dry(mut s: Song) {
+    s.playing = false
+    s.waits = s.now
+    s.sound = 0
+    s.quiet = 0
+}
+
+/// For STATUS.
+@derive(Copy, Eq, Show)
+pub struct SongView {
+    /// Just past the last frame given to the DAC, silence included, so less the DAC's delay it is what plays now.
+    pub committed: u64
+    pub ring_level: i64
+    pub arrived_to: u64
+    pub base: u64
+    /// T_IDLE counts from when nothing is left.
+    pub alive: u64
+}
+
+/// While music plays, the DAC's queue ends with `sound` frames of it, after `quiet` silent ones.
+pub fn Song.view_at(s: Song, delay: i64) -> SongView {
+    let queued = std.num.max(delay, 0).to_u64()
+    let left = queued
+    let at = s.got.base
+    if s.playing && left > s.sound {
+        left -= s.sound
+        at = at.wrapping_sub(s.sound)
+    } else if s.playing {
+        at = at.wrapping_sub(left)
+        left = 0
+    }
+    left = left.saturating_sub(s.quiet)
+    at = at.saturating_sub(left)
+    SongView {
+        committed: at.wrapping_add(queued), ring_level: s.got.hi.wrapping_sub(s.got.base).to_i64(), arrived_to: s.got.arrived_to(), base: s.got.base
+        alive: if s.playing || s.run() != 0 || !s.got.holes.is_empty() { s.now } else { std.num.max(s.last, s.waits) }
+    }
+}
+
+/// The first holes, NACK_MAX at the most, for a NACK.
+pub fn Song.holes(s: Song) -> [eta.ahead.Range] from { s } { s.got.holes[..std.num.min(s.got.holes.len(), eta.ahead.NACK_MAX)] }

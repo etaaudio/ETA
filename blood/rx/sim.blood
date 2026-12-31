@@ -1,0 +1,79 @@
+/// --no-alsa: pretend DACs that behave like ALSA. What is written queues up and is "played" at the nominal rate x (1 + sim_ppm / 1e6) on
+/// CLOCK_MONOTONIC_RAW. One for each sim_ppm value.
+namespace rx
+
+const PCM_RATES: [u32; 11] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200]
+const DSD_RATES: [u32; 5] = [88200, 176400, 352800, 705600, 1411200]
+const PCM: [eta.proto.Format; 4] = [.S16, .S24Packed, .S24, .S32]
+
+@derive(Copy)
+pub struct Sim {
+    pub ppm: f64
+    pub rate: u32
+    priv written: u64
+    priv played: u64
+    /// When it started, from `played` on.
+    priv from: u64
+    priv running: bool
+}
+
+pub fn Sim.new(ppm: f64) -> Sim { Sim { ppm, rate: 0, written: 0, played: 0, from: 0, running: false } }
+
+/// Everything a DAC could play.
+pub fn Sim.caps() -> Vec<eta.format.Cap> {
+    let c: Vec<eta.format.Cap> = []
+    for rate in PCM_RATES { for format in PCM { c.push(.{ format, rate }) } }
+    for rate in DSD_RATES { c.push(.{ format: .DsdBe, rate }) }
+    c
+}
+
+pub fn Sim.reset(mut s: Sim) {
+    s.written = 0
+    s.played = 0
+    s.running = false
+}
+
+/// Frames played, with a fraction.
+priv fn Sim.at(s: Sim, raw: u64) -> f64 {
+    if !s.running { return s.played.to_f64() }
+    s.played.to_f64() + raw.wrapping_sub(s.from).to_f64() * 1e-9 * s.rate.to_f64() * (1.0 + s.ppm / 1e6)
+}
+
+/// Which wire position plays now, when `next` is the one after the last written.
+pub fn Sim.playing(s: Sim, next: u64) -> Playing needs { Time } {
+    let raw_ns = Time.raw()
+    let played = s.at(raw_ns)
+    Playing { raw_ns, pos: next.to_f64() - s.written.to_f64() + played }
+}
+
+pub fn Sim.delay(mut s: Sim) -> Queued needs { Time } {
+    let p = s.at(Time.raw()).to_u64()
+    let at = Time.mono()
+    if p > s.written {
+        // ran dry: an underrun, as ALSA has it
+        s.played = s.written
+        s.running = false
+        return Queued { frames: .None, at, gone: false }
+    }
+    Queued { frames: .Some((s.written - p).to_i64()), at, gone: false }
+}
+
+pub fn Sim.fill(mut s: Sim, mut from: Source, d: u64, frames: u64, mut buf: Vec<u8>) needs { Linux } {
+    let left = frames
+    while left != 0 {
+        let n = std.num.min(left, SCRATCH)
+        from.take(d, mut buf.slice_mut(0, n * from.ring.frame_bytes))
+        s.written = s.written.wrapping_add(n)
+        left -= n
+    }
+}
+
+pub fn Sim.start(mut s: Sim) needs { Time } {
+    s.from = Time.raw()
+    s.running = true
+}
+
+pub fn Sim.stop(mut s: Sim) needs { Time } {
+    s.played = s.at(Time.raw()).to_u64()
+    s.running = false
+}

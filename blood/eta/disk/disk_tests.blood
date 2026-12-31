@@ -1,0 +1,53 @@
+namespace eta.disk
+
+test "state: saved, replaced, private, and nothing left behind" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("eta") { dir =>
+            let p = "$dir/peer"
+            assert (try load(p)).err() is .Some(_)
+            save(p, b"\x00\x11\x22\x33\x44\x55")?
+            assert load(p)? == b"\x00\x11\x22\x33\x44\x55".to_vec()
+            save(p, "new")?
+            assert load(p)? == b"new".to_vec()
+            assert std.sys.Fs.lstat(p)?.mode & 0o777 == 0o600
+            assert std.sys.Fs.list(dir)?.len() == 1
+            assert (try save("$dir/no-such-dir/peer", "x")).err() is .Some(_)
+            assert load(p)? == b"new".to_vec()
+        }?
+    }
+}
+
+test "a device's id is made once and kept" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("eta") { dir =>
+            let path = "$dir/device_id"
+            let id = device_id(path)?.id
+            assert id != [0u8; 16] && device_id(path)?.id == id
+            // with a newline after it, as an editor leaves it: the same, and the file stays
+            let line = id.to_vec()
+            line.push(0x0A)
+            save(path, line)?
+            assert device_id(path)?.id == id && load(path)?.len() == 17
+            // where it can't be saved there is still one, another each time
+            let lost = device_id("$dir/no-such-dir/device_id")?
+            assert lost.unsaved.is_some() && lost.id != [0u8; 16] && lost.id != id
+            // cut short: made again
+            save(path, id[..7])?
+            let again = device_id(path)?.id
+            assert again[7..] != id[7..] && again[7..].any({ c => c != 0 }) && load(path)? == again.to_vec()
+        }?
+    }
+}
+
+test "settings from a file" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("eta") { dir =>
+            let keys = [eta.conf.Key { name: "interface", value: "eth0" }]
+            assert (try settings("$dir/eta.conf", mut keys)).err() is .Some(_)
+            assert keys[0].value == "eth0"
+            save("$dir/eta.conf", "interface = eth1\ncolour = blue\n")?
+            let notes = settings("$dir/eta.conf", mut keys)?
+            assert keys[0].value == "eth1" && notes == [.{ line: 2, fault: .Unknown { key: "colour" } }]
+        }?
+    }
+}

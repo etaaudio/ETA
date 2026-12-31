@@ -1,0 +1,117 @@
+/// The shared timeline, pacing, and how a cycle's frames go into packets. The Mac's plug-in steps laps of its ring and
+/// publishes each one; the sender reads that anchor and asks how far the timeline has run. All of it is whole numbers with
+/// 128 bits between, so nothing drifts and nothing overflows however long a stream runs.
+namespace eta.timeline
+
+const E9: i64 = 1_000_000_000
+const E18: u64 = 1_000_000_000_000_000_000
+
+/// The host's clock: nanoseconds = ticks * numer / denom.
+@derive(Copy, Eq, Show)
+pub struct Timebase {
+    pub numer: u32
+    pub denom: u32
+}
+
+/// One lap of the plug-in's ring, by where it starts.
+/// ponytail: it keeps the rate and the timebase, not a lap's length in ticks: 250 ms isn't a whole number of ticks, and
+/// rounding once a lap would be about 0.2 ppm off.
+@derive(Copy, Eq, Show)
+pub struct Lap {
+    pub host: u64
+    pub sample: u64
+    /// What was left over below a tick, so laps sum exactly.
+    pub rem: u64
+    pub ring_frames: u32
+    pub rate: u32
+    pub tb: Timebase
+}
+
+/// A timeline that starts at host time `host`, at sample 0.
+pub fn Lap.start(host: u64, ring_frames: u32, rate: u32, tb: Timebase) -> Lap { Lap { host, sample: 0, rem: 0, ring_frames, rate, tb } }
+
+/// On by one lap, at a rate `ppb` off (positive: faster).
+/// ticks = ring_frames * denom * 1e18 / (rate * numer * (1e9 + ppb))
+pub fn Lap.advance(mut l: Lap, ppb: i64) {
+    let num = uint.U128.from_wide(l.ring_frames.to_u64().wrapping_mul(l.tb.denom.to_u64()).mul_wide(E18)).wrapping_add(.from_u64(l.rem))
+    let den = uint.U128.from_wide(l.rate.to_u64().wrapping_mul(l.tb.numer.to_u64()).mul_wide(E9.wrapping_add(ppb).to_u64()))
+    // only at a rate of 0
+    let (ticks, rem) = num.div_rem(den) catch { std.DivByZero {} => { return } }
+    l.host = l.host.wrapping_add(ticks.low_u64())
+    l.rem = rem.low_u64()
+    l.sample = l.sample.wrapping_add(l.ring_frames.to_u64())
+}
+
+/// Where the timeline was at a moment, and the rate it runs at from there. host 0: there is no timeline.
+@derive(Copy, Eq, Show)
+pub struct Mark {
+    pub sample: u64
+    pub host: u64
+    pub ppb: i64
+}
+
+/// A mark that one thread writes and others read, without a lock. `seq` is odd while it is written.
+/// ponytail: for one program's threads. Its fields aren't in the C's order, so it can't share memory with the Mac's plug-in in C.
+pub struct Anchor {
+    priv seq: Atomic<u32>
+    priv sample: Atomic<u64>
+    priv host: Atomic<u64>
+    priv ppb: Atomic<i64>
+}
+
+pub fn Anchor.new() -> Anchor { Anchor { seq: Atomic.new(0), sample: Atomic.new(0), host: Atomic.new(0), ppb: Atomic.new(0) } }
+
+/// For the one that writes.
+pub fn Anchor.publish(a: Anchor, m: Mark) {
+    // odd already: the last writer ended halfway
+    let s = a.seq.load(.Relaxed) | 1
+    a.seq.store(s, .Relaxed)
+    std.sync.fence(.Release)
+    a.sample.store(m.sample, .Relaxed)
+    a.host.store(m.host, .Relaxed)
+    a.ppb.store(m.ppb, .Relaxed)
+    a.seq.store(s.wrapping_add(1), .Release)
+}
+
+/// What was published last. host 0 also when a write stays unfinished, because its process is gone.
+pub fn Anchor.read(a: Anchor) -> Mark {
+    // a write takes nanoseconds
+    for _ in 0u64..1000 {
+        let s = a.seq.load(.Acquire)
+        let m = Mark { sample: a.sample.load(.Relaxed), host: a.host.load(.Relaxed), ppb: a.ppb.load(.Relaxed) }
+        std.sync.fence(.Acquire)
+        if s & 1 == 0 && s == a.seq.load(.Relaxed) { return m }
+    }
+    Mark { sample: 0, host: 0, ppb: 0 }
+}
+
+/// Where the timeline is at host time `now`, which may be before the mark.
+/// frames = ticks * numer / denom * 1e-9 * rate * (1e9 + ppb) * 1e-9, rounded down
+pub fn Mark.at(m: Mark, now: u64, rate: u32, tb: Timebase) -> i64 {
+    let dt = now.wrapping_sub(m.host).to_i64()
+    let speed = E9.wrapping_add(m.ppb)
+    let back = (dt < 0) != (speed < 0)
+    let num = uint.U128.from_wide(dt.unsigned_abs().mul_wide(speed.unsigned_abs())).wrapping_mul_u64(tb.numer.to_u64()).wrapping_mul_u64(rate.to_u64())
+    let den = uint.U128.from_wide(tb.denom.to_u64().mul_wide(E18))
+    let (q, r) = num.div_rem(den) catch { std.DivByZero {} => { return m.sample.to_i64() } }
+    let frames = if back && !r.is_zero() { q.low_u64().wrapping_add(1) } else { q.low_u64() }
+    (if back { m.sample.wrapping_sub(frames) } else { m.sample.wrapping_add(frames) }).to_i64()
+}
+
+/// How many packets a cycle needs at the most [8.2]. `payload`: the bytes of samples in one, its size less 24.
+/// The most frames: ceil(rate * cycle * 1.0005) + 1
+pub fn packets_per_cycle(rate: u32, frame_bytes: u64, payload: u64, cycle_us: u32) -> u64 {
+    let most = (rate.to_u64() * cycle_us.to_u64() * 10005 + 9_999_999_999) / 10_000_000_000 + 1
+    (most * frame_bytes + payload - 1) / payload
+}
+
+/// Shares `due` frames over the packets of `out`, at most `cap` each; the first ones take one more [4.2].
+/// How many it placed: what doesn't fit waits for the next cycle.
+pub fn split(due: u32, cap: u32, mut out: [u32]) -> u32 {
+    let packets = out.len()
+    let n = std.num.min(due.to_u64(), packets * cap.to_u64())
+    let base = n / packets
+    let extra = n % packets
+    for i in 0..packets { out[i] = (if i < extra { base + 1 } else { base }).to_u32() }
+    n.to_u32()
+}

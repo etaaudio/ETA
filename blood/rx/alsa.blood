@@ -1,0 +1,275 @@
+/// Playback devices through ALSA. The helper thread lists, probes, opens and closes them. The poll thread only asks how much is queued, writes
+/// straight into the DAC's memory, starts and stops; a DAC is open without blocking, so none of that waits.
+namespace rx
+
+/// snd_pcm_channel_area_t: where a channel's samples are; in bits, the first and how far apart.
+@repr(C) @derive(Copy)
+pub struct Area {
+    pub at: u64
+    pub first: u32
+    pub step: u32
+}
+
+/// libasound. A handle, and what it lends, is an address; 0: none.
+pub shareable extern service Alsa {
+    fn open(mut pcm: u64, @ptr name: [u8], stream: i32, mode: i32) -> i32 = "snd_pcm_open"
+    fn close(pcm: u64) -> i32 = "snd_pcm_close"
+    fn state(pcm: u64) -> i32 = "snd_pcm_state"
+    fn avail_update(pcm: u64) -> i64 = "snd_pcm_avail_update"
+    fn htimestamp(pcm: u64, mut avail: u64, mut at: Timespec) -> i32 = "snd_pcm_htimestamp"
+    fn mmap_begin(pcm: u64, mut areas: u64, mut offset: u64, mut frames: u64) -> i32 = "snd_pcm_mmap_begin"
+    fn area(mut to: Area, from: u64, bytes: u64) -> u64 = "memcpy"
+    fn mmap_commit(pcm: u64, offset: u64, frames: u64) -> i64 = "snd_pcm_mmap_commit"
+    fn start(pcm: u64) -> i32 = "snd_pcm_start"
+    fn drop(pcm: u64) -> i32 = "snd_pcm_drop"
+    fn prepare(pcm: u64) -> i32 = "snd_pcm_prepare"
+
+    fn hw_new(mut p: u64) -> i32 = "snd_pcm_hw_params_malloc"
+    fn hw_free(p: u64) -> () = "snd_pcm_hw_params_free"
+    fn hw_any(pcm: u64, p: u64) -> i32 = "snd_pcm_hw_params_any"
+    fn hw_resample(pcm: u64, p: u64, on: u32) -> i32 = "snd_pcm_hw_params_set_rate_resample"
+    fn hw_access(pcm: u64, p: u64, access: i32) -> i32 = "snd_pcm_hw_params_set_access"
+    fn hw_format(pcm: u64, p: u64, format: i32) -> i32 = "snd_pcm_hw_params_set_format"
+    fn hw_channels(pcm: u64, p: u64, n: u32) -> i32 = "snd_pcm_hw_params_set_channels"
+    fn hw_test_rate(pcm: u64, p: u64, rate: u32, near: i32) -> i32 = "snd_pcm_hw_params_test_rate"
+    fn hw_rate(pcm: u64, p: u64, rate: u32, near: i32) -> i32 = "snd_pcm_hw_params_set_rate"
+    fn hw_period_us(pcm: u64, p: u64, mut us: u32, near: u64) -> i32 = "snd_pcm_hw_params_set_period_time_near"
+    fn hw_buffer_us(pcm: u64, p: u64, mut us: u32, near: u64) -> i32 = "snd_pcm_hw_params_set_buffer_time_near"
+    fn hw_set(pcm: u64, p: u64) -> i32 = "snd_pcm_hw_params"
+    fn hw_buffer_size(p: u64, mut frames: u64) -> i32 = "snd_pcm_hw_params_get_buffer_size"
+
+    fn sw_new(mut p: u64) -> i32 = "snd_pcm_sw_params_malloc"
+    fn sw_free(p: u64) -> () = "snd_pcm_sw_params_free"
+    fn sw_current(pcm: u64, p: u64) -> i32 = "snd_pcm_sw_params_current"
+    fn sw_boundary(p: u64, mut frames: u64) -> i32 = "snd_pcm_sw_params_get_boundary"
+    fn sw_start_threshold(pcm: u64, p: u64, frames: u64) -> i32 = "snd_pcm_sw_params_set_start_threshold"
+    fn sw_tstamp_mode(pcm: u64, p: u64, mode: i32) -> i32 = "snd_pcm_sw_params_set_tstamp_mode"
+    fn sw_tstamp_type(pcm: u64, p: u64, clock: i32) -> i32 = "snd_pcm_sw_params_set_tstamp_type"
+    fn sw_set(pcm: u64, p: u64) -> i32 = "snd_pcm_sw_params"
+
+    fn info_new(mut p: u64) -> i32 = "snd_pcm_info_malloc"
+    fn info_free(p: u64) -> () = "snd_pcm_info_free"
+    fn info(pcm: u64, p: u64) -> i32 = "snd_pcm_info"
+    fn info_card(p: u64) -> i32 = "snd_pcm_info_get_card"
+    fn info_device(p: u64, n: u32) -> () = "snd_pcm_info_set_device"
+    fn info_subdevice(p: u64, n: u32) -> () = "snd_pcm_info_set_subdevice"
+    fn info_stream(p: u64, stream: i32) -> () = "snd_pcm_info_set_stream"
+
+    fn card_next(mut card: i32) -> i32 = "snd_card_next"
+    fn card_name(card: i32, mut name: u64) -> i32 = "snd_card_get_name"
+    fn ctl_open(mut ctl: u64, @ptr name: [u8], mode: i32) -> i32 = "snd_ctl_open"
+    fn ctl_close(ctl: u64) -> i32 = "snd_ctl_close"
+    fn ctl_info_new(mut p: u64) -> i32 = "snd_ctl_card_info_malloc"
+    fn ctl_info_free(p: u64) -> () = "snd_ctl_card_info_free"
+    fn ctl_info(ctl: u64, p: u64) -> i32 = "snd_ctl_card_info"
+    fn ctl_info_id(p: u64) -> u64 = "snd_ctl_card_info_get_id"
+    fn ctl_info_name(p: u64) -> u64 = "snd_ctl_card_info_get_name"
+    fn ctl_next_device(ctl: u64, mut device: i32) -> i32 = "snd_ctl_pcm_next_device"
+    fn ctl_pcm_info(ctl: u64, p: u64) -> i32 = "snd_ctl_pcm_info"
+}
+
+const PLAYBACK: i32 = 0
+const NONBLOCK: i32 = 1
+const MMAP_INTERLEAVED: i32 = 0
+const DISCONNECTED: i32 = 8
+const TSTAMP_ENABLE: i32 = 1
+const TSTAMP_MONOTONIC: i32 = 1
+
+/// A position older than this isn't of now.
+const STAMP_OLD_NS: u64 = 20 * MS
+
+/// ALSA's number for it.
+priv fn number_of(f: eta.proto.Format) -> i32 { match f { .S16 => 2, .S24Packed => 32, .S24 => 6, .S32 => 10, .DsdBe => 52, .DsdLe => 50 } }
+
+/// As C wants a string.
+pub fn zero_ended(s: str) -> Vec<u8> {
+    let z = std.bytes.of_str(s)
+    z.push(0)
+    z
+}
+
+/// A string of C's.
+priv fn text_at(at: u64) -> str needs { Linux } {
+    let b: [u8; 128] = [0; 128]
+    if at == 0 { return "" }
+    let n = Linux.text_len(at, b.len())
+    let _ = Linux.memory_read(mut b, at, n)
+    readable(b[..n])
+}
+
+/// Stereo, straight into its memory, and no resampling.
+priv fn takes(pcm: u64, p: u64, f: eta.proto.Format, rate: u32) -> bool needs { Alsa } {
+    Alsa.hw_any(pcm, p) >= 0 && Alsa.hw_resample(pcm, p, 0) >= 0 && Alsa.hw_access(pcm, p, MMAP_INTERLEAVED) >= 0
+        && Alsa.hw_format(pcm, p, number_of(f)) >= 0 && Alsa.hw_channels(pcm, p, 2) >= 0
+        && Alsa.hw_test_rate(pcm, p, rate, 0) >= 0 && Alsa.hw_rate(pcm, p, rate, 0) >= 0
+}
+
+/// What a DAC plays, and its name. Nothing: it is away, or another program has it.
+pub fn alsa_caps(id: str) -> (Vec<eta.format.Cap>, str) needs { Alsa, Linux } {
+    let caps: Vec<eta.format.Cap> = []
+    let pcm: u64 = 0
+    if Alsa.open(mut pcm, zero_ended(id), PLAYBACK, NONBLOCK) < 0 { return (caps, "") }
+    let p: u64 = 0
+    if Alsa.hw_new(mut p) == 0 {
+        for f in [eta.proto.Format.S16, .S24Packed, .S24, .S32] {
+            for rate in PCM_RATES { if takes(pcm, p, f, rate) { caps.push(.{ format: f, rate }) } }
+        }
+        for f in [eta.proto.Format.DsdBe, .DsdLe] {
+            for rate in DSD_RATES { if takes(pcm, p, f, rate) { caps.push(.{ format: f, rate }) } }
+        }
+        Alsa.hw_free(p)
+    }
+    let name = ""
+    let info: u64 = 0
+    if Alsa.info_new(mut info) == 0 {
+        let at: u64 = 0
+        if Alsa.info(pcm, info) == 0 && Alsa.card_name(Alsa.info_card(info), mut at) == 0 {
+            name = text_at(at)
+            Linux.free(at)
+        }
+        Alsa.info_free(info)
+    }
+    let _ = Alsa.close(pcm)
+    (caps, name)
+}
+
+/// An open DAC, or none.
+@derive(Copy)
+pub struct Pcm {
+    priv handle: u64
+    /// Its queue's room, frames.
+    priv room: u64
+    /// Its timestamps are CLOCK_MONOTONIC's.
+    priv monotonic: bool
+}
+
+pub fn Pcm.none() -> Pcm { Pcm { handle: 0, room: 0, monotonic: false } }
+
+/// The helper: `.None`, or the ERROR code. `level`: the buffer level, us.
+pub fn Pcm.open(mut x: Pcm, id: str, f: eta.proto.Format, rate: u32, level: u32) -> Option<u16> needs { Alsa } {
+    x.close()
+    let pcm: u64 = 0
+    if Alsa.open(mut pcm, zero_ended(id), PLAYBACK, NONBLOCK) < 0 { return .Some(eta.err.NO_DAC) }
+    let hw: u64 = 0
+    let sw: u64 = 0
+    let ok = Alsa.hw_new(mut hw) == 0 && Alsa.sw_new(mut sw) == 0 && x.set_up(pcm, hw, sw, f, rate, level)
+    if hw != 0 { Alsa.hw_free(hw) }
+    if sw != 0 { Alsa.sw_free(sw) }
+    if !ok {
+        let _ = Alsa.close(pcm)
+        return .Some(eta.err.UNSUPPORTED_FORMAT)
+    }
+    x.handle = pcm
+    .None
+}
+
+priv fn Pcm.set_up(mut x: Pcm, pcm: u64, hw: u64, sw: u64, f: eta.proto.Format, rate: u32, level: u32) -> bool needs { Alsa } {
+    let period: u32 = 5000
+    let buffer: u32 = 40_000
+    // a small buffer: small periods, so less sits in the queue
+    if level < eta.tuning.LOW_LATENCY_MS * 1000 {
+        period = if level < 3000 { 250 } else { 1000 }
+        buffer = std.num.max(4 * eta.tuning.alsa_fill_us(level), 4 * period)
+    }
+    let boundary: u64 = 0
+    if !takes(pcm, hw, f, rate) || Alsa.hw_period_us(pcm, hw, mut period, 0) < 0 || Alsa.hw_buffer_us(pcm, hw, mut buffer, 0) < 0 { return false }
+    if Alsa.hw_set(pcm, hw) < 0 || Alsa.hw_buffer_size(hw, mut x.room) < 0 { return false }
+    // only our own start starts it
+    if Alsa.sw_current(pcm, sw) < 0 || Alsa.sw_boundary(sw, mut boundary) < 0 || Alsa.sw_start_threshold(pcm, sw, boundary) < 0 { return false }
+    if Alsa.sw_tstamp_mode(pcm, sw, TSTAMP_ENABLE) < 0 { return false }
+    // Revision 1.10: follower DACs are held to the leader by their positions at one instant: the timestamp says when each was true.
+    x.monotonic = Alsa.sw_tstamp_type(pcm, sw, TSTAMP_MONOTONIC) == 0
+    Alsa.sw_set(pcm, sw) >= 0 && Alsa.prepare(pcm) >= 0
+}
+
+/// The helper.
+pub fn Pcm.close(mut x: Pcm) needs { Alsa } {
+    if x.handle != 0 { let _ = Alsa.close(x.handle) }
+    x.handle = 0
+}
+
+pub fn Pcm.delay(x: Pcm) -> Queued needs { Alsa, Time } {
+    let now = Time.mono()
+    if x.handle == 0 { return Queued { frames: .Some(0), at: now, gone: false } }
+    let avail = Alsa.avail_update(x.handle)
+    // Unplugged, avail_update gives its last value for ever; only the state tells. It is in shared memory too: no system call.
+    let q = Queued { frames: .None, at: now, gone: Alsa.state(x.handle) == DISCONNECTED }
+    let then: u64 = 0
+    let t = Timespec { sec: 0, nsec: 0 }
+    // the queue as of the last look at the hardware, and when that was
+    if avail >= 0 && x.monotonic && Alsa.htimestamp(x.handle, mut then, mut t) == 0 && (t.sec != 0 || t.nsec != 0) {
+        let at = t.sec.to_u64().wrapping_mul(1_000_000_000).wrapping_add(t.nsec.to_u64())
+        if at <= now && now - at < STAMP_OLD_NS {
+            avail = then.to_i64()
+            q.at = at
+        }
+    }
+    // -EPIPE: it ran dry
+    if avail >= 0 && avail.to_u64() <= x.room { q.frames = .Some((x.room - avail.to_u64()).to_i64()) }
+    q
+}
+
+/// The next `frames` go from the source to the DAC. `buf`: [[scratch]].
+pub fn Pcm.fill(x: Pcm, mut s: Source, d: u64, frames: u64, mut buf: Vec<u8>) needs { Alsa, Linux } {
+    if x.handle == 0 { return }
+    let size = s.ring.frame_bytes
+    let left = frames
+    while left != 0 {
+        let areas: u64 = 0
+        let offset: u64 = 0
+        let n = std.num.min(left, buf.len() / size)
+        if Alsa.mmap_begin(x.handle, mut areas, mut offset, mut n) < 0 || n == 0 { return }
+        // the left channel's: the right one's samples lie between
+        let area = Area { at: 0, first: 0, step: 0 }
+        let _ = Alsa.area(mut area, areas, 16)
+        // no more than was asked for, whatever ALSA says
+        let bytes = std.num.min(n * size, buf.len())
+        s.take(d, mut buf.slice_mut(0, bytes))
+        let _ = Linux.memory_write(area.at + area.first.to_u64() / 8 + offset * area.step.to_u64() / 8, buf[..bytes], bytes)
+        if Alsa.mmap_commit(x.handle, offset, n) != n.to_i64() { return }
+        left = left.saturating_sub(n)
+    }
+}
+
+pub fn Pcm.start(x: Pcm) needs { Alsa } { if x.handle != 0 { let _ = Alsa.start(x.handle) } }
+
+pub fn Pcm.stop(x: Pcm) needs { Alsa } {
+    if x.handle == 0 { return }
+    let _ = Alsa.drop(x.handle)
+    let _ = Alsa.prepare(x.handle)
+}
+
+/// A playback device. `id` stays the same over restarts and replugging ("hw:CARD=E2,DEV=0"), unlike the card's number.
+pub struct Output {
+    pub id: str
+    pub name: str
+    pub card: i32
+}
+
+/// Every card's first device that can play, `most` at most.
+pub fn outputs(most: u64) -> Vec<Output> needs { Alsa, Linux } {
+    let found: Vec<Output> = []
+    let info: u64 = 0
+    let pcm: u64 = 0
+    if Alsa.ctl_info_new(mut info) == 0 && Alsa.info_new(mut pcm) == 0 {
+        let card: i32 = -1
+        while found.len() < most && Alsa.card_next(mut card) == 0 && card >= 0 {
+            let ctl: u64 = 0
+            if Alsa.ctl_open(mut ctl, zero_ended("hw:$card"), 0) < 0 { continue }
+            let dev: i32 = -1
+            if Alsa.ctl_info(ctl, info) == 0 {
+                while Alsa.ctl_next_device(ctl, mut dev) == 0 && dev >= 0 {
+                    Alsa.info_device(pcm, dev.to_u32())
+                    Alsa.info_subdevice(pcm, 0)
+                    Alsa.info_stream(pcm, PLAYBACK)
+                    if Alsa.ctl_pcm_info(ctl, pcm) == 0 { break }
+                }
+                if dev >= 0 { found.push(.{ id: "hw:CARD=${text_at(Alsa.ctl_info_id(info))},DEV=$dev", name: text_at(Alsa.ctl_info_name(info)), card }) }
+            }
+            let _ = Alsa.ctl_close(ctl)
+        }
+    }
+    if info != 0 { Alsa.ctl_info_free(info) }
+    if pcm != 0 { Alsa.info_free(pcm) }
+    found
+}

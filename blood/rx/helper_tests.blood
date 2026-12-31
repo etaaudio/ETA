@@ -1,0 +1,32 @@
+/// The helper beside a poll thread that plays.
+namespace rx
+
+@target(os: "linux")
+test "while a DAC of ETA's own plays, the helper asks how it does without its lock" {
+    provide { Works } {
+        let own = Rx.new(.Usb, Store.open("/proc/meminfo"))
+        defer { own.close() }
+        // the poll thread has it: an answer that needs the lock never comes
+        let (once, again, dead) = own.dac[0].with { mut o =>
+            o.usb.direct = true
+            o.usb.live = true
+            // far from its rate, and again: the log has it once
+            o.usb.odd = true
+            own.usb.tell(mut o.usb)
+            let once = (o.usb.odd, usb_lost(own), own.usb.odd.load(.Relaxed))
+            o.usb.odd = true
+            own.usb.tell(mut o.usb)
+            let again = (o.usb.odd, usb_lost(own), own.usb.odd.load(.Relaxed))
+            o.usb.dead = true
+            own.usb.tell(mut o.usb)
+            let dead = usb_lost(own)
+            // nothing to let go of
+            o.usb.direct = false
+            o.usb.live = false
+            (once, again, dead)
+        }
+        assert once == (false, false, 2u8)
+        assert again == (false, false, 2u8)
+        assert dead
+    }
+}

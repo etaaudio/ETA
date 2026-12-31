@@ -1,0 +1,426 @@
+/// What a USB Audio Class 2 DAC is and how to talk to it, through Linux's usbfs: its descriptors, its clock, the packets' sizes and its
+/// feedback. Two channels, 16 to 32 bits, a DAC that gives feedback, high speed only. usb.blood finds and takes it, and keeps the time.
+namespace rx
+
+/// Packets in a transfer, at most.
+const MAX_PACKS: u64 = 32
+
+/// usb.c's etarx_reaped: a finished transfer.
+@repr(C) @derive(Copy)
+pub struct Reaped {
+    pub which: u32
+    /// How many packets failed, or it did.
+    pub bad: u32
+    pub count: u32
+    /// Bytes of each packet; 0: it failed.
+    pub actual: [u32; 32]
+    /// Of the DAC's own packets, the first 4 bytes each.
+    pub data: [u8; 128]
+}
+
+/// usb.c. One DAC at a time, by whoever holds its lock.
+pub shareable extern service Usb {
+    fn open(@ptr path: [u8], mut descriptors: [u8]) -> i32 = "etarx_usb_open"
+    fn map() -> i32 = "etarx_usb_map"
+    fn close() -> () = "etarx_usb_close"
+    fn claim(interface: i32) -> i32 = "etarx_usb_claim"
+    fn give_back(control: i32, sound: i32) -> () = "etarx_usb_give_back"
+    fn control(kind: u8, request: u8, value: u16, index: u16, @ptr mut data: [u8], len: u16) -> i32 = "etarx_usb_control"
+    fn setting(interface: i32, alt: u32) -> i32 = "etarx_usb_setting"
+    fn prepare(i: u32, endpoint: u8, @ptr length: [u32], count: u32) -> () = "etarx_usb_prepare"
+    fn put(i: u32, at: u32, sound: [u8]) -> () = "etarx_usb_put"
+    fn submit(i: u32) -> i32 = "etarx_usb_submit"
+    fn discard(i: u32) -> () = "etarx_usb_discard"
+    fn reap(mut r: Reaped) -> i32 = "etarx_usb_reap"
+}
+
+const USB_RATES: [u32; 11] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200]
+/// Answers to "which rates?" that are read.
+const RANGES: u64 = 64
+/// Requests: read and write a clock.
+const READ: u8 = 0xa1
+const WRITE: u8 = 0x21
+const CURRENT: u8 = 1
+const RANGE: u8 = 2
+/// A clock's rate; a selector's input.
+const VALUE: u16 = 0x0100
+
+const ENODEV: i32 = 19
+const ETIMEDOUT: i32 = 110
+
+/// What a setting takes: 2, 3 or 4 bytes a sample, little endian, or native DSD in 4.
+@derive(Copy, Eq, Show)
+pub enum Samples { Two, Three, Four, Dsd }
+
+priv fn Samples.at(s: Samples) -> u64 { match s { .Two => 0, .Three => 1, .Four => 2, .Dsd => 3 } }
+/// Bytes a sample.
+pub fn Samples.size(s: Samples) -> u64 { match s { .Two => 2, .Three => 3, _ => 4 } }
+
+/// One of its sound interface's settings.
+@derive(Copy, Eq, Show)
+pub struct Setting {
+    /// 0: there is none.
+    pub alt: u8
+    pub out: u8
+    pub feedback: u8
+    /// Bytes a sample, and how many of its bits count.
+    pub size: u8
+    pub bits: u8
+    pub channels: u8
+    pub terminal: u8
+    /// Bytes a packet; one every 1 << shift microframes (0.125 ms).
+    pub out_max: u32
+    pub out_shift: u32
+    pub feedback_max: u32
+    pub feedback_shift: u32
+}
+
+priv fn no_setting() -> Setting {
+    Setting { alt: 0, out: 0, feedback: 0, size: 0, bits: 0, channels: 0, terminal: 0, out_max: 0, out_shift: 0, feedback_max: 0, feedback_shift: 0 }
+}
+
+/// Frames in a packet.
+priv fn Setting.most(a: Setting) -> u32 { a.out_max / (a.size.to_u32() * 2) }
+
+@derive(Copy, Eq, Show)
+pub enum Feedback {
+    None
+    Followed
+    /// It asks for a rate far from the one that plays: ignored.
+    Odd
+}
+
+pub struct UsbDac {
+    /// The two interfaces to claim; -1: none.
+    pub control: i32
+    pub sound: i32
+    /// It has other audio or MIDI interfaces too.
+    pub more: bool
+    /// By [[Samples]]. The last is for "raw data" of 4 bytes and nothing else: its descriptors can't say that this is DSD.
+    pub settings: [Setting; 4]
+    /// The caller knows that it is, and the byte order. Else the last setting is never used: loud noise.
+    pub dsd: bool
+    /// What it plays, once [[UsbDac.find_clock]] has asked it.
+    pub formats: Vec<(Samples, u32)>
+    /// `.None`: stopped.
+    pub playing: Option<Samples>
+    pub rate: u32
+    pub clock: u8
+    priv stopped: bool
+    /// 16.16 frames a microframe: the rate's, and what the DAC asks for; the fraction carried over.
+    pub nominal: u32
+    pub asked: u32
+    pub phase: u32
+    /// What its feedback is counted in, as [[UsbDac.scaled]] found it; 0: not known yet.
+    pub scale: u32
+}
+
+pub fn UsbDac.none() -> UsbDac {
+    let s = no_setting()
+    UsbDac { control: -1, sound: -1, more: false, settings: [s, s, s, s], dsd: false, formats: [], playing: .None, rate: 0, clock: 0, stopped: false, nominal: 0, asked: 0, phase: 0, scale: 0 }
+}
+
+// ---- descriptors (untrusted: they come from the device) ----
+
+/// How long the one at `at` is; 0: there is none, or it is damaged.
+priv fn descriptor(b: [u8], at: u64) -> u64 {
+    if at + 2 > b.len() || b[at] < 2 || at + b[at].to_u64() > b.len() { 0 } else { b[at].to_u64() }
+}
+
+priv fn endpoint_bytes(e: [u8]) -> u32 {
+    let w = std.bytes.load_u16_le(e, 4).to_u32()
+    (w & 0x7ff) * (1 + (w >> 11 & 3))
+}
+
+/// From the descriptors alone, before the DAC is touched. `.None`: no stereo USB Audio 2 output with feedback.
+pub fn UsbDac.parse(b: [u8]) -> Option<UsbDac> {
+    let d = UsbDac.none()
+    let c = no_setting()
+    let control: i32 = -1
+    let sound: i32 = -1
+    let raw_in: i32 = -1
+    // the setting being read: is it one for sound, and for what
+    let reading = false
+    let pcm = false
+    let raw = false
+    let i: u64 = 0
+    loop {
+        let n = descriptor(b, i)
+        let e = b[i..i + n]
+        if n == 0 || e[1] == 4 {
+            // a new interface setting: is the one before it usable?
+            let fits = c.out_max != 0 && c.out_max <= 1024 && c.out_shift <= 3 && c.feedback_shift <= 5 && c.feedback_max >= 3
+            let ok = reading && c.channels == 2 && c.out != 0 && c.feedback != 0 && fits
+            if ok && raw && c.size == 4 && d.settings[3].alt == 0 {
+                d.settings[3] = c
+                raw_in = sound
+            }
+            if ok && pcm && c.size >= 2 && c.size <= 4 && c.bits <= c.size * 8 && c.bits >= (if c.size == 2 { 16 } else { 24 }) {
+                let k = (c.size - 2).to_u64()
+                // of two alike, the one with more bits
+                if c.bits > d.settings[k].bits && (d.sound < 0 || d.sound == sound) {
+                    d.settings[k] = c
+                    d.sound = sound
+                    d.control = control
+                }
+            }
+            reading = false
+            if n == 0 { break }
+            if n >= 9 && e[5] == 1 && e[6] == 1 && e[7] == 0x20 { control = e[2].to_i32() }
+            if n >= 9 && e[5] == 1 && e[6] == 2 && e[7] == 0x20 && e[3] != 0 {
+                c = Setting { alt: e[3], ..no_setting() }
+                sound = e[2].to_i32()
+                reading = true
+                pcm = false
+                raw = false
+            }
+        } else if reading && e[1] == 0x24 && n >= 16 && e[2] == 1 {
+            c.terminal = e[3]
+            c.channels = e[10]
+            pcm = e[5] == 1 && e[6] & 1 != 0
+            raw = e[5] == 1 && e[6] | e[7] | e[8] == 0 && e[9] == 0x80
+        } else if reading && e[1] == 0x24 && n >= 6 && e[2] == 2 {
+            c.size = e[4]
+            c.bits = e[5]
+        } else if reading && e[1] == 5 && n >= 7 && e[3] & 3 == 1 {
+            let shift = e[6].to_u32().saturating_sub(1)
+            if e[2] & 0x80 == 0 {
+                c.out = e[2]
+                c.out_max = endpoint_bytes(e)
+                c.out_shift = shift
+            } else if e[3] >> 4 & 3 == 1 {
+                c.feedback = e[2]
+                c.feedback_max = endpoint_bytes(e)
+                c.feedback_shift = shift
+            }
+        }
+        i += n
+    }
+    if raw_in != d.sound { d.settings[3].alt = 0 }
+    i = 0
+    while descriptor(b, i) != 0 {
+        if b[i + 1] == 4 && b[i] >= 9 && b[i + 5] == 1 && b[i + 2].to_i32() != d.control && b[i + 2].to_i32() != d.sound { d.more = true }
+        i += b[i].to_u64()
+    }
+    if d.sound >= 0 && d.control >= 0 { .Some(d) } else { .None }
+}
+
+// ---- its clock ----
+
+priv fn UsbDac.unit(d: UsbDac, id: u8) -> u16 { id.to_u16() << 8 | (d.control & 0xff).to_u16() }
+
+/// A terminal's clock source; 0: none.
+priv fn UsbDac.clock_of(d: UsbDac, b: [u8], terminal: u8) -> u8 needs { Usb } {
+    let id: u8 = 0
+    for hop in 0u64..4 {
+        let next: u8 = 0
+        let i: u64 = 0
+        while descriptor(b, i) != 0 {
+            let e = b[i..i + b[i].to_u64()]
+            i += e.len()
+            if e.len() < 5 || e[1] != 0x24 { continue }
+            if hop == 0 {
+                // an input terminal, an output terminal
+                if e[2] == 0x02 && e.len() >= 17 && e[3] == terminal { next = e[7] }
+                if e[2] == 0x03 && e.len() >= 12 && e[3] == terminal { next = e[8] }
+                continue
+            }
+            if e[3] != id { continue }
+            if e[2] == 0x0a && e.len() == 8 { return id }
+            if e[2] == 0x0b {
+                // a selector: which input is it on? 1 is the first. No answer, but no choice either: that one
+                let pin: [u8; 1] = [0]
+                if Usb.control(READ, CURRENT, VALUE, d.unit(id), mut pin, 1) != 1 { pin[0] = if e[4] == 1 { 1 } else { 0 } }
+                let p = pin[0].to_u64()
+                if p != 0 && p <= e[4].to_u64() && p + 4 < e.len() { next = e[4 + p] }
+            }
+            // a multiplier
+            if e[2] == 0x0c && e.len() == 7 { next = e[4] }
+            // ids are used once: copies would each cost a request
+            if e[2] >= 0x0a && e[2] <= 0x0c { break }
+        }
+        if next == 0 { return 0 }
+        id = next
+    }
+    0
+}
+
+priv fn a_microframe(rate: u32) -> u32 { ((rate.to_u64() << 16) / 8000).to_u32() }
+
+/// `.None`: it has none for that.
+pub fn UsbDac.setting(d: UsbDac, s: Samples) -> Option<Setting> {
+    let a = d.settings[s.at()]
+    if a.alt == 0 || (s == .Dsd && !d.dsd) { .None } else { .Some(a) }
+}
+
+/// A setting can carry it, with a frame to spare for a DAC that runs fast ([[UsbDac.follow]] never asks for more than fits). Whether its clock
+/// can, [[UsbDac.find_clock]] finds out.
+pub fn UsbDac.fits(d: UsbDac, s: Samples, rate: u32) -> bool {
+    let .Some(a) = d.setting(s) else { return false }
+    rate != 0 && rate <= USB_RATES[10] && (((a_microframe(rate).to_u64() << a.out_shift.to_u8()) + 0xffff) >> 16) + 1 <= a.most().to_u64()
+}
+
+/// With both interfaces claimed: finds the clock and what it plays; nothing if it won't list its rates. False: it has no clock that we can
+/// find. Waits for the DAC: up to a second for each request it doesn't answer.
+pub fn UsbDac.find_clock(mut d: UsbDac, b: [u8]) -> bool needs { Usb } {
+    d.formats.clear()
+    d.clock = 0
+    for k in 0u64..3 { if d.clock == 0 && d.settings[k].alt != 0 { d.clock = d.clock_of(b, d.settings[k].terminal) } }
+    if d.clock == 0 { return false }
+    // how many first, then exactly those, as Linux's own driver asks: some DACs refuse a request for more
+    let r: [u8; 770] = [0; 770]
+    let k: u64 = 0
+    if Usb.control(READ, RANGE, VALUE, d.unit(d.clock), mut r, 2) == 2 { k = std.num.min(std.bytes.load_u16_le(r, 0).to_u64(), RANGES) }
+    let got = if k != 0 { Usb.control(READ, RANGE, VALUE, d.unit(d.clock), mut r, (2 + 12 * k).to_u16()) } else { 0 }
+    k = if got >= 14 { std.num.min((got.to_u64() - 2) / 12, RANGES) } else { 0 }
+    for rate in USB_RATES {
+        for j in 0..k {
+            let low = std.bytes.load_u32_le(r, 2 + 12 * j)
+            let high = std.bytes.load_u32_le(r, 6 + 12 * j)
+            let step = std.bytes.load_u32_le(r, 10 + 12 * j)
+            if rate < low || rate > high || (step != 0 && (rate - low) % step != 0) { continue }
+            for s in [Samples.Two, .Three, .Four, .Dsd] { if d.fits(s, rate) { d.formats.push((s, rate)) } }
+            break
+        }
+    }
+    true
+}
+
+/// What its clock runs at, 0: no answer; and the error, if there was one.
+pub fn UsbDac.clock_rate(d: UsbDac) -> (u32, i32) needs { Usb } {
+    let r: [u8; 4] = [0; 4]
+    let n = Usb.control(READ, CURRENT, VALUE, d.unit(d.clock), mut r, 4)
+    if n == 4 { (std.bytes.load_u32_le(r, 0), 0) } else { (0, if n < 0 { -n } else { 0 }) }
+}
+
+/// After a request that failed: is it no use asking on? Unplugged, or a second one timed out. One slow answer is forgiven: a clock may be
+/// settling. More would keep the caller waiting a second each.
+priv fn no_use(error: i32, mut late: u32) -> bool {
+    if error == ETIMEDOUT { late += 1 }
+    error == ENODEV || (error == ETIMEDOUT && late > 1)
+}
+
+/// Looks up to ten times, 50 ms apart: clocks need a moment to settle.
+priv fn UsbDac.set_rate(d: UsbDac, rate: u32) -> bool needs { Usb, Time } {
+    let late: u32 = 0
+    let (now, e) = d.clock_rate()
+    if now == rate { return true }
+    if no_use(e, mut late) { return false }
+    let w: [u8; 4] = [0; 4]
+    std.bytes.store_u32_le_slice(mut w, 0, rate)
+    let n = Usb.control(WRITE, CURRENT, VALUE, d.unit(d.clock), mut w, 4)
+    if n < 0 && no_use(-n, mut late) { return false }
+    for _ in 0u64..10 {
+        Time.sleep(50 * MS)
+        let (rate_now, error) = d.clock_rate()
+        if rate_now == rate { return true }
+        if no_use(error, mut late) { return false }
+    }
+    false
+}
+
+/// Ends every transfer: take them back before [[UsbDac.set]].
+pub fn UsbDac.stop(mut d: UsbDac) -> bool needs { Usb } {
+    d.playing = .None
+    d.stopped = Usb.setting(d.sound, 0) == 0
+    d.stopped
+}
+
+/// Stops it first if that wasn't done. Up to 0.5 s; at once if the clock is right, and if all is as it was it isn't even stopped. The fraction
+/// starts at 0 every time. A changed format or rate forgets the feedback too.
+pub fn UsbDac.set(mut d: UsbDac, s: Samples, rate: u32) -> bool needs { Usb, Time } {
+    if !d.fits(s, rate) { return false }
+    d.phase = 0
+    if d.playing == .Some(s) && d.rate == rate { return true }
+    if !d.stopped && !d.stop() { return false }
+    if !d.set_rate(rate) { return false }
+    d.stopped = false
+    if Usb.setting(d.sound, d.settings[s.at()].alt.to_u32()) != 0 { return false }
+    d.playing = .Some(s)
+    d.rate = rate
+    d.nominal = a_microframe(rate)
+    d.asked = d.nominal
+    d.scale = 0
+    true
+}
+
+// ---- while it plays: no system calls ----
+
+priv fn UsbDac.plays(d: UsbDac) -> Setting { if d.playing is .Some(s) { d.settings[s.at()] } else { no_setting() } }
+
+/// The next transfer's packets, `us` of sound: as many frames each as the DAC asks for, the rest carried over. How many packets, and frames.
+/// (0, 0): that is too short for this DAC, or it doesn't play.
+pub fn UsbDac.packets(mut d: UsbDac, us: u32, mut length: [u32; 32]) -> (u32, u32) {
+    let a = d.plays()
+    if a.alt == 0 { return (0, 0) }
+    let count = std.num.min((us / 125 >> a.out_shift.to_u8()).to_u64(), MAX_PACKS)
+    let frames: u32 = 0
+    for i in 0..count {
+        let p = d.phase.to_u64() + (d.asked.to_u64() << a.out_shift.to_u8())
+        d.phase = (p & 0xffff).to_u32()
+        let n = std.num.min(p >> 16, a.most().to_u64()).to_u32()
+        length[i] = n * a.size.to_u32() * 2
+        frames += n
+    }
+    (count.to_u32(), frames)
+}
+
+/// The same for a request for feedback, at least one packet: how many. And the endpoint's number.
+pub fn UsbDac.ask(d: UsbDac, us: u32, mut length: [u32; 32]) -> u32 {
+    let a = d.plays()
+    let count = std.num.clamp((us / 125 >> a.feedback_shift.to_u8()).to_u64(), 1, MAX_PACKS)
+    for i in 0..count { length[i] = std.num.min(a.feedback_max, 4) }
+    count.to_u32()
+}
+
+/// Where the sound goes, and where the feedback comes from.
+pub fn UsbDac.endpoints(d: UsbDac) -> (u8, u8) {
+    let a = d.plays()
+    (a.out, a.feedback)
+}
+
+/// A feedback value as 16.16 frames a microframe; 0: far from the rate that plays. Some DACs count in 10.14, or a millisecond, or both: from a
+/// quarter to eight times as much. Only one of these can come within 1/8 of the rate, and the DAC is held to it.
+priv fn UsbDac.scaled(mut d: UsbDac, f: u32) -> u32 {
+    let (from, to) = if d.scale != 0 { (d.scale, d.scale) } else { (1u32, 6u32) }
+    for s in from..to + 1 {
+        let v = f << 2 >> (s - 1).to_u8()
+        if v >= d.nominal - d.nominal / 8 && v <= d.nominal + d.nominal / 8 {
+            d.scale = s
+            return v
+        }
+    }
+    0
+}
+
+/// A finished feedback request: from now on the packets carry the average of its valid values.
+pub fn UsbDac.follow(mut d: UsbDac, r: Reaped) -> Feedback {
+    let a = d.plays()
+    if a.alt == 0 { return .None }
+    // never more than a packet holds
+    let top = (a.most() << 16) >> a.out_shift.to_u8()
+    let sum: u64 = 0
+    let n: u64 = 0
+    let odd = false
+    for i in 0..std.num.min(r.count.to_u64(), MAX_PACKS) {
+        if r.actual[i] < 3 { continue }
+        // some leave rubbish in the top 4 bits
+        let f = std.bytes.load_u32_le(r.data, 4 * i) & (if r.actual[i] > 3 { 0x0fff_ffffu32 } else { 0x00ff_ffffu32 })
+        let v = d.scaled(f)
+        if v == 0 {
+            // 0: it isn't running yet
+            if f != 0 { odd = true }
+            continue
+        }
+        sum += std.num.min(v, top).to_u64()
+        n += 1
+    }
+    if n != 0 {
+        d.asked = ((sum + n / 2) / n).to_u32()
+        return .Followed
+    }
+    if !odd { return .None }
+    // found from a false start, perhaps: look again
+    d.scale = 0
+    .Odd
+}

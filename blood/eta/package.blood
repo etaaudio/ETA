@@ -1,0 +1,7 @@
+Package {
+    name: "eta"
+    version: "2.8.1"
+    caps: []
+    test_caps: [.Scheduler]
+    deps: [Dep { name: "uint", source: .Blood }]
+}

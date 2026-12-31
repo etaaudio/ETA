@@ -1,0 +1,210 @@
+/// Peers' addresses, and the table of paired senders [SPEC 11, 11.1]. A paired sender is known by its DEVICE_ID when its HELLO carried one,
+/// else by its address (revision 1.2). Either way the table keeps its last address: where to send, and the only place its other messages
+/// are taken from. The helper thread's alone.
+namespace rx
+
+/// Paired senders; one streams at a time.
+pub const MAX_PEERS: u64 = 8
+
+/// Where a peer is: raw Ethernet's MAC address, or the link-local IPv6 address and its interface. The UDP port only says where to send.
+@derive(Copy, Eq, Show)
+pub enum Addr {
+    Mac { mac: [u8; 6] }
+    Udp { ip: [u8; 16], scope: u32, port: u16 }
+}
+
+pub fn Addr.is_udp(a: Addr) -> bool { a is .Udp { .. } }
+
+/// The same peer, whatever its port.
+pub fn Addr.same(a: Addr, b: Addr) -> bool {
+    match (a, b) {
+        (.Mac(x), .Mac(y)) => x == y
+        (.Udp { ip: x, scope: m, .. }, .Udp { ip: y, scope: n, .. }) => x == y && m == n
+        _ => false
+    }
+}
+
+/// "fe80::1%eth0", with the interface's number if it has no name now.
+priv fn ip_text(ip: [u8; 16], scope: u32) -> str needs { Linux } {
+    let name: [u8; 16] = [0; 16]
+    let known = !Linux.if_indextoname(scope, mut name).is_null()
+    let on = if known { std.bytes.to_str(name[..std.bytes.find_byte(name, 0, 16, 0)]) ?? "" } else { "$scope" }
+    "${std.sys.format_ipv6(ip)}%$on"
+}
+
+/// Six bytes with colons between, or "udp:[fe80::1%eth0]".
+pub fn Addr.id(a: Addr) -> str needs { Linux } {
+    match a {
+        .Mac(m) => {
+            let s = ""
+            for i in 0u64..6 {
+                if i != 0 { s.push(":") }
+                std.enc.push_hex(mut s, m[i..i + 1], 1)
+            }
+            s
+        }
+        .Udp { ip, scope, .. } => "udp:[${ip_text(ip, scope)}]"
+    }
+}
+
+/// Six numbers of one or two hex digits. What follows the last doesn't count.
+priv fn mac_of(s: [u8]) -> Option<Addr> {
+    let mac: [u8; 6] = [0; 6]
+    let at: u64 = 0
+    for i in 0u64..6 {
+        if i != 0 {
+            if at >= s.len() || s[at] != ':' { return .None }
+            at += 1
+        }
+        let digits: u64 = 0
+        while digits < 2 && at < s.len() && std.enc.hex_nibble(s[at]) is .Some(v) {
+            mac[i] = mac[i] << 4 | v
+            at += 1
+            digits += 1
+        }
+        if digits == 0 { return .None }
+    }
+    .Some(.Mac(mac))
+}
+
+/// "fe80::1%eth0" or "fe80::1%2".
+priv fn udp_of(s: [u8]) -> Option<Addr> needs { Linux } {
+    let text = std.bytes.to_str(s) catch { std.Malformed { .. } => { return .None } }
+    let pct = text.find("%") catch { NotFound { .. } => { return .None } }
+    let ip = std.sys.Ipv6Addr.parse(text[..pct]) catch { std.Malformed { .. } => { return .None } }
+    let on = text[pct + 1..]
+    let number: Option<u64> = try std.num.parse_u64(on)
+    let scope = number ?? 0
+    if number.is_none() && on.len() < 16 {
+        let name: [u8; 16] = [0; 16]
+        let _ = std.slice.copy_bytes(mut name, on)
+        scope = Linux.if_nametoindex(name).to_u64()
+    }
+    if scope == 0 || scope > std.u32.MAX.to_u64() { return .None }
+    .Some(.Udp { ip: ip.octets(), scope: scope.to_u32(), port: 0 })
+}
+
+/// Of a peer as [[Addr.id]] has it.
+pub fn Addr.parse(s: str) -> Option<Addr> needs { Linux } {
+    if !s.starts_with("udp:[") { return mac_of(s) }
+    let end = std.bytes.find_byte(s, 0, s.len(), ']')
+    if end == s.len() { return .None }
+    udp_of(s[5..end])
+}
+
+/// A DEVICE_ID or HOST_ID: 32 hex digits.
+pub fn id_of(hex: [u8]) -> Option<[u8; 16]> {
+    if hex.len() != 32 { return .None }
+    let id: [u8; 16] = [0; 16]
+    for i in 0u64..32 { id[i / 2] = id[i / 2] << 4 | std.enc.hex_nibble(hex[i])? }
+    .Some(id)
+}
+
+/// How the status socket names a peer: by its DEVICE_ID if known, else by its address.
+pub fn peer_name(a: Addr, id: Option<[u8; 16]>) -> str needs { Linux } { if id is .Some(x) { std.enc.hex_str(x) } else { a.id() } }
+
+/// `text`: a DEVICE_ID or an address.
+pub fn peer_is(a: Addr, id: Option<[u8; 16]>, text: str) -> bool needs { Linux } {
+    if id_of(text) is .Some(want) { return id is .Some(x) && x == want }
+    Addr.parse(text) is .Some(b) && a.same(b)
+}
+
+pub struct Peer {
+    /// Its last address: sent to, and the only source accepted.
+    pub addr: Addr
+    /// It can move when this is known.
+    pub id: Option<[u8; 16]>
+    /// The computer it runs on (revision 1.8) [SPEC 11.3].
+    pub host: Option<[u8; 16]>
+    pub name: str
+    /// When it last got an ERROR: at most one a second to each [SPEC 7.3].
+    pub told: u64
+}
+
+pub struct Peers { pub list: Vec<Peer> }
+
+pub fn Peers.new() -> Peers { Peers { list: Vec.with_capacity(MAX_PEERS) } }
+
+pub fn Peers.by_addr(t: Peers, a: Addr) -> Option<u64> { t.list.find_index { p => p.addr.same(a) } }
+
+pub fn Peers.by_text(t: Peers, text: str) -> Option<u64> needs { Linux } {
+    for i in 0..t.list.len() { if peer_is(t.list[i].addr, t.list[i].id, text) { return .Some(i) } }
+    .None
+}
+
+/// A peer on that computer.
+pub fn Peers.by_host(t: Peers, host: Option<[u8; 16]>) -> Option<u64> {
+    if host.is_none() { return .None }
+    t.list.find_index { p => p.host == host }
+}
+
+/// Whose HELLO this is [SPEC 11.1]: a peer with this DEVICE_ID is that peer from anywhere. Else it may be one that paired without an id, by
+/// its address. A peer with an id is never another id's by address.
+pub fn Peers.by_hello(t: Peers, from: Addr, id: Option<[u8; 16]>) -> Option<u64> {
+    if id.is_none() { return t.by_addr(from) }
+    if (t.list.find_index { p => p.id == id }) is .Some(i) { return .Some(i) }
+    t.list.find_index { p => p.id.is_none() && p.addr.same(from) }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Heard {
+    pub moved: bool
+    /// The pairing file must change.
+    pub save: bool
+}
+
+/// Peer `i` said HELLO from there. Learns its id: from now on it can move. Also takes a new UDP port.
+pub fn Peers.heard(mut t: Peers, i: u64, from: Addr, id: Option<[u8; 16]>) -> Heard {
+    let learned = id.is_some() && t.list[i].id.is_none()
+    if learned { t.list[i].id = id }
+    let moved = !t.list[i].addr.same(from)
+    t.list[i].addr = from
+    Heard { moved, save: moved || learned }
+}
+
+/// Which it is now; `.None`: there are MAX_PEERS.
+pub fn Peers.add(mut t: Peers, addr: Addr, id: Option<[u8; 16]>) -> Option<u64> {
+    if t.list.len() == MAX_PEERS { return .None }
+    t.list.push(.{ addr, id, host: .None, name: "", told: 0 })
+    .Some(t.list.len() - 1)
+}
+
+/// The pairing file: a line for each, "mac <address>" or "udp <address>%<interface>", then " id <32 hex>" and " host <32 hex>" if known.
+pub fn Peers.format(t: Peers) -> str needs { Linux } {
+    let s = ""
+    for p in t.list {
+        match p.addr { .Mac(_) => s.push("mac ${p.addr.id()}"), .Udp { ip, scope, .. } => s.push("udp ${ip_text(ip, scope)}") }
+        if p.id is .Some(id) { s.push(" id ${std.enc.hex_str(id)}") }
+        if p.host is .Some(id) { s.push(" host ${std.enc.hex_str(id)}") }
+        s.push("\n")
+    }
+    s
+}
+
+/// Also what older receivers wrote: lines without an id, or one sender as the 6 bytes of its MAC address. A text line is never 6 bytes.
+pub fn Peers.parse(data: [u8]) -> Peers needs { Linux } {
+    let t = Peers.new()
+    if data.len() == 6 {
+        let mac: [u8; 6] = [0; 6]
+        let _ = std.slice.copy_bytes(mut mac, data)
+        let _ = t.add(.Mac(mac), .None)
+        return t
+    }
+    let at: u64 = 0
+    while at < data.len() && t.list.len() < MAX_PEERS {
+        let end = std.bytes.find_byte(data, at, data.len(), '\n')
+        let line = data[at..end]
+        at = end + 1
+        if !(line.starts_with("mac ") || line.starts_with("udp ")) { continue }
+        let to = std.bytes.find_byte(line, 4, line.len(), ' ')
+        let found = if line[0] == 'm' { mac_of(line[4..to]) } else { udp_of(line[4..to]) }
+        let .Some(addr) = found else { continue }
+        let rest = line[to..]
+        // not right after the address: 2.8.1 doesn't see it there either
+        let host = std.bytes.find(rest, std.num.min(1, rest.len()), rest.len(), " host ")
+        let id: Option<[u8; 16]> = if rest.starts_with(" id ") && host >= 4 { id_of(rest[4..host]) } else { .None }
+        let .Some(i) = t.add(addr, id) else { continue }
+        if host < rest.len() { t.list[i].host = id_of(rest[host + 6..]) }
+    }
+    t
+}

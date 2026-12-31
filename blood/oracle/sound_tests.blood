@@ -1,0 +1,335 @@
+/// As oracle_tests.blood: the sound's way to the wire, the test signal, songs sent ahead and the histograms.
+namespace oracle.sound
+
+extern service S {
+    fn choose(p: i32, rate: u32, caps: [u32]) -> i32 = "c_choose"
+    fn dsd_way(asked: i32, word_rate: u32, caps: [u32]) -> u64 = "c_dsd_way"
+    fn convert(p: i32, w: i32, src: [u8], mut out: [u8], frames: u32) -> i32 = "c_convert"
+    fn dither_reset() -> () = "c_dither_reset"
+    fn dithered(p: i32, w: i32, src: [u8], mut out: [u8], frames: u32) -> i32 = "c_dithered"
+    fn shape_reset() -> () = "c_shape_reset"
+    fn shape_set(on: u8, db: f64, hz: f64, us: f64, dither: i32) -> () = "c_shape_set"
+    fn shape_run(p: i32, w: i32, rate: u32, src: [u8], mut out: [u8], frames: u32) -> i32 = "c_shape_run"
+    fn feed_parse(s: [u8], mut v: [f64]) -> i32 = "c_feed_parse"
+
+    fn ts_fill(seed: u64, start: u64, bits: u8, f: i32, pos: u64, mut b: [u8], frames: u32) -> i32 = "c_ts_fill"
+    fn ts_reset() -> () = "c_ts_reset"
+    fn ts_sync(f: i32, b: [u8], frames: u32, mut out: [u64]) -> i64 = "c_ts_sync"
+    fn ts_check(seed: u64, start: u64, bits: u8, f: i32, index: u64, b: [u8], frames: u32, mut first: [u64]) -> u32 = "c_ts_check"
+
+    fn ahead_reset() -> () = "c_ahead_reset"
+    fn ahead_add(from: u64, to: u64) -> i32 = "c_ahead_add"
+    fn ahead_pass(to: u64) -> () = "c_ahead_pass"
+    fn ahead_nack(mut b: [u8]) -> i32 = "c_ahead_nack"
+    fn ahead_state(mut out: [u64]) -> () = "c_ahead_state"
+    fn tx_reset(grant: u64, window: u64, now: u64) -> () = "c_tx_reset"
+    fn tx_end(end: u64) -> () = "c_tx_end"
+    fn tx_status(played: u64, arrived: u64, now: u64) -> () = "c_tx_status"
+    fn tx_nack(v: [u8], now: u64) -> () = "c_tx_nack"
+    fn tx_next(most: u32, now: u64, mut pos: [u64]) -> u32 = "c_tx_next"
+
+    fn histo_add(us: u32) -> () = "c_histo_add"
+    fn histo_reset() -> () = "c_histo_reset"
+    fn histo_summary() -> u64 = "c_histo_summary"
+}
+
+/// In C's order.
+const PHYS: [eta.format.Phys; 6] = [.S16, .S24Packed, .S24, .S32, .F32, .Dsd32]
+const WIRE: [eta.proto.Format; 6] = [.S16, .S24Packed, .S24, .S32, .DsdBe, .DsdLe]
+const WAYS: [eta.format.Dsd; 4] = [.Auto, .Native, .Dop, .Pcm]
+const DITHER: [eta.feed.DitherMode; 3] = [.Auto, .On, .Off]
+const RATES: [u32; 9] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 768000]
+
+/// The same buffer and code from both.
+priv fn assert_same(rc: i32, mine: std.Result<(), eta.proto.Bad>, theirs: [u8], ours: [u8]) {
+    assert rc == (if mine is .Err(_) { -7 } else { 0 })
+    assert theirs.eq(ours)
+}
+
+/// Sound of every kind: noise, silence, DoP, whole numbers, floats that need rounding, and floats no one should send.
+priv fn sound(mut r: std.rand.Rng, p: eta.format.Phys, frames: u64) -> Vec<u8> {
+    let b = Vec.filled(frames * p.frame_bytes(), 0u8)
+    let kind = r.below(6)
+    let level = r.unit()
+    let marker: u8 = 0x05
+    for i in 0..frames * 2 {
+        if i % 2 == 0 { marker = ~marker }
+        let raw = match kind {
+            0 => 0u32
+            1 => marker.to_u32() << 24 | (r.next().to_u32() & 0xFFFF) << 8
+            2 => (r.next().to_u32() & 0xFFFF) << 16
+            _ => ((r.unit() * 2.0 - 1.0) * level * 2147483647.0).to_i32().to_u32()
+        }
+        if p.wire() is .Some(f) {
+            eta.format.put(f, mut b, i, raw)
+            continue
+        }
+        let v = if kind == 5 && r.below(50) == 0 { r.next().to_u32() } else { (raw.to_i32().to_f64() / 2147483648.0 * (if kind == 4 { 1.5 } else { 1.0 })).to_f32().to_bits() }
+        std.bytes.store_u32_le_slice(mut b, 4 * i, v)
+    }
+    b
+}
+
+test "the wire's format for every kind of sound and any DAC" {
+    let r = std.rand.seeded(11)
+    provide { S } {
+        for _ in 0u64..200_000 {
+            let n = r.below(9)
+            let caps: Vec<eta.format.Cap> = []
+            let flat: Vec<u32> = []
+            for _ in 0..n {
+                let c = eta.format.Cap { format: WIRE[r.below(6)], rate: RATES[r.below(5)] }
+                caps.push(c)
+                flat.push(c.format.code().to_u32())
+                flat.push(c.rate)
+            }
+            let p = r.below(6)
+            let rate = RATES[r.below(5)]
+            assert S.choose(p.to_i32(), rate, flat) == (match eta.format.choose(PHYS[p], rate, caps) { .Some(f) => f.code().to_i32(), .None => 0 })
+            let asked = r.below(4)
+            let word = [88200u32, 96000, 176400, 192000, 352800, 384000, 705600, 44100][r.below(8)]
+            let mine = match eta.format.dsd_way(WAYS[asked], word, caps) {
+                .None => 0
+                .Some(w) => {
+                    let way: u64 = match w.way { .Auto => 0, .Native => 1, .Dop => 2, .Pcm => 3 }
+                    let phys: u64 = match w.phys { .S16 => 0, .S24Packed => 1, .S24 => 2, .S32 => 3, .F32 => 4, .Dsd32 => 5 }
+                    way << 40 | phys << 32 | w.rate.to_u64()
+                }
+            }
+            assert S.dsd_way(asked.to_i32(), word, flat) == mine
+        }
+    }
+}
+
+test "samples into every format, plain and with dither" {
+    let r = std.rand.seeded(12)
+    provide { S } {
+        S.dither_reset()
+        let d = eta.format.Dither.new()
+        for _ in 0u64..60_000 {
+            let p = r.below(6)
+            let w = r.below(6)
+            let frames = r.below(200)
+            let src = sound(mut r, PHYS[p], frames)
+            let a = Vec.filled(frames * 8, 0u8)
+            let b = Vec.filled(frames * 8, 0u8)
+            let code = WIRE[w].code().to_i32()
+            let rc = S.convert(p.to_i32(), code, src, mut a, frames.to_u32())
+            assert_same(rc, try eta.format.convert(PHYS[p], WIRE[w], src, mut b, frames), a, b)
+            let rc2 = S.dithered(p.to_i32(), code, src, mut a, frames.to_u32())
+            assert_same(rc2, try eta.format.convert_dithered(mut d, PHYS[p], WIRE[w], src, mut b, frames), a, b)
+        }
+    }
+}
+
+test "crossfeed: set, changed and switched off while sound of every kind plays" {
+    let r = std.rand.seeded(13)
+    provide { S } {
+        for _ in 0u64..300 {
+            S.shape_reset()
+            let s = eta.feed.Shape.new()
+            let p = r.below(6)
+            let w = r.below(6)
+            if PHYS[p].rank(WIRE[w]).is_none() { continue }
+            let rate = RATES[r.below(9)]
+            for _ in 0u64..60 {
+                if r.below(6) == 0 {
+                    let on = r.below(3) != 0
+                    let f = eta.feed.Feed { db: r.range_f64(0.0, 30.0), hz: [0.0f64, 700.0, 2000.0][r.below(3)], us: r.range_f64(0.0, 700.0) }
+                    let d = r.below(3)
+                    S.shape_set(if on { 1 } else { 0 }, f.db, f.hz, f.us, d.to_i32())
+                    s.cross.feed = if on { .Some(f) } else { .None }
+                    s.dither = DITHER[d]
+                }
+                let frames = r.below(700)
+                let src = sound(mut r, PHYS[p], frames)
+                let a = Vec.filled(frames * 8, 0u8)
+                let b = Vec.filled(frames * 8, 0u8)
+                let rc = S.shape_run(p.to_i32(), WIRE[w].code().to_i32(), rate, src, mut a, frames.to_u32())
+                assert_same(rc, try s.run(PHYS[p], WIRE[w], rate, src, mut b, frames), a, b)
+            }
+        }
+        for t in ["off", "9.5 700 300", "0 0 0", "200 20000 700", "201 1 1", "1 20001 1", "1 1 701", "-1 1 1", "", "on", "1 2", " 6 700 250", "6  700  250 ", "nan 1 1"] {
+            let v: [f64; 3] = [0.0; 3]
+            let z = "$t\0"
+            let mine = match try eta.feed.parse(t) {
+                .Err(_) => 0
+                .Ok(.None) => 1
+                .Ok(.Some(f)) => {
+                    let _ = S.feed_parse(z, mut v)
+                    assert v[0] == f.db && v[1] == f.hz && v[2] == f.us
+                    2
+                }
+            }
+            assert S.feed_parse(z, mut v) == mine
+        }
+    }
+}
+
+test "the test signal: made, found and checked" {
+    let r = std.rand.seeded(14)
+    let found: u64 = 0
+    provide { S } {
+        for _ in 0u64..3_000 {
+            let f = WIRE[r.below(6)]
+            let code = f.code().to_i32()
+            let t = eta.testsignal.Signal { seed: r.next(), start: r.next() >> r.below(64), bits: [16u8, 24, 32, 8][r.below(4)] }
+            let pos = r.below(1200)
+            let frames = r.below(300)
+            let a = Vec.filled(frames * 8, 0u8)
+            let b = Vec.filled(frames * 8, 0u8)
+            let rc = S.ts_fill(t.seed, t.start, t.bits, code, pos, mut a, frames.to_u32())
+            assert_same(rc, try t.fill(f, pos, frames, mut b), a, b)
+            if rc != 0 { continue }
+            // the beginning lost, a bit wrong now and then
+            if frames > 0 && r.below(2) == 0 {
+                // near the beginning, where the preamble is found
+                let i = r.below(std.num.min(frames, [300u64, 20][r.below(2)]) * f.frame_bytes())
+                b[i] ^= 1u8 << r.below(8).to_u8()
+            }
+            S.ts_reset()
+            let s = eta.testsignal.Sync.new()
+            let cut = r.below(frames + 1)
+            for (from, to) in [(0u64, cut), (cut, frames)] {
+                let v: [u64; 3] = [0; 3]
+                let piece = b[from * f.frame_bytes()..]
+                let at = S.ts_sync(code, piece, (to - from).to_u32(), mut v)
+                match s.feed(f, piece, to - from) {
+                    .None => { assert at == -1 }
+                    .Some(x) => {
+                        found += 1
+                        assert at == x.at.to_i64() && v[0] == x.signal.seed && v[1] == x.signal.start && v[2] == x.signal.bits.to_u64()
+                    }
+                }
+            }
+            let index = if pos >= 1024 { t.start.wrapping_add(pos - 1024) } else { r.next() }
+            let v: [u64; 3] = [0; 3]
+            let bad = S.ts_check(t.seed, t.start, t.bits, code, index, b, frames.to_u32(), mut v)
+            let c = t.check(f, index, b, frames)
+            assert c.bad == bad.to_u64()
+            if c.first is .Some(m) {
+                assert v[0] == m.index && v[1] == m.channel
+                assert v[2] == std.bytes.load_u32_le(m.expected, 0).to_u64() | std.bytes.load_u32_le(m.got, 0).to_u64() << 32
+            }
+        }
+    }
+    assert found > 300
+}
+
+test "songs sent ahead: what has arrived, with packets lost, swapped and doubled" {
+    let r = std.rand.seeded(15)
+    let full: u64 = 0
+    provide { S } {
+        for turn in 0u64..60 {
+            S.ahead_reset()
+            let a = eta.ahead.Ahead.new(eta.ahead.HOLES)
+            let gap = [3u64, 40, 3000][turn % 3]
+            let at: u64 = 0
+            for _ in 0u64..6_000 {
+                at += r.below(gap)
+                let from = if r.below(3) == 0 { at.saturating_sub(r.below(3 * gap)) } else { at }
+                let to = from + r.below(30)
+                let got = match a.add(from, to) { .Store => 1, .Nothing => 0, .Full => -1 }
+                assert S.ahead_add(from, to) == got
+                if got < 0 { full += 1 }
+                if r.below(900) == 0 {
+                    let p = a.base + r.below(a.hi + 2 * gap - a.base)
+                    a.pass(p)
+                    S.ahead_pass(p)
+                }
+                if r.below(100) != 0 { continue }
+                let v = Vec.filled(4 + 2 * eta.ahead.HOLES, 0u64)
+                S.ahead_state(mut v)
+                assert v[0] == a.base && v[1] == a.hi && v[2] == a.arrived_to() && v[3] == a.holes.len()
+                for i in 0..a.holes.len() { assert v[4 + 2 * i] == a.holes[i].from && v[5 + 2 * i] == a.holes[i].to }
+                let cap = [1400u64, 600, 8][r.below(3)]
+                let x = Vec.filled(cap, 0u8)
+                let y = Vec.filled(cap, 0u8)
+                eta.proto.begin(mut x, eta.msg.NACK, 1)?
+                eta.proto.begin(mut y, eta.msg.NACK, 1)?
+                let rc = S.ahead_nack(mut x)
+                assert rc == (match try a.nack(mut y) { .Ok(_) => 0, .Err(_) => -6 })
+                assert x == y
+            }
+        }
+    }
+    assert full > 100
+}
+
+test "songs sent ahead: what the sender sends, whatever it is told" {
+    let r = std.rand.seeded(16)
+    let sent: u64 = 0
+    provide { S } {
+        for _ in 0u64..300 {
+            let now = r.next() >> 2
+            let grant = r.below(400_000)
+            let window = r.below(400_000)
+            S.tx_reset(grant, window, now)
+            let t = eta.ahead.Sender.new(grant, window, now)
+            let end: u64 = 0
+            for _ in 0u64..3_000 {
+                now += r.below(20_000_000)
+                match r.below(8) {
+                    0 | 1 | 2 => {
+                        let wild = r.below(200) == 0
+                        let played = if wild { r.next() } else { t.arrived.saturating_sub(r.below(20_000)) }
+                        let arrived = if wild { r.next() } else { t.arrived + r.below(4_000) }
+                        t.status(played, arrived, now)
+                        S.tx_status(played, arrived, now)
+                    }
+                    3 => {
+                        let v: Vec<u8> = Vec.filled(12 * r.below(110) + r.below(12), 0)
+                        for k in 0..v.len() / 12 {
+                            let from = if r.below(50) == 0 { r.next() } else { t.arrived.saturating_sub(100) + r.below(5_000) }
+                            std.bytes.store_u32_le_slice(mut v, 12 * k, from.to_u32())
+                            std.bytes.store_u32_le_slice(mut v, 12 * k + 4, (from >> 32).to_u32())
+                            std.bytes.store_u32_le_slice(mut v, 12 * k + 8, if r.below(50) == 0 { r.next().to_u32() } else { r.below(400).to_u32() })
+                        }
+                        t.nack(v, now)
+                        S.tx_nack(v, now)
+                    }
+                    4 => {
+                        end += r.below(10_000)
+                        t.end = end
+                        S.tx_end(end)
+                    }
+                    5 => { if r.below(20) == 0 { now += r.below(800_000_000) } }
+                    _ => {}
+                }
+                let most = r.below(400).to_u32()
+                let pos: [u64; 1] = [0]
+                let n = S.tx_next(most, now, mut pos)
+                match t.take(most, now) {
+                    // C says 0 for `most` 0 too, and moves on in the same way
+                    .None => { assert n == 0 }
+                    .Some(x) => {
+                        sent += 1
+                        assert n == x.frames && (n == 0 || pos[0] == x.pos)
+                    }
+                }
+            }
+        }
+    }
+    assert sent > 50_000
+}
+
+test "histograms" {
+    let r = std.rand.seeded(17)
+    provide { S } {
+        let h = eta.histo.Histo.new()
+        for _ in 0u64..3_000 {
+            if r.below(20) == 0 {
+                h.reset()
+                S.histo_reset()
+            }
+            let top = [100u64, 600, 9_000, 200_000][r.below(4)]
+            for _ in 0..r.below(400) {
+                let us = r.below(top).to_u32()
+                h.add(us)
+                S.histo_add(us)
+            }
+            let s = h.snapshot().summary()
+            assert S.histo_summary() == (s.p50.to_u64() | s.p99.to_u64() << 16 | s.p999.to_u64() << 32 | s.max.to_u64() << 48)
+        }
+    }
+}

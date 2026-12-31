@@ -1,0 +1,99 @@
+/// How far apart packets arrive and the DAC is written, for STATUS's summaries [SPEC 6.3]. The real-time thread adds; any other thread takes a
+/// snapshot. The one that adds never waits; the other tries again.
+namespace eta.histo
+
+/// Two cycles of 4 ms, and one bucket for what is longer.
+pub const BUCKETS: u64 = 800
+/// Of a bucket.
+/// ponytail: 10 us; keep a sum for each bucket if finer is ever needed.
+pub const US: u32 = 10
+
+pub struct Histo {
+    /// Odd while it changes.
+    priv seq: Atomic<u32>
+    priv count: Vec<Atomic<u32>>
+    priv max: Atomic<u32>
+    priv n: Atomic<u64>
+}
+
+pub fn Histo.new() -> Histo {
+    let count: Vec<Atomic<u32>> = Vec.with_capacity(BUCKETS + 1)
+    for _ in 0..=BUCKETS { count.push(Atomic.new(0)) }
+    Histo { seq: Atomic.new(0), count, max: Atomic.new(0), n: Atomic.new(0) }
+}
+
+priv fn begin(h: Histo) -> u32 {
+    let s = h.seq.load(.Relaxed)
+    h.seq.store(s.wrapping_add(1), .Relaxed)
+    std.sync.fence(.Release)
+    s
+}
+
+priv fn end(h: Histo, s: u32) { h.seq.store(s.wrapping_add(2), .Release) }
+
+/// For the one that writes.
+pub fn Histo.add(h: Histo, us: u32) {
+    let b = std.num.min((us / US).to_u64(), BUCKETS)
+    let s = begin(h)
+    h.count[b].store(h.count[b].load(.Relaxed).wrapping_add(1), .Relaxed)
+    if us > h.max.load(.Relaxed) { h.max.store(us, .Relaxed) }
+    h.n.store(h.n.load(.Relaxed).wrapping_add(1), .Relaxed)
+    end(h, s)
+}
+
+/// Also for the one that writes, at OPEN: the summaries are since then.
+pub fn Histo.reset(h: Histo) {
+    let s = begin(h)
+    for b in 0..=BUCKETS { h.count[b].store(0, .Relaxed) }
+    h.max.store(0, .Relaxed)
+    h.n.store(0, .Relaxed)
+    end(h, s)
+}
+
+pub struct Snapshot {
+    pub count: Vec<u32>
+    pub max: u32
+    pub n: u64
+}
+
+pub fn Histo.snapshot(h: Histo) -> Snapshot {
+    let out = Snapshot { count: Vec.filled(BUCKETS + 1, 0), max: 0, n: 0 }
+    loop {
+        let s = h.seq.load(.Acquire)
+        if s & 1 != 0 { continue }
+        for b in 0..=BUCKETS { out.count[b] = h.count[b].load(.Relaxed) }
+        out.max = h.max.load(.Relaxed)
+        out.n = h.n.load(.Relaxed)
+        std.sync.fence(.Acquire)
+        if h.seq.load(.Relaxed) == s { return out }
+    }
+}
+
+/// What ARRIVAL_SUMMARY and WRITE_SUMMARY hold, in us, 65,535 at the most. A percentile is its bucket's lower edge, so up to 9 us low; in the
+/// last bucket it is the maximum.
+@derive(Copy, Eq, Show)
+pub struct Summary {
+    pub p50: u16
+    pub p99: u16
+    pub p999: u16
+    pub max: u16
+}
+
+priv fn fit(v: u64) -> u16 { std.num.min(v, 65535).to_u16() }
+
+/// The value at rank ceil(n * permille / 1000).
+priv fn at(s: Snapshot, permille: u64) -> u16 {
+    let rank = std.num.max((s.n * permille + 999) / 1000, 1)
+    let seen: u64 = 0
+    for b in 0..BUCKETS {
+        seen += s.count[b].to_u64()
+        if seen >= rank { return fit(b * US.to_u64()) }
+    }
+    fit(s.max.to_u64())
+}
+
+/// All zero when nothing was added.
+pub fn Snapshot.summary(s: Snapshot) -> Summary {
+    if s.n == 0 { return Summary { p50: 0, p99: 0, p999: 0, max: 0 } }
+    Summary { p50: at(s, 500), p99: at(s, 990), p999: at(s, 999), max: fit(s.max.to_u64()) }
+}

@@ -1,0 +1,1585 @@
+/// The receiver's parts and 2.8.1's, fed the same: the ring, the pairing table, and the poll thread with its DACs on a clock set by the test.
+namespace oracle.rx
+
+shareable extern service C {
+    fn ring_reset(f: u8, rate: u32) -> () = "c_ring_reset"
+    fn ring_put(pos: u64, s: [u8], frames: u32) -> i32 = "c_ring_put"
+    fn ring_take(d: u32, mut out: [u8]) -> () = "c_ring_take"
+    fn ring_skip(d: u32, frames: u32) -> () = "c_ring_skip"
+    fn ring_repeat(n: u32) -> () = "c_ring_repeat"
+    fn ring_seek(d: u32, pos: u64) -> () = "c_ring_seek"
+    fn ring_release(d: u32) -> () = "c_ring_release"
+    fn ring_mute(d: u32, n: u32) -> () = "c_ring_mute"
+    fn ring_state(mut out: [u64]) -> () = "c_ring_state"
+
+    fn addr(s: [u8], mut out: [u8]) -> i32 = "c_addr"
+    fn peers_parse(b: [u8]) -> () = "c_peers_parse"
+    fn peers_format(mut out: [u8]) -> i32 = "c_peers_format"
+    fn peers_do(what: u8, s: [u8], port: u16, id: [u8], i: u32) -> i32 = "c_peers_do"
+
+    fn song_memory(path: [u8]) -> () = "c_song_memory"
+    fn song_open(f: u8, rate: u32, cap: u32, now: u64) -> () = "c_song_open"
+    fn song_put(pos: u64, s: [u8], frames: u32, now: u64) -> i32 = "c_song_put"
+    fn song_want(want: u32, running: u8, low: u8, now: u64) -> u32 = "c_song_want"
+    fn song_do(what: u8) -> () = "c_song_do"
+    fn song_state(delay: i64, mut out: [u64]) -> () = "c_song_state"
+
+    fn poll_new(dacs: u32, verify: u8, quiet: u8) -> () = "c_poll_new"
+    fn clock(mono: u64, raw: u64, real: u64) -> () = "c_clock"
+    fn time(which: u8) -> u64 = "c_time"
+    fn levels(buffer_us: u32, cycle_us: u32, latency: [i32]) -> () = "c_levels"
+    fn cfg(seq: u32, flags: u8, gen: u16, f: u8, rate: u32, mac: [u8], target: i32, ahead: u32, dacs: u8) -> () = "c_cfg"
+    fn rate(d: u32, rate: u32) -> () = "c_rate"
+    fn ppm(d: u32, ppm: f64) -> () = "c_ppm"
+    fn packet(b: [u8], mac: [u8], at: u64, hardware: u8, now: u64) -> () = "c_packet"
+    fn queued() -> u32 = "c_queued"
+    fn cycle(now: u64) -> () = "c_cycle"
+    fn snap(mut out: [u64]) -> () = "c_snap"
+    fn spacing(mut out: [u64]) -> () = "c_spacing"
+
+    fn card(dev: u32, plug: u32, can: u64, fail_in: u32, stamps: u32) -> () = "c_card"
+    fn card_said(dev: u32, mut out: [u8]) -> u64 = "c_card_said"
+    fn card_heard(dev: u32, mut out: [u8]) -> u64 = "c_card_heard"
+    fn card_open(dev: u32) -> u32 = "c_card_open"
+    fn cards(which: u64) -> () = "c_cards"
+    fn alsa_new(f: u8, rate: u32, buffer_us: u32) -> () = "c_alsa_new"
+    fn alsa_put(pos: u64, s: [u8], frames: u32) -> () = "c_alsa_put"
+    fn alsa_caps(mut out: [u8]) -> u32 = "c_alsa_caps"
+    fn alsa_open(f: u8, rate: u32) -> i32 = "c_alsa_open"
+    fn alsa_do(what: u8, frames: u32) -> () = "c_alsa_do"
+    fn alsa_delay(mut at: [u64]) -> i64 = "c_alsa_delay"
+    fn alsa_lost() -> u32 = "c_alsa_lost"
+    fn alsa_outputs(mut out: [u8], most: u32) -> u64 = "c_alsa_outputs"
+
+    fn deaf(on: u8) -> () = "c_deaf"
+    fn update_init(system: [u8], key: [u8], path: [u8], command: [u8]) -> u8 = "c_update_init"
+    fn update_says(mut out: [u8]) -> u64 = "c_update_says"
+    fn update_busy(now: u64) -> u8 = "c_update_busy"
+    fn update_message(who: [u8], playing: u8, b: [u8], now: u64, mut out: [u32]) -> u8 = "c_update_message"
+    fn free() -> u64 = "c_free"
+
+    fn world_set(what: u32, v: i64) -> () = "c_world_set"
+    fn mine_set(what: u32, v: i64) -> () = "c_mine_set"
+    fn world_range(i: u32, low: u32, high: u32, step: u32) -> () = "c_world_range"
+    fn mine_range(i: u32, low: u32, high: u32, step: u32) -> () = "c_mine_range"
+    fn world_is(mut out: [i64]) -> () = "c_world_is"
+    fn mine_is(mut out: [i64]) -> () = "c_mine_is"
+    fn mine_mono() -> u64 = "c_mine_mono"
+    fn mine_sleep(ns: u64) -> () = "c_mine_sleep"
+    fn same_sound() -> i32 = "c_same_sound"
+    fn deny(on: u8) -> () = "c_deny"
+    fn dac_parse(b: [u8]) -> i32 = "c_dac_parse"
+    fn dac_clock() -> i32 = "c_dac_clock"
+    fn dac_dsd(on: u8) -> () = "c_dac_dsd"
+    fn dac_fits(bytes: u8, rate: u32) -> i32 = "c_dac_fits"
+    fn dac_set(bytes: u8, rate: u32) -> i32 = "c_dac_set"
+    fn dac_stop() -> i32 = "c_dac_stop"
+    fn dac_is(mut out: [i64]) -> () = "c_dac_is"
+    fn dac_packets(us: u32, mut length: [u32]) -> u64 = "c_dac_packets"
+    fn dac_ask(us: u32, mut length: [u32]) -> u64 = "c_dac_ask"
+    fn dac_follow(count: u32, actual: [u32], data: [u8]) -> i32 = "c_dac_follow"
+    fn usb_new(cards: [u8], devices: [u8]) -> () = "c_usb_new"
+    fn usb_look(alsa: [u8], busy: u8, dacs: u32, id: [u8], mut out: [i64], mut text: [u8]) -> u64 = "c_usb_look"
+    fn usb_open(f: u8, rate: u32, buffer_us: u32) -> i32 = "c_usb_open"
+    fn usb_ring(f: u8, rate: u32) -> () = "c_usb_ring"
+    fn usb_put(pos: u64, s: [u8], frames: u32) -> () = "c_usb_put"
+    fn usb_do(what: u8, frames: u32) -> i64 = "c_usb_do"
+}
+
+/// The clocks that the C has.
+layer Clocks: rx.Time needs { C } {
+    fn mono() -> u64 { C.time(0) }
+    fn raw() -> u64 { C.time(1) }
+    fn real() -> u64 { C.time(2) }
+    fn sleep(_ns: u64) {}
+}
+
+const WIRE: [eta.proto.Format; 6] = [.S16, .S24Packed, .S24, .S32, .DsdBe, .DsdLe]
+
+priv fn put_code(p: rx.Put) -> i32 { match p { .Ok => 0, .Late => 1, .Far => 2 } }
+
+priv fn noise(mut r: std.rand.Rng, n: u64) -> Vec<u8> {
+    let b = Vec.filled(n, 0u8)
+    for i in 0..n { b[i] = r.next().to_u8() }
+    b
+}
+
+@target(os: "linux")
+test "the ring, four DACs at any place in it" {
+    let r = std.rand.seeded(21)
+    let a = rx.Ring.new()
+    let mine = Vec.filled(4096u64 * 8, 0u8)
+    let theirs = Vec.filled(4096u64 * 8, 0u8)
+    let state: [u64; 12] = [0; 12]
+    provide { C } {
+        for _ in 0u64..60 {
+            let f = WIRE[r.below(6)]
+            let rate = [8000u32, 44100, 48000, 192000][r.below(4)]
+            a.reset(f, rate)
+            C.ring_reset(f.code(), rate)
+            // near the end of all numbers too
+            let pos: u64 = match r.below(6) { 0 => std.u64.MAX - 3000, 1 => 1 << 40, _ => 0 }
+            for _ in 0u64..400 {
+                let d = r.below(4)
+                let n = r.below(if r.below(8) == 0 { 4000 } else { 200 })
+                match r.below(12) {
+                    0 | 1 | 2 | 3 | 4 => {
+                        let s = noise(mut r, n * a.frame_bytes)
+                        let at = match r.below(10) { 0 => a.base.wrapping_sub(r.below(500)), 1 => r.next(), 2 => a.base.wrapping_add(r.below(rate.to_u64())), _ => pos }
+                        assert put_code(a.put(at, s, n)) == C.ring_put(at, s, n.to_u32())
+                        // now and then one is lost
+                        if at == pos { pos = pos.wrapping_add(n + (if r.below(10) == 0 { 7 } else { 0 })) }
+                    }
+                    5 | 6 | 7 => {
+                        let len = n * a.frame_bytes
+                        a.take(d, mut mine.slice_mut(0, len))
+                        C.ring_take(d.to_u32(), mut theirs.slice_mut(0, len))
+                        assert mine[..len].eq(theirs[..len])
+                    }
+                    8 => {
+                        a.skip(d, n)
+                        C.ring_skip(d.to_u32(), n.to_u32())
+                    }
+                    9 => {
+                        a.repeat(n % 4)
+                        C.ring_repeat((n % 4).to_u32())
+                    }
+                    10 => {
+                        let e = 1 + d % 3
+                        let at = a.base.wrapping_add(n).wrapping_sub(100)
+                        // 2.8.1 walks the whole way back to there: not too far
+                        if at < a.base.saturating_sub(5000) || at > a.base.saturating_add(5000) { continue }
+                        a.seek(e, at)
+                        C.ring_seek(e.to_u32(), at)
+                    }
+                    _ => {
+                        let e = 1 + d % 3
+                        if r.below(2) == 0 {
+                            a.release(e)
+                            C.ring_release(e.to_u32())
+                        } else {
+                            a.mute[e] = n.to_u32()
+                            C.ring_mute(e.to_u32(), n.to_u32())
+                        }
+                    }
+                }
+                C.ring_state(mut state)
+                assert state[0] == a.base && state[1] == a.hi && state[2] == a.gaps.to_u64() && state[3].to_i64() == a.ahead()
+                assert (state[4] != 0) == a.dop()
+                for e in 1u64..4 { assert state[4 + e] == a.cur[e] && state[7 + e] == a.mute[e].to_u64() }
+            }
+        }
+    }
+}
+
+/// An address someone could type, or nearly.
+priv fn address(mut r: std.rand.Rng) -> str {
+    match r.below(12) {
+        0 => ""
+        1 => "02:00:00:00:00"
+        2 => "2:0:0:0:0:${r.below(4)}"
+        3 => "02:00:00:00:00:0${r.below(4)} x"
+        4 => "udp:[fe80::1]"
+        5 => "udp:[fe80::1%1"
+        6 => "udp:[fe80::zz%1]"
+        7 => "udp:[fe80::1%0]"
+        8 => "zz:00:00:00:00:01"
+        9 | 10 => "udp:[fe80::${1 + r.below(5)}%${1 + r.below(2)}]"
+        _ => "02:00:00:00:00:0${r.below(5)}"
+    }
+}
+
+priv fn index_of(i: Option<u64>) -> i32 { if i is .Some(v) { v.to_i32() } else { -1 } }
+
+@target(os: "linux")
+test "the pairing table and its file" {
+    let r = std.rand.seeded(22)
+    let out = Vec.filled(4096u64, 0u8)
+    provide { C, rx.Linux, rx.Alsa, rx.Usb } {
+        for _ in 0u64..3000 {
+            let s = address(mut r)
+            let z = std.bytes.of_str("$s\0")
+            let n = C.addr(z, mut out)
+            let a = rx.Addr.parse(s)
+            assert a.is_some() == (n >= 0)
+            if a is .Some(x) { assert std.bytes.to_str(out[..n.to_u64()])? == x.id() }
+        }
+        for _ in 0u64..300 {
+            // a file, whole or damaged
+            let text = ""
+            for _ in 0..r.below(11) {
+                let a = address(mut r)
+                let place = if a.starts_with("udp:[") && a.ends_with("]") { a[5..a.len() - 1].clone() } else { a.clone() }
+                text.push(if a.starts_with("udp") { "udp " } else { "mac " })
+                text.push(place)
+                if r.below(2) == 0 { text.push(" id ${std.enc.hex_str(noise(mut r, if r.below(8) == 0 { 15 } else { 16 }))}") }
+                if r.below(3) == 0 { text.push(" host ${std.enc.hex_str(noise(mut r, if r.below(8) == 0 { 17 } else { 16 }))}") }
+                text.push(if r.below(20) == 0 { " " } else { "\n" })
+            }
+            let file = if r.below(10) == 0 { noise(mut r, 6) } else { std.bytes.of_str(text) }
+            if file.len() > 1279 { continue }
+            C.peers_parse(file)
+            let t = rx.Peers.parse(file)
+            for _ in 0u64..40 {
+                let s = address(mut r)
+                let what = r.below(8)
+                let i = r.below(8)
+                let id: [u8; 16] = [r.below(4).to_u8(); 16]
+                let has = r.below(3) != 0
+                let port = r.below(3).to_u16()
+                let text = if what == 4 && r.below(3) == 0 { std.enc.hex_str(id) } else { s }
+                let theirs = C.peers_do(what.to_u8(), std.bytes.of_str("$text\0"), port, if has { id[..] } else { id[..0] }, i.to_u32())
+                let who: Option<[u8; 16]> = if has { .Some(id) } else { .None }
+                let from = rx.Addr.parse(s)
+                if from is .Some(.Udp { ip, scope, .. }) { from = .Some(.Udp { ip, scope, port }) }
+                let ours: i32 = match what {
+                    0 => if from is .Some(a) { index_of(t.by_hello(a, who)) } else { -100 }
+                    1 => {
+                        if from is .Some(a) && i < t.list.len() {
+                            let h = t.heard(i, a, who)
+                            (if h.moved { 1 } else { 0 }) + (if h.save { 2 } else { 0 })
+                        } else {
+                            -100
+                        }
+                    }
+                    2 => if from is .Some(a) { index_of(t.add(a, who)) } else { -100 }
+                    3 => if from is .Some(a) { index_of(t.by_addr(a)) } else { -100 }
+                    4 => index_of(t.by_text(text))
+                    5 => index_of(t.by_host(who))
+                    6 => {
+                        if i < t.list.len() { let _ = t.list.remove(i)? }
+                        0
+                    }
+                    _ => {
+                        if i < t.list.len() && has { t.list[i].host = who }
+                        0
+                    }
+                }
+                assert ours == theirs
+                let n = C.peers_format(mut out)
+                assert std.bytes.to_str(out[..n.to_u64()])? == t.format()
+            }
+        }
+    }
+}
+
+/// Sound that shows where it came from: a song's, or DoP.
+priv fn at_place(f: eta.proto.Format, dop: bool, pos: u64, n: u64) -> Vec<u8> {
+    let b = Vec.filled(n * f.frame_bytes(), 0u8)
+    for i in 0..n * 2 {
+        let p = pos + i / 2
+        let v = if dop { if p % 2 == 0 { 0x05567800u32 } else { 0xFA123400 } } else { (p * 2654435761 + i % 2).to_u32() }
+        eta.format.put(f, mut b, i, v)
+    }
+    b
+}
+
+@target(os: "linux")
+test "songs sent ahead, with little memory too" {
+    let r = std.rand.seeded(23)
+    let mine = Vec.filled(4000u64 * 8, 0u8)
+    let theirs = Vec.filled(4000u64 * 8, 0u8)
+    let state: [u64; 12] = [0; 12]
+    let short: u64 = 0
+    provide { C, rx.Linux, rx.Alsa, rx.Usb, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("song")?
+        defer { dir.close_quiet() }
+        let file = dir.join("meminfo")?
+        std.sys.write_text(file, "MemTotal: 9 kB\nMemAvailable:   307200 kB\nx: 1 kB\n")?
+        // it keeps the pointer
+        let named = std.bytes.of_str("$file\0")
+        C.song_memory(named)
+        let store = rx.Store.open(file)
+        for _ in 0u64..60 {
+            let f = WIRE[r.below(6)]
+            let rate = [8000u32, 44100, 48000][r.below(3)]
+            let cap = rate * (12 + r.below(10)).to_u32()
+            let dop = r.below(3) == 0
+            let now = r.next() >> 8
+            let song = rx.Song.new()
+            let gaps: u32 = 0
+            let verify = rx.Verify.new()
+            song.open(store, f, rate, cap, now)
+            C.song_open(f.code(), rate, cap, now)
+            let sent: u64 = 0
+            let ended = false
+            for _ in 0u64..500 {
+                now += r.below(if r.below(30) == 0 { 2500 } else { 60 }) * MS
+                match r.below(16) {
+                    0 | 1 | 2 | 3 | 4 | 5 | 6 => {
+                        let n = r.below(3000)
+                        let at = match r.below(12) { 0 => song.view_at(0).base + r.below(cap.to_u64() + 2000), 1 => r.below(sent + 1), 2 => r.next(), _ => sent }
+                        // the end of all numbers: no sound that far
+                        let b = if at > 1 << 40 { Vec.filled(n * f.frame_bytes(), 1u8) } else { at_place(f, dop, at, n) }
+                        assert put_code(song.put(store, at, b, n, now)) == C.song_put(at, b, n.to_u32(), now)
+                        if at == sent { sent += n + (if r.below(6) == 0 { r.below(rate.to_u64() / 5) } else { 0 }) }
+                    }
+                    7 => {
+                        song.dry()
+                        C.song_do(0)
+                    }
+                    8 => {
+                        if ended || r.below(20) != 0 { continue }
+                        ended = true
+                        let running = r.below(4) != 0
+                        song.end(running)
+                        C.song_do(if running { 1 } else { 2 })
+                    }
+                    9 => {
+                        // plenty, too little, or none
+                        let free = [307_200u64, 307_200, 90_000, 0][r.below(4)]
+                        if free < 102_400 { short += 1 }
+                        std.sys.write_text(file, "MemAvailable: $free kB\n")?
+                        store.mind(true)
+                        C.song_do(3)
+                    }
+                    _ => {
+                        let running = r.below(4) != 0
+                        let low = r.below(3) == 0
+                        let want = r.below(4000)
+                        assert song.want(want, running, low, now) == C.song_want(want.to_u32(), bit(running).to_u8(), bit(low).to_u8(), now).to_u64()
+                        let len = r.below(4000) * f.frame_bytes()
+                        song.take(mut mine.slice_mut(0, len), mut gaps, mut verify, false)
+                        C.ring_take(0, mut theirs.slice_mut(0, len))
+                        assert mine[..len].eq(theirs[..len])
+                    }
+                }
+                let delay = r.below(6000).to_i64() - 100
+                C.song_state(delay, mut state)
+                let v = song.view_at(delay)
+                let holes = song.holes()
+                let first = if holes.is_empty() { eta.ahead.Range { from: 0, to: 0 } } else { holes[0] }
+                let ours = [v.committed, v.ring_level.to_u64(), v.arrived_to, v.base, v.alive, holes.len(), first.from, first.to, song.fading(), gaps.to_u64()]
+                for i in 0u64..10 { assert ours[i] == state[i] }
+                assert store.room() == state[10] && store.free() == state[11]
+            }
+            // given back a piece at a time
+            for _ in 0u64..r.below(5) {
+                store.mind(false)
+                C.song_do(4)
+                C.song_state(0, mut state)
+                assert store.room() == state[10] && store.free() == state[11]
+            }
+        }
+    }
+    assert short != 0
+}
+
+const MS: u64 = 1_000_000
+
+priv fn bit(b: bool) -> u64 { if b { 1 } else { 0 } }
+
+/// As c_snap has it.
+priv fn flat(own: rx.Rx, song: bool) -> Vec<u64> {
+    let o: Vec<u64> = []
+    own.news.with { mut n =>
+        let s = n.snap
+        o.push(s.cfg_seq.to_u64())
+        o.push(s.committed)
+        o.push(s.delay.to_u64())
+        o.push(s.ring_level.to_u64())
+        o.push(bit(s.running))
+        for c in [s.counters.gaps, s.counters.late, s.counters.far, s.counters.underruns, s.counters.software_stamps, s.counters.wrong_gen] { o.push(c.to_u64()) }
+        o.push(s.missing_cycles.to_u64())
+        for c in [s.drops.stranger, s.drops.closed, s.drops.header, s.drops.short] { o.push(c.to_u64()) }
+        for c in [s.packets, s.bytes, s.last_audio, s.arrived, bit(s.lag_ns.is_some()), (s.lag_ns ?? 0).to_i64().to_u64(), s.slips.to_u64()] { o.push(c) }
+        o.push(bit(s.cant_follow))
+        o.push(bit(s.ended))
+        if song {
+            o.push(s.arrived_to)
+            o.push(s.song_base)
+            o.push(n.holes.len())
+            let sum: u64 = 0
+            for h in n.holes { sum = sum.wrapping_mul(31).wrapping_add(h.from.wrapping_mul(7)).wrapping_add(h.to) }
+            o.push(sum)
+        } else {
+            for _ in 0u64..4 { o.push(0) }
+        }
+        for d in 0u64..4 {
+            let x = s.dac[d]
+            for c in [bit(x.running), bit(x.error_ns.is_some()), (x.error_ns ?? 0).to_i64().to_u64()] { o.push(c) }
+            for c in [x.slips, x.underruns, x.restarts, x.drops, x.repeats] { o.push(c.to_u64()) }
+            for c in [x.drift_ppm.to_bits(), x.playing.raw_ns, x.playing.pos.to_bits()] { o.push(c) }
+        }
+        for c in [bit(s.verify.signal.is_some()), s.verify.checked, s.verify.mismatches, s.verify.missing] { o.push(c) }
+        o.push(bit(s.verify.worst.is_some()))
+        o.push(if s.verify.worst is .Some(w) { w.index } else { 0 })
+    }
+    o
+}
+
+priv struct World {
+    mono: u64
+    raw: u64
+    real: u64
+}
+
+const SENDER: [u8; 6] = [2, 0, 0, 0, 0, 1]
+const STRANGER: [u8; 6] = [2, 0, 0, 0, 0, 2]
+
+/// The sender of one stream.
+priv struct Talk {
+    f: eta.proto.Format
+    gen: u16
+    dop: bool
+    signal: eta.testsignal.Signal
+    trouble: bool
+    sent: u64
+    packets: u32
+}
+
+/// One packet to both, or what the network makes of it.
+priv fn Talk.send(mut t: Talk, mut r: std.rand.Rng, mut p: rx.Poll, own: rx.Rx, mut k: rx.Packet, pos: u64, n: u64, start: bool, world: World) needs { C, rx.Time, rx.Linux, rx.Alsa, rx.Usb } {
+    let len = eta.proto.AUDIO_HEADER + n * t.f.frame_bytes()
+    let h = eta.proto.Audio { flags: if start { eta.proto.CYCLE_START } else { 0 }, generation: t.gen, seq: t.packets, pos, frames: n.to_u16() }
+    t.packets += 1
+    h.write(mut k.data)
+    let sound = k.data.slice_mut(eta.proto.AUDIO_HEADER, len)
+    if t.dop {
+        for i in 0..n * 2 { eta.format.put(t.f, mut sound, i, if (pos + i / 2) % 2 == 0 { 0x05123400 } else { 0xFA123400 }) }
+    } else {
+        if (try t.signal.fill(t.f, pos, n, mut sound)) is .Err(_) {
+            // DSD, or 24 bits in 16
+            for i in 0..sound.len() { sound[i] = r.next().to_u8() }
+        }
+    }
+    k.len = len
+    k.hardware = r.below(50) == 0
+    k.at = if k.hardware { r.next() } else { world.real - r.below(300_000) }
+    let from = SENDER
+    let times: u64 = 1
+    if t.trouble {
+        match r.below(400) {
+            0 | 1 => times = 0
+            2 => times = 2
+            3 => from = STRANGER
+            4 => k.data[r.below(24)] = r.next().to_u8()
+            5 => k.len = r.below(len)
+            6 => k.data[len - 3] ^= 0x40
+            7 => k.at = r.next()
+            8 => {
+                k.data[3] = eta.msg.HELLO
+                k.len = r.below(200)
+            }
+            _ => {}
+        }
+    }
+    k.from = .Mac(from)
+    for _ in 0..times {
+        C.packet(k.data[..k.len], from, k.at, bit(k.hardware).to_u8(), world.mono)
+        p.packet(own, k, world.mono)
+    }
+}
+
+/// What happens on the wire and in the room to one stream after another. Every cycle, both snapshots must be the same.
+/// `seen`: the values that ever were more than 0.
+priv fn play(seed: u64, dacs: u64, ahead: bool, streams: u64, mut seen: [bool; 79]) needs { C, rx.Time, rx.Linux, rx.Alsa, rx.Usb } {
+    let r = std.rand.seeded(seed)
+    let world = World { mono: 5_000_000_000 + r.below(1_000_000), raw: 4_000_000_000 + r.below(1_000_000), real: 1_700_000_000_000_000_000 }
+    let ppm: [f64; 4] = [0.0; 4]
+    for d in 0..dacs { ppm[d] = (r.unit() - 0.5) * (if r.below(4) == 0 { 4000.0 } else { 200.0 }) }
+    let verify = r.below(2) == 0
+    let quiet = r.below(3) != 0
+    C.poll_new(dacs.to_u32(), bit(verify).to_u8(), bit(quiet).to_u8())
+    let own = rx.Rx.new(.Sim, rx.Store.open("/proc/meminfo"))
+    own.verify = verify
+    own.quiet_start = quiet
+    own.dacs.store(dacs, .Relaxed)
+    let p = rx.Poll.new(verify)
+    let k = rx.Packet.new()
+    let theirs: [u64; 100] = [0; 100]
+    let seq: u32 = 0
+    for stream in 1..=streams {
+        let f = WIRE[r.below(6)]
+        let rate = [44100u32, 48000, 96000, 192000, 352800][r.below(if dacs > 1 { 3 } else { 5 })]
+        let dop = f != .S16 && r.below(4) == 0
+        let gen = (stream * 7).to_u16()
+        let cycle = [500u32, 500, 1000, 2000, 4000][r.below(5)]
+        let buffer = [2000u32, 5000, 10_000, 20_000, 30_000, 50_000, 50_000][r.below(7)]
+        let latency: [i32; 4] = [0; 4]
+        for d in 0..dacs { latency[d] = (r.below(3) * 1_300_000).to_i32() }
+        let target: Option<i32> = if !ahead && r.below(2) == 0 { .Some((r.below(buffer.to_u64() + 20_000) * 1000).to_i32()) } else { .None }
+        let cap: u32 = if ahead { rate * (1 + r.below(3)).to_u32() } else { 0 }
+        let open: u8 = if dacs == 1 { 1 } else { (r.below(1 << dacs) | 1).to_u8() }
+        // the helper: opens the DACs, then tells the poll thread
+        own.buffer_us.store(buffer, .Relaxed)
+        own.cycle_us.store(cycle, .Relaxed)
+        for d in 0..dacs {
+            own.latency[d].store(latency[d], .Relaxed)
+            own.dac[d].with { mut o =>
+                o.sim.rate = rate
+                o.sim.ppm = ppm[d]
+            }
+            C.ppm(d.to_u32(), ppm[d])
+            C.rate(d.to_u32(), rate)
+        }
+        C.levels(buffer, cycle, latency)
+        let paired = r.below(8) != 0
+        let cfg = rx.Cfg {
+            seq: seq, open: true, accepting: true, gen, format: f, rate, peer: if paired { .Some(.Mac(SENDER)) } else { .None }, target, ahead: cap, dacs: open
+        }
+        let trouble = r.below(3)
+        let signal = eta.testsignal.Signal { seed: r.next(), start: r.below(1000), bits: [16u8, 24][r.below(2)] }
+        let talk = Talk { f, gen, dop, signal, trouble: trouble != 0, sent: 0, packets: 0 }
+        // a send each cycle, by a crystal of its own
+        let due = world.mono
+        let stall: u64 = 0
+        let steps = 400 + r.below(if ahead { 7000 } else { 2600 })
+        // else the song has to go on without it
+        let answers = r.below(4) != 0
+        let close_at = steps - r.below(200)
+        let change = true
+        for step in 0..steps {
+            if step == close_at || (step + 5 == steps) {
+                if step == close_at { cfg.accepting = false } else { cfg.open = false }
+                change = true
+            } else if step != 0 && r.below(500) == 0 {
+                // another target or other DACs in the middle of it
+                if target.is_some() { cfg.target = .Some(((buffer.to_u64() + r.below(20_000)) * 1000).to_i32()) }
+                if dacs > 1 { cfg.dacs = (r.below(1 << dacs) | 1).to_u8() }
+                change = true
+            } else if r.below(1500) == 0 {
+                // `latency`
+                let d = r.below(dacs)
+                latency[d] = (r.below(5) * 1_300_000).to_i32()
+                own.latency[d].store(latency[d], .Relaxed)
+                C.levels(buffer, cycle, latency)
+            } else if dacs > 1 && r.below(3000) == 0 {
+                // one that takes sound far too fast
+                let d = 1 + r.below(dacs - 1)
+                own.dac[d].with { mut o => o.sim.ppm = 300_000.0 }
+                C.ppm(d.to_u32(), 300_000.0)
+            }
+            if change {
+                change = false
+                seq += 1
+                cfg.seq = seq
+                own.cfg.with { mut c => c = cfg }
+                let flags: u64 = bit(cfg.open) | bit(cfg.accepting) << 1 | bit(paired) << 2 | bit(cfg.target.is_some()) << 3
+                C.cfg(seq, flags.to_u8(), gen, f.code(), rate, SENDER, cfg.target ?? 0, cap, cfg.dacs)
+            }
+            let late = if trouble != 0 && r.below(300) == 0 { r.below(30) * MS } else { r.below(40_000) }
+            let dt = 500_000 + late
+            world.mono += dt
+            world.raw += dt - dt / 50_000
+            world.real += dt
+            C.clock(world.mono, world.raw, world.real)
+            let now = world.mono
+            C.cycle(now)
+            p.cycle(own, now)
+            C.snap(mut theirs)
+            let ours = flat(own, ahead)
+            assert ours.len() == 79
+            for i in 0..ours.len() {
+                if ours[i] != theirs[i] { dbg("seed $seed stream $stream step $step value $i: ${ours[i]}, 2.8.1 ${theirs[i]}") }
+                assert ours[i] == theirs[i]
+                seen[i] = seen[i] || ours[i] != 0
+            }
+            // as many sends as are due by now
+            if trouble == 2 && r.below(600) == 0 { stall = now + r.below(if ahead { 2500 } else { 80 }) * MS }
+            if now < stall { continue }
+            for _ in 0u64..40 {
+                if due > now { break }
+                due += cycle.to_u64() * 1000 + r.below(20) - 10
+                let end = if ahead {
+                    // faster than it plays, as far as it may
+                    std.num.min(talk.sent + (cycle.to_u64() * rate.to_u64() / 250_000), ours[26] + cap.to_u64())
+                } else {
+                    talk.sent + rate.to_u64() * due / 1_000_000_000 - rate.to_u64() * (due - cycle.to_u64() * 1000) / 1_000_000_000
+                }
+                let start = true
+                while talk.sent < end {
+                    let n = std.num.min(end - talk.sent, 1200 / f.frame_bytes())
+                    talk.send(mut r, mut p, own, mut k, talk.sent, n, start, world)
+                    talk.sent += n
+                    start = false
+                }
+            }
+            // one that was only slow: too late now
+            if ahead && ours[26] > 500 && r.below(1000) == 0 { talk.send(mut r, mut p, own, mut k, ours[26] - 400, 100, false, world) }
+            // what a song's NACK asks for
+            if ahead && answers && step % 40 == 0 {
+                let holes = own.news.with { mut n => n.holes.clone() }
+                for h in holes {
+                    if r.below(3) == 0 { continue }
+                    talk.send(mut r, mut p, own, mut k, h.from, std.num.min(h.to - h.from, 1200 / f.frame_bytes()), false, world)
+                }
+            }
+        }
+    }
+    // the control packets too
+    let got: u32 = 0
+    let buf = Vec.filled(eta.proto.MAX_PACKET, 0u8)
+    while own.queue.take(mut buf).is_some() { got += 1 }
+    assert got == C.queued()
+    let gaps: [u64; 8] = [0; 8]
+    C.spacing(mut gaps)
+    let a = own.arrival.snapshot().summary()
+    let w = own.write.snapshot().summary()
+    for i in 0u64..8 { assert gaps[i] == [a.p50, a.p99, a.p999, a.max, w.p50, w.p99, w.p999, w.max][i].to_u64() }
+    own.close()
+}
+
+/// Did all of it happen, but for `not`?
+priv fn all_seen(seen: [bool; 79], not: Vec<u64>) {
+    for i in 0u64..79 {
+        if !seen[i] && !not.contains(i) { dbg("value $i was always 0") }
+        assert seen[i] || not.contains(i)
+    }
+}
+
+@target(os: "linux")
+test "the poll thread, one DAC" {
+    let seen: [bool; 79] = [false; 79]
+    provide { C, Clocks, rx.Linux, rx.Alsa, rx.Usb } { for seed in 0u64..100 { play(seed, 1, false, 4, mut seen) } }
+    let not: Vec<u64> = [25, 26, 27, 28]
+    for i in 30u64..73 { if i != 38 && i != 39 { not.push(i) } }
+    all_seen(seen, not)
+}
+
+@target(os: "linux")
+test "the poll thread, more DACs" {
+    let seen: [bool; 79] = [false; 79]
+    provide { C, Clocks, rx.Linux, rx.Alsa, rx.Usb } { for seed in 100u64..160 { play(seed, 2 + seed % 3, false, 3, mut seen) } }
+    // what one of the followers went through
+    for i in 40u64..51 { seen[i] = seen[i] || seen[i + 11] || seen[i + 22] }
+    let not: Vec<u64> = [25, 26, 27, 28]
+    for i in 30u64..38 { not.push(i) }
+    for i in 51u64..73 { not.push(i) }
+    all_seen(seen, not)
+}
+
+@target(os: "linux")
+test "the poll thread, songs sent ahead" {
+    let seen: [bool; 79] = [false; 79]
+    provide { C, Clocks, rx.Linux, rx.Alsa, rx.Usb } { for seed in 200u64..240 { play(seed, 1, true, 4, mut seen) } }
+    let not: Vec<u64> = [22, 23]
+    for i in 30u64..73 { if i != 38 && i != 39 && i != 29 { not.push(i) } }
+    all_seen(seen, not)
+}
+
+// ---- ALSA, on pretend cards: 2.8.1 plays hw:0 and Blood hw:1 ----
+
+/// What was called on a card, or played there, since the last time.
+priv fn said(dev: u32, heard: bool) -> str needs { C } {
+    let b = Vec.filled(1u64 << 18, 0u8)
+    let n = if heard { C.card_heard(dev, mut b) } else { C.card_said(dev, mut b) }
+    std.enc.hex_str(b[..n])
+}
+
+@target(os: "linux")
+test "ALSA: every call to a card, every byte and every position as 2.8.1's" {
+    let r = std.rand.seeded(77)
+    let buf = rx.scratch()
+    let theirs: [u8; 480] = [0; 480]
+    let at: [u64; 1] = [0]
+    let now: u64 = 5_000_000_000
+    let plug: u32 = 1
+    let played: u64 = 0
+    let stopped: u64 = 0
+    let dry: u64 = 0
+    let refused: u64 = 0
+    let opened: u64 = 0
+    let lost: u64 = 0
+    let then: u64 = 0
+    provide { C, Clocks, rx.Linux, rx.Alsa, rx.Usb } {
+        for _ in 0u64..300 {
+            let f = WIRE[r.below(6)]
+            let rate = [44100u32, 48000, 96000, 192000, 352800][r.below(5)]
+            let level = [1500u32, 2000, 3000, 5000, 10_000, 20_000, 50_000, 200_000][r.below(8)]
+            plug += 1
+            let can = if r.below(3) == 0 { r.next() } else { std.u64.MAX }
+            let unplugged = r.below(12) == 0
+            let fail = if r.below(3) == 0 { (1 + r.below(23)).to_u32() } else { 0 }
+            let stamps = r.below(5).to_u32()
+            C.clock(now, now, now)
+            // what it can
+            for d in 0u32..2 { C.card(d, if unplugged { 0 } else { plug }, can, 0, stamps) }
+            C.alsa_new(f.code(), rate, level)
+            let n = C.alsa_caps(mut theirs).to_u64()
+            let (caps, name) = rx.alsa_caps("hw:1")
+            assert caps.len() == n
+            for i in 0..n {
+                assert caps[i].format.code() == theirs[i * 5]
+                let b = std.bytes.Bytes.new()
+                b.push_u32_le(caps[i].rate)
+                assert b.view_of() == theirs[i * 5 + 1..i * 5 + 5]
+            }
+            assert std.bytes.of_str(name) == theirs[400..400 + name.len()] && theirs[400 + name.len()] == 0
+            assert said(0, false) == said(1, false)
+            // open, perhaps with a call that fails
+            for d in 0u32..2 { C.card(d, if unplugged { 0 } else { plug }, can, fail, stamps) }
+            let x = rx.Pcm.none()
+            let e = C.alsa_open(f.code(), rate)
+            let mine = x.open("hw:1", f, rate, level)
+            assert (mine ?? 0).to_i32() == e
+            assert said(0, false) == said(1, false)
+            assert C.card_open(0) == C.card_open(1)
+            if e == 0 { opened += 1 } else { refused += 1 }
+            for d in 0u32..2 { C.card(d, if unplugged { 0 } else { plug }, can, 0, stamps) }
+            // play
+            let src = rx.Source.new(false)
+            src.ring.reset(f, rate)
+            let pos: u64 = 0
+            for _ in 0u64..1 + r.below(39) {
+                now += r.below(8_000_000)
+                C.clock(now, now, now)
+                if r.below(60) == 0 { for d in 0u32..2 { C.card(d, plug + 100_000, can, 0, stamps) } }
+                match r.below(32) {
+                    0 | 1 | 2 | 3 => {
+                        x.start()
+                        C.alsa_do(0, 0)
+                    }
+                    4 => {
+                        x.stop()
+                        C.alsa_do(1, 0)
+                    }
+                    _ => {
+                        let frames = r.below(rate.to_u64() / 50)
+                        let sound = noise(mut r, frames * f.frame_bytes())
+                        let _ = src.ring.put(pos, sound, frames)
+                        C.alsa_put(pos, sound, frames.to_u32())
+                        pos += frames
+                        let ask = r.below(rate.to_u64() / 40)
+                        x.fill(mut src, 0, ask, mut buf)
+                        C.alsa_do(3, ask.to_u32())
+                    }
+                }
+                let c = C.alsa_delay(mut at)
+                let q = x.delay()
+                assert (q.frames ?? -1) == c && q.at == at[0]
+                if q.frames.is_none() { dry += 1 }
+                if q.at != now { then += 1 }
+                // 2.8.1 remembers it until the DAC is closed; Blood's poll thread does, in `gone`
+                if q.gone {
+                    assert C.alsa_lost() == 1
+                    lost += 1
+                }
+                assert said(0, false) == said(1, false)
+                let a = said(0, true)
+                assert a == said(1, true)
+                played += a.len() / 2
+            }
+            x.close()
+            C.alsa_do(2, 0)
+            assert said(0, false) == said(1, false)
+            assert C.card_open(0) == 0 && C.card_open(1) == 0
+            stopped += 1
+        }
+    }
+    // it was all there
+    assert opened > 100 && refused > 50 && played > 10_000_000 && dry > 50 && lost > 20 && then > 50
+}
+
+@target(os: "linux")
+test "the list of ALSA's cards" {
+    let r = std.rand.seeded(78)
+    let b = Vec.filled(4096u64, 0u8)
+    let most_found: u64 = 0
+    provide { C, rx.Linux, rx.Alsa, rx.Usb } {
+        for _ in 0u64..2000 {
+            C.cards(r.next() & r.next() | r.next() << 24)
+            let most = if r.below(2) == 0 { 8 } else { 1 + r.below(3) }
+            let n = C.alsa_outputs(mut b, most.to_u32())
+            let mine = ""
+            let found = rx.outputs(most)
+            for o in found { mine.push("${o.id}|${o.name}|${o.card}\n") }
+            assert std.bytes.of_str(mine) == b[..n]
+            most_found = std.num.max(most_found, found.len())
+        }
+    }
+    assert most_found >= 5
+}
+
+// ---- updates, as 2.8.1's test_update_rx.c: both are asked the same, each with a file and a command of its own ----
+
+priv struct Pair {
+    mine: rx.Updater
+    dir: str
+    now: u64
+    system: Vec<u8>
+}
+
+const ME: [u8; 16] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const OTHER: [u8; 16] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const SEED: [u8; 32] = [7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+/// How an answer that is no refusal counts.
+const TOOK: u32 = 100
+const NONE: u32 = 1000
+const S: u64 = 1_000_000_000
+
+priv fn header(p: Pair, system: str, board: str, version: str) -> Vec<u8> {
+    let u = eta.update.Update {
+        system: system.clone(), board: board.clone(), version: version.clone(), length: p.system.len().to_u32(), sha256: std.crypto.sha256(p.system), key_id: [0; 8]
+    }
+    let _ = std.slice.copy_bytes(mut u.key_id, std.crypto.ed25519_public(SEED)[..8])
+    let h = (eta.update.Update.write(u) ?? [0; 180]).to_vec()
+    let sig = std.crypto.ed25519_sign_bytes(SEED, h[..eta.update.SIGNED])
+    let _ = std.slice.copy_bytes(mut h.items.slice_mut(eta.update.SIGNED, eta.update.HEADER), sig)
+    h
+}
+
+/// In `command`, DIR is each one's own directory: "$dir/c" and "$dir/b".
+priv fn Pair.set_up(mut p: Pair, system: str, key: str, path: str, command: str) -> bool needs { C, rx.Linux, std.sys.Fs, std.sys.Stdio } {
+    let c = "${p.dir}/c"
+    let b = "${p.dir}/b"
+    let theirs = C.update_init(system, key, path.replace("DIR", c), command.replace("DIR", c))
+    p.mine = rx.Updater.new(system, key, path.replace("DIR", b), command.replace("DIR", b))
+    let says: [u8; 64] = [0; 64]
+    let n = C.update_says(mut says)
+    assert std.bytes.of_str(p.mine.says) == says[..n]
+    assert p.mine.says.is_empty() == (theirs == 0)
+    theirs == 1
+}
+
+priv fn runs(result: u32, why: u32) -> bool { result == eta.result.WRITING.to_u32() || why == code(.Busy) }
+
+/// Asks once: why it was refused, else 100 and the state; and what is there.
+priv fn Pair.ask(mut p: Pair, who: [u8; 16], playing: bool, step: u8, h: [u8], at: u64, n: u64, says: str) -> (u32, u32)
+    needs { C, rx.Linux, std.sys.Fs, std.sys.Stdio } fails { eta.proto.Bad } {
+    let b: [u8; 1500] = [0; 1500]
+    eta.proto.begin(mut b, eta.msg.UPDATE, 1)?
+    eta.proto.add_u8(mut b, eta.tag.UPDATE_STEP, step)?
+    if h.len() != 0 { eta.proto.add(mut b, eta.tag.UPDATE_HEADER, h)? }
+    if !says.is_empty() { eta.proto.add(mut b, eta.tag.SYSTEM, std.bytes.of_str(says))? }
+    if n != 0 {
+        eta.proto.add_u32(mut b, eta.tag.UPDATE_PLACE, at.to_u32())?
+        let i: u64 = 0
+        while i < n {
+            let k = std.num.min(n - i, 255)
+            eta.proto.add(mut b, eta.tag.UPDATE_DATA, p.system[at + i..at + i + k])?
+            i += k
+        }
+    }
+    let len = eta.proto.packet_len(b)
+    let o: [u32; 3] = [0; 3]
+    let theirs = C.update_message(who, if playing { 1 } else { 0 }, b[..len], p.now, mut o)
+    let mine = p.mine.message(who, playing, C.free(), eta.proto.Tlvs.read(b[..len])?, b[..len], p.now)
+    // a command that runs, or was killed: whichever is gone first, both go
+    let tries: u64 = 0
+    while tries < 5000 && theirs == 1 && mine is .Some(m) && (m.result.to_u32() != o[0] || m.why.to_u32() != o[1]) && (runs(m.result.to_u32(), m.why.to_u32()) || runs(o[0], o[1])) {
+        nap()
+        theirs = C.update_message(who, if playing { 1 } else { 0 }, b[..len], p.now, mut o)
+        mine = p.mine.message(who, playing, C.free(), eta.proto.Tlvs.read(b[..len])?, b[..len], p.now)
+        tries += 1
+    }
+    assert mine.is_some() == (theirs == 1)
+    let .Some(a) = mine else { return (NONE, 0) }
+    assert a.result.to_u32() == o[0] && a.why.to_u32() == o[1]
+    // only then is it sent
+    if a.result == eta.result.RECEIVING { assert a.place == o[2] }
+    (if a.result == eta.result.REFUSED { a.why.to_u32() } else { TOOK + a.result.to_u32() }, a.place)
+}
+
+priv fn nap() needs { rx.Linux } {
+    let t = rx.Timespec { sec: 0, nsec: 1_000_000 }
+    let _ = rx.Linux.nanosleep(mut t, 0)
+}
+
+priv fn Pair.busy(mut p: Pair) -> bool needs { C, rx.Linux, std.sys.Fs, std.sys.Stdio } {
+    let mine = p.mine.busy(p.now)
+    assert mine == (C.update_busy(p.now) == 1)
+    mine
+}
+
+/// A begin, long enough after the last one.
+priv fn Pair.begin(mut p: Pair, h: [u8]) -> u32 needs { C, rx.Linux, std.sys.Fs, std.sys.Stdio } fails { eta.proto.Bad } {
+    p.now += 2 * S
+    p.ask(ME, false, eta.step.BEGIN, h, 0, 0, "")?.0
+}
+
+/// Begins, and sends all of it.
+priv fn Pair.all(mut p: Pair, h: [u8]) needs { C, rx.Linux, std.sys.Fs, std.sys.Stdio } fails { eta.proto.Bad } {
+    assert p.begin(h)? == TOOK + 1
+    for i in 0u64..3 { assert p.ask(ME, false, eta.step.PIECE, [], i * 1000, 1000, "")? == (TOOK + 1, i.to_u32() * 1000 + 1000) }
+}
+
+/// As the sender: asks until it is written or refused.
+priv fn Pair.end(mut p: Pair, h: [u8]) -> u32 needs { C, rx.Linux, std.sys.Fs, std.sys.Stdio } fails { eta.proto.Bad } {
+    for _ in 0u64..5000 {
+        let (r, _) = p.ask(ME, false, eta.step.END, h, 0, 0, "")?
+        if r != TOOK + 2 { return r }
+        nap()
+    }
+    NONE
+}
+
+/// Both have the file, or both don't.
+priv fn Pair.there(p: Pair, file: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let c = std.sys.Fs.exists("${p.dir}/c/$file")?
+    assert c == std.sys.Fs.exists("${p.dir}/b/$file")?
+    c
+}
+
+priv fn Pair.write(p: Pair, file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for own in ["c", "b"] { std.sys.Fs.write("${p.dir}/$own/$file", std.bytes.of_str(text))? }
+}
+
+priv fn code(r: eta.update.Refusal) -> u32 { r.code().to_u32() }
+
+/// In a new directory, with a gigabyte free.
+priv fn pair(dir: str) -> Pair needs { C, std.sys.Fs } fails { std.sys.IoError } {
+    let p = Pair { mine: rx.Updater.none(), dir: dir.clone(), now: 100 * S, system: Vec.filled(3000, 0) }
+    for i in 0u64..3000 { p.system[i] = ((i * 31) >> 3).to_u8() }
+    for own in ["c", "b"] { std.sys.Fs.make_dir_all("$dir/$own")? }
+    std.sys.write_text("$dir/meminfo", "MemAvailable: 1048576 kB\n")?
+    C.song_memory(rx.zero_ended("$dir/meminfo"))
+    p
+}
+
+@target(os: "linux")
+test "updates: what is taken, what is refused, and what the command says" {
+    provide { C, rx.Linux, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let dir = std.r#test.TempDir.with_prefix("update")?
+        defer { dir.close_quiet() }
+        let p = pair(dir.path())?
+        let key = std.enc.hex_str(std.crypto.ed25519_public(SEED))
+        let command = "cp DIR/new DIR/installed; exit $(cat DIR/exit)"
+        let h = header(p, "ode-os", "rpi4", "2.5.0")
+        // a system without updates doesn't answer
+        assert !p.set_up("", "", "", "") && p.ask(ME, false, eta.step.BEGIN, h, 0, 0, "")? == (NONE, 0)
+        for wrong in ["ode-os rpi4", "ode-os rpi4 dev", "ode-os rpi4 2.4.0 more", "ode-os abcdefghijklmnop 2.4.0", "Ode rpi4 2.4.0"] { assert !p.set_up(wrong, key, "DIR/new", command) }
+        assert !p.set_up("ode-os rpi4 2.4.0", "12", "DIR/new", command) && !p.set_up("ode-os rpi4 2.4.0", "${key}00", "DIR/new", command)
+        assert !p.set_up("ode-os rpi4 2.4.0", "z${key[1..]}", "DIR/new", command) && !p.set_up("ode-os rpi4 2.4.0", key, "", command)
+        assert p.set_up("ode-os rpi4 2.4.0-beta.1", key, "DIR/new", command) && p.mine.says == "ode-os 2.4.0-beta.1"
+
+        assert p.begin(header(p, "beta-os", "rpi4", "2.5.0"))? == code(.System) && p.begin(header(p, "ode-os", "rpi5", "2.5.0"))? == code(.Board)
+        assert p.begin(header(p, "ode-os", "rpi4", "2.3.9"))? == code(.Older) && p.begin(header(p, "ode-os", "rpi4", "2.4.0-beta.1"))? == code(.Older)
+        let x = h.clone()
+        x[80] ^= 1
+        assert p.begin(x)? == code(.Signature)
+        // the same again: known, not checked. Another: one signature a second
+        assert p.ask(ME, false, eta.step.BEGIN, x, 0, 0, "")?.0 == code(.Signature) && p.ask(ME, false, eta.step.BEGIN, h, 0, 0, "")?.0 == code(.Busy)
+        p.now += 2 * S
+        assert p.ask(ME, true, eta.step.BEGIN, h, 0, 0, "")?.0 == code(.Busy)
+        std.sys.write_text("${p.dir}/meminfo", "MemAvailable: 51200 kB\n")?
+        assert p.begin(h)? == code(.Size)
+        std.sys.write_text("${p.dir}/meminfo", "MemAvailable: 1048576 kB\n")?
+        // nothing was stored for any of them
+        assert !p.there("new")? && !p.busy()
+        assert p.ask(ME, false, eta.step.PIECE, [], 0, 100, "")?.0 == code(.NotBegun) && p.ask(ME, false, eta.step.END, h, 0, 0, "")?.0 == code(.NotBegun)
+
+        assert p.begin(h)? == TOOK + 1 && p.busy()
+        assert p.ask(ME, false, eta.step.PIECE, [], 0, 1275, "")? == (TOOK + 1, 1275)
+        // twice, early, from another, too soon
+        assert p.ask(ME, false, eta.step.PIECE, [], 0, 1275, "")? == (TOOK + 1, 1275) && p.ask(ME, false, eta.step.PIECE, [], 2000, 500, "")? == (TOOK + 1, 1275)
+        assert p.ask(OTHER, false, eta.step.PIECE, [], 1275, 100, "")?.0 == code(.NotBegun)
+        p.now += 2 * S
+        assert p.ask(OTHER, false, eta.step.BEGIN, h, 0, 0, "")?.0 == code(.Busy) && p.ask(ME, false, eta.step.BEGIN, h, 0, 0, "")? == (TOOK + 1, 1275)
+        assert p.ask(ME, false, eta.step.END, h, 0, 0, "")? == (TOOK + 1, 1275)
+        // a time read just before
+        p.now -= 1000
+        assert p.busy()
+        // it stops coming
+        p.now += 11 * S
+        assert !p.busy() && !p.there("new")?
+
+        for (exit, is) in [("8", code(.Data)), ("1", code(.Write)), ("77", code(.Write)), ("0", TOOK + 3)] {
+            p.write("exit", exit)?
+            p.all(h)?
+            assert p.end(h)? == is
+            if is < TOOK { assert !p.busy() && !p.there("new")? && p.ask(ME, false, eta.step.END, h, 0, 0, "")?.0 == is }
+        }
+        assert p.busy() && p.end(h)? == TOOK + 3
+        let whole = h.clone()
+        for b in p.system { whole.push(b) }
+        assert std.sys.Fs.read("${p.dir}/b/installed")? == whole && std.sys.Fs.read("${p.dir}/c/installed")? == whole
+        // it never restarted
+        p.now += 121 * S
+        assert !p.busy()
+
+        // the new version, tried once
+        assert p.set_up("ode-os rpi4 2.5.0", key, "DIR/new", command)
+        p.write("new.trial", "")?
+        assert p.ask(ME, false, eta.step.KEEP, [], 0, 0, "ode-os 2.5.0")?.0 == TOOK + 2 && p.ask(ME, false, eta.step.KEEP, [], 0, 0, "ode-os 2.4.0")?.0 == code(.NotBegun)
+        let next = header(p, "ode-os", "rpi4", "2.6.0")
+        assert p.begin(next)? == code(.Trial)
+        for own in ["c", "b"] { std.sys.Fs.remove("${p.dir}/$own/new.trial")? }
+        assert p.ask(ME, false, eta.step.KEEP, [], 0, 0, "ode-os 2.5.0")?.0 == TOOK + 4 && p.begin(next)? == TOOK + 1
+        p.now += 11 * S
+        assert !p.busy()
+
+    }
+}
+
+@target(os: "linux")
+test "updates: a command that hangs is ended after 15 minutes, with all it started, and the next one can come" {
+    provide { C, rx.Linux, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let dir = std.r#test.TempDir.with_prefix("update")?
+        defer { dir.close_quiet() }
+        let p = pair(dir.path())?
+        let key = std.enc.hex_str(std.crypto.ed25519_public(SEED))
+        let h = header(p, "ode-os", "rpi4", "2.5.0")
+        // SIGTERM ends it; only its start, not what it started; nothing of it; not even SIGKILL, yet
+        let ways = ["sleep 600", "(trap '' TERM; exec sleep 600)", "trap '' TERM; sleep 600", "trap '' TERM; sleep 600"]
+        for how in 0..ways.len() {
+            assert p.set_up("ode-os rpi4 2.4.0", key, "DIR/new", "${ways[how]} & echo $! >DIR/child.new; mv DIR/child.new DIR/child; wait")
+            p.all(h)?
+            assert p.ask(ME, false, eta.step.END, h, 0, 0, "")?.0 == TOOK + 2
+            let child: [i32; 2] = [0; 2]
+            for i in 0u64..2 {
+                let file = "${p.dir}/${if i == 0 { "c" } else { "b" }}/child"
+                for _ in 0u64..5000 { if !std.sys.Fs.exists(file)? { nap() } }
+                child[i] = std.num.parse_i64(std.sys.Fs.read_text(file)?.trim())?.to_i32()
+                std.sys.Fs.remove(file)?
+            }
+            p.now += 899 * S
+            assert p.busy() && rx.Linux.kill(child[0], 0) == 0 && rx.Linux.kill(child[1], 0) == 0
+            p.now += 2 * S
+            C.deaf(if how == 3 { 1 } else { 0 })
+            if how < 2 {
+                assert p.end(h)? == code(.Write)
+            } else {
+                assert p.busy()
+                for _ in 0u64..50 { nap() }
+                p.now += 11 * S
+            }
+            // music may play
+            assert !p.busy() && p.ask(ME, false, eta.step.END, h, 0, 0, "")?.0 == code(.Write) && !p.there("new")?
+            if how == 3 {
+                // but nothing else writes beside it
+                assert p.begin(h)? == code(.Busy) && rx.Linux.kill(child[0], 0) == 0 && rx.Linux.kill(child[1], 0) == 0
+                C.deaf(0)
+                for c in child { assert rx.Linux.kill(c, 9) == 0 }
+            }
+            let tries: u64 = 0
+            while p.begin(h)? != TOOK + 1 {
+                tries += 1
+                assert tries < 5000
+                nap()
+            }
+            assert rx.Linux.kill(child[0], 0) != 0 && rx.Linux.kill(child[1], 0) != 0
+            p.now += 11 * S
+            assert !p.busy()
+        }
+
+    }
+}
+
+// ---- USB DACs, on pretend ones in pretend time: 2.8.1 has one, Blood another. What rx/usb.c asks the kernel for is pretended, no more ----
+
+layer DacTime: rx.Time needs { C } {
+    fn mono() -> u64 { C.mine_mono() }
+    fn raw() -> u64 { C.mine_mono() }
+    fn real() -> u64 { C.mine_mono() }
+    fn sleep(ns: u64) { C.mine_sleep(ns) }
+}
+
+const PASS: u32 = 0
+const ANSWER: u32 = 1
+const EXACT: u32 = 2
+const PIN: u32 = 3
+const CLOCK: u32 = 4
+const ASKS: u32 = 5
+const SETTLE: u32 = 6
+const UNPLUGGED: u32 = 7
+const NO_TRANSFERS: u32 = 8
+const STUCK: u32 = 9
+const MUTE: u32 = 10
+const SLOW_AT: u32 = 11
+const ONLY: u32 = 12
+const LISTEN: u32 = 13
+const RANGES: u32 = 14
+const NEW: u32 = 15
+const REAP_NS: u32 = 16
+const FAILS_AT: u32 = 17
+const SPREAD: u32 = 18
+
+priv fn both(what: u32, v: i64) needs { C } {
+    C.world_set(what, v)
+    C.mine_set(what, v)
+}
+
+/// A clock that takes every rate in between.
+priv fn rates(low: u32, high: u32) needs { C } {
+    both(RANGES, 1)
+    both(ANSWER, 14)
+    C.world_range(0, low, high, 0)
+    C.mine_range(0, low, high, 0)
+}
+
+/// Nothing wrong with either.
+priv fn new_world() needs { C } {
+    both(NEW, 1_000_000_000)
+    for what in [EXACT, SETTLE, UNPLUGGED, NO_TRANSFERS, STUCK, MUTE, SLOW_AT, ONLY, REAP_NS, FAILS_AT, SPREAD] { both(what, 0) }
+    both(PIN, 1)
+    rates(44100, 768_000)
+}
+
+/// Both DACs were asked the same, and the same time went by.
+priv fn same_world() needs { C } {
+    let a: [i64; 11] = [0; 11]
+    let b: [i64; 11] = [0; 11]
+    C.world_is(mut a)
+    C.mine_is(mut b)
+    assert a == b
+}
+
+/// A DAC's descriptors: its maker, then settings.
+priv fn described(maker: u16, settings: Vec<Vec<u8>>) -> Vec<u8> {
+    let b: Vec<u8> = [18, 1, 0, 2, 0xef, 2, 1, 64, (maker & 255).to_u8(), (maker >> 8).to_u8(), 3, 4, 0, 1, 1, 2, 3, 1
+        9, 2, 0, 0, 2, 1, 0, 0x80, 50, 9, 4, 0, 0, 0, 1, 1, 0x20, 0, 9, 0x24, 1, 0, 2, 8, 0, 0, 0
+        8, 0x24, 0x0a, 41, 3, 7, 0, 0, 8, 0x24, 0x0b, 40, 1, 41, 0, 0, 17, 0x24, 2, 1, 1, 1, 0, 40, 2, 3, 0, 0, 0, 0, 0, 0, 0, 9, 4, 1, 0, 0, 1, 2, 0x20, 0]
+    for s in settings { for x in s { b.push(x) } }
+    b
+}
+
+/// `size` bytes a sample, `bits` of them used, packets of `most` bytes; `kinds`: 1 PCM; `top` 0x80: raw data.
+priv fn a_setting(alt: u8, size: u8, bits: u8, most: u16, kinds: u8, top: u8) -> Vec<u8> {
+    [9, 4, 1, alt, 2, 1, 2, 0x20, 0, 16, 0x24, 1, 1, 0, 1, kinds, 0, 0, top, 2, 3, 0, 0, 0, 0, 6, 0x24, 2, 1, size, bits
+        7, 5, 0x01, 5, (most & 255).to_u8(), (most >> 8).to_u8(), 1, 8, 0x25, 1, 0, 0, 0, 0, 0, 7, 5, 0x81, 0x11, 4, 0, 4]
+}
+
+priv fn pcm(alt: u8, size: u8, bits: u8, most: u16) -> Vec<u8> { a_setting(alt, size, bits, most, 1, 0) }
+priv fn raw_data(alt: u8, also: u8, most: u16) -> Vec<u8> { a_setting(alt, 4, 32, most, also, 0x80) }
+
+const KINDS: [rx.Samples; 4] = [.Two, .Three, .Four, .Dsd]
+/// As 2.8.1's C counts them.
+const KIND_CODES: [u8; 4] = [2, 3, 4, 0x84]
+
+priv fn kind_at(s: rx.Samples) -> i64 { match s { .Two => 0, .Three => 1, .Four => 2, .Dsd => 3 } }
+
+/// All that both know of the DAC.
+priv fn same_dac(d: rx.UsbDac) needs { C } {
+    let o: [i64; 160] = [0; 160]
+    C.dac_is(mut o)
+    let m: Vec<i64> = [d.control.to_i64(), d.sound.to_i64(), if d.more { 1 } else { 0 }]
+    for a in d.settings {
+        for x in [a.alt, a.out, a.feedback, a.size, a.bits, a.channels, a.terminal] { m.push(x.to_i64()) }
+        for x in [a.out_max, a.out_shift, a.feedback_max, a.feedback_shift] { m.push(x.to_i64()) }
+    }
+    m.push(d.clock.to_i64())
+    m.push(d.formats.len().to_i64())
+    m.push(if d.playing is .Some(s) { kind_at(s) } else { -1 })
+    for x in [d.rate, d.nominal, d.asked, d.phase, d.scale] { m.push(x.to_i64()) }
+    for (s, rate) in d.formats {
+        m.push(kind_at(s))
+        m.push(rate.to_i64())
+    }
+    assert m == o[..m.len()].to_vec()
+}
+
+@target(os: "linux")
+test "USB: what a DAC says, whole or damaged, is understood as 2.8.1 does, and followed" {
+    let r = std.rand.seeded(91)
+    let two_clocks: Vec<u8> = [8, 0x24, 0x0a, 42, 3, 7, 0, 0, 9, 0x24, 0x0b, 40, 2, 41, 42, 0, 0, 7, 0x24, 0x0c, 43, 42, 0]
+    let many: Vec<u8> = []
+    for _ in 0u64..1000 { for x in [8u8, 0x24, 0x0b, 40, 1, 40, 0, 0] { many.push(x) } }
+    let whole = [
+        described(0x201, [pcm(1, 2, 16, 392), pcm(2, 3, 24, 588), pcm(3, 4, 32, 784)])
+        described(0x201, [pcm(1, 2, 16, 388), pcm(2, 4, 32, 776), raw_data(3, 0, 776)])
+        described(0x201, [pcm(1, 4, 24, 200), pcm(2, 4, 32, 200), pcm(3, 4, 24, 200)])
+        described(0x201, [pcm(1, 4, 32, 776), raw_data(3, 1, 776)])
+        described(0x201, [pcm(1, 2, 16, 712), pcm(2, 4, 32, 768), [9, 4, 2, 0, 0, 1, 3, 0x20, 0]])
+        described(0x201, [two_clocks, pcm(1, 2, 16, 392), pcm(3, 4, 32, 784)])
+        described(0x201, [raw_data(1, 0, 776)])
+        // a selector that ends before its second input
+        described(0x201, [[6, 0x24, 0x0b, 40, 2, 41], pcm(1, 2, 16, 392), pcm(3, 4, 32, 784)])
+        described(0x201, [pcm(1, 4, 32, 784), many])
+    ]
+    let usable: u64 = 0
+    let damaged: u64 = 0
+    let set: u64 = 0
+    let followed: u64 = 0
+    let odd: u64 = 0
+    let native: u64 = 0
+    provide { C, DacTime, rx.Usb } {
+        for i in 0u64..60_000 {
+            new_world()
+            let b = whole[r.below(if i % 50 == 0 { 9 } else { 8 })].clone()
+            if i >= 9 && r.below(4) != 0 {
+                for _ in 0u64..1 + r.below(4) { b[r.below(b.len())] = (r.next() & 255).to_u8() }
+                if r.below(4) == 0 { b = b[..r.below(b.len())].to_vec() }
+            } else if i < 9 {
+                b = whole[i].clone()
+            }
+            // its clock's answers: how many rates, which input, how much of it comes
+            both(PIN, r.below(5).to_i64() - 1)
+            both(EXACT, r.below(2).to_i64())
+            if r.below(2) == 0 {
+                let n = r.below(4)
+                both(RANGES, if r.below(8) == 0 { 65535 } else { n.to_i64() })
+                both(ANSWER, if r.below(8) == 0 { r.below(900).to_i64() - 1 } else { (2 + 12 * n).to_i64() })
+                for k in 0..n.to_u32() {
+                    let low = [44100u32, 48000, 96000, 0][r.below(4)]
+                    let high = [44100u32, 192_000, 768_000, 1_411_200, std.u32.MAX][r.below(5)]
+                    let step = [0u32, 0, 48000, 44100, 7][r.below(5)]
+                    C.world_range(k, low, high, step)
+                    C.mine_range(k, low, high, step)
+                }
+            }
+            if r.below(20) == 0 { both(MUTE, 1) }
+            let theirs = C.dac_parse(b) == 1
+            let .Some(d) = rx.UsbDac.parse(b) else {
+                assert !theirs
+                damaged += 1
+                continue
+            }
+            assert theirs
+            usable += 1
+            let dsd = r.below(2) == 0
+            d.dsd = dsd
+            C.dac_dsd(if dsd { 1 } else { 0 })
+            assert d.find_clock(b) == (C.dac_clock() == 1)
+            both(MUTE, 0)
+            same_dac(d)
+            for _ in 0u64..3 {
+                let k = r.below(4)
+                let rate = if !d.formats.is_empty() && r.below(3) != 0 { d.formats[r.below(d.formats.len())].1 } else { [48000u32, 192_000, 1_411_200, 0, 524_288_000, std.u32.MAX][r.below(6)] }
+                assert d.fits(KINDS[k], rate) == (C.dac_fits(KIND_CODES[k], rate) == 1)
+                // a slow clock, one that is stuck, one answer that doesn't come, none at all
+                both(SETTLE, r.below(12).to_i64())
+                both(STUCK, if r.below(8) == 0 { 1 } else { 0 })
+                both(SLOW_AT, r.below(6).to_i64())
+                both(MUTE, if r.below(12) == 0 { 1 } else { 0 })
+                both(UNPLUGGED, if r.below(12) == 0 { 1 } else { 0 })
+                if r.below(8) == 0 { assert d.stop() == (C.dac_stop() == 1) }
+                let ok = d.set(KINDS[k], rate)
+                assert ok == (C.dac_set(KIND_CODES[k], rate) == 1)
+                same_world()
+                same_dac(d)
+                if !ok { continue }
+                set += 1
+                if k == 3 { native += 1 }
+                for _ in 0u64..4 {
+                    let theirs_at: [u32; 32] = [0; 32]
+                    let at: [u32; 32] = [0; 32]
+                    let us = [125u32, 500, 1000, 2000, 4000][r.below(5)]
+                    let (n, frames) = d.packets(us, mut at)
+                    let (out, back) = d.endpoints()
+                    assert C.dac_packets(us, mut theirs_at) == out.to_u64() << 56 | n.to_u64() << 32 | frames.to_u64()
+                    assert at[..n.to_u64()] == theirs_at[..n.to_u64()]
+                    let asked = d.ask(us, mut at)
+                    assert C.dac_ask(us, mut theirs_at) == back.to_u64() << 56 | asked.to_u64() << 32
+                    assert at[..asked.to_u64()] == theirs_at[..asked.to_u64()]
+                    // what it says: right, however it counts, or anything
+                    let answer = rx.Reaped { which: 8, bad: 0, count: asked, actual: [0; 32], data: [0; 128] }
+                    let scale = r.below(6)
+                    let count = d.nominal.to_u64() + r.below(200) - 100
+                    for q in 0..asked.to_u64() {
+                        answer.actual[q] = if r.below(8) == 0 { r.below(4).to_u32() } else { theirs_at[q] }
+                        let says = if r.below(12) == 0 { r.next() & 0xffff_ffff } else if r.below(12) == 0 { 0 } else { count << scale >> 2 & 0xffff_ffff }
+                        std.bytes.store_u32_le_slice(mut answer.data, 4 * q, says.to_u32())
+                    }
+                    let heard: i32 = match d.follow(answer) { .None => 0, .Followed => 1, .Odd => 2 }
+                    assert heard == C.dac_follow(asked, answer.actual, answer.data)
+                    if heard == 1 { followed += 1 }
+                    if heard == 2 { odd += 1 }
+                    same_dac(d)
+                }
+            }
+        }
+    }
+    assert usable > 10_000 && damaged > 10_000 && set > 10_000 && followed > 20_000 && odd > 500 && native > 400
+}
+
+/// A DAC as it is plugged in, what snd-usb-audio says of its settings, and what ALSA offers for it.
+priv struct Plug {
+    desc: Vec<u8>
+    stream: str
+    /// 1 S16, 2 S24_3LE, 4 S32, 8 DSD_U32_BE, 16 DSD_U32_LE.
+    offers: u8
+    top: u32
+    /// Does ETA drive it itself?
+    taken: bool
+}
+
+priv fn streams(last: str) -> str {
+    "Test DAC : USB Audio\n\nPlayback:\n  Status: Running\n    Interface = 1\n    Altset = 2\n  Interface 1\n    Altset 1\n    Format: S16_LE\n    Channels: 2\n    Rates: 44100, 48000\n  Interface 1\n    Altset 2\n    Format: S32_LE\n    Channels: 2\n  Interface 1\n    Altset 3\n    Format: $last\n    Channels: 2\n    DSD raw: DOP=0, bitrev=0\n"
+}
+
+/// 2.8.1's test_usb_out.c has them all.
+priv fn plugs() -> Vec<Plug> {
+    let three = described(0x201, [pcm(1, 2, 16, 388), pcm(2, 3, 24, 582), pcm(3, 4, 32, 776)])
+    let raw = described(0x201, [pcm(1, 2, 16, 388), pcm(2, 4, 32, 776), raw_data(3, 0, 776)])
+    let teac = described(0x644, [pcm(1, 2, 16, 388), pcm(2, 4, 32, 776), raw_data(3, 0, 776)])
+    // its feedback has 3 bytes
+    let short = described(0x201, [pcm(1, 4, 32, 776)])
+    short[short.len() - 3] = 3
+    let all: Vec<Plug> = [
+        .{ desc: three.clone(), stream: "", offers: 7, top: 768_000, taken: true }
+        .{ desc: described(0x201, [pcm(1, 4, 24, 200), pcm(2, 2, 16, 100)]), stream: "", offers: 5, top: 192_000, taken: true }
+        .{ desc: described(0x201, [pcm(1, 4, 24, 200), pcm(2, 4, 32, 200)]), stream: "", offers: 4, top: 192_000, taken: true }
+        // formats only ALSA offers, packets too small, a MIDI interface
+        .{ desc: described(0x201, [pcm(1, 4, 32, 776)]), stream: "", offers: 12, top: 768_000, taken: false }
+        .{ desc: described(0x201, [pcm(1, 4, 32, 768)]), stream: "", offers: 4, top: 768_000, taken: false }
+        .{ desc: described(0x201, [pcm(1, 4, 32, 200), [9, 4, 2, 0, 0, 1, 3, 0x20, 0]]), stream: "", offers: 4, top: 192_000, taken: false }
+        // native DSD
+        .{ desc: raw.clone(), stream: streams("SPECIAL DSD_U32_BE"), offers: 13, top: 768_000, taken: true }
+        .{ desc: raw.clone(), stream: streams("DSD_U32_LE"), offers: 21, top: 768_000, taken: true }
+        // not certain
+        .{ desc: raw.clone(), stream: "", offers: 13, top: 768_000, taken: false }
+        .{ desc: described(0x201, [pcm(1, 2, 16, 388), pcm(2, 4, 32, 776), raw_data(3, 1, 776)]), stream: streams("SPECIAL DSD_U32_BE"), offers: 13, top: 768_000, taken: false }
+        .{ desc: described(0x201, [pcm(1, 2, 16, 388), pcm(2, 4, 32, 776), pcm(3, 4, 32, 776)]), stream: streams("SPECIAL DSD_U32_BE"), offers: 13, top: 768_000, taken: false }
+        .{ desc: teac, stream: streams("SPECIAL DSD_U32_BE"), offers: 13, top: 768_000, taken: false }
+        .{ desc: described(0x201, [pcm(1, 2, 16, 388), pcm(2, 4, 32, 776), raw_data(3, 0, 392)]), stream: streams("SPECIAL DSD_U32_BE"), offers: 13, top: 768_000, taken: false }
+        // a raw setting that ALSA doesn't call DSD: PCM as before
+        .{ desc: raw.clone(), stream: streams("SPECIAL"), offers: 5, top: 768_000, taken: true }
+    ]
+    for s in [
+        "S32_LE", "SPECIAL", "S32_LE DSD_U32_BE", "DSD_U32_BE DSD_U32_LE", "DSD_U16_LE", "DSD_U32_BE\n  Interface 1\n    Altset 4\n    Format: DSD_U32_BE"
+        "S32_LE\n  Interface 1\n    Altset 4\n    Format: DSD_U32_BE", "S32_LE\n  Interface 2\n    Altset 3\n    Format: DSD_U32_BE"
+        "S32_LE\nCapture:\n  Interface 1\n    Altset 3\n    Format: DSD_U32_BE"
+    ] { all.push(.{ desc: raw.clone(), stream: streams(s), offers: 13, top: 768_000, taken: false }) }
+    all.push(.{ desc: short, stream: "", offers: 4, top: 192_000, taken: true })
+    all
+}
+
+priv fn on_offer(p: Plug) -> Vec<eta.format.Cap> {
+    let caps: Vec<eta.format.Cap> = []
+    let formats: [eta.proto.Format; 5] = [.S16, .S24Packed, .S32, .DsdBe, .DsdLe]
+    for k in 0u64..5 {
+        if p.offers >> k.to_u8() & 1 == 0 { continue }
+        for rate in [44100u32, 48000, 88200, 96000, 176_400, 192_000, 352_800, 384_000, 705_600, 768_000] {
+            if rate <= p.top && (k < 3 || rate % 88200 == 0) { caps.push(.{ format: formats[k], rate }) }
+        }
+    }
+    caps
+}
+
+/// The device's file afresh, for each: it is also the memory the sound goes to, which a real one keeps apart.
+priv fn plug_in(dir: str, p: Plug) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = p.desc.clone()
+    while file.len() < 12 * 32768 { file.push(0) }
+    for own in ["c", "b"] {
+        std.sys.Fs.write("$dir/$own/usb/001/003", file)?
+        for card in ["card1", "Card11"] { std.sys.write_text("$dir/$own/asound/$card/stream0", p.stream)? }
+    }
+}
+
+/// Both look for the DAC, as the helper does ([[rx.Helper]]'s `leader`), and find the same.
+priv fn look(mut u: rx.UsbOut, alsa: Vec<eta.format.Cap>, mut id: str, busy: bool, dacs: u32) -> Vec<eta.format.Cap> needs { C, rx.Time, rx.Usb, rx.Alsa, rx.Linux, std.sys.Fs, std.sys.Stdio } {
+    let b = std.bytes.Bytes.new()
+    for c in alsa {
+        b.push_byte(c.format.code())
+        b.push_u32_le(c.rate)
+    }
+    let o: [i64; 4] = [0; 4]
+    let text: [u8; 700] = [0; 700]
+    let n = C.usb_look(b, if busy { 1 } else { 0 }, dacs, std.bytes.of_str(id), mut o, mut text)
+    let found = if u.still() { u.caps.clone() } else { alsa.clone() }
+    if !u.direct && !found.is_empty() && !u.take(found, "Test DAC", mut id, busy, dacs == 1) { found.clear() }
+    assert found.len().to_i64() == o[0] && u.direct == (o[1] == 1) && u.denied.to_i64() == o[2]
+    if u.direct { assert u.output.card.to_i64() == o[3] && u.output.name == "Test DAC" }
+    let says = "$id|${u.refused}|${u.said}"
+    // the two have directories of their own
+    assert says.replace("/b/usb", "/c/usb") == std.text.from_utf8_lossy(text[..n])
+    same_world()
+    found
+}
+
+/// As the helper asks, which says itself that a rate is odd: it can't have the lock while the DAC plays.
+priv fn lost(mut u: rx.UsbOut) -> bool needs { rx.Usb, rx.Time } {
+    if u.odd { u.said = "the DAC asks for a rate far from the one that plays: ignored" }
+    u.odd = false
+    u.lost()
+}
+
+@target(os: "linux")
+test "USB: which DACs ETA takes, every transfer, byte and position, and what happens when one fails, as 2.8.1" {
+    let r = std.rand.seeded(92)
+    let played: u64 = 0
+    let taken: u64 = 0
+    let failed: u64 = 0
+    let gone: u64 = 0
+    let dry: u64 = 0
+    let native: u64 = 0
+    let denied: u64 = 0
+    let again: u64 = 0
+    provide { C, DacTime, rx.Usb, rx.Alsa, rx.Linux, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let dir = std.r#test.TempDir.with_prefix("usb")?
+        defer { dir.close_quiet() }
+        let root = dir.path()
+        for own in ["c", "b"] {
+            std.sys.Fs.make_dir_all("$root/$own/usb/001")?
+            for card in ["card1", "Card11"] {
+                std.sys.Fs.make_dir_all("$root/$own/asound/$card")?
+                std.sys.write_text("$root/$own/asound/$card/usbbus", "001/003\n")?
+                std.sys.write_text("$root/$own/asound/$card/id", "Card11\n")?
+            }
+        }
+        // card 1 is listed, with its first device
+        C.cards(2 | 1 << 27)
+        let all = plugs()
+        // each on its own first
+        for p in all {
+            new_world()
+            C.usb_new(std.bytes.of_str("$root/c/asound"), std.bytes.of_str("$root/c/usb"))
+            let u = rx.UsbOut.new("$root/b/asound", "$root/b/usb")
+            plug_in(root, p)?
+            let id = "hw:1"
+            let _ = look(mut u, on_offer(p), mut id, false, 1)
+            assert !u.direct
+            let _ = look(mut u, on_offer(p), mut id, true, 2)
+            assert !u.direct && id == "hw:1"
+            let _ = look(mut u, on_offer(p), mut id, true, 1)
+            assert u.direct == p.taken
+            if u.direct { assert id == "hw:CARD=Card11,DEV=0" && u.output.card == 1 }
+            if u.direct { u.close() }
+            let _ = C.usb_do(4, 0)
+            same_world()
+        }
+        let buf = rx.scratch()
+        new_world()
+        C.usb_new(std.bytes.of_str("$root/c/asound"), std.bytes.of_str("$root/c/usb"))
+        let u = rx.UsbOut.new("$root/b/asound", "$root/b/usb")
+        let p = 0u64
+        let id = "hw:1"
+        for _ in 0u64..1500 {
+            if !u.direct && r.below(2) == 0 {
+                p = [0u64, 0, 1, 2, 6, 7, 6, 7, 6, 7, 13, 23, 3, 5, 8][r.below(15)]
+                id = ["hw:1", "hw:1,0", "hw:CARD=Card11,DEV=0", "hw:CARD=Card11", "hw:2", "hw:CARD=a/b", "default", "hw:CARD=Card11,DEV=0"][r.below(8)].clone()
+            }
+            if !u.direct { plug_in(root, all[p])? }
+            for what in [NO_TRANSFERS, STUCK, MUTE, UNPLUGGED] { both(what, 0) }
+            both(PIN, if r.below(12) == 0 { 2 } else { 1 })
+            both(ANSWER, if r.below(12) == 0 { 0 } else { 14 })
+            both(SLOW_AT, if r.below(6) == 0 { (1 + r.below(8)).to_i64() } else { 0 })
+            let deny = !u.direct && r.below(6) == 0
+            C.deny(if deny { 1 } else { 0 })
+            let caps = look(mut u, on_offer(all[p]), mut id, true, 1)
+            while caps.is_empty() {
+                denied += 1
+                caps = look(mut u, on_offer(all[p]), mut id, true, 1)
+            }
+            C.deny(0)
+            if !u.direct { continue }
+            taken += 1
+            // taken, not played yet: does it go?
+            if r.below(20) == 0 { both(UNPLUGGED, 1) }
+            assert lost(mut u) == (C.usb_do(5, 0) == 1)
+            if r.below(20) == 0 { both(STUCK, 1) }
+            // native DSD, if it has it, more often than not: that comes last
+            let c = caps[if r.below(2) == 0 { caps.len() - 1 } else { r.below(caps.len()) }]
+            let f = if r.below(20) == 0 { eta.proto.Format.S24 } else { c.format }
+            let level = [2000u32, 10_000, 14_999, 20_000, 39_999, 50_000, 200_000][r.below(7)]
+            let e = C.usb_open(f.code(), c.rate, level)
+            assert (u.open(f, c.rate, level) ?? 0).to_i32() == e
+            same_world()
+            assert u.direct == (C.usb_do(8, 0) == 1)
+            if e != 0 {
+                failed += 1
+                continue
+            }
+            assert u.fill_us.to_i64() == C.usb_do(7, 0) * 1000
+            both(LISTEN, 0)
+            if f == .DsdBe || f == .DsdLe { native += 1 }
+            let src = rx.Source.new(false)
+            src.ring.reset(f, c.rate)
+            C.usb_ring(f.code(), c.rate)
+            let ppm = [0.0f64, 300.0, -300.0, 100_000.0, 400_000.0][if r.below(5) == 0 { r.below(5) } else { r.below(3) }]
+            both(ASKS, (c.rate.to_f64() * 65536.0 / 8000.0 * (1.0 + ppm * 1e-6)).to_i64())
+            let queue = c.rate.to_u64() * u.fill_us.to_u64() / 1_000_000
+            let pos: u64 = 0
+            let started = false
+            let bad_luck = r.below(10)
+            both(REAP_NS, r.below(3000).to_i64())
+            both(FAILS_AT, if r.below(3) == 0 { (5 + r.below(200)).to_i64() } else { 0 })
+            both(SPREAD, r.below(40).to_i64())
+            for step in 0u64..100 + r.below(300) {
+                while src.ring.ahead() < c.rate.to_i64() / 20 {
+                    let sound = noise(mut r, 512 * f.frame_bytes())
+                    // some never comes
+                    if r.below(40) != 0 {
+                        let _ = src.ring.put(pos, sound, 512)
+                        C.usb_put(pos, sound, 512)
+                    }
+                    pos += 512
+                }
+                if bad_luck == 0 && r.below(100) == 0 { both(UNPLUGGED, 1) }
+                if bad_luck == 1 && r.below(100) == 0 { both(NO_TRANSFERS, 1) }
+                let theirs = C.usb_do(0, 0)
+                let q = u.delay()
+                assert (q.frames ?? -1) == theirs && q.at <= C.mine_mono() && !q.gone
+                if q.frames.is_none() {
+                    dry += 1
+                    if r.below(4) != 0 {
+                        u.stop()
+                        let _ = C.usb_do(3, 0)
+                        started = false
+                    }
+                }
+                // now and then too little, so it lives from hand to mouth
+                let ask = queue.saturating_sub((q.frames ?? 0).to_u64()) / (if bad_luck > 7 && r.below(4) != 0 { 4 } else { 1 })
+                u.fill(mut src, ask, mut buf)
+                let _ = C.usb_do(1, ask.to_u32())
+                if !started {
+                    u.start()
+                    let _ = C.usb_do(2, 0)
+                    started = true
+                }
+                same_world()
+                if step % 32 == 0 { assert lost(mut u) == (C.usb_do(5, 0) == 1) }
+                // a look every half millisecond, sometimes late, once in a while far too late
+                let late = if r.below(100) == 0 { 2_000_000 } else if r.below(400) == 0 { 30_000_000 } else { 0u64 }
+                both(PASS, (400_000 + r.below(200_000) + late).to_i64())
+            }
+            assert lost(mut u) == (C.usb_do(5, 0) == 1) && u.bad.to_i64() == C.usb_do(6, 0) && src.ring.gaps.to_i64() == C.usb_do(9, 0)
+            assert C.same_sound() == 1
+            let w: [i64; 11] = [0; 11]
+            C.mine_is(mut w)
+            played += w[9].to_u64()
+            if u.dead { gone += 1 }
+            match r.below(3) {
+                // the next song, with the DAC as it is
+                0 => again += 1
+                1 => {
+                    u.stop()
+                    let _ = C.usb_do(3, 0)
+                }
+                _ => {
+                    u.close()
+                    let _ = C.usb_do(4, 0)
+                }
+            }
+            same_world()
+            assert u.direct == (C.usb_do(8, 0) == 1)
+        }
+        if u.direct { u.close() }
+        let _ = C.usb_do(4, 0)
+        same_world()
+    }
+    assert taken > 100 && failed > 10 && gone > 5 && dry > 100 && native > 20 && denied > 10 && again > 20 && played > 20_000_000
+}
+
+@target(os: "linux")
+test "a latency saved under the configuration's name for the DAC counts when ETA drives it itself, after the DAC's own" {
+    provide { C, rx.Works, std.sys.SystemEnv, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.with_prefix("latency")?
+        defer { dir.close_quiet() }
+        let root = dir.path()
+        for own in ["c", "b"] {
+            std.sys.Fs.make_dir_all("$root/$own/usb/001")?
+            for card in ["card1", "Card11"] {
+                std.sys.Fs.make_dir_all("$root/$own/asound/$card")?
+                std.sys.write_text("$root/$own/asound/$card/usbbus", "001/003\n")?
+                std.sys.write_text("$root/$own/asound/$card/id", "Card11\n")?
+            }
+        }
+        C.cards(2 | 1 << 27)
+        new_world()
+        plug_in(root, plugs()[0])?
+        // ALSA offers what the DAC does: 16, 24 packed and 32 bits
+        C.card(1, 1, 0xffff_ffff_fffe_ff0b, 0, 0)
+        std.sys.Fs.make_dir_all("$root/state")?
+        let cases: Vec<(str, i32)> = [
+            ("hw:1 5000\n", 5000), ("hw:CARD=Card11,DEV=0 5000\n", 5000), ("hw:1 5000\nhw:CARD=Card11,DEV=0 6000\n", 6000)
+            ("hw:CARD=Card11,DEV=0 6000\nhw:1 5000\n", 6000), ("hw:2 5000\n", 700)
+        ]
+        for (saved, us) in cases {
+            std.sys.write_text("$root/state/latency", saved)?
+            let own = rx.Rx.new(.Usb, rx.Store.open("/proc/meminfo"))
+            own.busy = true
+            own.dac[0].with { mut o => o.usb = rx.UsbOut.new("$root/b/asound", "$root/b/usb") }
+            let setup = rx.Setup {
+                name: "box", interface: "lo", state_dir: "$root/state", seconds: 0.0, mode: "busy", busy_reason: "", hog: true, pair_all: true
+                remote_control: true, dnssd: false, dacs: ["hw:1"], configured: "hw:1", dac_label: "", dac_latency_ns: 700_000
+            }
+            let h = rx.Helper.new(own, setup, rx.Updater.new("", "", "", ""))
+            assert own.usb.direct.load(.Relaxed) && h.dacs[0] == "hw:CARD=Card11,DEV=0"
+            assert own.latency[0].load(.Relaxed) == us * 1000
+            own.dac[0].with { mut o => o.usb.close() }
+            own.close()
+        }
+    }
+}

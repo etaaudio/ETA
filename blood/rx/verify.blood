@@ -1,0 +1,43 @@
+/// --verify: every frame after the test signal's preamble is checked as it arrives, before it is stored. Frames that never arrive count as
+/// missing: a stream with gaps isn't bit-perfect, even if every frame that did arrive is right. The poll thread's alone.
+namespace rx
+
+@derive(Copy)
+pub struct Verify {
+    priv sync: eta.testsignal.Sync
+    /// Once the preamble has been found.
+    pub signal: Option<eta.testsignal.Signal>
+    /// The wire position of the signal's first frame, and the next to check.
+    pub first: u64
+    priv next: u64
+    pub checked: u64
+    pub mismatches: u64
+    pub missing: u64
+    pub worst: Option<eta.testsignal.Mismatch>
+}
+
+pub fn Verify.new() -> Verify {
+    Verify { sync: eta.testsignal.Sync.new(), signal: .None, first: 0, next: 0, checked: 0, mismatches: 0, missing: 0, worst: .None }
+}
+
+/// `count` frames from `pos` on, in `b`.
+@overflow(wrap)
+pub fn Verify.packet(mut v: Verify, f: eta.proto.Format, pos: u64, b: [u8], count: u64) {
+    if v.signal.is_none() {
+        let .Some(found) = v.sync.feed(f, b, count) else { return }
+        v.signal = .Some(found.signal)
+        v.first = pos + found.at
+        v.next = v.first
+    }
+    let .Some(signal) = v.signal else { return }
+    let end = pos + count
+    // a duplicate, or still in the preamble
+    if end <= v.next { return }
+    let from = std.num.max(pos, v.next)
+    v.missing += from - v.next
+    let c = signal.check(f, signal.start + (from - v.first), b[(from - pos) * f.frame_bytes()..], end - from)
+    v.mismatches += c.bad
+    if v.worst.is_none() { v.worst = c.first }
+    v.checked += end - from
+    v.next = end
+}

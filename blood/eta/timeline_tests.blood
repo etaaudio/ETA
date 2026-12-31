@@ -1,0 +1,47 @@
+namespace eta.timeline
+
+const MAC: Timebase = .{ numer: 125, denom: 3 }
+
+test "a day of laps is a day" {
+    let l = Lap.start(5, 11025, 44100, MAC)
+    for _ in 0u64..4 * 86400 { l.advance(0) }
+    assert l.sample == 86400 * 44100
+    // 24 MHz: a tick is 41.67 ns
+    assert l.host == 5 + 86400 * 24_000_000 && l.rem == 0
+}
+
+test "a rate that is off by 100 ppm is off by 100 ppm, forwards and back" {
+    let m = Mark { sample: 1_000_000, host: 1_000_000_000_000, ppb: 100_000 }
+    let ns = Timebase { numer: 1, denom: 1 }
+    assert m.at(m.host, 48000, ns) == 1_000_000
+    assert m.at(m.host + 10_000_000_000, 48000, ns) == 1_000_000 + 480_048
+    assert m.at(m.host - 10_000_000_000, 48000, ns) == 1_000_000 - 480_048
+    // rounded down, so just before the mark is the frame before
+    assert m.at(m.host - 1, 48000, ns) == 999_999
+}
+
+test "the one that writes can end halfway: no one waits for it for ever, and what comes after counts" {
+    let a = Anchor.new()
+    assert a.read().host == 0
+    let m = Mark { sample: 0, host: 1000, ppb: 7 }
+    a.publish(m)
+    assert a.read() == m
+    a.seq.store(a.seq.load(.Relaxed) + 1, .Relaxed)
+    assert a.read().host == 0
+    for i in 1u64..4 {
+        let next = Mark { sample: i * 12000, host: 1000 + i, ppb: 7 }
+        a.publish(next)
+        assert a.read() == next
+    }
+}
+
+test "packets of a cycle [8.2]" {
+    // 44.1 kHz, 32 bits, 500 us, an MTU of 1500
+    assert packets_per_cycle(44100, 8, 1448, 500) == 1
+    assert packets_per_cycle(768000, 8, 1448, 500) == 3
+    let out: [u32; 4] = [0; 4]
+    assert split(10, 100, mut out) == 10 && out == [3, 3, 2, 2]
+    // what doesn't fit waits
+    assert split(1000, 100, mut out) == 400 && out == [100, 100, 100, 100]
+    assert split(0, 100, mut out) == 0 && out == [0, 0, 0, 0]
+}

@@ -1,0 +1,324 @@
+/// As oracle_tests.blood: what no ordinary stream reaches. Found missing by a review that broke the code and saw the other tests pass.
+namespace oracle.edge
+
+extern service E {
+    fn utf8_at(b: [u8], at: u32) -> i32 = "c_utf8_at"
+    fn fill_ms(v: u32) -> u32 = "c_fill_ms"
+    fn fill_us(v: u32) -> u32 = "c_fill_us"
+
+    fn sync_reset(rate: u32, step: u32, tau_ns: u64, band_ns: u32) -> () = "c_sync_reset"
+    fn sync_sample(pos: u64, played: f64, now: u64) -> () = "c_sync_sample"
+    fn sync_slip(target: i32, latency: i32) -> i32 = "c_sync_slip"
+    fn sync_lag(latency: i32) -> i32 = "c_sync_lag"
+    fn sync_drift() -> f64 = "c_sync_drift"
+    fn sync_lost() -> () = "c_sync_lost"
+    fn sync_step(n: u32) -> () = "c_sync_step"
+
+    fn clock_init(rate: u32, ppb: i64, integral: f64) -> () = "c_clock_init"
+    fn clock_status(sent: u64, played: u64, runs: u8, now: u64) -> i64 = "c_clock_status"
+    fn clock_sent(sent: u64, last: u64, now: u64, cycle_us: u32) -> u64 = "c_clock_sent"
+    fn clock_tick(now: u64) -> i64 = "c_clock_tick"
+    fn clock_underrun() -> () = "c_clock_underrun"
+    fn clock_target(us: u32) -> () = "c_clock_target"
+    fn clock_saved() -> f64 = "c_clock_saved"
+    fn clock_flags() -> i32 = "c_clock_flags"
+
+    fn target(sample: u64, host: u64, ppb: i64, now: u64, rate: u32, numer: u32, denom: u32) -> i64 = "c_target"
+
+    fn shape_reset() -> () = "c_shape_reset"
+    fn shape_restart() -> () = "c_shape_restart"
+    fn shape_set(on: u8, db: f64, hz: f64, us: f64, dither: i32) -> () = "c_shape_set"
+    fn shape_run(p: i32, w: i32, rate: u32, src: [u8], mut out: [u8], frames: u32) -> i32 = "c_shape_run"
+
+    fn ahead_reset() -> () = "c_ahead_reset"
+    fn ahead_add(from: u64, to: u64) -> i32 = "c_ahead_add"
+    fn ahead_pass(to: u64) -> () = "c_ahead_pass"
+    fn ahead_nack(mut b: [u8]) -> i32 = "c_ahead_nack"
+    fn ahead_state(mut out: [u64]) -> () = "c_ahead_state"
+
+    fn tx_reset(grant: u64, window: u64, now: u64) -> () = "c_tx_reset"
+    fn tx_end(end: u64) -> () = "c_tx_end"
+    fn tx_status(played: u64, arrived: u64, now: u64) -> () = "c_tx_status"
+    fn tx_nack(v: [u8], now: u64) -> () = "c_tx_nack"
+    fn tx_next(most: u32, now: u64, mut pos: [u64]) -> u32 = "c_tx_next"
+}
+
+const RATES: [u32; 11] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200]
+const PHYS: [eta.format.Phys; 6] = [.S16, .S24Packed, .S24, .S32, .F32, .Dsd32]
+const WIRE: [eta.proto.Format; 6] = [.S16, .S24Packed, .S24, .S32, .DsdBe, .DsdLe]
+
+test "names: the length of a character at any place in them" {
+    let r = std.rand.seeded(400)
+    let parts = ["a", " ", "é", "€", "🎧", "box"]
+    provide { E } {
+        for _ in 0u64..50_000 {
+            let s = ""
+            for _ in 0u64..r.below(12) { s.push(parts[r.below(6)]) }
+            // the zeros are for the C, which reads on
+            let b: Vec<u8> = []
+            b.push_bytes(s)
+            for _ in 0u64..4 { b.push(0) }
+            if r.below(2) == 0 { let i = r.below(b.len() - 4 + 1); b[i] = r.next().to_u8() }
+            for at in 0u64..b.len() - 4 { assert eta.proto.utf8_len(b, at).to_i32() == E.utf8_at(b, at.to_u32()) }
+        }
+    }
+}
+
+test "the driver's share of every buffer level" {
+    provide { E } {
+        for us in 0u32..=600_000 { assert eta.tuning.alsa_fill_us(us) == E.fill_us(us) && eta.tuning.alsa_fill_ms(us) == E.fill_ms(us) }
+    }
+}
+
+test "sync: jumps, pauses and clocks that go back, up to starting again" {
+    let r = std.rand.seeded(401)
+    let seen: [u64; 4] = [0; 4]
+    provide { E } {
+        for _ in 0u64..400 {
+            let rate = RATES[r.below(11)]
+            let tau = [0u64, 4_000_000_000][r.below(2)]
+            let band = [0u32, 20_000][r.below(2)]
+            E.sync_reset(rate, 1, tau, band)
+            let s = eta.sync.Lag { step: 1, tau_ns: tau, band_ns: band, ..eta.sync.Lag.new(rate) }
+            let pos: u64 = r.next() >> (16 + r.below(30))
+            let goal = r.range_f64(1.0, 60.0) * 1e6
+            let played = pos.to_f64() - goal * 1e-9 * rate.to_f64()
+            let drift = r.range_f64(-300.0, 300.0) * 1e-6
+            let now = r.next() >> 1
+            let latency = r.range_i32(-1000, 3_000_000)
+            let target = goal.to_i32() + latency
+            for _ in 0u64..5_000 {
+                let ns = 500_000 + r.below(1000) - 500
+                if r.below(500) == 0 { ns = [0u64, 0u64.wrapping_sub(1_000_000), 700_000_000, 5_000_000_000][r.below(4)] }
+                now = now.wrapping_add(ns)
+                let frames = rate.to_f64() * 0.0005
+                pos = pos.wrapping_add(frames.to_u64())
+                played += frames.floor() * (1.0 + drift) + r.range_f64(-1.0, 1.0)
+                E.sync_sample(pos, played, now)
+                s.sample(pos, played, now)
+                assert s.ns(latency) == E.sync_lag(latency)
+                let slip = s.slip(target, latency)
+                assert E.sync_slip(target, latency) == (match slip { .Keep => 0, .Drop => 1, .Repeat => -1, .Realign => 2 })
+                assert s.drift.to_bits() == E.sync_drift().to_bits()
+                match slip { .Keep => { seen[0] += 1 }, .Drop => { seen[1] += 1; played += s.step.to_f64() }, .Repeat => { seen[2] += 1; played -= s.step.to_f64() }, .Realign => { seen[3] += 1; played = pos.to_f64() - goal * 1e-9 * rate.to_f64() } }
+                if r.below(1000) == 0 { played += r.range_f64(-4000.0, 4000.0) }
+                if r.below(1000) == 0 { E.sync_lost(); s.n = 0 }
+                if r.below(1000) == 0 { let st = r.below(3).to_u32(); E.sync_step(st); s.step = st }
+            }
+        }
+    }
+    assert seen[3] > 100
+}
+
+test "clock: jumps, and anything a STATUS can say" {
+    let r = std.rand.seeded(402)
+    provide { E } {
+        for _ in 0u64..3_000 {
+            let rate = RATES[r.below(11)]
+            let ppb = [r.range_i64(-700_000, 700_000), std.i64.MAX, std.i64.MIN, 0][r.below(4)]
+            let integral = [r.range_f64(-4000.0, 4000.0), 1e300, -1e300, std.f64.INFINITY, 0.0][r.below(5)]
+            E.clock_init(rate, ppb, integral)
+            let c = eta.clock.Clock.new(rate, ppb, integral)
+            let sent = r.next() >> r.below(64)
+            let played = sent
+            let now = r.next() >> r.below(64)
+            for _ in 0u64..100 {
+                match r.below(30) {
+                    0 => { E.clock_underrun(); c.underrun() }
+                    1 => { let us = (r.next() >> r.below(64)).to_u32(); E.clock_target(us); c.set_target_us(us) }
+                    2 => { now = now.wrapping_add(r.below(3_000_000_000)) }
+                    3 => { now = now.wrapping_sub(r.below(3_000_000_000)) }
+                    4 => { played = r.next() }
+                    5 => { played = sent.wrapping_sub(r.below(5000)) }
+                    _ => {}
+                }
+                now = now.wrapping_add(100_000_000)
+                sent = sent.wrapping_add(rate.to_u64() / 10)
+                played = played.wrapping_add(rate.to_u64() / 10)
+                let cycle = [125u32, 250, 500, 4000][r.below(4)]
+                let last = now.wrapping_sub(r.below(6_000_000)).wrapping_add(r.below(100_000))
+                let even = c.evenly(sent, last, now, cycle)
+                assert even == E.clock_sent(sent, last, now, cycle)
+                let runs = r.below(3) == 0
+                let mine = c.on_status(even, played, runs, now)
+                let theirs = E.clock_status(even, played, if runs { 1 } else { 0 }, now)
+                if c.integral.is_nan() { break }
+                assert mine == theirs
+                let later = now.wrapping_add(r.below(700_000_000))
+                assert c.tick(later) == E.clock_tick(later)
+                assert E.clock_flags() == (if c.running { 1 } else { 0 }) + (if c.paused { 2 } else { 0 }) + (if c.frozen { 4 } else { 0 })
+                let (_, kept) = c.saved()
+                assert kept.to_bits() == E.clock_saved().to_bits()
+            }
+        }
+    }
+}
+
+test "timeline: other timebases, and any rate" {
+    let r = std.rand.seeded(403)
+    provide { E } {
+        for _ in 0u64..1_000_000 {
+            let rate = (r.next() >> (43 + r.below(20))).to_u32()
+            let tb = [eta.timeline.Timebase { numer: 1, denom: 1 }, .{ numer: 125, denom: 3 }, .{ numer: 1_000_000_000, denom: 24_000_000 }, .{ numer: 1000, denom: 7 }][r.below(4)]
+            let ppb = r.range_i64(-999_999_999, 999_999_999)
+            let host = r.next()
+            let now = if tb.numer > 1000 { host.wrapping_add(r.next() >> (20 + r.below(40))).wrapping_sub(1 << 43) } else { r.next() }
+            let m = eta.timeline.Mark { sample: r.next(), host, ppb }
+            // C's sum of two i64 may overflow, which is undefined there: on this machine it wraps
+            assert m.at(now, rate, tb) == E.target(m.sample, m.host, m.ppb, now, rate, tb.numer, tb.denom)
+        }
+    }
+}
+
+test "crossfeed and dither: streams that begin again at the same rate, silence and DoP" {
+    let r = std.rand.seeded(405)
+    provide { E } {
+        for _ in 0u64..400 {
+            E.shape_reset()
+            let s = eta.feed.Shape.new()
+            let marker = 0x05u8
+            for _ in 0u64..60 {
+                let p = r.below(6)
+                let w = r.below(6)
+                if PHYS[p].rank(WIRE[w]).is_none() { continue }
+                let rate = [44100u32, 96000][r.below(2)]
+                if r.below(4) == 0 {
+                    let on = r.below(3) != 0
+                    let f = eta.feed.Feed { db: r.range_f64(0.0, 30.0), hz: [0.0f64, 700.0, 2000.0][r.below(3)], us: r.range_f64(0.0, 700.0) }
+                    let d = r.below(3)
+                    E.shape_set(if on { 1 } else { 0 }, f.db, f.hz, f.us, d.to_i32())
+                    s.cross.feed = if on { .Some(f) } else { .None }
+                    s.dither = [eta.feed.DitherMode.Auto, .On, .Off][d]
+                }
+                if r.below(4) == 0 { E.shape_restart(); s.begin(rate) }
+                let frames = r.below(700)
+                let kind = r.below(4)
+                if kind == 1 { frames = frames % 12 }
+                let src: Vec<u8> = [if kind == 0 { 0 } else { r.next().to_u8() } for _ in 0u64..frames * PHYS[p].frame_bytes()]
+                // DoP, in calls so short that they don't show whether it is
+                if kind == 1 && p is 1 | 2 | 3 {
+                    let bytes = PHYS[p].frame_bytes() / 2
+                    for i in 0..frames {
+                        marker = ~marker
+                        for e in 0u64..2 { src[(2 * i + e) * bytes + (if p == 2 { 2 } else { bytes - 1 })] = marker }
+                    }
+                }
+                let a = Vec.filled(frames * 8, 0u8)
+                let b = Vec.filled(frames * 8, 0u8)
+                let rc = E.shape_run(p.to_i32(), WIRE[w].code().to_i32(), rate, src, mut a, frames.to_u32())
+                assert rc == (if (try s.run(PHYS[p], WIRE[w], rate, src, mut b, frames)) is .Err(_) { -7 } else { 0 })
+                assert a == b
+            }
+        }
+    }
+}
+
+test "songs sent ahead: places past 2^32, where one song is hours long, and wild ones" {
+    let r = std.rand.seeded(406)
+    provide { E } {
+        for turn in 0u64..300 {
+            E.ahead_reset()
+            let a = eta.ahead.Ahead.new(eta.ahead.HOLES)
+            let at = [0u64, 0xFFFFFF00, 0x7FFFFFFFFFFFF000, 0xFFFFFFFFFFFE0000][turn % 4]
+            a.pass(at)
+            E.ahead_pass(at)
+            for _ in 0u64..1_000 {
+                at = at.saturating_add(r.below(100))
+                let from = if r.below(3) == 0 { at.saturating_sub(r.below(300)) } else if r.below(300) == 0 { r.next() } else { at }
+                let to = if r.below(300) == 0 { r.next() } else { from.saturating_add(r.below(60)) }
+                assert E.ahead_add(from, to) == (match a.add(from, to) { .Store => 1, .Nothing => 0, .Full => -1 })
+                if r.below(300) == 0 { let p = a.base.saturating_add(r.below(3000)); a.pass(p); E.ahead_pass(p) }
+                if r.below(50) != 0 { continue }
+                let v = Vec.filled(4 + 2 * eta.ahead.HOLES, 0u64)
+                E.ahead_state(mut v)
+                assert v[0] == a.base && v[1] == a.hi && v[2] == a.arrived_to() && v[3] == a.holes.len()
+                for i in 0..a.holes.len() { assert v[4 + 2 * i] == a.holes[i].from && v[5 + 2 * i] == a.holes[i].to }
+                let x = Vec.filled(1400, 0u8)
+                let y = Vec.filled(1400, 0u8)
+                eta.proto.begin(mut x, eta.msg.NACK, 1)?
+                eta.proto.begin(mut y, eta.msg.NACK, 1)?
+                assert E.ahead_nack(mut x) == (match try a.nack(mut y) { .Ok(_) => 0, .Err(_) => -6 })
+                assert x == y
+            }
+        }
+    }
+}
+
+test "songs sent ahead: the last packets get lost" {
+    let r = std.rand.seeded(601)
+    let back: u64 = 0
+    // one for all, as a program keeps it: nothing of the last stream may stay
+    let t = eta.ahead.Sender.new(1, 1, 0)
+    provide { E } {
+        for _ in 0u64..300 {
+            let now = r.next() >> 2
+            let grant = r.below(400_000)
+            let window = r.below(400_000)
+            E.tx_reset(grant, window, now)
+            t.reset(grant, window, now)
+            t.end = r.below(1_000_000)
+            E.tx_end(t.end)
+            let stuck = false
+            for _ in 0u64..2_000 {
+                now += r.below(20_000_000)
+                if r.below(100) == 0 { stuck = !stuck }
+                if r.below(3) == 0 {
+                    let arrived = if stuck { t.arrived } else { t.arrived + r.below(3000) }
+                    let played = t.arrived.saturating_sub(r.below(20_000))
+                    t.status(played, arrived, now)
+                    E.tx_status(played, arrived, now)
+                }
+                if r.below(200) == 0 {
+                    let v: Vec<u8> = Vec.filled(12, 0)
+                    std.bytes.store_u32_le_slice(mut v, 0, t.arrived.to_u32())
+                    std.bytes.store_u32_le_slice(mut v, 8, 100)
+                    t.nack(v, now)
+                    E.tx_nack(v, now)
+                }
+                let most = r.below(400).to_u32() + 1
+                let pos: [u64; 1] = [0]
+                let next = t.next
+                let n = E.tx_next(most, now, mut pos)
+                match t.take(most, now) {
+                    .None => { assert n == 0 }
+                    .Some(x) => { assert n == x.frames && pos[0] == x.pos }
+                }
+                if t.next < next { back += 1 }
+            }
+        }
+    }
+    assert back > 500
+}
+
+test "songs sent ahead: what is sent again past 2^32" {
+    let r = std.rand.seeded(408)
+    provide { E } {
+        for _ in 0u64..200 {
+            let far = 1u64 << 40
+            E.tx_reset(far, far, 0)
+            E.tx_end(far)
+            let t = eta.ahead.Sender.new(far, far, 0)
+            t.end = far
+            let pos: [u64; 1] = [0]
+            for _ in 0u64..3 {
+                assert E.tx_next(std.u32.MAX, 0, mut pos) == std.u32.MAX
+                assert t.take(std.u32.MAX, 0) == .Some(.{ pos: pos[0], frames: std.u32.MAX })
+            }
+            let arrived = r.below(3 << 32)
+            t.status(0, arrived, 0)
+            E.tx_status(0, arrived, 0)
+            let now: u64 = 250_000_000
+            let v = Vec.filled(60, 0u8)
+            for k in 0u64..5 {
+                std.bytes.store_u64_le_slice(mut v, 12 * k, arrived + r.below(1 << 32))
+                std.bytes.store_u32_le_slice(mut v, 12 * k + 8, r.below(1000).to_u32())
+            }
+            t.nack(v, now)
+            E.tx_nack(v, now)
+            for _ in 0u64..12 {
+                let n = E.tx_next(400, now, mut pos)
+                assert t.take(400, now) == (if n == 0 { .None } else { .Some(.{ pos: pos[0], frames: n }) })
+            }
+        }
+    }
+}
