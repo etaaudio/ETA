@@ -1,0 +1,215 @@
+/// What there is to send: the file player's tracks, else what the ETA device plays, else a file or the test signal.
+namespace send.session
+
+/// Only digital silence this long: give the receiver back [SPEC 11].
+const SILENCE_RELEASE: u64 = 5000 * MS
+/// Take a playing receiver only for this much sound: not a notification ping.
+const TAKEOVER_SOUND: u64 = 1500 * MS
+
+/// Does anything play to the ETA device? Asked of it at most every 100 ms.
+priv fn Sender.driver_playing(mut s: Sender, now: u64) -> bool needs { World, Device } fails { Quit } {
+    if now < s.drv_check_at { return s.drv_playing }
+    let d = s.device_format()
+    s.drv_playing = d.running
+    s.drv_check_at = now + 100 * MS
+    // only silence goes out until the stream is opened anew
+    if s.streaming && d.running && d.known && d.rate != s.cfg.rate { s.reformat = true }
+    if s.streaming || !d.known || !s.listed { return s.drv_playing }
+    // between streams: follow the device's format
+    match eta.format.choose(d.phys, d.rate, s.caps) {
+        .Some(w) => {
+            if s.fmt_wait || w != s.cfg.fmt || d.rate != s.cfg.rate {
+                World.line("eta-send: Linux plays at ${d.rate} Hz: sending as ${format_name(w)}")
+                s.cfg.rate = d.rate
+                s.send_as(w)
+                s.fmt_wait = false
+                s.check_members()?
+            }
+        }
+        .None => {
+            // after the player's stream, too: never the device's sound in another format
+            if !s.fmt_wait {
+                s.fmt_wait = true
+                s.check_members()?
+            }
+        }
+    }
+    s.drv_playing
+}
+
+/// The device plays at another rate or in another format: close the stream and open it again in the DAC's matching format.
+priv fn Sender.driver_reformat(mut s: Sender, now: u64) needs { World, Device } fails { Quit } {
+    let d = s.device_format()
+    s.reformat = false
+    let .Some(w) = eta.format.choose(d.phys, d.rate, s.caps) else {
+        World.line("eta-send: the DAC doesn't take ${d.rate} Hz; play another rate to the eta device")
+        // driver_playing() opens it again once the device plays something the DAC takes
+        s.stop_group(now, true)
+        s.fmt_wait = true
+        s.check_members()?
+        return
+    }
+    World.line("eta-send: Linux switched to ${d.rate} Hz; re-opening as ${format_name(w)}")
+    s.cfg.rate = d.rate
+    s.send_as(w)
+    s.stop_group(now, true)
+    s.check_members()?
+}
+
+/// The player's track that is due, in a format the DAC takes: cfg.fmt, cfg.rate and pfmt set. DSD: as cfg.dsd says if the DAC takes that, else
+/// as PCM; a track the DAC takes in no form is skipped. A lossy song: at four times its rate if the DAC takes that.
+priv fn Sender.player_pick(mut s: Sender) -> bool needs { World, Player } fails { Quit } {
+    let dither = s.shape.dither != .Off
+    for _ in 0u32..400 {
+        if !s.listed { return false }
+        let .Some((phys, rate)) = Player.want() else { return false }
+        if Player.lossy() is .Some(r) {
+            Player.up(r, send.up.rate(r, s.caps), dither)
+            continue
+        }
+        let wire = eta.format.choose(phys, rate, s.caps)
+        if phys == .Dsd32 {
+            let way = eta.format.dsd_way(s.cfg.dsd, rate, s.caps)
+            if way is .Some(w) {
+                if w.way == .Dop {
+                    Player.dop()
+                    continue
+                }
+                if w.way == .Pcm && Player.pcm(w.phys, w.rate, dither) { continue }
+            }
+        } else if wire.is_none() && Player.dsd_anew() {
+            continue
+        }
+        let .Some(w) = wire else {
+            Player.unplayable(if phys == .Dsd32 {
+                "the DAC takes no DSD at ${rate.to_u64() * 32} Hz, and no PCM made from it"
+            } else {
+                "the DAC doesn't take this track's format at $rate Hz"
+            })
+            continue
+        }
+        if w != s.cfg.fmt || rate != s.cfg.rate || !s.playing { World.line("eta-send: player: sending as ${format_name(w)} at $rate Hz") }
+        s.cfg.rate = rate
+        s.send_as(w)
+        s.pfmt = phys
+        // the track's format counts now, not the device's
+        s.fmt_wait = false
+        s.check_members()?
+        return true
+    }
+    false
+}
+
+/// Between streams: is there audio to send now?
+pub fn Sender.want_audio(mut s: Sender, now: u64) -> bool needs { World, Device, Player } fails { Quit } {
+    // pressing play is new audio: it takes the receiver
+    if Player.take_started() { s.unyield_all() }
+    s.playing = s.player_pick()?
+    if s.playing { return true }
+    if s.cfg.player_only { return false }
+    if !s.cfg.driver { return true }
+    // open only for sound: an idle or silent computer leaves the receiver free
+    if !s.driver_playing(now)? || s.fmt_wait {
+        s.last_sound = 0
+        s.peek_last = 0
+        s.unyield_all()
+        return false
+    }
+    s.listen_source(now)
+    // quiet, then new audio
+    if s.last_sound == 0 || since(now, s.last_sound) > QUIET_ANEW { s.unyield_all() }
+    if s.last_sound == 0 || since(now, s.last_sound) > 200 * MS { return false }
+    // a receiver plays from another sender: a short sound mustn't cut it off. Our own last stream, still open there after a dropout, is no
+    // reason to wait
+    for i in 0..s.g.len() {
+        let m = s.g[i]
+        let theirs = m.st != .Streaming && m.rstate == eta.state.STREAMING && m.rgen != m.gen
+        if theirs && since(now, s.sound_since) < TAKEOVER_SOUND { return false }
+    }
+    true
+}
+
+/// While the group plays: does the source still want this stream? False once it closed it.
+pub fn Sender.keep_streaming(mut s: Sender, now: u64) -> bool needs { World, Device, Player } fails { Quit } {
+    if s.songs_streaming() {
+        if Player.take_started() { s.unyield_all() }
+        let more = Player.want() == .Some((s.songs.s.phys, s.songs.s.rate))
+        let ends = if s.songs.over {
+            since(now, s.g[0].join_at) > EARLY
+        } else {
+            !s.ahead || Player.songs_stop() || (!more && s.songs.played_out())
+        }
+        if ends { s.stop_group(now, true) }
+        return !ends
+    }
+    let due = Player.want()
+    if Player.take_started() {
+        // a new queue: open anew
+        s.unyield_all()
+        if s.playing { due = .None }
+    }
+    if if s.playing { due != .Some((s.pfmt, s.cfg.rate)) } else { due.is_some() } {
+        // paused, stopped, the end, a new format, or the player taking over from the device: close; the members open again for whatever is due
+        s.stop_group(now, true)
+        return false
+    }
+    if s.playing { return true }
+    if s.reformat {
+        s.driver_reformat(now)?
+        if !s.streaming { return false }
+    }
+    if !s.cfg.driver { return true }
+    if s.last_sound != 0 && since(now, s.last_sound) > SILENCE_RELEASE {
+        World.line("eta-send: only silence for 5 s; giving the receiver back until sound returns")
+        s.stop_group(now, true)
+        return false
+    }
+    if s.driver_playing(now)? {
+        s.drv_idle_since = 0
+        return true
+    }
+    if s.drv_idle_since == 0 { s.drv_idle_since = now }
+    if since(now, s.drv_idle_since) > 3000 * MS {
+        World.line("eta-send: Linux stopped playing; closing the stream")
+        s.stop_group(now, true)
+        return false
+    }
+    true
+}
+
+/// Once a second, to the log.
+pub fn Sender.report(mut s: Sender, now: u64) needs { World, Device } {
+    if now < s.next_report { return }
+    s.next_report += 1000 * MS
+    if s.songs_streaming() {
+        let sent = send.text.fixed(s.songs.t.next.to_f64() / s.songs.s.rate.to_f64(), 1)
+        let stored = send.text.fixed(s.songs.stored(now), 1)
+        World.line("eta-send: $sent s sent ahead, $stored s of it stored, gaps ${s.g[0].counters[0]}, underruns ${s.g[0].counters[3]}")
+        return
+    }
+    let l = s.leader ?? 0
+    let c = s.g[l].counters
+    let sent = send.text.fixed(s.pos.to_f64() / s.cfg.rate.to_f64(), 1)
+    let level = send.text.fixed(s.clk.level_ms(), 1)
+    World.line("eta-send: $sent s sent, level $level ms, offset ${send.text.signed(s.clk.ppb.to_f64() / 1000.0, 1)} ppm, gaps ${c[0]}, late ${c[1]}, underruns ${c[3]}")
+    if s.g.len() > 1 {
+        for i in 0..s.g.len() {
+            let m = s.g[i]
+            if m.st != .Streaming || i == l { continue }
+            if m.have_lag && s.g[l].have_lag {
+                let off = send.text.signed((m.lag_ns.to_i64() - s.g[l].lag_ns.to_i64()).to_f64() * 1e-3, 1)
+                World.line("          ${m.name}: sync error $off us, ${m.slips} slips, gaps ${m.counters[0]}, underruns ${m.counters[3]}")
+            } else {
+                World.line("          ${m.name}: no lag reported yet (a receiver older than revision 1.9 doesn't sync)")
+            }
+        }
+    }
+    if s.cfg.driver && !s.playing {
+        let d = Device.stats()
+        World.line("          driver: level ${send.text.fixed(d.level_ms, 1)} ms, silent ${d.silent} frames, resyncs ${d.resyncs}")
+        let now_plays = s.device_format()
+        // what goes out carries it: no reason to stop, though another format may be chosen by now
+        let as_is = [eta.format.Cap { format: s.cfg.fmt, rate: s.cfg.rate }]
+        if now_plays.known && eta.format.choose(now_plays.phys, now_plays.rate, as_is).is_none() { s.reformat = true }
+    }
+}

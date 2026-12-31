@@ -1,0 +1,1921 @@
+/// As oracle_tests.blood: the sender's rules (switch.h) and its songs sent ahead (songs.h).
+namespace oracle.send_c
+
+extern service W {
+    fn pick(o: [u64], lost_at: u64, now: u64) -> i32 = "s_pick"
+    fn epoch_reset() -> () = "s_epoch_reset"
+    fn epoch_changed(was: u16) -> () = "s_epoch_changed"
+    fn epoch(have: u8, cur: u16, epoch: u16, now: u64) -> i32 = "s_epoch"
+    fn known_reset() -> () = "s_known_reset"
+    fn known_find(id: [u8]) -> i32 = "s_known_find"
+    fn known_use(id: [u8], alone: u8) -> () = "s_known_use"
+    fn known_del(id: [u8]) -> () = "s_known_del"
+    fn known(mut out: [u8]) -> i32 = "s_known"
+    fn gone_reset() -> () = "s_gone_reset"
+    fn gone_add(id: [u8], name: [u8], now: u64) -> () = "s_gone_add"
+    fn gone_del(id: [u8]) -> () = "s_gone_del"
+    fn gone_any(now: u64) -> i32 = "s_gone_any"
+    fn gone(i: u32, mut out: [u8]) -> u64 = "s_gone"
+    fn try_reset() -> () = "s_try_reset"
+    fn try_failed() -> i32 = "s_try_failed"
+    fn try_anew(watch: u8, mut cycle: u32) -> i32 = "s_try_anew"
+    fn try_step(wifi: u8, mut cycle: u32, mut buffer: u32, min: u32) -> i32 = "s_try_step"
+    fn path(mut was: i32, wifi: u8, mut cycle: u32, mut buffer: u32, min: u32) -> i32 = "s_path"
+    fn join_may(busy: u8, busy_at: u64, wifi: u8, used: u8, now: u64) -> i32 = "s_join_may"
+    fn watch_reset() -> () = "s_watch_reset"
+    fn sync_failed(newcomer: u8, fresh: u8, off: i64, now: u64) -> i32 = "s_sync_failed"
+    fn thrice(now: u64) -> i32 = "s_thrice"
+    fn shape(on: u8, db: f64, hz: f64, us: f64) -> () = "s_shape"
+    fn songs_open(gen: u16, phys: u8, wire: u8, rate: u32, cap: u32, grant: u32, now: u64) -> i32 = "s_songs_open"
+    fn songs_status(played: u64, arrived: u64, running: u8, now: u64) -> () = "s_songs_status"
+    fn songs_nack(v: [u8], now: u64) -> () = "s_songs_nack"
+    fn songs_over(played: u64) -> () = "s_songs_over"
+    fn songs_put(src: [u8], frames: u32) -> () = "s_songs_put"
+    fn songs_round(now: u64) -> () = "s_songs_round"
+    fn songs_packet(mut pkt: [u8], now: u64) -> u32 = "s_songs_packet"
+    fn songs_stored(now: u64) -> f64 = "s_songs_stored"
+    fn songs_state(now: u64, mut o: [u64]) -> () = "s_songs_state"
+}
+
+extern service Up {
+    fn open(times: u32, dither: u8) -> () = "s_up_open"
+    fn song(b: [u8]) -> () = "s_up_song"
+    fn at(frame: u64) -> () = "s_up_at"
+    fn read(mut o: [u8], last: u8) -> u32 = "s_up_read"
+    fn rest() -> u32 = "s_up_rest"
+    fn rate(rate: u32, caps: [u8]) -> u32 = "s_up_rate"
+    fn text(x: f64, how: u8, decimals: u8, mut o: [u8]) -> u32 = "s_text"
+}
+
+/// The file player.
+extern service P {
+    fn new() -> () = "s_p_new"
+    fn load() -> () = "s_p_load"
+    fn command(cmd: [u8], mut o: [u8]) -> u32 = "s_p_command"
+    fn json(mut o: [u8]) -> u32 = "s_p_json"
+    fn want(mut rate: u32) -> u32 = "s_p_want"
+    fn read(mut o: [u8], frames: u32) -> u32 = "s_p_read"
+    fn dop() -> () = "s_p_dop"
+    fn pcm(phys: u8, rate: u32, dither: u8) -> u8 = "s_p_pcm"
+    fn lossy() -> u32 = "s_p_lossy"
+    fn up(rate: u32, to: u32, dither: u8) -> () = "s_p_up"
+    fn dsd_anew() -> u8 = "s_p_dsd_anew"
+    fn dsd_changed() -> () = "s_p_dsd_changed"
+    fn unplayable() -> () = "s_p_unplayable"
+    fn flags() -> u8 = "s_p_flags"
+    fn hear(on: u8) -> () = "s_p_hear"
+    fn said_same() -> u8 = "s_p_said_same"
+    fn songs_begin(phys: u8, rate: u32) -> () = "s_p_songs_begin"
+    fn songs_heard(frame: u64, unsure: u8) -> () = "s_p_songs_heard"
+    fn songs_over(frame: u64) -> () = "s_p_songs_over"
+}
+
+/// The whole program in a made-up world.
+extern service C {
+    fn new(now: u64, epoch: u16, gen: u16, id: [u8], host: [u8]) -> () = "s_new"
+    fn file(name: [u8], text: [u8]) -> () = "s_file"
+    fn iface(name: [u8], wifi: u8, link: u8, opens: u8, mtu: u32, i: u8) -> () = "s_iface"
+    fn start(args: [u8]) -> () = "s_start"
+    fn run(now: u64) -> i32 = "s_run"
+    fn wake() -> u64 = "s_wake"
+    fn packet(from: [u8], b: [u8]) -> () = "s_packet"
+    fn net_error(on_recv: i32, on_send: i32) -> () = "s_net_error"
+    fn player(want: u8, phys: u8, rate: u32, frames: u32, can: u32) -> () = "s_player"
+    fn device(rate: u32, phys: u8, known: u8, running: u8, quiet: u8) -> () = "s_device"
+    fn stop() -> () = "s_stop"
+    fn ask(cmd: [u8], file: [u8], mut o: [u8]) -> u32 = "s_ask"
+    fn events(mut o: [u8]) -> u32 = "s_events"
+}
+
+const MS: u64 = 1_000_000
+
+priv fn bit(b: bool) -> u8 { if b { 1 } else { 0 } }
+priv fn coin(mut r: std.rand.Rng, n: u64) -> bool { r.below(n) == 0 }
+
+/// Its number in C.
+priv fn kind(t: send.switch.Trial) -> i32 { match t { .Off => 0, .Watch => 1, .Want => 2, .On { .. } => 3, .Undo { .. } => 4 } }
+
+/// One of a few ids, now and then none.
+priv fn an_id(mut r: std.rand.Rng, n: u64) -> [u8; 16] {
+    let id = send.switch.NO_ID
+    id[15] = r.below(n).to_u8()
+    id
+}
+
+@target(os: "linux")
+test "which receiver takes the paired one's place" {
+    let r = std.rand.seeded(31)
+    let hits: u64 = 0
+    provide { W } {
+        for _ in 0u64..400_000 {
+            let lost = r.below(5_000) * MS
+            let now = lost + r.below(80_000) * MS
+            let v: Vec<send.switch.Seen> = []
+            let c: Vec<u64> = []
+            for _ in 0u64..r.below(5) {
+                let used: Option<u64> = if coin(mut r, 2) { .None } else { .Some(r.below(6)) }
+                let s = send.switch.Seen { same_addr: coin(mut r, 40), busy: coin(mut r, 4), wifi: coin(mut r, 3), used, since: lost + r.below(20) * 499 * MS }
+                v.push(s)
+                c.push(bit(s.same_addr).to_u64())
+                c.push(bit(s.busy).to_u64())
+                c.push(bit(s.wifi).to_u64())
+                c.push(if used is .Some(u) { u + 1 } else { 0 })
+                c.push(s.since)
+            }
+            let mine = send.switch.pick(v, lost, now)
+            assert W.pick(c, lost, now) == if mine is .Some(i) { i.to_i32() } else { -1 }
+            if mine is .Some(_) { hits += 1 }
+        }
+    }
+    assert hits > 50_000
+}
+
+@target(os: "linux")
+test "two programs at one address" {
+    let r = std.rand.seeded(32)
+    let stray: u64 = 0
+    provide { W } {
+        for _ in 0u64..2_000 {
+            W.epoch_reset()
+            let w = send.switch.EpochWatch.new()
+            let now = r.next() >> 8
+            for _ in 0u64..100 {
+                now += r.below(1_000) * MS
+                let e = r.below(4).to_u16()
+                if coin(mut r, 6) {
+                    w.changed(e)
+                    W.epoch_changed(e)
+                }
+                let have = !coin(mut r, 10)
+                let cur = r.below(4).to_u16()
+                let mine = w.packet(if have { .Some(cur) } else { .None }, e, now)
+                assert W.epoch(bit(have), cur, e, now) == match mine { .Ours => 0, .Stray { first } => if first { 2 } else { 1 } }
+                if mine != .Ours { stray += 1 }
+            }
+        }
+    }
+    assert stray > 5_000
+}
+
+@target(os: "linux")
+test "the receivers it knows, and those that are gone" {
+    let r = std.rand.seeded(33)
+    provide { W } {
+        for _ in 0u64..300 {
+            W.known_reset()
+            W.gone_reset()
+            let k = send.switch.Known.new()
+            let g = send.switch.GoneList.new()
+            let now: u64 = 1
+            for _ in 0u64..200 {
+                let id = an_id(mut r, 24)
+                match r.below(4) {
+                    0 | 1 => {
+                        let alone = coin(mut r, 2)
+                        let _ = k.touch(id, alone)
+                        W.known_use(id, bit(alone))
+                    }
+                    2 => {
+                        let _ = k.drop(id)
+                        W.known_del(id)
+                    }
+                    _ => {}
+                }
+                let a: Vec<u8> = Vec.filled(256, 0)
+                let n = W.known(mut a).to_u64()
+                let b: Vec<u8> = []
+                k.bytes(mut b)
+                assert b.len() == 16 * n && b == a[..16 * n].to_vec()
+                let again: Vec<u8> = []
+                send.switch.Known.parse(b).bytes(mut again)
+                assert again == b
+                assert W.known_find(id) == if k.find(id) is .Some(i) { i.to_i32() } else { -1 }
+
+                now += r.below(100) * 1000 * MS
+                let gid = an_id(mut r, 12)
+                if coin(mut r, 3) {
+                    g.drop(gid)
+                    W.gone_del(gid)
+                } else {
+                    let name = "room ${r.below(3)}"
+                    g.add(gid, name, now)
+                    W.gone_add(gid, name, now)
+                }
+                assert W.gone_any(now) == bit(g.any(now)).to_i32()
+                for i in 0u64..8 {
+                    let o: [u8; 81] = [0; 81]
+                    assert W.gone(i.to_u32(), mut o) == g.all[i].at
+                    let len = g.all[i].name.len()
+                    assert o[..16].eq(g.all[i].id) && o[16..16 + len].eq(g.all[i].name) && o[16 + len] == 0
+                }
+            }
+        }
+    }
+}
+
+@target(os: "linux")
+test "ETA's defaults: tried, taken back, and on another way there" {
+    let r = std.rand.seeded(34)
+    let changed: u64 = 0
+    provide { W } {
+        for _ in 0u64..5_000 {
+            W.try_reset()
+            let t: send.switch.Trial = .Off
+            let set = send.switch.Setting { cycle_us: 500, buffer_us: 50_000 }
+            let (cy, bu): (u32, u32) = (500, 50_000)
+            let was: send.switch.Path = .Unknown
+            let w: i32 = -1
+            for _ in 0u64..40 {
+                let min = [0u32, 5_000, 20_000, 60_000][r.below(4)]
+                let wifi = coin(mut r, 2)
+                match r.below(6) {
+                    0 => {
+                        t.failed()
+                        assert W.try_failed() == kind(t)
+                    }
+                    1 => {
+                        let watch = !coin(mut r, 3)
+                        t.anew(watch, mut set.cycle_us)
+                        assert W.try_anew(bit(watch), mut cy) == kind(t)
+                    }
+                    2 | 3 => {
+                        let mine = t.step(wifi, mut set, min)
+                        assert W.try_step(bit(wifi), mut cy, mut bu, min) == bit(mine).to_i32() * 16 + kind(t)
+                        if mine { changed += 1 }
+                    }
+                    4 => {
+                        let mine = send.switch.path_step(mut was, wifi, mut set, min)
+                        assert W.path(mut w, bit(wifi), mut cy, mut bu, min) == bit(mine).to_i32()
+                        assert w == match was { .Unknown => -1, .Cable => 0, .Wifi => 1 }
+                        if mine { changed += 1 }
+                    }
+                    _ => {
+                        cy = [250u32, 500, 1000, 4000][r.below(4)]
+                        bu = [0u32, 20_000, 50_000, 60_000, 200_000][r.below(5)]
+                        set = .{ cycle_us: cy, buffer_us: bu }
+                    }
+                }
+                assert set.cycle_us == cy && set.buffer_us == bu
+            }
+        }
+    }
+    assert changed > 10_000
+}
+
+@target(os: "linux")
+test "who may join, who is out of sync, who fails too often" {
+    let r = std.rand.seeded(35)
+    let failed: u64 = 0
+    provide { W } {
+        for _ in 0u64..3_000 {
+            W.watch_reset()
+            let w = send.switch.SyncWatch.new()
+            let f = send.switch.FailLog.new()
+            let now: u64 = 1
+            let newcomer = coin(mut r, 2)
+            let good = r.below(10)
+            for _ in 0u64..100 {
+                now += r.below(1_000) * MS
+                let (busy, busy_at, wifi, used) = (coin(mut r, 3), if coin(mut r, 3) { 0 } else { now.saturating_sub(r.below(90_000) * MS) }, coin(mut r, 2), coin(mut r, 2))
+                let j = send.switch.Joiner { busy, busy_at, wifi, used }
+                assert W.join_may(bit(busy), busy_at, bit(wifi), bit(used), now) == bit(j.may(now)).to_i32()
+                let fresh = !coin(mut r, 4)
+                let off = if r.below(10) < good { r.below(2_000_001).to_i64() - 1_000_000 } else { r.next().to_i64() >> 38 }
+                let mine = w.failed(newcomer, if fresh { .Some(off) } else { .None }, now)
+                assert W.sync_failed(bit(newcomer), bit(fresh), off, now) == bit(mine).to_i32() * 2 + bit(w.settled).to_i32()
+                if mine { failed += 1 }
+                if coin(mut r, 10) { assert W.thrice(now) == bit(f.thrice(now)).to_i32() }
+            }
+        }
+    }
+    assert failed > 5_000
+}
+
+@target(os: "linux")
+test "songs sent ahead: every packet, whatever the receiver says" {
+    let r = std.rand.seeded(36)
+    let packets: u64 = 0
+    let whole: u64 = 0
+    let phys: [eta.format.Phys; 4] = [.S16, .S24Packed, .S32, .F32]
+    // as C counts them
+    let code: [u8; 4] = [0, 1, 3, 4]
+    let x: Vec<u8> = Vec.filled(9_000, 0)
+    let y: Vec<u8> = Vec.filled(9_000, 0)
+    let src: Vec<u8> = Vec.filled(141_120 * 8, 0)
+    for i in 0..src.len() / 8 { std.bytes.store_u64_le_slice(mut src, i * 8, r.next()) }
+    let a = send.songs.Songs.new()
+    a.memory()
+    let shape = eta.feed.Shape.new()
+    provide { W } {
+        for round in 0u64..32 {
+            let p = r.below(4)
+            let rate = [44_100u32, 96_000, 192_000, 1_411_200][(round % 9) & 3]
+            let wire = eta.format.choose(phys[p], rate, [.{ format: .S32, rate }, .{ format: if p < 2 { .S24Packed } else { .S32 }, rate }]) ?? .S32
+            let cap = (([1500u64, 8960][r.below(2)] - 24) / wire.frame_bytes()).to_u32()
+            let grant = (r.below(30) + 1).to_u32() * rate
+            let now = r.next() >> 8
+            let feed = eta.feed.Feed { db: r.range_f64(3.0, 12.0), hz: 700.0, us: 300.0 }
+            let on = rate < 1_000_000 && coin(mut r, 2)
+            shape.cross.feed = if on { .Some(feed) } else { .None }
+            W.shape(bit(on), feed.db, feed.hz, feed.us)
+            let gen = r.next().to_u16()
+            assert W.songs_open(gen, code[p], wire.code(), rate, cap, grant, now) == 1
+            a.open(.{ gen, phys: phys[p], wire, rate, cap, grant }, now)
+            let running = false
+            let played: u64 = 0
+            for step in 0u64..600 {
+                now += if coin(mut r, 100) { r.below(500) * MS } else { r.below(if rate > 1_000_000 { 24 } else { 8 }) * MS }
+                let st: [u64; 6] = [0; 6]
+                W.songs_state(now, mut st)
+                assert st[0] == a.until() && st[1] == a.playing(now) && st[2] == a.room().to_u64() && st[3] == a.end && st[4] == a.rest && (st[5] == 1) == a.played_out()
+                assert W.songs_stored(now) == a.stored(now)
+                if a.room() > 0 && !coin(mut r, 5) {
+                    let n = std.num.min(a.room(), 141_120)
+                    W.songs_put(src, n)
+                    a.put(mut shape, src, n)?
+                }
+                if coin(mut r, 4) {
+                    let wild = coin(mut r, 300)
+                    played = std.num.min(played + r.below(a.t.arrived - std.num.min(played, a.t.arrived) + 1), a.t.arrived)
+                    let arrived = if wild { r.next() } else { a.t.next - std.num.min(r.below(3) * cap.to_u64(), a.t.next) }
+                    let said = if wild { r.next() >> r.below(60) } else { played }
+                    running = !coin(mut r, 10)
+                    W.songs_status(said, arrived, bit(running), now)
+                    a.t.status(said, arrived, now)
+                    a.running = running
+                }
+                if coin(mut r, 20) {
+                    let v: Vec<u8> = Vec.filled(24, 0)
+                    std.bytes.store_u64_le_slice(mut v, 0, a.t.arrived + r.below(1000))
+                    std.bytes.store_u32_le_slice(mut v, 8, r.below(500).to_u32())
+                    W.songs_nack(v, now)
+                    a.t.nack(v, now)
+                }
+                W.songs_round(now)
+                a.round(now)
+                loop {
+                    let n = a.packet(mut x, now)
+                    assert W.songs_packet(mut y, now).to_u64() == n
+                    if n == 0 { break }
+                    assert x[..n].eq(y[..n])
+                    packets += 1
+                }
+                if step == 590 {
+                    let at = if coin(mut r, 2) { std.u64.MAX } else { r.below(a.end + 1) }
+                    W.songs_over(at)
+                    a.finish(if at == std.u64.MAX { .None } else { .Some(at) })
+                }
+            }
+            if a.end * wire.frame_bytes() > 64 << 20 { whole += 1 }
+        }
+    }
+    assert packets > 100_000
+    // the ring went round
+    assert whole >= 2
+}
+
+// The whole sender against the C's main(), which runs as a coroutine: both get the same packets, commands, music and clock, and all they do
+// must be the same: packets, log lines, files, status, and when they want to wake.
+
+/// What both senders see, and what ours did: a letter, a length, bytes.
+priv struct World {
+    ev: std.bytes.Bytes
+    log: std.bytes.Bytes
+    host: Option<[u8; 16]>
+    ifs: Vec<send.net.Interface>
+    opens: Vec<bool>
+    pkt: Vec<u8>
+    from: send.net.Addr
+    recv_error: i32
+    send_error: i32
+    want: bool
+    phys: eta.format.Phys
+    rate: u32
+    frames: u32
+    can: u32
+    at: u64
+    drv: send.session.DeviceFormat
+    quiet: bool
+    /// The format is the one that `want` said last: the player reads no other.
+    said: bool
+    /// The player's album queue, on or off.
+    queue: bool
+}
+
+priv fn World.new() -> World {
+    World {
+        ev: std.bytes.Bytes.new(), log: std.bytes.Bytes.new(), host: .None, ifs: [], opens: [], pkt: [], from: send.net.NOBODY, recv_error: 0
+        send_error: 0, want: false, phys: .S16, rate: 48000, frames: 0, can: 0, at: 0, drv: .{ rate: 0, phys: .S16, known: false, running: false }
+        quiet: false, said: false, queue: true
+    }
+}
+
+priv fn put_event(mut to: std.bytes.Bytes, what: u8, parts: [[u8]]) {
+    let n: u64 = 0
+    for p in parts { n += p.len() }
+    to.push_byte(what)
+    to.push_u32_le(n.to_u32())
+    for p in parts { to.push_bytes(p) }
+}
+
+/// Lines one after the other are one event, as the C's are.
+priv fn World.flush(mut w: World) {
+    if w.log.is_empty() { return }
+    put_event(mut w.ev, 'L', [w.log.view_of()])
+    w.log.clear()
+}
+
+priv fn World.did(mut w: World, what: u8, parts: [[u8]]) {
+    w.flush()
+    put_event(mut w.ev, what, parts)
+}
+
+priv fn World.sound(mut w: World, mut out: [u8]) {
+    for i in 0..out.len() { out[i] = if w.quiet { 0 } else { (w.at.wrapping_add(i).wrapping_mul(0x9E3779B97F4A7C15) >> 40 & 0xFF).to_u8() } }
+    w.at += out.len()
+}
+
+priv fn addr_bytes(a: send.net.Addr) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    match a {
+        .Raw { mac } => {
+            b.push_byte(0)
+            b.push_bytes(mac)
+        }
+        .Udp { ip, scope, port } => {
+            b.push_byte(1)
+            b.push_bytes(ip)
+            b.push_u32_le(scope)
+            b.push_u16_le(port)
+        }
+    }
+    b.into_vec()
+}
+
+/// As C counts them.
+priv fn phys_code(p: eta.format.Phys) -> u8 { match p { .S16 => 0, .S24Packed => 1, .S24 => 2, .S32 => 3, .F32 => 4, .Dsd32 => 5 } }
+
+priv fn World.set_player(mut w: World, want: bool, phys: eta.format.Phys, rate: u32, frames: u32, can: u32) {
+    if w.phys != phys || w.rate != rate { w.said = false }
+    w.want = want
+    w.phys = phys
+    w.rate = rate
+    w.frames = frames
+    w.can = can
+}
+
+/// A flag of `can`, taken.
+priv fn World.take(mut w: World, bit: u32) -> bool {
+    let had = w.can & bit != 0
+    w.can = w.can & (0xFFFF_FFFF ^ bit)
+    had
+}
+
+priv fn World.read(mut w: World, mut out: Vec<u8>, frames: u32) -> u32 {
+    let n = if w.want && w.said { std.num.min(frames, w.frames) } else { 0 }
+    w.did('r', ["$frames"])
+    w.sound(mut out[..n.to_u64() * w.phys.frame_bytes()])
+    w.frames -= n
+    if w.frames == 0 { w.want = false }
+    n
+}
+
+priv fn World.pcm(mut w: World, phys: eta.format.Phys, rate: u32, dither: bool) -> bool {
+    w.did('p', ["pcm ${phys_code(phys)} $rate ${bit(dither)}"])
+    if w.can & 2 == 0 { return false }
+    w.phys = phys
+    w.rate = rate
+    true
+}
+
+priv fn World.json(w: World, mut out: std.bytes.Bytes) {
+    out.clear()
+    out.push_str(if w.want { "{\"rate\":${w.rate},\"dop\":${w.can & 128 != 0}}" } else { "null" })
+}
+
+priv layer Fake(w: view std.sync.Shared<std.sync.Mutex<World>>): send.session.World, send.session.Device {
+    fn line(text: str) { w.with_mutex { x => x.log.push_str("$text\n") } }
+    fn errno(e: i32) -> str { if e == 100 { "Network is down" } else { "No such device" } }
+    fn hostname() -> str { "box" }
+    fn host_id() -> Option<[u8; 16]> { w.with_mutex { x => x.host } }
+    fn send(_n: send.net.Net, to: send.net.Addr, b: [u8]) -> i32 {
+        w.with_mutex { x =>
+            x.did('P', [addr_bytes(to).view_of(), b])
+            x.send_error
+        }
+    }
+    fn recv(n: send.net.Net, mut from: send.net.Addr, mut b: [u8]) -> send.session.Got {
+        // the cable it asks hears nothing
+        if n.index >= 100 { return .Nothing }
+        let (e, a, p) = w.with_mutex { x =>
+            let e = std.mem.replace(mut x.recv_error, 0)
+            // the packet waits, then
+            (e, x.from, if e != 0 { [] } else { std.mem.take(mut x.pkt) })
+        }
+        if e != 0 { return .Failed { errno: e } }
+        if p.is_empty() { return .Nothing }
+        from = a
+        let _ = std.slice.copy_from(mut b, p)
+        .Packet { len: p.len() }
+    }
+    fn open_net(udp: bool, name: str) -> Result<send.net.Net, i32> {
+        w.with_mutex { x =>
+            x.did('N', ["${bit(udp)} $name"])
+            for i in 0..x.ifs.len() {
+                if x.ifs[i].name != name || !x.opens[i] { continue }
+                let mtu = x.ifs[i].mtu
+                return .Ok(.{ fd: 3 + i.to_i32(), index: 1 + i.to_i32(), udp, mtu, max_packet: if udp { mtu - 48 } else { mtu } })
+            }
+            .Err(19)
+        }
+    }
+    fn close_net(n: send.net.Net) { w.with_mutex { x => x.did('C', ["${n.fd}"]) } }
+    fn is_wifi(name: str) -> bool { name.starts_with("wl") }
+    fn has_link(name: str) -> bool {
+        w.with_mutex { x =>
+            for i in x.ifs { if i.name == name { return i.link } }
+            false
+        }
+    }
+    fn interfaces() -> Vec<send.net.Interface> { w.with_mutex { x => x.ifs.clone() } }
+    fn save(name: str, text: [u8]) { w.with_mutex { x => x.did('S', [std.bytes.of_str(name).view_of(), b"\0", text]) } }
+
+    fn format() -> send.session.DeviceFormat { w.with_mutex { x => x.drv } }
+    fn read(f: eta.proto.Format, mut _shape: eta.feed.Shape, mut out: Vec<u8>, frames: u32, owed: u32) {
+        let v: Vec<u8> = Vec.filled(frames.to_u64() * f.frame_bytes(), 0)
+        let got = w.with_mutex { x =>
+            x.did('d', ["read ${f.code()} $frames $owed"])
+            let b = v.clone()
+            x.sound(mut b)
+            b
+        }
+        let _ = std.slice.copy_from(mut out[..got.len()], got)
+    }
+    fn set_ppb(ppb: i64) { w.with_mutex { x => x.did('d', ["ppb $ppb"]) } }
+    fn stats() -> send.session.DeviceStats { .{ silent: 0, resyncs: 0, level_ms: 0.0 } }
+}
+
+priv layer Songs(w: view std.sync.Shared<std.sync.Mutex<World>>): send.session.Player {
+    fn want() -> Option<(eta.format.Phys, u32)> {
+        w.with_mutex { x =>
+            x.said = true
+            if x.want { .Some((x.phys, x.rate)) } else { .None }
+        }
+    }
+    fn read(mut out: Vec<u8>, frames: u32) -> u32 { w.with_mutex { x => x.read(mut out, frames) } }
+    fn dop() {
+        w.with_mutex { x =>
+            x.did('p', ["dop"])
+            x.phys = .S24Packed
+            x.rate = x.rate.wrapping_mul(2)
+        }
+    }
+    fn pcm(phys: eta.format.Phys, rate: u32, dither: bool) -> bool { w.with_mutex { x => x.pcm(phys, rate, dither) } }
+    fn lossy() -> Option<u32> { w.with_mutex { x => if x.want && x.can & 1 != 0 { .Some(x.rate) } else { .None } } }
+    fn up(rate: u32, to: u32, dither: bool) {
+        w.with_mutex { x =>
+            x.did('p', ["up $rate $to ${bit(dither)}"])
+            let _ = x.take(1)
+            x.rate = to
+        }
+    }
+    fn dsd_anew() -> bool {
+        w.with_mutex { x =>
+            x.did('p', ["anew"])
+            x.can & 4 != 0
+        }
+    }
+    fn dsd_changed() { w.with_mutex { x => x.did('p', ["changed"]) } }
+    fn unplayable(why: str) {
+        w.with_mutex { x =>
+            x.did('p', ["unplayable $why"])
+            x.want = false
+        }
+    }
+    fn json(mut out: std.bytes.Bytes) { w.with_mutex { x => x.json(mut out) } }
+    fn take_started() -> bool { w.with_mutex { x => x.take(32) } }
+    fn take_pressed() -> bool { w.with_mutex { x => x.take(64) } }
+    fn stop() {
+        w.with_mutex { x =>
+            x.did('c', ["play stop"])
+            x.want = false
+        }
+    }
+    fn songs_begin(phys: eta.format.Phys, rate: u32) { w.with_mutex { x => x.did('p', ["begin ${phys_code(phys)} $rate"]) } }
+    fn songs_heard(frame: u64, unsure: bool) { w.with_mutex { x => x.did('p', ["heard $frame ${bit(unsure)}"]) } }
+    fn songs_stop() -> bool { w.with_mutex { x => x.can & 16 != 0 } }
+    fn songs_jump() -> bool { w.with_mutex { x => x.can & 8 != 0 } }
+    fn songs_over(frame: u64) { w.with_mutex { x => x.did('p', ["over $frame"]) } }
+    fn album_queue() -> bool { w.with_mutex { x => x.queue } }
+}
+
+/// A pretend receiver: it does what a real one does, and often something else.
+priv struct Rx {
+    addr: send.net.Addr
+    id: [u8; 16]
+    name: str
+    epoch: u16
+    on: bool
+    streaming: bool
+    gen: u16
+    /// Where its DAC is, and what it has.
+    played: u64
+    heard: u64
+    ahead: bool
+    /// What it says in CAPS, but for the state.
+    formats: Vec<u8>
+    system: str
+    version: str
+    other: str
+    level: u32
+    /// It says how small its buffer may be: below 10 ms.
+    small: bool
+    place: u32
+    back: u64
+    old: bool
+    /// Its DAC never runs.
+    dead: bool
+    /// It goes on playing whatever CLOSE says.
+    clings: bool
+    /// Its DAC is so far from the leader's, in ns; and how much that jumps about.
+    off: i32
+    loose: i32
+    /// Its STATUS always has the lag, and no wild numbers.
+    steady: bool
+}
+
+priv struct Mail {
+    at: u64
+    from: send.net.Addr
+    b: Vec<u8>
+}
+
+/// No DAC has these; a packet can say them. C counts laps without end at less than 4 Hz, and wraps above 17.1 MHz.
+const ODD_RATES: [u32; 5] = [4, 7, 1000, 1_000_000, 17_000_000]
+const RATES: [u32; 6] = [44_100, 48_000, 96_000, 192_000, 88_200, 5_644_800]
+const NAMES: [str; 5] = ["Kitchen", "Café box", "β\"x\\", "Living room", "a name of sixty-four letters, more than fits in most of the places"]
+
+priv fn some_formats(mut r: std.rand.Rng) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for _ in 0u64..r.below(9) {
+        b.push_byte([1u8, 2, 3, 4, 0x10, 0x11, 4, 2][r.below(8)])
+        b.push_u32_le(if coin(mut r, 50) { r.next().to_u32() } else if coin(mut r, 30) { ODD_RATES[r.below(5)] } else { RATES[r.below(4)] })
+    }
+    if coin(mut r, 2) {
+        // most take these
+        for rate in [44_100u32, 48_000] {
+            b.push_byte(4)
+            b.push_u32_le(rate)
+        }
+    }
+    b.into_vec()
+}
+
+priv fn Rx.new(mut r: std.rand.Rng, k: u64, udp: bool) -> Rx {
+    let ip: [u8; 16] = [0; 16]
+    ip[0] = 0xFE
+    ip[1] = 0x80
+    ip[15] = k.to_u8()
+    let addr = if udp { send.net.Addr.Udp { ip, scope: 1, port: 47111 } } else { send.net.Addr.Raw { mac: [2, 0, 0, 0, 0, k.to_u8()] } }
+    Rx {
+        addr, id: [(0xA0 + k).to_u8(); 16], name: NAMES[r.below(5)].clone(), epoch: r.next().to_u16(), on: !coin(mut r, 10), streaming: false, gen: 0
+        played: 0, heard: 0, ahead: !coin(mut r, 3), formats: some_formats(mut r), system: if coin(mut r, 4) { "" } else { "beta-os" }, version: "1.2.4"
+        other: if coin(mut r, 2) { "ode-os" } else { "" }, level: [0u32, 50_000, 20_000, 1_500, 200_000, 65_535_000][r.below(6)], small: coin(mut r, 3), place: 0, back: 0, old: coin(mut r, 6)
+        dead: coin(mut r, 6), clings: coin(mut r, 6), off: 0, loose: [1000i32, 1000, 20_000, 300_000][r.below(4)], steady: false
+    }
+}
+
+/// The same receiver at another address.
+priv fn elsewhere(a: send.net.Addr) -> send.net.Addr {
+    match a {
+        .Raw { mac } => {
+            let m = mac
+            m[4] = m[4].wrapping_add(1)
+            .Raw { mac: m }
+        }
+        .Udp { ip, scope, port } => {
+            let x = ip
+            x[14] = x[14].wrapping_add(1)
+            .Udp { ip: x, scope, port }
+        }
+    }
+}
+
+priv fn listed_name(mut to: std.bytes.Bytes, s: str) {
+    to.push_byte(s.len().to_u8())
+    to.push_str(s)
+}
+
+priv fn Rx.caps(x: Rx, mut r: std.rand.Rng) -> Vec<u8> fails { eta.proto.Bad } {
+    let b: Vec<u8> = Vec.filled(1500, 0)
+    eta.proto.begin(mut b, eta.msg.CAPS, x.epoch)?
+    if !coin(mut r, 60) { eta.proto.add(mut b, eta.tag.VERSIONS, [1])? }
+    eta.proto.add(mut b, eta.tag.NAME, x.name)?
+    if coin(mut r, 2) { eta.proto.add(mut b, eta.tag.DAC_NAME, "DAC é \x01 9")? }
+    if !coin(mut r, 80) { eta.proto.add(mut b, eta.tag.FORMATS, x.formats)? }
+    eta.proto.add_u16(mut b, eta.tag.MAX_PACKET, if coin(mut r, 40) { r.next().to_u16() } else if x.gen & 1 == 0 { 1500 } else { 8960 })?
+    eta.proto.add_u8(mut b, eta.tag.STATE, if x.streaming { eta.state.STREAMING } else { eta.state.IDLE })?
+    if !x.old { eta.proto.add(mut b, eta.tag.DEVICE_ID, x.id)? }
+    if x.small {
+        let v: [u8; 8] = [0; 8]
+        std.bytes.store_u32_le_slice(mut v, 0, x.level)
+        std.bytes.store_u32_le_slice(mut v, 4, [250u32, 500, 1000, 2000, 249, 20_000][r.below(6)])
+        eta.proto.add(mut b, eta.tag.BUFFER_US, v)?
+    }
+    if x.level != 0 { eta.proto.add_buffer(mut b, x.level)? }
+    if !coin(mut r, 4) {
+        let v: [u8; 8] = [0; 8]
+        std.bytes.store_u32_le_slice(mut v, 0, 1000)
+        std.bytes.store_u32_le_slice(mut v, 4, if coin(mut r, 2) { 0 } else { 1000 })
+        eta.proto.add(mut b, eta.tag.BLOCK_US, v)?
+        if coin(mut r, 2) { eta.proto.add_u32(mut b, eta.tag.BLOCK_MAX_US, 10_000)? }
+    }
+    if x.ahead { eta.proto.add_u64(mut b, eta.tag.AHEAD_BYTES, 1 << 28)? }
+    if x.system != "" { eta.proto.add(mut b, eta.tag.SYSTEM, "${x.system} ${x.version}")? }
+    if x.other != "" { eta.proto.add(mut b, eta.tag.OTHER_SYSTEM, x.other)? }
+    if coin(mut r, 6) { eta.proto.add_u8(mut b, eta.tag.NO_WAY_BACK, 1)? }
+    if coin(mut r, 3) {
+        let l = std.bytes.Bytes.new()
+        for k in 0u64..r.below(5) {
+            l.push_byte(r.below(4).to_u8())
+            listed_name(mut l, "hw:$k")
+            listed_name(mut l, if coin(mut r, 12) { "a DAC with a name of all forty letters ${if coin(mut r, 3) { "10" } else { "9" }}" } else { "Dac « $k »" })
+        }
+        if coin(mut r, 9) { l.push_byte(3) }
+        eta.proto.add(mut b, eta.tag.OUTPUTS, l)?
+    }
+    if coin(mut r, 3) {
+        let l = std.bytes.Bytes.new()
+        for k in 0u64..r.below(6) {
+            l.push_bytes([(0xC0 + k).to_u8(); 16])
+            listed_name(mut l, if k == 2 { "" } else if coin(mut r, 12) { "a PC whose name has all of forty letters${if coin(mut r, 3) { "!" } else { "" }}" } else { "PC $k" })
+        }
+        eta.proto.add(mut b, eta.tag.WAITING, l)?
+    }
+    b[..eta.proto.packet_len(b)].to_vec()
+}
+
+priv fn Rx.status(x: Rx, mut r: std.rand.Rng) -> Vec<u8> fails { eta.proto.Bad } {
+    let b: Vec<u8> = Vec.filled(256, 0)
+    eta.proto.begin(mut b, eta.msg.STATUS, x.epoch)?
+    eta.proto.add_u8(mut b, eta.tag.STATE, if x.streaming { eta.state.STREAMING } else { eta.state.IDLE })?
+    eta.proto.add_u8(mut b, eta.tag.OUTPUT_RUNNING, bit(x.streaming && !x.dead && !coin(mut r, 20)))?
+    if x.streaming || coin(mut r, 3) {
+        eta.proto.add_u16(mut b, eta.tag.GENERATION, if !x.steady && coin(mut r, 60) { r.next().to_u16() } else { x.gen })?
+        eta.proto.add_u64(mut b, eta.tag.PLAYED_POS, if !x.steady && coin(mut r, 100) { r.next() >> r.below(64) } else { x.played })?
+        eta.proto.add_u32(mut b, eta.tag.OUTPUT_DELAY, odd(mut r, 480))?
+        eta.proto.add_u32(mut b, eta.tag.RING_LEVEL, odd(mut r, 2400))?
+        let c: [u8; 24] = [0; 24]
+        for i in 0u64..6 { std.bytes.store_u32_le_slice(mut c, 4 * i, if coin(mut r, 30) { r.below(9).to_u32() } else { 0 }) }
+        eta.proto.add(mut b, eta.tag.COUNTERS, c)?
+        if x.ahead { eta.proto.add_u64(mut b, eta.tag.ARRIVED_TO, if coin(mut r, 100) { r.next() } else { x.heard })? }
+        if x.steady || !coin(mut r, 4) {
+            let v: [u8; 8] = [0; 8]
+            let lag = (r.range_i32(-x.loose, x.loose) + x.off + 40_000_000).cast_unsigned()
+            std.bytes.store_u32_le_slice(mut v, 0, if x.steady { lag } else { odd(mut r, lag) })
+            std.bytes.store_u32_le_slice(mut v, 4, r.below(5).to_u32())
+            eta.proto.add(mut b, eta.tag.SYNC_LAG, v)?
+        }
+    }
+    b[..eta.proto.packet_len(b)].to_vec()
+}
+
+priv fn small(kind: u8, epoch: u16, tag: u8, v: [u8]) -> Vec<u8> fails { eta.proto.Bad } {
+    let b: Vec<u8> = Vec.filled(400, 0)
+    eta.proto.begin(mut b, kind, epoch)?
+    eta.proto.add(mut b, tag, v)?
+    b[..eta.proto.packet_len(b)].to_vec()
+}
+
+priv fn two(v: u16) -> [u8; 2] { [(v & 0xFF).to_u8(), (v >> 8).to_u8()] }
+
+priv fn error(epoch: u16, code: u16) -> Vec<u8> fails { eta.proto.Bad } {
+    let b: Vec<u8> = Vec.filled(200, 0)
+    eta.proto.begin(mut b, eta.msg.ERROR, epoch)?
+    eta.proto.add_u16(mut b, eta.tag.ERROR_CODE, code)?
+    eta.proto.add(mut b, eta.tag.ERROR_TEXT, "no « $code »")?
+    b[..eta.proto.packet_len(b)].to_vec()
+}
+
+/// A number, and now and then any number.
+priv fn odd(mut r: std.rand.Rng, v: u32) -> u32 { if coin(mut r, 200) { (r.next() & 0xFFFF_FFFF).to_u32() >> r.below(32).to_u32() } else { v } }
+
+/// How much of the file an UPDATE packet has.
+priv fn data_in(b: [u8]) -> u32 {
+    let n = 0u32
+    let at: u64 = 8
+    while at + 2 <= b.len() {
+        if b[at] == eta.tag.UPDATE_DATA { n += b[at + 1].to_u32() }
+        at += 2 + b[at + 1].to_u64()
+    }
+    n
+}
+
+/// What it answers to a packet of the sender's.
+priv fn Rx.answer(mut x: Rx, mut r: std.rand.Rng, b: [u8], now: u64) -> Vec<Vec<u8>> fails { eta.proto.Bad } {
+    let out: Vec<Vec<u8>> = []
+    if eta.proto.kind_of(b)? == eta.msg.AUDIO {
+        let a = eta.proto.Audio.read(b)?
+        if !x.streaming || a.generation != x.gen { return out }
+        x.heard = std.num.max(x.heard, a.pos.saturating_add(a.frames.to_u64()))
+        if !x.ahead { x.played = a.pos.saturating_sub(2400) }
+        if coin(mut r, 60) { out.push(x.status(mut r)?) }
+        if coin(mut r, 3000) { out.push(error(x.epoch, r.below(11).to_u16())?) }
+        if x.ahead && coin(mut r, 100) {
+            let v: [u8; 12] = [0; 12]
+            std.bytes.store_u64_le_slice(mut v, 0, a.pos.saturating_sub(r.below(3000)))
+            std.bytes.store_u32_le_slice(mut v, 8, 1 + r.below(300).to_u32())
+            let m: Vec<u8> = Vec.filled(100, 0)
+            eta.proto.begin(mut m, eta.msg.NACK, x.epoch)?
+            eta.proto.add_u16(mut m, eta.tag.GENERATION, x.gen)?
+            eta.proto.add(mut m, eta.tag.MISSING, v)?
+            out.push(m[..eta.proto.packet_len(m)].to_vec())
+        }
+        return out
+    }
+    let h = eta.proto.Control.read(b)?
+    let t = eta.proto.Tlvs.read(b)?
+    match h.kind {
+        eta.msg.HELLO => out.push(x.caps(mut r)?)
+        eta.msg.PROBE => { if !coin(mut r, 5) { out.push(small(eta.msg.PROBE_OK, x.epoch, eta.tag.PROBE_SIZE, t.get(b, eta.tag.PROBE_SIZE))?) } }
+        eta.msg.OPEN => {
+            if coin(mut r, 6) {
+                out.push(error(x.epoch, [2u16, 3, 4, 5, 6, 7, 7, 9, 1, 2][r.below(10)])?)
+                return out
+            }
+            let g = t.get(b, eta.tag.GENERATION)
+            let m: Vec<u8> = Vec.filled(100, 0)
+            eta.proto.begin(mut m, eta.msg.OPEN_OK, x.epoch)?
+            eta.proto.add(mut m, eta.tag.GENERATION, g)?
+            if t.has(eta.tag.AHEAD_FRAMES) && !coin(mut r, 5) { eta.proto.add(mut m, eta.tag.AHEAD_FRAMES, t.get(b, eta.tag.AHEAD_FRAMES))? }
+            out.push(m[..eta.proto.packet_len(m)].to_vec())
+            let gen = std.bytes.load_u16_le(g, 0)
+            if gen != x.gen || !x.streaming {
+                x.played = 0
+                x.heard = 0
+            }
+            x.gen = gen
+            x.streaming = true
+        }
+        eta.msg.CLOSE => {
+            if !x.clings { x.streaming = false }
+            out.push(x.status(mut r)?)
+        }
+        eta.msg.SET => {
+            let level = eta.proto.buffer_caps(t.get(b, eta.tag.BUFFER_MS), t.get(b, eta.tag.BUFFER_US))
+            if level.level != 0 { x.level = level.level }
+            out.push(if coin(mut r, 6) { error(x.epoch, eta.err.BAD_SETTING)? } else { x.caps(mut r)? })
+        }
+        eta.msg.UPDATE => {
+            let step = t.get(b, eta.tag.UPDATE_STEP)[0]
+            let say = eta.result.RECEIVING
+            match step {
+                eta.step.BEGIN => x.place = 0
+                eta.step.PIECE => x.place = std.num.max(x.place, std.bytes.load_u32_le(t.get(b, eta.tag.UPDATE_PLACE), 0) + data_in(b))
+                eta.step.KEEP => say = eta.result.KEPT
+                _ => say = if coin(mut r, 3) { eta.result.WRITTEN } else { eta.result.WRITING }
+            }
+            if coin(mut r, 40) { say = eta.result.REFUSED }
+            let m: Vec<u8> = Vec.filled(100, 0)
+            eta.proto.begin(mut m, eta.msg.UPDATE_STATE, x.epoch)?
+            eta.proto.add(mut m, eta.tag.UPDATE_RESULT, [say, r.below(13).to_u8()])?
+            if say == eta.result.RECEIVING { eta.proto.add_u32(mut m, eta.tag.UPDATE_PLACE, std.num.min(x.place, UPDATE_LEN))? }
+            out.push(m[..eta.proto.packet_len(m)].to_vec())
+            if say == eta.result.WRITTEN {
+                // it restarts as the new one, or not
+                x.on = false
+                x.back = now + (5 + r.below(10)) * 1000 * MS
+                if step == eta.step.SWITCH && coin(mut r, 2) {
+                    x.system = "ode-os"
+                    x.id[3] = x.id[3] ^ 1
+                } else if coin(mut r, 2) {
+                    x.version = "1.3.0"
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+const UPDATE_LEN: u32 = 20_000
+
+/// An update file. Nobody here checks its signature.
+priv fn update_file(system: str) -> Vec<u8> fails { eta.update.Refusal } {
+    let data = [(i * 31).to_u8() for i in 0u64..UPDATE_LEN.to_u64()]
+    let u = eta.update.Update { system: system.clone(), board: "pi4", version: "1.3.0", length: UPDATE_LEN, sha256: std.crypto.sha256(data), key_id: [0; 8] }
+    let f = u.write()?.to_vec()
+    f.append_cloned(data)
+    f
+}
+
+/// A line for the status socket.
+priv fn a_command(mut r: std.rand.Rng, rx: [Rx]) -> str {
+    let x = rx[r.below(rx.len())]
+    let y = rx[r.below(rx.len())]
+    let ids = "${std.enc.hex_str(x.id)},${std.enc.hex_str(y.id)}"
+    let ms = r.below(520)
+    match r.below(30) {
+        0 => "unpair"
+        1 => "cycle ${[125u64, 250, 500, 1000, 4000, 300, 0][r.below(7)]}"
+        2 => "rx buffer ${if coin(mut r, 2) { ["0.25", "0.5", "1.5", "2", "8"][r.below(5)].clone() } else { "$ms" }}"
+        3 => "rx usb ${["auto", "0.125", "1", "10", "3"][r.below(5)]}"
+        4 => "rx output ${["hw:0", "hw:0 hw:1", "", "a b c d e"][r.below(4)]}"
+        5 => "rx pair ${std.enc.hex_str(x.id)}"
+        6 => "group ${[x.name.clone(), std.enc.hex_str(x.id)[..1 + r.below(12)].clone()][r.below(2)]}"
+        7 | 8 => "group $ids"
+        9 => "group"
+        10 => "dsd ${["auto", "native", "dop", "pcm", "x"][r.below(5)]}"
+        11 => "dither ${["auto", "on", "off", ""][r.below(4)]}"
+        12 => "play feed ${["off", "4.5 700 280", "3 1000 200", "1"][r.below(4)]}"
+        13 => "sender ${["normal", "priority", "standby", "other"][r.below(4)]}"
+        14 | 15 => "sender normal"
+        16 => "autoswitch ${["on", "off", "?"][r.below(3)]}"
+        17 | 18 => "ahead on"
+        19 => "ahead ${["on", "off"][r.below(2)]}"
+        20 | 21 => "interface ${["auto", "eth7", "wlx3", "eth8", "none"][r.below(5)]}"
+        22 => "rx update /update"
+        23 => "rx update-check /update"
+        24 => "rx switch ${["ode-os", "beta-os", ""][r.below(3)]}"
+        25 => "rx update /nothing"
+        26 => "status"
+        27 => "peers"
+        28 => "group ${std.enc.hex_str(x.id)},${y.name},${x.name}"
+        _ => ["pair x", "", "rx", "nonsense é", "interfaces"][r.below(5)].clone()
+    }
+}
+
+/// Events, for people.
+priv fn shown(b: [u8], brief: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at + 5 <= b.len() {
+        let n = std.bytes.load_u32_le(b, at + 1).to_u64()
+        let v = b[at + 5..at + 5 + n]
+        out.push_byte(b[at])
+        out.push_byte(' ')
+        if b[at] is 'J' | 'j' | 'i' && brief {
+            out.push_str("...")
+        } else if b[at] == 'P' {
+            let end = if brief { std.num.min(n, 120) } else { n }
+            out.push_str("${std.enc.hex_str(v[..end])} ($n)")
+        } else {
+            out.push_str(v.to_vec().into_str_lossy())
+        }
+        out.push_byte('\n')
+        at += 5 + n
+    }
+    out.into_str_lossy()
+}
+
+/// The first event that isn't the same, from where it differs.
+priv fn difference(ours: [u8], theirs: [u8]) -> str {
+    let at: u64 = 0
+    while at + 5 <= std.num.min(ours.len(), theirs.len()) {
+        let end = at + 5 + std.bytes.load_u32_le(ours, at + 1).to_u64()
+        if end > theirs.len() || !ours[at..end].eq(theirs[at..end]) { break }
+        at = end
+    }
+    let one = shown(ours[at..], false)
+    let two = shown(theirs[at..], false)
+    let i: u64 = 0
+    while i < std.num.min(one.len(), two.len()) && one.byte(i) == two.byte(i) { i += 1 }
+    let from = one.floor_char_boundary(i.saturating_sub(120))
+    "ours:   ${one[from..one.floor_char_boundary(std.num.min(one.len(), i + 1500))]}\ntheirs: ${two[from..two.floor_char_boundary(std.num.min(two.len(), i + 1500))]}"
+}
+
+/// C's events, with '?' in its log for what isn't UTF-8, a letter cut in half too: a `str` of ours can't hold that.
+priv fn as_ours(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at + 5 <= b.len() {
+        let n = std.bytes.load_u32_le(b, at + 1).to_u64()
+        let v = b[at + 5..at + 5 + n]
+        if b[at] == 'L' { put_event(mut out, 'L', [std.bytes.of_str(send.text.cut(v, n + 1)).view_of()]) } else { put_event(mut out, b[at], [v]) }
+        at += 5 + n
+    }
+    out
+}
+
+/// Both senders.
+priv struct Pair {
+    ours: std.bytes.Bytes
+    theirs: Vec<u8>
+    /// The last events, for a report.
+    last: str
+}
+
+/// What each did since the last look: the same?
+priv fn Pair.same(mut p: Pair, w: std.sync.Shared<std.sync.Mutex<World>>) -> bool needs { C } {
+    p.ours = w.with_mutex { x =>
+        x.flush()
+        std.mem.replace(mut x.ev, std.bytes.Bytes.new())
+    }
+    let n = C.events(mut p.theirs).to_u64()
+    if n > p.theirs.len() {
+        p.theirs = Vec.filled(2 * n, 0)
+        n = C.events(mut p.theirs).to_u64()
+    }
+    if p.ours.view_of().eq(p.theirs[..n]) || p.ours.view_of().eq(as_ours(p.theirs[..n]).view_of()) { return true }
+    p.theirs.truncate(n)
+    false
+}
+
+/// How far the worlds got: all of it must have been reached.
+priv struct Tally {
+    turns: u64
+    audio: u64
+    opens: u64
+    groups: u64
+    ahead: u64
+    lines: Map<str, u64>
+    ended: u64
+}
+
+/// The files both find at the start.
+priv fn saved(mut r: std.rand.Rng, rx: [Rx]) -> Vec<(str, str)> {
+    let l: Vec<(str, str)> = []
+    let ids = std.bytes.Bytes.new()
+    for x in rx { if coin(mut r, 2) { ids.push_bytes(x.id) } }
+    let all: [(str, str); 13] = [
+        ("ahead", if coin(mut r, 3) { "off\n" } else { "on\n" }), ("cycle_us", ["250\n", "1000", "126\n", "x"][r.below(4)].clone())
+        ("on_wifi", ["0\n", "1\n", "-1\n", "x"][r.below(4)].clone()), ("sender_mode", ["priority\n", "standby\n", "normal\n", "z\n"][r.below(4)].clone())
+        ("auto_switch", ["on\n", "off\n"][r.below(2)].clone()), ("dsd", ["pcm\n", "dop\n", "native\n"][r.below(3)].clone())
+        ("dither", ["on\n", "off\n", "auto"][r.below(3)].clone()), ("crossfeed", ["4.5 700 280\n", "off\n", "3 650 200\nmore", "99"][r.below(4)].clone())
+        ("group", if coin(mut r, 5) { "a,b,c,d,e,f,g,h,i\n" } else { "${rx[0].name},${std.enc.hex_str(rx[1].id)}\n" }), ("interface", ["eth7\neth8\n", "eth7\nauto\n", "auto\nwlx3\n", "eth7", "eth7\nnone\n"][r.below(5)].clone())
+        ("known", ids.clone().into_str_lossy()), ("taken_out", ""), ("album_queue", "off\n")
+    ]
+    for f in all {
+        // ids aren't text: those come through as bytes below
+        if f.0 != "known" && coin(mut r, 5) { l.push((f.0.clone(), f.1.clone())) }
+    }
+    l
+}
+
+priv fn arguments(mut r: std.rand.Rng, rx: [Rx]) -> Vec<str> {
+    let a: Vec<str> = ["--iface", ["eth7", "eth7", "eth7", "wlx3", "auto"][r.below(5)].clone()]
+    match r.below(5) {
+        0 => {
+            a.append_cloned(["--format", ["S16_LE", "S24_3LE", "S24_LE", "S32_LE"][r.below(4)].clone(), "--rate", ["44100", "48000", "96000"][r.below(3)].clone()])
+        }
+        1 => a.push("--driver")
+        2 => {
+            a.append_cloned(["--file", "song.wav"])
+            if coin(mut r, 2) { a.append_cloned(["--format", ["S16_LE", "S24_3LE", "S32_LE"][r.below(3)].clone(), "--rate", ["44100", "48000"][r.below(2)].clone()]) }
+        }
+        _ => a.push("--player")
+    }
+    if coin(mut r, 4) { a.push("--udp") }
+    if coin(mut r, 6) { a.append_cloned(["--seconds", ["2", "0.5", "1e1"][r.below(3)].clone()]) }
+    if coin(mut r, 8) { a.append_cloned(["--max-packet", ["1400", "9000", "300"][r.below(3)].clone()]) }
+    if coin(mut r, 3) { a.append_cloned(["--cycle", ["250", "4000", "4000", "125"][r.below(4)].clone()]) }
+    if coin(mut r, 6) { a.append_cloned(["--receivers", "${rx[1].name},${std.enc.hex_str(rx[0].id)}"]) }
+    if coin(mut r, 8) { a.append_cloned(["--testsignal", "0x7"]) }
+    a
+}
+
+/// The status socket's side, seen by both.
+priv layer Watched(w: view std.sync.Shared<std.sync.Mutex<World>>): send.session.Board needs { send.session.Board } {
+    fn publish(status: [u8], peers: [u8], interfaces: [u8]) {
+        w.with_mutex { x =>
+            x.did('J', [status])
+            x.did('j', [peers])
+            x.did('i', [interfaces])
+        }
+        send.session.Board.publish(status, peers, interfaces)
+    }
+    ..
+}
+
+priv fn put_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+/// Our reply to a line on the status socket. `update`: where the update file is.
+priv fn reply(serve: send.socket.Serve, cmd: str, ifs: [send.net.Interface], update: str) -> str needs { std.sys.Fs, send.os.Libc, send.os.Files } {
+    if cmd.starts_with("rx update") { return serve.reply(cmd.replace("/update", update), .None) }
+    provide { std.sys.MemFs } {
+        for i in ifs {
+            let dir = "/sys/class/net/${i.name}"
+            let made = try {
+                put_file("$dir/device/x", "")?
+                put_file("$dir/type", "1\n")?
+                put_file("$dir/carrier", "${bit(i.link)}\n")?
+                put_file("$dir/mtu", "${i.mtu}\n")?
+                if i.wifi { put_file("$dir/wireless/x", "")? }
+            }
+            assert made.is_ok()
+        }
+        serve.reply(cmd, .None)
+    }
+}
+
+/// It waits for a network, and looks again in a second.
+const WAITS: u8 = 99
+
+priv fn begun(args: [str], move song: Vec<u8>, files: [(str, str)], me: ([u8; 16], u16, u16), now: u64) -> send.session.Sender
+    needs { send.session.World, send.session.Device, send.session.Player, send.session.Board } fails { send.session.Quit } {
+    let o = send.options.parse(args) catch {
+        send.options.Refused { text } => {
+            send.session.World.line(text.trim())
+            fail send.session.Quit { code: 2 }
+        }
+    }
+    // main.blood reads it, and says why it can't
+    if o.file is .Some(path) && path != "song.wav" { fail send.session.Quit { code: 1 } }
+    provide { std.sys.MemFs } {
+        for f in files { assert (try put_file("/state/eta/${f.0}", f.1)).is_ok() }
+        let s = send.start.sender(o, move song, me.0, me.1, me.2)?
+        match send.start.interface("/state/eta", mut s) {
+            .Some(true) => {}
+            .Some(false) => fail send.session.Quit { code: 1 }
+            .None => fail send.session.Quit { code: WAITS }
+        }
+        s.wifi = send.session.World.is_wifi(s.cfg.iface)
+        send.start.settings("/state/eta", mut s, o.cycle_us)
+        send.start.begin("/state/eta", mut s, o, now)?
+        send.start.ready(mut s, o.seconds, now)
+        s
+    }
+}
+
+/// No format it doesn't know: 2.8.1 logs those as "?@44100", and [[eta.format.Cap]] leaves them out.
+priv fn formats_known(b: [u8]) -> bool {
+    let at: u64 = 8
+    while at + 2 <= b.len() {
+        let end = std.num.min(at + 2 + b[at + 1].to_u64(), b.len())
+        if b[at] == eta.tag.FORMATS {
+            for i in at + 2..end {
+                if (i - at - 2) % 5 == 0 && !(b[i] is 1 | 2 | 3 | 4 | 0x10 | 0x11) { return false }
+            }
+        }
+        at = end
+    }
+    true
+}
+
+/// Both run; what differed first. `me`: DEVICE_ID, epoch, first generation.
+priv fn live(mut r: std.rand.Rng, start: u64, turns: u64, args: [str], move song: Vec<u8>, files: [(str, str)], me: ([u8; 16], u16, u16), steady: bool, mut rx: Vec<Rx>
+    , w: std.sync.Shared<std.sync.Mutex<World>>, serve: send.socket.Serve, update: str, mut tally: Tally) -> Option<str>
+    needs { C, send.session.World, send.session.Device, send.session.Player, send.session.Board, std.sys.Fs, send.os.Libc, send.os.Files } fails { eta.proto.Bad } {
+    let now = start
+    let code: Option<u8> = .None
+    let made: Option<send.session.Sender> = .None
+    // C reads the device's rate before anything else
+    match (try begun(args, move song, files, me, now)) { .Ok(s) => made = .Some(s), .Err(q) => code = .Some(q.code) }
+    let p = Pair { ours: std.bytes.Bytes.new(), theirs: Vec.filled(65536, 0), last: "" }
+    let c = C.run(now)
+    if !p.same(w) { return .Some("start\n${difference(p.ours, p.theirs)}") }
+    tally.heard(p.ours)
+    if c != (if code is .Some(k) && k != WAITS { k.to_i32() } else { -1 }) { return .Some("start: C ends with $c") }
+    let .Some(s) = made else { return .None }
+    let mail: Vec<Mail> = []
+    let packet: Vec<u8> = Vec.filled(eta.proto.MAX_PACKET, 0)
+    let deadline = now
+    let idle = false
+    let loss = if steady { 0u64 } else { [0u64, 0, 5, 20, 100][r.below(5)] }
+    let quiet = false
+    // how seldom something happens to them: in calm worlds music gets to play
+    let calm = if steady { 60u64 } else { [1u64, 4, 20][r.below(3)] }
+    // in some, time runs in leaps: what takes a minute happens too
+    let leaps = if !steady && coin(mut r, 4) { 40u64 } else { 400 * calm }
+    for turn in 0..turns {
+        if C.wake() + 50_000 != deadline { return .Some("turn $turn: C wakes at ${C.wake() + 50_000}, we at $deadline\n${p.last}") }
+        let late = if coin(mut r, leaps) { r.below(4000) * MS } else if coin(mut r, 60) { r.below(9000) * 1000 } else { r.below(20_000) }
+        now = std.num.max(now, if idle { deadline - 50_000 } else { deadline } + late)
+        // what happens to both
+        if turn == 200 || coin(mut r, 150 * calm) {
+            let phys = [eta.format.Phys.S16, .S24Packed, .S24, .S32, .Dsd32][r.below(5)]
+            let rate = if phys == .Dsd32 { 88_200 } else if coin(mut r, 40) { r.next().to_u32() / 256 + 4 } else if coin(mut r, 30) { ODD_RATES[r.below(5)] } else { RATES[r.below(5)] }
+            let frames = if coin(mut r, 3) { r.below(3000).to_u32() } else { 3_000_000 }
+            let want = turn == 200 || !coin(mut r, 4)
+            let can = (r.next() & 0xFF).to_u32()
+            C.player(bit(want), phys_code(phys), rate, frames, can)
+            w.with_mutex { x => x.set_player(want, phys, rate, frames, can) }
+        }
+        if turn == 0 || coin(mut r, 400 * calm) {
+            quiet = coin(mut r, 3)
+            let phys = [eta.format.Phys.S16, .S24Packed, .S32][r.below(3)]
+            let d = send.session.DeviceFormat { rate: if coin(mut r, 30) { ODD_RATES[r.below(5)] } else { RATES[r.below(4)] }, phys, known: !coin(mut r, 5), running: !coin(mut r, 3) }
+            C.device(d.rate, phys_code(d.phys), bit(d.known), bit(d.running), bit(quiet))
+            w.with_mutex { x =>
+                x.drv = d
+                x.quiet = quiet
+            }
+        }
+        if coin(mut r, 1500) {
+            quiet = !quiet
+            let d = w.with_mutex { x =>
+                x.quiet = quiet
+                x.drv
+            }
+            C.device(d.rate, phys_code(d.phys), bit(d.known), bit(d.running), bit(quiet))
+        }
+        if coin(mut r, 5000 * calm) {
+            let e = if coin(mut r, 2) { 100 } else { 19 }
+            let on_recv = if coin(mut r, 3) { e } else { 0 }
+            let on_send = if coin(mut r, 2) { e } else { 0 }
+            C.net_error(on_recv, on_send)
+            w.with_mutex { x =>
+                x.recv_error = on_recv
+                x.send_error = on_send
+            }
+        }
+        let grows = steady && coin(mut r, 3000)
+        if grows || coin(mut r, 120 * calm) {
+            let cmd = if grows { "rx buffer ${50 + r.below(100)}" } else { a_command(mut r, rx) }
+            let file = if cmd.contains("/update") { std.sys.Fs.read(update) catch { std.sys.IoError { .. } => [] } } else { [] }
+            let theirs: Vec<u8> = Vec.filled(65536, 0)
+            let n = C.ask(cmd, file, mut theirs).to_u64()
+            let ours = reply(serve, cmd, send.session.World.interfaces(), update)
+            if !std.bytes.of_str(ours).view_of().eq(theirs[..n]) { return .Some("turn $turn: $cmd\nours:   $ours\ntheirs: ${theirs[..n].to_vec().into_str_lossy()}") }
+        }
+        if coin(mut r, turns * 2) {
+            C.stop()
+            s.stop = true
+        }
+        if coin(mut r, 3000 * calm) {
+            let k = r.below(rx.len())
+            rx[k].on = !rx[k].on
+            rx[k].streaming = false
+            if coin(mut r, 2) { rx[k].epoch = r.next().to_u16() }
+        }
+        if coin(mut r, 3000) {
+            // its DAC slips, out of sync with the others
+            let k = r.below(rx.len())
+            rx[k].off = if rx[k].off == 0 { 4_000_000 } else { 0 }
+        }
+        if coin(mut r, 1000 * calm) {
+            // it ends the stream; or it is at another address now
+            let k = r.below(rx.len())
+            if coin(mut r, 2) { rx[k].streaming = false } else { rx[k].addr = elsewhere(rx[k].addr) }
+        }
+        for i in 0..rx.len() {
+            if rx[i].back != 0 && now > rx[i].back {
+                rx[i].back = 0
+                rx[i].on = true
+                rx[i].streaming = false
+                rx[i].epoch = rx[i].epoch.wrapping_add(1)
+            }
+            if rx[i].on && coin(mut r, if rx[i].streaming { 30 } else { 400 }) { mail.push(.{ at: now, from: rx[i].addr, b: rx[i].status(mut r)? }) }
+        }
+        if coin(mut r, 2000) {
+            // anything
+            mail.push(.{ at: now, from: rx[r.below(rx.len())].addr, b: [(r.next() & 0xFF).to_u8() for _ in 0u64..r.below(80)] })
+        }
+        let due: u64 = 0
+        while due < mail.len() && mail[due].at > now { due += 1 }
+        if due < mail.len() {
+            let m = mail.remove(due) ?? Mail { at: 0, from: send.net.NOBODY, b: [] }
+            if !m.b.is_empty() {
+                C.packet(addr_bytes(m.from), m.b)
+                w.with_mutex { x =>
+                    x.from = m.from
+                    x.pkt = m.b.clone()
+                }
+            }
+        }
+        // both take their turn
+        deadline = s.catch_up(deadline, now)
+        match (try s.turn(mut packet, now)) {
+            .Ok(t) => {
+                deadline += t.after
+                idle = t.idle
+            }
+            .Err(q) => code = .Some(q.code)
+        }
+        let theirs = C.run(now)
+        tally.turns += 1
+        if !p.same(w) { return .Some("turn $turn playing=${s.playing} pfmt=${phys_code(s.pfmt)} fmt=${s.cfg.fmt.code()} rate=${s.cfg.rate} bpf=${s.bpf} feed=${s.shape.cross.feed} dither=${s.shape.dither} file=${s.cfg.file} driver=${s.cfg.driver}\n${p.last}${difference(p.ours, p.theirs)}") }
+        if theirs != (if code is .Some(k) { k.to_i32() } else { -1 }) { return .Some("turn $turn: C ends with $theirs") }
+        p.last = "${if p.last.len() > 2500 { "" } else { p.last.clone() }}${if p.ours.is_empty() { "" } else { shown(p.ours, true) }}"
+        let ev = p.ours.view_of()
+        if code.is_some() {
+            tally.heard(ev)
+            tally.ended += 1
+            return .None
+        }
+        // what the receivers make of it
+        let at: u64 = 0
+        while at + 5 <= ev.len() {
+            let n = std.bytes.load_u32_le(ev, at + 1).to_u64()
+            let v = ev[at + 5..at + 5 + n]
+            if ev[at] == 'L' { tally.said(v) }
+            if ev[at] == 'P' {
+                let k: u64 = if v[0] == 0 { 7 } else { 23 }
+                tally.sent(v[k..], s)
+                for i in 0..rx.len() {
+                    let to = addr_bytes(rx[i].addr)
+                    // the UDP port isn't part of who it is
+                    let all = v[1] == 0xFF
+                    if !rx[i].on || (!all && !v[..k - (if k == 23 { 2 } else { 0 })].eq(to[..k - (if k == 23 { 2 } else { 0 })])) { continue }
+                    if loss != 0 && r.below(1000) < loss { continue }
+                    for b in rx[i].answer(mut r, v[k..], now)? {
+                        let m = Mail { at: now + r.below(3) * MS, from: rx[i].addr, b: b.clone() }
+                        if !steady && coin(mut r, 100) && m.b.len() > 0 {
+                            let j = r.below(m.b.len())
+                            m.b[j] = m.b[j] ^ [1u8, 2, 4, 8, 16, 32, 64, 128][r.below(8)]
+                            if !formats_known(m.b) { m.b = b.clone() }
+                        }
+                        if coin(mut r, 100) { mail.push(.{ at: m.at + MS, from: m.from, b: m.b.clone() }) }
+                        if loss == 0 || r.below(1000) >= loss { mail.push(m) }
+                    }
+                }
+            }
+            at += 5 + n
+        }
+        if mail.len() > 200 { mail.clear() }
+    }
+    .None
+}
+
+priv fn Tally.sent(mut t: Tally, b: [u8], s: send.session.Sender) {
+    match (try eta.proto.kind_of(b)) {
+        .Ok(eta.msg.AUDIO) => {
+            t.audio += 1
+            if s.songs.on && !s.songs.over { t.ahead += 1 }
+            if s.g.len() > 1 { t.groups += 1 }
+        }
+        .Ok(eta.msg.OPEN) => t.opens += 1
+        _ => {}
+    }
+}
+
+/// The log lines among these events.
+priv fn Tally.heard(mut t: Tally, ev: [u8]) {
+    let at: u64 = 0
+    while at + 5 <= ev.len() {
+        let n = std.bytes.load_u32_le(ev, at + 1).to_u64()
+        if ev[at] == 'L' { t.said(ev[at + 5..at + 5 + n]) }
+        at += 5 + n
+    }
+}
+
+/// Log lines, by their words without numbers and names.
+priv fn Tally.said(mut t: Tally, b: [u8]) {
+    for l in b.to_vec().into_str_lossy().lines() {
+        let key = ""
+        for word in l.split(" ") {
+            let plain = true
+            for i in 0..word.len() { plain = plain && (word.byte(i) >= 'a' && word.byte(i) <= 'z' || word.byte(i) == '-' || word.byte(i) == ':') }
+            if plain { key.push(" $word") }
+        }
+        let n = t.lines.lookup(key) ?? 0
+        t.lines.insert(key, n + 1)
+    }
+}
+
+/// For `--file`: a WAV, or something like it.
+priv fn a_file(mut r: std.rand.Rng) -> Vec<u8> {
+    let bits = [16u16, 24, 32][r.below(3)]
+    let b = eta.decode.make.wav([44_100u32, 48_000, 96_000][r.below(3)], bits, noise(mut r, r.below(60_000)))
+    if coin(mut r, 3) {
+        // extensible, as most with 24 bits are: the sub-format tells what it is
+        let v = std.bytes.Bytes.new()
+        v.push_bytes(b[..16])
+        v.push_u32_le(40)
+        v.push_u16_le(0xFFFE)
+        v.push_bytes(b[22..36])
+        v.push_bytes([22, 0, bits.to_u8(), 0, 3, 0, 0, 0, if coin(mut r, 6) { 3 } else { 1 }, 0])
+        v.push_bytes(noise(mut r, 14))
+        v.push_bytes(b[36..])
+        b = v.into_vec()
+    }
+    if coin(mut r, 3) {
+        // another chunk before the sound, or behind it
+        let n = r.below(30)
+        let extra = std.bytes.Bytes.new()
+        extra.push_str("LIST")
+        extra.push_u32_le(n.to_u32())
+        extra.push_bytes(noise(mut r, n + n % 2))
+        let at = if coin(mut r, 2) { 12 } else { b.len() }
+        let v = std.bytes.Bytes.new()
+        v.push_bytes(b[..at])
+        v.push_bytes(extra)
+        v.push_bytes(b[at..])
+        b = v.into_vec()
+    }
+    if coin(mut r, 6) { b.truncate(1 + r.below(b.len())) }
+    if coin(mut r, 8) && b.len() > 44 && b[36] == 'd' {
+        // a stream's: it doesn't know how long it is
+        std.bytes.store_u32_le_slice(mut b, 40, if coin(mut r, 2) { 0 } else { 0xFFFF_FFFF })
+    }
+    if coin(mut r, 4) {
+        // not in its rate: 0 Hz is refused here, and no song has that
+        let i = r.below(std.num.min(b.len(), 80))
+        if i < 24 || i > 27 { b[i] = (r.next() & 0xFF).to_u8() }
+    }
+    b
+}
+
+/// What somebody could type.
+priv fn odd_arguments(mut r: std.rand.Rng, rx: [Rx]) -> Vec<str> {
+    let numbers = ["250", "48000", "0", "-1", " 500", "+4000", "64", "63", "8960", "8961", "99999999999999999999999", "0x10", "010", "1e3", "2.5", "", "x", "7é"]
+    let a = arguments(mut r, rx)
+    for _ in 0u64..1 + r.below(3) {
+        let n = numbers[r.below(numbers.len())].clone()
+        let what = ["format", "rate", "cycle", "max-packet", "seconds", "testsignal", "receivers", "status-socket", "device-id-file", "iface"][r.below(10)]
+        match r.below(12) {
+            0 => { if !a.is_empty() { let _ = (try a.swap_remove(r.below(a.len()))).is_ok() } }
+            1 => a.push(["--", "-", "eth7", "-x", "-iface", "--nonsense", "--nonsense=1", "--list-outputs", "é"][r.below(9)].clone())
+            2 => a.push(["--dr", "--pl", "--ud", "--driver=1", "--player=", "--u"][r.below(6)].clone())
+            3 => a.push("--${what[..1 + r.below(what.len() - 1)]}=$n")
+            4 => a.append_cloned(["--format", ["S16_LE", "DSD_U32_BE", "DOP", "s16_le", ""][r.below(5)].clone()])
+            5 => a.push("--$what")
+            6 | 7 => a.push("--$what=$n")
+            _ => a.append_cloned(["--$what", n])
+        }
+    }
+    a
+}
+
+/// One world; what was different, if anything was. `odd`: who starts it types anything.
+priv fn world(seed: u64, turns: u64, odd: bool, update: str, mut tally: Tally) -> Option<str> needs { C, std.sys.Fs, send.os.Libc, send.os.Files } fails { eta.proto.Bad } {
+    let r = std.rand.seeded(seed)
+    let now = 1_000_000_000 + (r.next() >> 20)
+    let epoch = r.next().to_u16()
+    let gen = r.next().to_u16()
+    let id: [u8; 16] = [0x5E; 16]
+    let host: Option<[u8; 16]> = if coin(mut r, 4) { .None } else { .Some([7; 16]) }
+    let udp = false
+    let rx: Vec<Rx> = []
+    let probe = [Rx.new(mut r, 1, false), Rx.new(mut r, 2, false)]
+    // a group in which little goes wrong, so that it gets in sync, and out of it
+    let steady = !odd && coin(mut r, 8)
+    let args: Vec<str> = if odd {
+        odd_arguments(mut r, probe)
+    } else if steady {
+        ["--iface", "eth7", "--cycle", "4000", "--player"]
+    } else {
+        arguments(mut r, probe)
+    }
+    udp = args.contains("--udp")
+    for k in 0u64..2 + r.below(3) { rx.push(Rx.new(mut r, k, udp)) }
+    let files = saved(mut r, rx)
+    if steady {
+        files = [("group", "${std.enc.hex_str(rx[0].id)},${std.enc.hex_str(rx[1].id)}\n")]
+        for i in 0..rx.len() {
+            rx[i].formats = rx[0].formats.clone()
+            rx[i].on = true
+            rx[i].old = false
+            rx[i].dead = false
+            rx[i].clings = false
+            rx[i].loose = 1000
+            rx[i].steady = true
+            rx[i].level = 20_000
+        }
+    }
+    let w = std.sync.Shared.new_mutex(World.new())
+    let host_bytes: Vec<u8> = if host is .Some(h) { h[..].to_vec() } else { [] }
+    C.new(now, epoch, gen, id, host_bytes)
+    for f in files { C.file(f.0, f.1) }
+    let song: Vec<u8> = if args.contains("song.wav") { a_file(mut r) } else { [] }
+    if !song.is_empty() { C.file("song.wav", song) }
+    let ifs: Vec<send.net.Interface> = []
+    let opens: Vec<bool> = []
+    for name in ["eth7", "eth8", "wlx3"] {
+        ifs.push(.{ name: name.clone(), wifi: name == "wlx3", link: steady || !coin(mut r, 3), mtu: if coin(mut r, 3) { 9000 } else { 1500 } })
+        opens.push(steady || !coin(mut r, 8))
+    }
+    for i in 0..ifs.len() { C.iface(ifs[i].name, bit(ifs[i].wifi), bit(ifs[i].link), bit(opens[i]), ifs[i].mtu, i.to_u8()) }
+    let queue = true
+    for f in files { if f.0 == "album_queue" { queue = false } }
+    w.with_mutex { x =>
+        x.queue = queue
+        x.host = host
+        x.ifs = ifs.clone()
+        x.opens = opens.clone()
+    }
+    let line = std.bytes.Bytes.new()
+    for a in args {
+        line.push_str(a)
+        line.push_byte(0)
+    }
+    C.start(line)
+    let board = std.sync.Shared.new_mutex(send.socket.Board.new())
+    let player = std.sync.Shared.new_mutex(send.player.Player.new(true))
+    let serve = send.socket.Serve.new(-1, board.share(), player.share())
+    let report = provide { Fake(w), Songs(w), send.socket.Main(board), Watched(w) } {
+        try live(mut r, now, turns, args, move song, files, (id, epoch, gen), steady, mut rx, w, serve, update, mut tally)
+    }
+    serve.end()
+    board.release_mutex()
+    player.release_mutex_with { move p => p.end() }
+    w.release_mutex()
+    let why = match report { .Ok(o) => o, .Err(e) => fail e }
+    if why is .Some(x) { .Some("world $seed: ${std.text.join(args, " ")}\n$x") } else { .None }
+}
+
+/// More of them, or others, find what is rare: 15,500 have been the same.
+const WORLDS: u64 = 130
+
+@target(os: "linux")
+test "the whole sender: packets, log, files, status and time as 2.8.1's" {
+    let t = Tally { turns: 0, audio: 0, opens: 0, groups: 0, ahead: 0, lines: Map.new(), ended: 0 }
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("send")?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/update"
+        std.sys.Fs.write(path, update_file("beta-os")?)?
+        provide { C, send.os.Libc, send.os.Files } {
+            for seed in 0u64..WORLDS {
+                if world(seed, 8_000, false, path, mut t)? is .Some(why) {
+                    std.sys.Stdio.eprintln(why)
+                    assert false
+                }
+            }
+            // it was worth it
+            assert t.audio > 60_000 && t.opens > 500 && t.groups > 30_000 && t.ahead > 1_000 && t.ended > 40 && t.lines.len() > 130
+        }
+    }
+}
+
+@target(os: "linux")
+test "any command line: the same options, or the same words about it" {
+    let t = Tally { turns: 0, audio: 0, opens: 0, groups: 0, ahead: 0, lines: Map.new(), ended: 0 }
+    provide { std.sys.Host, C, send.os.Libc, send.os.Files } {
+        for seed in 0u64..5000 {
+            if world(seed, 3, true, "", mut t)? is .Some(why) {
+                std.sys.Stdio.eprintln(why)
+                assert false
+            }
+        }
+    }
+    // it started with some of them
+    assert t.turns > 2000
+}
+
+priv fn a_song(mut r: std.rand.Rng) -> Vec<u8> {
+    let n = if coin(mut r, 3) { r.below(300) } else { r.below(4000) }
+    let still = coin(mut r, 4)
+    [if still { 0 } else { (r.next() >> 9 & 0xFF).to_u8() } for _ in 0..n * 6]
+}
+
+/// The rest of the song from both, in pieces.
+priv fn same_sound(mut r: std.rand.Rng, mut u: send.up.Up, mut d: eta.decode.Decoder, last: bool) needs { Up } {
+    let ours: Vec<u8> = Vec.filled(6 * 5000, 0)
+    let theirs = ours.clone()
+    loop {
+        let n = 1 + r.below(if coin(mut r, 3) { 5000 } else { 700 })
+        let k = u.read(mut d, mut ours, n.to_u32(), last)
+        assert Up.read(mut theirs[..6 * n], bit(last)) == k
+        assert ours[..6 * k.to_u64()].eq(theirs[..6 * k.to_u64()])
+        assert u.rest() == Up.rest().to_u64()
+        if k < n.to_u32() { return }
+    }
+}
+
+@target(os: "linux")
+test "lossy songs at more times their rate: the same sound, song after song, and after a seek" {
+    let r = std.rand.seeded(31)
+    provide { Up } {
+        let u = send.up.Up.new()
+        for round in 0u64..300 {
+            let times = 2 + r.below(3).to_u32()
+            let dither = coin(mut r, 2)
+            // a new one each time: the noise begins anew only then
+            u = send.up.Up.new()
+            u.open(times, dither)
+            Up.open(times, bit(dither))
+            let songs = 1 + r.below(3)
+            for k in 0..songs {
+                let b = a_song(mut r)
+                let d = eta.decode.open(eta.decode.make.wav(44_100, 24, b))?
+                Up.song(b)
+                if coin(mut r, 3) {
+                    // also behind the end
+                    let to = r.below(b.len() / 6 * times.to_u64() + 100)
+                    let _ = d.seek(std.num.min(u.from(to), d.frames))
+                    u.at(to, mut d)
+                    Up.at(to)
+                }
+                same_sound(mut r, mut u, mut d, k + 1 == songs)
+                if d.close() is .Some(t) { t.join() }
+            }
+        }
+        for _ in 0u64..5000 {
+            let caps = some_formats(mut r)
+            let l = [eta.format.Cap { format: eta.proto.Format.from_code(caps[i]) ?? .S16, rate: std.bytes.load_u32_le(caps, i + 1) } for i in 0..caps.len() if i % 5 == 0]
+            let rate = [44_100u32, 48_000, 22_050, 32_000, 96_000, 1_411_200][r.below(6)]
+            assert send.up.rate(rate, l) == Up.rate(rate, caps)
+        }
+    }
+}
+
+@target(os: "linux")
+test "numbers as C's printf writes them" {
+    let r = std.rand.seeded(32)
+    let o: Vec<u8> = Vec.filled(400, 0)
+    provide { Up } {
+        for i in 0u64..200_000 {
+            let x = match i % 4 {
+                0 => r.below(100_000).to_f64() / 1000.0
+                1 => r.below(2_000_000).to_f64() / 16.0 - 60_000.0
+                2 => (r.range_f64(-12.0, 12.0) * 2.302585092994046).exp()
+                _ => r.range_f64(-1000.0, 1000.0)
+            }
+            let d = r.below(4).to_u8()
+            assert send.text.short(x) == std.text.from_utf8_slice(o[..Up.text(x, 0, 0, mut o).to_u64()])?
+            assert send.text.fixed(x, d) == std.text.from_utf8_slice(o[..Up.text(x, 1, d, mut o).to_u64()])?
+            assert send.text.signed(x, d) == std.text.from_utf8_slice(o[..Up.text(x, 2, d, mut o).to_u64()])?
+        }
+    }
+}
+
+priv fn first_other(a: [u8], b: [u8]) -> Option<u64> {
+    for i in 0..a.len() { if a[i] != b[i] { return .Some(i) } }
+    .None
+}
+
+priv fn noise(mut r: std.rand.Rng, n: u64) -> Vec<u8> { [(r.next() >> 11 & 0xFF).to_u8() for _ in 0..n] }
+
+/// Files of all kinds, short ones, and some that aren't what they say.
+priv fn music(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let r = std.rand.seeded(33)
+    let l: Vec<str> = []
+    let add = ["a.wav", "b.wav", "c.wav", "short.wav", "cd.wav", "d.wav", "e.aiff", "f.dsf", "g.dff", "h.dsf", "Café \"box\".wav", "empty.wav", "no.wav", "missing.wav"]
+    for name in add {
+        let b: Vec<u8> = match name {
+            "a.wav" | "b.wav" => {
+                // lossy ones, as ETA Player on Windows marks them
+                let v = eta.decode.make.wav(44_100, 24, noise(mut r, 6 * 2999))
+                v.append_cloned(b"lssy\0\0\0\0")
+                v
+            }
+            "c.wav" => eta.decode.make.wav(44_100, 24, noise(mut r, 6 * 3500))
+            "short.wav" => {
+                let v = eta.decode.make.wav(44_100, 24, noise(mut r, 6 * 40))
+                v.append_cloned(b"lssy\0\0\0\0")
+                v
+            }
+            "cd.wav" => eta.decode.make.wav(44_100, 16, noise(mut r, 4 * 4000))
+            "d.wav" => eta.decode.make.wav(96_000, 24, noise(mut r, 6 * 5000))
+            "e.aiff" => eta.decode.make.aiff(44_100, 16, "", noise(mut r, 4 * 2500))
+            "f.dsf" => eta.decode.make.dsf(2_822_400, true, 4096, noise(mut r, 12_288), noise(mut r, 12_288))
+            "h.dsf" => eta.decode.make.dsf(5_644_800, false, 4096, noise(mut r, 20_480), noise(mut r, 20_480))
+            "g.dff" => eta.decode.make.dff(2_822_400, noise(mut r, 9000), noise(mut r, 9000))
+            "empty.wav" => []
+            "no.wav" => noise(mut r, 500)
+            "missing.wav" => {
+                l.push("$dir/$name")
+                continue
+            }
+            _ => eta.decode.make.wav(44_100, 16, noise(mut r, 4 * 1000))
+        }
+        std.sys.Fs.write("$dir/$name", b)?
+        l.push("$dir/$name")
+    }
+    l
+}
+
+priv fn a_play_command(mut r: std.rand.Rng, files: [str]) -> str {
+    match r.below(24) {
+        0 | 1 | 2 | 3 => {
+            let n = 1 + r.below(5)
+            let kind = r.below(4)
+            let s = "play files ${if coin(mut r, 3) { r.below(n + 1) } else { 0 }}"
+            for _ in 0..n {
+                // often one kind after the other, for the next one goes on without a gap
+                s.push("\t${files[match kind { 0 => r.below(4), 1 => 7 + r.below(3), _ => r.below(files.len()) }]}")
+            }
+            s
+        }
+        4 | 5 => "play seek ${r.below(100).to_f64() / 1000.0}"
+        6 => "play seek ${["-1", "9999", "x", "0", "1e300"][r.below(5)]}"
+        7 | 8 => "play next"
+        9 | 10 => "play prev"
+        11 | 12 => "play pause"
+        13 | 14 | 15 => "play resume"
+        16 | 17 => "play toggle"
+        18 => "play stop"
+        19 => "play album-queue ${["on", "off"][r.below(2)]}"
+        20 => ["play", "play files", "play files x\ta", "play files 5\ta", "play files -1\ta", "play files 0\t", "play files 0", "play nonsense"][r.below(8)].clone()
+        _ => "play seek ${r.below(40).to_f64() / 1000.0}"
+    }
+}
+
+@target(os: "linux")
+test "the player as player.c: what it plays, whatever is asked, live and ahead" {
+    let ours: Vec<u8> = Vec.filled(8 * 9000, 0)
+    let theirs = ours.clone()
+    let words: Vec<u8> = Vec.filled(4096, 0)
+    let r = std.rand.seeded(34)
+    let frames: u64 = 0
+    let ahead: u64 = 0
+    let ups: u64 = 0
+    let dsd: u64 = 0
+    provide { std.sys.Host, std.sys.Threads.Live, P, send.os.Libc, send.os.Files } {
+        let dir = std.test.TempDir.with_prefix("play")?
+        defer dir.close_quiet()
+        let files = music(dir.path())?
+        let loading: Vec<std.sys.Thread<()>> = Vec.new_linear<std.sys.Thread<()>>()
+        P.hear(1)
+        for round in 0u64..400 {
+            let p = std.sync.Shared.new_mutex(send.player.Player.new(true))
+            P.new()
+            let songs = false
+            let put: u64 = 0
+            let heard: u64 = 0
+            let said: Option<(eta.format.Phys, u32)> = .None
+            // what it said last, which is what it reads
+            let reads: eta.format.Phys = .S16
+            for step in 0u64..250 {
+                if step == 0 || coin(mut r, 12) {
+                    let cmd = if step == 0 { "play files 0\t${files[r.below(files.len())]}\t${files[r.below(files.len())]}" } else { a_play_command(mut r, files) }
+                    let n = P.command(cmd, mut words).to_u64()
+                    let say = p.with_mutex { x => x.command(cmd, .None) }
+                    assert std.bytes.of_str(say).view_of().eq(words[..n])
+                }
+                if !coin(mut r, 5) {
+                    P.load()
+                    send.player.round(p, mut loading)
+                }
+                let rate = 0u32
+                if !coin(mut r, 8) {
+                    let w = P.want(mut rate)
+                    said = p.with_mutex { x => x.want() }
+                    assert w == (if said is .Some(k) { 1 + phys_code(k.0).to_u32() } else { 0 })
+                    if said is .Some(k) {
+                        assert rate == k.1
+                        reads = k.0
+                    }
+                }
+                let lossy = p.with_mutex { x => x.lossy() }
+                assert P.lossy() == (lossy ?? 0)
+                if lossy is .Some(l) && !coin(mut r, 6) {
+                    let to = l * (1 + r.below(4)).to_u32()
+                    let dither = coin(mut r, 3)
+                    P.up(l, to, bit(dither))
+                    p.with_mutex { x => x.up(l, to, dither) }
+                    ups += 1
+                }
+                if said is .Some(k) && k.0 == .Dsd32 && coin(mut r, 3) {
+                    if coin(mut r, 2) {
+                        P.dop()
+                        p.with_mutex { x => x.dop() }
+                    } else {
+                        let phys = [eta.format.Phys.S24Packed, .S24, .S16][r.below(3)]
+                        let to = [44_100u32, 88_200, 176_400, 352_800, 48_000][r.below(5)]
+                        let dither = coin(mut r, 2)
+                        assert P.pcm(phys_code(phys), to, bit(dither)) == bit(p.with_mutex { x => x.pcm(phys, to, dither) })
+                    }
+                    dsd += 1
+                }
+                match r.below(60) {
+                    0 => {
+                        P.dsd_changed()
+                        p.with_mutex { x => x.dsd_changed() }
+                    }
+                    1 => { assert P.dsd_anew() == bit(p.with_mutex { x => x.dsd_anew() }) }
+                    2 => {
+                        P.unplayable()
+                        p.with_mutex { x => x.unplayable("no DAC takes it") }
+                    }
+                    3 | 4 => if !songs && said is .Some(k) {
+                        P.songs_begin(phys_code(k.0), k.1)
+                        p.with_mutex { x => x.songs_begin(k.0, k.1) }
+                        songs = true
+                        put = 0
+                        heard = 0
+                    }
+                    5 => if songs {
+                        P.songs_over(heard)
+                        p.with_mutex { x => x.songs_over(heard) }
+                        songs = false
+                    }
+                    _ => {}
+                }
+                let n = (if coin(mut r, 4) { r.below(9000) } else { r.below(600) }).to_u32()
+                let got = p.with_mutex { x => x.read(mut ours, n) }
+                assert P.read(mut theirs, n) == got
+                let at = first_other(ours[..got.to_u64() * reads.frame_bytes()], theirs)
+                if at is .Some(i) { std.sys.Stdio.eprintln("round $round step $step: $got of $n frames ${phys_code(reads)}, byte $i") }
+                assert at.is_none()
+                frames += got.to_u64()
+                if songs {
+                    put += got.to_u64()
+                    ahead += got.to_u64()
+                    if coin(mut r, 2) {
+                        heard += r.below(put - heard + 1)
+                        let unsure = coin(mut r, 9)
+                        P.songs_heard(heard, bit(unsure))
+                        p.with_mutex { x => x.songs_heard(heard, unsure) }
+                    }
+                }
+                let j = std.bytes.Bytes.new()
+                p.with_mutex { x => x.json(mut j) }
+                let len = P.json(mut words).to_u64()
+                if !j.view_of().eq(words[..len]) {
+                    std.sys.Stdio.eprintln("round $round step $step\n${j.view_of().to_vec().into_str_lossy()}\n${words[..len].to_vec().into_str_lossy()}")
+                    assert false
+                }
+                let flags = p.with_mutex { x => bit(x.take_started()) + 2 * bit(x.take_pressed()) + 4 * bit(x.songs_stop()) + 8 * bit(x.songs_jump()) }
+                assert P.flags() == flags
+                assert P.said_same() == 1
+            }
+            p.release_mutex_with { move x => x.end() }
+        }
+        P.hear(0)
+        loading.drain_with { move t => t.join() }
+        assert frames > 5_000_000 && ahead > 1_000_000 && ups > 400 && dsd > 600
+    }
+}
+
+/// 2.8.1's source_aloop.c on a made-up card. shim_send.c is libasound here: [[send.aloop.Alsa]] gets another that hears the same.
+extern service A {
+    fn side(n: u32) -> () = "s_a_side"
+    fn hear(there: u8, lost: u8, fails: u8, active: i64, format: i64, rate: i64, channels: i64) -> () = "s_a_hear"
+    fn play(frames: i64) -> () = "s_a_play"
+    fn log(side: u32, mut o: [u8]) -> u32 = "s_a_log"
+    fn c_open() -> i32 = "s_a_c_open"
+    fn c_format(mut o: [u32]) -> () = "s_a_c_format"
+    fn c_read(wire: u8, mut o: [u8], frames: u32, owed: u32) -> () = "s_a_c_read"
+    fn c_set_ppb(ppb: i64) -> () = "s_a_c_set_ppb"
+    fn c_stats(mut o: [f64]) -> () = "s_a_c_stats"
+}
+
+/// How much of what both cards were asked is the same: the whole of it, or it is printed.
+priv fn same_asked(mut a: Vec<u8>, mut b: Vec<u8>) -> u64 needs { A, std.sys.Stdio } {
+    let (n, m) = (A.log(0, mut a).to_u64(), A.log(1, mut b).to_u64())
+    if a[..n] != b[..m] { std.sys.Stdio.eprintln("C:\n${send.text.cut(a[..n], n + 1)}\nours:\n${send.text.cut(b[..m], m + 1)}") }
+    assert a[..n] == b[..m]
+    n
+}
+
+/// It said the same.
+priv fn same_said(w: std.sync.Shared<std.sync.Mutex<World>>, mut a: Vec<u8>) needs { A } {
+    let n = A.log(2, mut a).to_u64()
+    assert w.with_mutex { x => std.mem.take(mut x.log) }.view_of() == a[..n]
+}
+
+@target(os: "linux")
+test "the ETA loopback card as source_aloop.c: what it is asked, and every sample, on a made-up card" {
+    let r = std.rand.seeded(35)
+    let c = std.sync.Shared.new_mutex(send.aloop.Cable.new())
+    defer c.release_mutex()
+    let w = std.sync.Shared.new_mutex(World.new())
+    defer w.release_mutex()
+    let shape = eta.feed.Shape.new()
+    let (a, b): (Vec<u8>, Vec<u8>) = (Vec.filled(1 << 16, 0), Vec.filled(1 << 16, 0))
+    let (ours, theirs): (Vec<u8>, Vec<u8>) = (Vec.filled(17_000 * 8, 0), Vec.filled(17_000 * 8, 0))
+    provide { std.sys.Host, A, send.aloop.Alsa, Fake(w) } {
+        provide { send.aloop.Main(c) } {
+            // not there, then another card by that name, then ours
+            for i in 0u64..4 {
+                A.hear(bit(i > 1), bit(i == 2), 0, 0, 2, 44_100, 2)
+                let theirs_opens = A.c_open() == 0
+                A.side(1)
+                assert theirs_opens == c.with_mutex { x => x.open() }
+                same_said(w, mut a)
+                let _ = same_asked(mut a, mut b)
+            }
+            let (heard, asked): (u64, u64) = (0, 0)
+            let (rate, frames): (u32, u32) = (48_000, 48)
+            let (active, format, channels): (i64, i64, i64) = (0, 10, 2)
+            let fails: u8 = 0
+            for step in 0u64..200_000 {
+                if coin(mut r, 400) {
+                    rate = [44_100u32, 48_000, 96_000, 192_000, 384_000][r.below(5)]
+                    format = [2i64, 32, 6, 10, 14, 3][r.below(6)]
+                    active = bit(!coin(mut r, 4)).to_i64()
+                    channels = if coin(mut r, 8) { 6 } else { 2 }
+                    fails = if coin(mut r, 3) { (1 + r.below(3)).to_u8() } else { 0 }
+                    frames = rate / [250u32, 1000, 2000, 8000][r.below(4)]
+                }
+                if step % 50 == 0 { A.hear(1, 0, fails, active, format, if coin(mut r, 900) { -1 } else { rate.to_i64() }, channels) }
+                // it comes in steps
+                if active == 1 && step % 10 == 0 { A.play(frames.to_i64() * 10 + r.below(3).to_i64() - 1) }
+                if coin(mut r, 700) { A.play([-32i64, -19, frames.to_i64() * 500][r.below(3)]) }
+                if coin(mut r, 3) {
+                    let o = [0u32; 4]
+                    A.c_format(mut o)
+                    A.side(1)
+                    let f = send.session.Device.format()
+                    assert (f.rate, phys_code(f.phys).to_u32(), bit(f.known).to_u32(), bit(f.running).to_u32()) == (o[0], o[1], o[2], o[3])
+                }
+                let f = [eta.proto.Format.S16, .S24Packed, .S24, .S32][r.below(4)]
+                let n = if coin(mut r, 300) { 16_500 } else { frames }
+                let owed = if coin(mut r, 9) { r.below(4000).to_u32() } else { 0 }
+                A.c_read(f.code(), mut theirs, n, owed)
+                A.side(1)
+                send.session.Device.read(f, mut shape, mut ours, n, owed)
+                let size = n.to_u64() * f.frame_bytes()
+                assert ours[..size] == theirs[..size]
+                for x in ours[..size] { heard += bit(x != 0).to_u64() }
+                if coin(mut r, 4) {
+                    let ppb = r.below(400_000).to_i64() - 200_000
+                    A.c_set_ppb(ppb)
+                    send.session.Device.set_ppb(ppb)
+                }
+                let s = [0.0f64; 3]
+                A.c_stats(mut s)
+                let ds = send.session.Device.stats()
+                assert (ds.silent.to_f64(), ds.resyncs.to_f64(), ds.level_ms) == (s[0], s[1], s[2])
+                asked += same_asked(mut a, mut b)
+                same_said(w, mut a)
+            }
+            assert heard > 1_000_000 && asked > 1_000_000
+        }
+    }
+}

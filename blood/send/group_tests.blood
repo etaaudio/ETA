@@ -1,0 +1,9 @@
+/// What only odd files and receivers bring about.
+namespace send.session
+
+test "a lap has frames at any rate, so catching up with the clock ends" {
+    assert lap_frames(1) == 1 && lap_frames(3) == 1
+    assert lap_frames(44_100) == 11_025 && lap_frames(384_000) == 96_000
+    // 2.8.1 wraps from here on, first to no frames at all
+    assert lap_frames(17_179_870) == 4_294_967 && lap_frames(std.u32.MAX) == 1_073_741_823
+}

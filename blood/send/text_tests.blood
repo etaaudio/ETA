@@ -1,0 +1,20 @@
+namespace send.text_tests
+
+priv fn quoted(s: [u8], cap: u64) -> str {
+    let o = std.bytes.Bytes.new()
+    send.text.quote(mut o, cap, s)
+    o.into_str_lossy()
+}
+
+test "a name with an é, whole and cut in half" {
+    let name = std.bytes.of_str("Café box")
+    assert send.text.cut(name, 64) == "Café box"
+    assert send.text.cut(name, 6) == "Café"
+    // the é's first byte alone
+    assert send.text.cut(name, 5) == "Caf?"
+    assert quoted(name, 64) == "\"Café box\""
+    assert quoted(name[..4], 64) == "\"Caf?\""
+    assert quoted(name[4..], 64) == "\"? box\""
+    assert send.text.cut(b"Pi\0rest", 64) == "Pi"
+    assert quoted(b"a\"b\\c\x01", 64) == "\"a\\\"b\\\\c?\""
+}

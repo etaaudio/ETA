@@ -1,0 +1,110 @@
+/// The `play` commands of the status socket.
+namespace send.player
+
+const OK: str = "{\"ok\":true}"
+
+priv fn refused(why: str) -> str { "{\"ok\":false,\"error\":\"$why\"}" }
+
+pub fn Player.clear(mut p: Player) {
+    while (try p.q.pop_linear()) is .Ok(t) {
+        let Track { dec, .. } = move t
+        p.toss(move dec)
+    }
+    p.drop_now()
+    p.cur = 0
+    p.on = false
+    p.paused = false
+    p.held = .None
+    p.pressed = false
+    p.seek = .None
+    p.jump = p.songs
+    p.marks.clear()
+    p.err = ""
+    p.gen += 1
+}
+
+/// `play files <start index>\t<path>\t<path>...`: folders are files already.
+priv fn Player.play_files(mut p: Player, cmd: str, who: Option<Who>) -> str needs { send.os.Libc } {
+    let l = cmd[11..].clone().split("\t")
+    // C's strtol: "" is 0, and spaces before it don't count
+    let start = (try std.num.parse_i64(if l[0] == "" { "0" } else { l[0].trim_start() })).ok()
+    if l.len() < 2 || start.is_none() { return refused("play files <start>, then the files, each after a tab") }
+    let n = l.len() - 1
+    if n > TRACKS { return refused("at most 200 tracks") }
+    let .Some(first) = start else { return refused("no track with that number") }
+    if first < 0 || first.to_u64() >= n { return refused("no track with that number") }
+    p.clear()
+    // a tab after the last file
+    if l[n] == "" { l.truncate(n) }
+    for path in l[1..] {
+        let from: u64 = 0
+        for i in 0..path.len() {
+            if path.byte(i) == '/' || path.byte(i) == '\\' { from = i + 1 }
+        }
+        p.q.push_linear(Track { path: path.clone(), name: path[from..].clone(), state: .None, dec: .None, lossy: false })
+    }
+    p.who = who
+    p.cur = first.to_u64()
+    p.on = true
+    p.started = true
+    p.pressed = true
+    let count = p.q.len_linear()
+    // "(null)": C's word for it
+    let name = if p.cur < count { p.q[p.cur].name.clone() } else { "(null)" }
+    send.os.say("eta-send: player: $count track${if count == 1 { "" } else { "s" }} from $name")
+    "{\"ok\":true,\"count\":$count}"
+}
+
+/// The reply. `cmd`: all of it.
+pub fn Player.command(mut p: Player, cmd: str, who: Option<Who>) -> str needs { send.os.Libc } {
+    if cmd.starts_with("play files ") { return p.play_files(cmd, who) }
+    // from what the DAC plays, not from what is decoded
+    let ahead = p.playing_now()
+    let idx = if ahead is .Some(m) { m.now.idx } else { p.cur }
+    if !p.on || idx >= p.q.len_linear() { return refused("nothing is playing") }
+    match cmd {
+        "play pause" => p.paused = true
+        "play resume" => {
+            p.paused = false
+            p.pressed = true
+        }
+        "play toggle" => {
+            p.paused = !p.paused
+            p.pressed = !p.paused
+        }
+        "play stop" => p.clear()
+        "play next" => {
+            p.leave()
+            if idx + 1 >= p.q.len_linear() { p.clear() } else { p.go_to(idx + 1, 0.0) }
+            p.pressed = p.on
+        }
+        "play prev" => {
+            // after 3 s it is this one again
+            let past = p.seconds(ahead) > 3.0
+            p.leave()
+            p.go_to(if past || idx == 0 { idx } else { idx - 1 }, 0.0)
+            p.pressed = true
+        }
+        "play album-queue on" => p.album_queue = true
+        "play album-queue off" => p.album_queue = false
+        _ => {
+            if !cmd.starts_with("play seek ") { return refused("unknown play command") }
+            p.leave()
+            p.go_to(idx, send.options.real(cmd[10..]))
+        }
+    }
+    OK
+}
+
+/// The user goes elsewhere: what was sent ahead isn't played any more.
+priv fn Player.leave(mut p: Player) {
+    p.jump = p.playing_now().is_some() || p.jump
+    p.paused = false
+    p.held = .None
+}
+
+/// Where the track that plays is; 0: it is loading.
+priv fn Player.seconds(p: Player, ahead: Option<Mark>) -> f64 {
+    let m = ahead ?? p.held ?? (match p.now { .Some(n) if n.idx == p.cur => .{ at: 0, from: n.pos, now: n }, _ => return 0.0 })
+    m.from.to_f64() / m.now.rate.to_f64()
+}

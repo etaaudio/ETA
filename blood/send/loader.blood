@@ -1,0 +1,179 @@
+/// The loader: a thread that reads the track due and the next one into memory and opens their decoders. The whole file is in memory: a
+/// 24-bit/192 kHz album track is about 150 MB. A DSD file that doesn't fit there is loaded while it plays ([[eta.decode.open_part]]).
+namespace send.player
+
+/// Between two looks at whether the file is still wanted.
+const PIECE: u64 = 1 << 20
+/// Not an error to show: another queue by now, or stopped.
+const GIVEN_UP: str = "given up"
+const NOT_FOUND: str = "file not found"
+
+/// A file that is read whole.
+priv linear struct Opened {
+    dec: eta.decode.Decoder
+    lossy: bool
+}
+
+/// A track to load.
+priv struct Wish {
+    idx: u64
+    gen: u64
+    path: str
+    who: Option<Who>
+    part: bool
+}
+
+/// `path`, opened as `who`: the kernel checks it as theirs.
+priv fn open_as(path: str, who: Option<Who>) -> Result<std.os.Fd, str> needs { send.os.Files } {
+    let (known, uid, gid): (i32, u32, u32) = match who { .Some(w) => (1, w.uid, w.gid), .None => (0, 0, 0) }
+    let r = provide { std.mem.Arena } {
+        let .Ok(name) = try std.ffi.CStr.from_str(path) else { return .Err(NOT_FOUND) }
+        send.os.Files.open_as(name, known, uid, gid)
+    }
+    match r {
+        -2 => .Err(NOT_FOUND)
+        -13 => .Err("permission denied")
+        -4096 => .Err("eta-send runs as another user and can't open your files")
+        -4097 => .Err("couldn't take the user's identity to open the file")
+        _ => if r < 0 { .Err("can't open the file") } else { .Ok(std.os.from_raw(r)) }
+    }
+}
+
+/// All of it. `most` 0: no limit.
+priv fn read_all(fd: std.os.Fd, most: u64, quit: () -> bool) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    let .Ok(st) = try std.sys.Fs.stat_fd(fd) else { return .Err("not a file") }
+    if st.kind != .File { return .Err("not a file") }
+    if st.len == 0 { return .Err("empty file") }
+    if most != 0 && st.len > most { return .Err("the file is too large") }
+    let b = std.bytes.Bytes.with_capacity(st.len)
+    while b.len() < st.len {
+        if quit() { return .Err(GIVEN_UP) }
+        let n = std.sys.Fs.read_at(fd, b.len(), std.num.min(st.len - b.len(), PIECE), mut b) catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { return .Err("can't read the file") }
+    }
+    .Ok(b.into_vec())
+}
+
+/// A file of the client's, for an update.
+pub fn read_file(path: str, who: Option<Who>, most: u64) -> Result<Vec<u8>, str> needs { send.os.Files, std.sys.Fs } {
+    match open_as(path, who) {
+        .Err(why) => .Err(why)
+        .Ok(fd) => {
+            let r = read_all(fd, most, { => false })
+            let _ = (try std.sys.Fs.close(move fd)).is_ok()
+            r
+        }
+    }
+}
+
+priv fn load(w: Wish, unwanted: () -> bool) -> Result<Opened, str> needs { send.os.Files, std.sys.Fs, std.sys.Threads } {
+    let fd = match open_as(w.path, w.who) { .Ok(fd) => fd, .Err(why) => return .Err(why) }
+    if w.part {
+        match move eta.decode.open_part(move fd, .{ room: eta.decode.room() }, unwanted) {
+            .Ok(dec) => return .Ok(Opened { dec: move dec, lossy: false })
+            .Err(back) => fd = move back
+        }
+    }
+    let all = read_all(fd, 0, unwanted)
+    let _ = (try std.sys.Fs.close(move fd)).is_ok()
+    let ram = match all { .Ok(b) => b, .Err(why) => return .Err(why) }
+    let marked = send.up.marked(ram)
+    match move (try eta.decode.open(move ram)) {
+        .Err(e) => .Err(e.why)
+        .Ok(dec) => {
+            let lossy = marked && dec.phys == .S24Packed
+            .Ok(Opened { dec: move dec, lossy })
+        }
+    }
+}
+
+/// Loaded tracks that aren't near any more, skipped past or far ahead, can go; and which one to load: the one due, then the next.
+priv fn Player.look(mut p: Player) -> Option<Wish> {
+    let pick: Option<u64> = .None
+    let n = p.q.len_linear()
+    let playing = if p.now is .Some(x) { x.idx } else { std.u64.MAX }
+    for i in 0..n {
+        let near = i == p.cur || i == p.cur + 1
+        if p.q[i].state == .Ready && !near {
+            p.toss(std.mem.take(mut p.q[i].dec))
+            p.q[i].state = .None
+        }
+        if !near || !p.on || i == playing { continue }
+        // played before, or decoded ahead
+        if p.q[i].state == .Taken { p.q[i].state = .None }
+        if p.q[i].state == .None && pick.is_none() { pick = .Some(i) }
+    }
+    let .Some(i) = pick else { return .None }
+    p.q[i].state = .Loading
+    .Some(.{ idx: i, gen: p.gen, path: p.q[i].path.clone(), who: p.who, part: p.album_queue })
+}
+
+/// Another queue by now, stopped, or no longer near: a slow drive mustn't keep the track that is due waiting.
+priv fn Player.unwanted(p: Player, w: Wish) -> bool { p.quit || w.gen != p.gen || !p.on || w.idx < p.cur || w.idx > p.cur + 1 }
+
+priv fn Player.loaded(mut p: Player, w: Wish, move r: Result<Opened, str>) {
+    let mine = w.gen == p.gen && p.q[w.idx].state == .Loading
+    match move r {
+        .Ok(o) => {
+            let Opened { dec, lossy } = move o
+            if mine {
+                p.toss(std.mem.replace(mut p.q[w.idx].dec, .Some(move dec)))
+                p.q[w.idx].lossy = lossy
+                p.q[w.idx].state = .Ready
+            } else {
+                p.toss(.Some(move dec))
+            }
+        }
+        .Err(why) => {
+            if !mine { return }
+            // not there yet: tried again until it is due. ETA Player on Windows queues songs by the WAV it is still decoding them to
+            let later = why == GIVEN_UP || (why == NOT_FOUND && (w.idx != p.cur || (p.songs && p.heard < p.put)))
+            p.q[w.idx].state = if later { .None } else { .Failed { why } }
+        }
+    }
+}
+
+/// The thread.
+pub fn run(move shared: std.sync.Shared<std.sync.Mutex<Player>>) needs { send.os.Libc, send.os.Files, std.sys.Fs, std.sys.Threads } {
+    // the loaders of long files; one can hang in a read from a NAS
+    let loading: Vec<std.sys.Thread<()>> = Vec.new_linear<std.sys.Thread<()>>()
+    while !shared.with_mutex({ p => p.quit }) {
+        round(shared, mut loading)
+        send.os.nap(10_000_000)
+    }
+    loading.drain_with { move t => t.join() }
+    shared.release_mutex_with { move p => p.end() }
+}
+
+/// What the main loop is done with goes, and one file is loaded if one is due.
+pub fn round(shared: std.sync.Shared<std.sync.Mutex<Player>>, mut loading: Vec<std.sys.Thread<()>>) needs { send.os.Files, std.sys.Fs, std.sys.Threads } {
+    loop {
+        // freed without the lock
+        let junk = shared.with_mutex { p => (try p.trash.pop_linear()).ok() }
+        if move junk is .Some(d) {
+            if d.close() is .Some(t) { loading.push_linear(move t) }
+        } else {
+            break
+        }
+    }
+    let i = loading.len_linear()
+    while i > 0 {
+        i -= 1
+        if loading[i].is_finished() && (try loading.swap_remove(i)) is .Ok(t) { t.join() }
+    }
+    let .Some(w) = shared.with_mutex({ p => p.look() }) else { return }
+    let r = load(w, { => shared.with_mutex { p => p.unwanted(w) } })
+    shared.with_mutex { p => p.loaded(w, move r) }
+}
+
+pub fn Player.end(move p: Player) {
+    let Player { q, trash, dec, .. } = move p
+    q.drain_with { move t => {
+        let Track { dec, .. } = move t
+        if move dec is .Some(d) { ended(move d) }
+    } }
+    trash.drain_with { move d => ended(move d) }
+    dec.drain_with { move d => ended(move d) }
+}
+
+priv fn ended(move d: eta.decode.Decoder) { if d.close() is .Some(t) { t.join() } }

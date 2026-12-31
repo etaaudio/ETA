@@ -1,0 +1,188 @@
+/// Lossy songs (MP3, AAC, WMA) at a multiple of their sample rate, four times if the DAC takes it: a low-pass (windowed sinc, 120 dB) that is
+/// the same forwards and backwards, so its phase is linear, and dither to 24 bits. Lossless songs never come here. The songs' frames come from
+/// their decoder; both sides are 24 bits in 3 bytes, two channels.
+namespace send.up
+
+/// Frames made at a time.
+const PIECE: u32 = 512
+const FRAME: u64 = 6
+
+/// ETA Player on Windows gives eta-send a lossy song as a WAV with this empty chunk behind the sound.
+pub fn marked(wav: [u8]) -> bool { wav.len() > 52 && wav[..4] == b"RIFF" && wav[wav.len() - 8..] == b"lssy\0\0\0\0" }
+
+/// The rate for a lossy song of this one: the highest multiple up to four times that the DAC takes, else its own.
+pub fn rate(rate: u32, caps: [eta.format.Cap]) -> u32 {
+    if rate > std.u32.MAX / 4 { return rate }
+    for t in [4u32, 3, 2] {
+        if eta.format.choose(.S24Packed, rate * t, caps).is_some() { return rate * t }
+    }
+    rate
+}
+
+pub struct Up {
+    /// 0: not open.
+    pub times: u32
+    priv taps: u64
+    priv phase: u32
+    priv have: u64
+    /// Frames of silence put behind the end.
+    priv none: u64
+    /// Frames of silence made in a row.
+    priv still: u32
+    priv dither: bool
+    priv dice: eta.format.Dither
+    /// `taps` for each place between two frames.
+    priv h: Vec<f64>
+    /// The song's last frames, in pairs. The one due is in the middle.
+    priv x: Vec<f64>
+    /// As they come from the decoder.
+    priv raw: Vec<u8>
+}
+
+pub fn Up.new() -> Up {
+    Up { times: 0, taps: 0, phase: 0, have: 0, none: 0, still: 0, dither: false, dice: eta.format.Dither.new(), h: [], x: [], raw: [] }
+}
+
+/// The Bessel function I0, for the Kaiser window.
+priv fn bessel(x: f64) -> f64 {
+    let s = 1.0f64
+    let t = 1.0f64
+    let k = 1.0f64
+    while t > s * 1e-17 {
+        t *= x / (2.0 * k) * (x / (2.0 * k))
+        s += t
+        k += 1.0
+    }
+    s
+}
+
+/// A song from its beginning, with silence before it.
+priv fn Up.start(mut u: Up) {
+    u.have = u.taps / 2
+    u.phase = 0
+    u.none = 0
+    std.slice.fill(mut u.x[..2 * u.have], 0.0)
+}
+
+/// From here on `times` as fast. The first time it takes a moment and memory.
+pub fn Up.open(mut u: Up, times: u32, dither: bool) {
+    u.dither = dither
+    if u.times != times { u.make(times) }
+    u.start()
+}
+
+priv fn Up.make(mut u: Up, times: u32) {
+    let pi = 3.14159265358979323846f64
+    let beta = 0.1102 * (120.0 - 8.7)
+    // in parts of the song's rate: flat to 20 kHz at 44.1
+    let half = 0.5f64
+    let wide = 0.093 * half
+    u.times = times
+    u.dice = eta.format.Dither.new()
+    u.still = 0
+    u.taps = 2 * ((120.0 - 8.0) / (2.285 * 2.0 * pi * wide) / 2.0).ceil().to_u64()
+    u.x = Vec.filled(2 * (u.taps + PIECE.to_u64() + 4), 0.0)
+    u.raw = Vec.filled(PIECE.to_u64() * FRAME, 0)
+    u.h = Vec.with_capacity(times.to_u64() * u.taps)
+    for j in 0..times {
+        let sum = 0.0f64
+        for k in 0..u.taps {
+            let t = k.to_f64() - u.taps.to_f64() / 2.0 - j.to_f64() / times.to_f64()
+            let w = 2.0 * t / u.taps.to_f64()
+            let s = 2.0 * (half - wide / 2.0) * t
+            let v = if w * w >= 1.0 {
+                0.0
+            } else {
+                (if s.abs() < 1e-12 { 1.0 } else { (pi * s).sin() / (pi * s) }) * bessel(beta * (1.0 - w * w).sqrt())
+            }
+            u.h.push(v)
+            sum += v
+        }
+        let row = u.h.len() - u.taps
+        for k in row..u.h.len() { u.h[k] = u.h[k] / sum }
+    }
+}
+
+/// The song's next frames into x.
+priv fn Up.take(mut u: Up, mut song: eta.decode.Decoder, want: u64) {
+    let got: u64 = 0
+    while got < want {
+        let k = std.num.min(want - got, PIECE.to_u64())
+        let n = song.read(mut u.raw[..k * FRAME], k.to_u32()).to_u64()
+        for i in 0..2 * n { u.x[2 * u.have + i] = eta.format.take(.S24Packed, u.raw, i).cast_signed().to_f64() / 2147483648.0 }
+        u.have += n
+        got += n
+        if n < k { return }
+    }
+}
+
+/// For a place in the middle, `frame` in the new rate: the song's frame to go to first. Then [[Up.at]] reads on from there.
+pub fn Up.from(u: Up, frame: u64) -> u64 { (frame / u.times.to_u64()).saturating_sub(u.taps / 2) }
+
+pub fn Up.at(mut u: Up, frame: u64, mut song: eta.decode.Decoder) {
+    let before = frame / u.times.to_u64() - u.from(frame)
+    u.start()
+    u.have -= before
+    u.take(mut song, before)
+    u.phase = (frame % u.times.to_u64()).to_u32()
+}
+
+/// So many frames of the songs read are still in here. 0 also after a seek behind the end: a file that was cut off has less than it says.
+pub fn Up.rest(u: Up) -> u64 { (u.have.saturating_sub(u.none + u.taps / 2) * u.times.to_u64()).saturating_sub(u.phase.to_u64()) }
+
+/// Up to n frames. Fewer: the song has ended, and its last 2 ms are still here, for what comes next has to be known for them. Then either the
+/// next song goes on (without a gap, as if it were one), or `last` brings them out, with silence behind.
+pub fn Up.read(mut u: Up, mut song: eta.decode.Decoder, mut out: [u8], n: u32, last: bool) -> u32 {
+    let done = 0u32
+    while done < n {
+        let m = std.num.min(n - done, PIECE)
+        let end = ((u.phase + m - 1) / u.times).to_u64() + u.taps
+        if end > u.have && u.none == 0 { u.take(mut song, end - u.have) }
+        if end > u.have && last {
+            u.none += end - u.have
+            std.slice.fill(mut u.x[2 * u.have..2 * end], 0.0)
+            u.have = end
+        }
+        let can = if u.none != 0 {
+            // no more than the song has
+            u.rest()
+        } else if u.have < u.taps {
+            0
+        } else {
+            (u.have - u.taps + 1) * u.times.to_u64() - u.phase.to_u64()
+        }
+        m = std.num.min(m.to_u64(), can).to_u32()
+        if m == 0 { break }
+        u.make_frames(mut out[done.to_u64() * FRAME..], m)
+        done += m
+    }
+    done
+}
+
+priv fn Up.make_frames(mut u: Up, mut out: [u8], m: u32) {
+    let at: u64 = 0
+    for i in 0..m.to_u64() {
+        let h = u.phase.to_u64() * u.taps
+        let left = 0.0f64
+        let right = 0.0f64
+        for k in 0..u.taps {
+            left += u.h[h + k] * u.x[2 * (at + k)]
+            right += u.h[h + k] * u.x[2 * (at + k) + 1]
+        }
+        u.still = if left == 0.0 && right == 0.0 { std.num.min(u.still + 1, 1 << 30) } else { 0 }
+        let noisy = u.dither && u.still < eta.format.DITHER_REST
+        let e: u64 = 0
+        for s in [left, right] {
+            let y = eta.format.round(s * 8388608.0 + (if noisy { u.dice.noise() } else { 0.0 }), 8388608.0)
+            eta.format.put(.S24Packed, mut out, 2 * i + e, y.cast_unsigned() << 8)
+            e += 1
+        }
+        u.phase += 1
+        if u.phase == u.times {
+            u.phase = 0
+            at += 1
+        }
+    }
+    u.have -= at
+    u.x.copy_within(0, 2 * at, 2 * u.have)
+}

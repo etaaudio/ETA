@@ -1,0 +1,436 @@
+/// Receivers that come and go: one that is gone gives its place to another [SPEC 11.5], a member that stops answering is switched off [SPEC 11.6],
+/// one that comes on joins the music [SPEC 11.8]; and what the user chose.
+namespace send.session
+
+const GROW_HOLD: u64 = 5000 * MS
+
+pub fn Member.answers(m: Member) -> bool { m.st != .Discovering && m.st != .Fault }
+
+/// What to call it.
+priv fn Member.title(m: Member) -> str { if m.name != "" { m.name.clone() } else { m.sel.clone() } }
+
+/// For the apps and the log.
+pub fn Sender.say(mut s: Sender, now: u64, text: str) needs { World } {
+    s.notice = send.text.cut(text, 96)
+    s.notice_at = now
+    World.line("eta-send: $text")
+}
+
+pub fn Sender.save_known(s: Sender, name: str) needs { World } {
+    let b: Vec<u8> = []
+    if name == "known" { s.known.bytes(mut b) } else { s.out.bytes(mut b) }
+    World.save(name, b)
+}
+
+/// Does a selector, a NAME or 8 and more hex digits of a DEVICE_ID, name this receiver?
+priv fn names(sel: str, name: str, id: Option<[u8; 16]>) -> bool {
+    if sel == "" { return false }
+    if sel == name { return true }
+    let .Some(i) = id else { return false }
+    sel.len() >= 8 && sel.len() <= 32 && send.text.hex(i).starts_with(std.text.ascii_lower_str(sel))
+}
+
+priv fn Member.named(m: Member, sel: str) -> bool { sel == m.sel || names(sel, m.name, m.id) }
+
+/// It answers: off the "not answering" list, where one that had never answered is under the name it was chosen by.
+pub fn Sender.back(mut s: Sender, name: str, id: Option<[u8; 16]>) {
+    if id is .Some(i) { s.gone.drop(i) }
+    for k in 0..s.gone.all.len() {
+        let g = s.gone.all[k]
+        if g.at != 0 && g.id == send.switch.NO_ID && names(g.name, name, id) { s.gone.all[k].at = 0 }
+    }
+}
+
+priv fn Sender.list_gone(mut s: Sender, i: u64, now: u64) {
+    let title = s.g[i].title()
+    // without an id: chosen by name, and it never answered
+    if s.g[i].id.is_some() || title != "" { s.gone.add(s.g[i].id ?? send.switch.NO_ID, title, now) }
+    s.next_ask = now + send.switch.GONE_ASK
+}
+
+/// The receivers chosen, for the next start: none if whoever answers first will do. The ones that joined by themselves do so again; if only
+/// those are left, they are kept.
+pub fn Sender.save_group(s: Sender) needs { World } {
+    let list = ""
+    if s.chosen {
+        for aut in [false, true] {
+            if list != "" { break }
+            for i in 0..s.g.len() {
+                if s.g[i].aut == aut { list.push("${if list == "" { "" } else { "," }}${s.g[i].sel}") }
+            }
+        }
+    }
+    World.save("group", "$list\n")
+}
+
+/// Out of the list; the leader stays who it is.
+priv fn Sender.take_out(mut s: Sender, i: u64) {
+    if i >= s.g.len() { return }
+    let _ = (try s.g.remove(i)).is_ok()
+    if s.leader is .Some(l) && l > i { s.leader = .Some(l - 1) }
+}
+
+/// It leaves the group; the others play on.
+pub fn Sender.remove_member(mut s: Sender, i: u64, now: u64) needs { World, Player } {
+    World.line("eta-send: ${s.g[i].title()} is switched off")
+    // once: should it get lost, the receiver ends the stream itself (T_IDLE)
+    if s.g[i].st is .Streaming | .Opening | .Closing { s.send_close(i, now) }
+    if s.g[i].st == .Streaming { s.member_stop(i, .Ready) }
+    s.take_out(i)
+    s.group_caps()
+}
+
+/// This sender lets receivers join: the ETA device or player, not a command line that names its receivers.
+priv fn Sender.joins(s: Sender) -> bool {
+    !s.songs_streaming() && (s.cfg.driver || s.cfg.player_only) && !s.cfg.receivers && !s.no_switch
+}
+
+priv fn Sender.drop_failed(mut s: Sender, i: u64, now: u64) needs { World, Player } {
+    if s.g[i].id is .Some(id) { let _ = s.failed.touch(id, true) }
+    s.remove_member(i, now)
+}
+
+/// A member lost its stream, or its sync (a newcomer: watch_sync drops it). The third time within a minute the group has failed: the newest
+/// plays alone, and true.
+pub fn Sender.count_failure(mut s: Sender, i: u64, sync: bool, now: u64) -> bool needs { World, Player } {
+    if s.g.len() == 1 || s.cfg.receivers || (s.g[i].aut && !s.g[i].w.settled) || !s.g[i].f.thrice(now) { return false }
+    let keep: Option<u64> = .None
+    for k in 0..s.g.len() {
+        if s.g[k].st == .Streaming && (k != i || sync) { keep = .Some(k) }
+    }
+    // nobody plays: more likely our own cable
+    let .Some(k) = keep else { return false }
+    let text = "The group kept failing; only ${send.text.cut(s.g[k].title(), 41)} plays now"
+    let j = s.g.len()
+    while j > 0 {
+        j -= 1
+        if j == k { continue }
+        s.drop_failed(j, now)
+        if j < k { k -= 1 }
+    }
+    s.save_group()
+    s.say(now, text)
+    true
+}
+
+/// Every 100 ms while the group plays. `target_ns`: the lag the others should have; `fresh`: the leader reports it.
+pub fn Sender.watch_sync(mut s: Sender, target_ns: i32, fresh: bool, now: u64) needs { World, Player } {
+    for i in 0..s.g.len() {
+        if s.leader == .Some(i) { continue }
+        let m = s.g[i]
+        let playing = m.st == .Streaming
+        if !playing && (!m.aut || m.w.settled || !lists(m.caps, s.cfg.fmt, s.cfg.rate)) {
+            s.g[i].w.anew()
+            continue
+        }
+        let off: Option<i64> = if playing && fresh && m.have_lag && since(now, m.lag_at) < 500 * MS {
+            .Some(m.lag_ns.to_i64() - target_ns.to_i64())
+        } else {
+            .None
+        }
+        if !s.g[i].w.failed(s.g[i].aut, off, now) { continue }
+        s.g[i].w.anew()
+        // the group changes, so no more of this round
+        if s.g[i].w.settled {
+            World.line("${s.who(i)}: out of sync; opening its stream again")
+            if !s.count_failure(i, true, now) { s.close(i, now) }
+        } else {
+            let name = send.text.cut(s.g[i].title(), 41)
+            s.drop_failed(i, now)
+            s.say(now, if playing { "$name couldn't stay in sync, so it is off" } else { "$name didn't start, so it is off" })
+        }
+        return
+    }
+}
+
+/// A larger buffer at once: the positions jump, which the receivers play as that much silence.
+pub fn Sender.grow(mut s: Sender, l: u64, now: u64) needs { World } {
+    let want = s.group_buffer_us()
+    let more = want - s.level_us
+    World.line("eta-send: buffer ${ms(s.level_us)} -> ${ms(want)} ms")
+    if s.g[l].have_lag {
+        // the others hear the new lag first, else they would throw the silence away
+        // CAPS can ask for 65 s
+        s.hold_ns = s.g[l].lag_ns.wrapping_add(more.cast_signed().wrapping_mul(1000))
+        s.grown_at = now
+        s.next_sync = now
+    }
+    s.level_us = want
+    s.lead += frames_in(s.cfg.rate, more)
+    s.set_level()
+    // it waits until the level is there
+    s.clk.underrun()
+}
+
+/// Why this receiver didn't join: once.
+priv fn Sender.say_cant(mut s: Sender, id: [u8; 16], rate: u32, text: str, now: u64) needs { World } {
+    if s.cant_rate == rate && s.cant == id { return }
+    s.cant_rate = rate
+    s.cant = id
+    s.say(now, text)
+}
+
+pub fn Sender.seen_at(s: Sender, id: [u8; 16]) -> Option<u64> {
+    for k in 0..s.seen.len() {
+        if s.seen[k].id == .Some(id) { return .Some(k) }
+    }
+    .None
+}
+
+/// A CAPS while music plays, from a receiver that isn't a member ([[Sender.note_seen]] has it): does it join? Its place in the group.
+pub fn Sender.maybe_join(mut s: Sender, b: [u8], t: eta.proto.Tlvs, src: send.net.Addr, now: u64) -> Option<u64> needs { World, Player } {
+    if !s.joins() || !s.streaming || s.g.len() == MEMBERS || s.trial != .Off { return .None }
+    let first = s.g[0].id?
+    let id = id_of(t.get(b, eta.tag.DEVICE_ID))?
+    let k = s.seen_at(id)?
+    let j = send.switch.Joiner { busy: s.seen[k].busy, busy_at: s.seen[k].busy_at, wifi: s.wifi, used: s.known.find(id).is_some() }
+    if s.out.find(id).is_some() || s.failed.find(id).is_some() || !j.may(now) { return .None }
+    let caps: Vec<eta.format.Cap> = []
+    formats(b, mut s.list, mut caps)
+    // no DAC yet
+    if caps.is_empty() { return .None }
+    let name = s.seen[k].name.clone()
+    let l = s.leader ?? 0
+    if !s.g[l].have_lag || since(now, s.g[l].lag_at) >= 500 * MS {
+        // it doesn't say how far behind it plays [SPEC 10.3]: nobody can follow it; or not yet
+        if since(now, s.g[l].join_at) < send.switch.SYNC_BAD { return .None }
+        s.say_cant(id, 1, "${send.text.cut(s.g[l].title(), 24)} can't play in sync with others, so ${send.text.cut(name, 25)} didn't join", now)
+        return .None
+    }
+    if !lists(caps, s.cfg.fmt, s.cfg.rate) {
+        let khz = send.text.short(s.cfg.rate.to_f64() / 1000.0)
+        s.say_cant(id, s.cfg.rate, "${send.text.cut(name, 37)} can't play $khz kHz like this, so it didn't join", now)
+        return .None
+    }
+    // the silence it needs isn't DoP: the DAC would click
+    if s.wifi && s.playing && s.level_us + send.switch.GROW_MIN_US < send.switch.GROUP_WIFI_US {
+        Player.json(mut s.track)
+        if has_text(s.track, "\"dop\":true") { return .None }
+    }
+    if s.g.len() == 1 { s.g[0].sel = send.text.hex(first) }
+    let m = Member.new(send.text.hex(id))
+    m.paired = true
+    m.id = .Some(id)
+    m.aut = true
+    m.yielded = true
+    // DISCOVERING: its CAPS, this one, makes it READY
+    m.peer = src
+    s.g.push(m)
+    s.seen[k].at = 0
+    World.line("eta-send: $name is on; it joins the music")
+    .Some(s.g.len() - 1)
+}
+
+/// Once a second: who answers? A member that doesn't while another does is switched off; the others play on.
+pub fn Sender.gone_tick(mut s: Sender, now: u64) needs { World, Player } {
+    // the command line's choice
+    if s.cfg.receivers { return }
+    // is one back; is there another?
+    if (s.gone.any(now) || (s.streaming && s.joins())) && now >= s.next_ask {
+        s.hello_all()
+        s.next_ask = now + send.switch.GONE_ASK
+    }
+    if now < s.next_gone { return }
+    s.next_gone = now + 1000 * MS
+    let any = false
+    for i in 0..s.g.len() {
+        if s.g[i].answers() {
+            any = true
+            s.g[i].gone_since = 0
+        } else if s.g[i].gone_since == 0 {
+            s.g[i].gone_since = now
+        }
+    }
+    let dropped = false
+    let i: u64 = 0
+    while i < s.g.len() {
+        // nobody answers: more likely our own cable
+        s.g[i].silent = if any && s.g[i].gone_since != 0 { s.g[i].silent + 1 } else { 0 }
+        if s.g.len() == 1 || s.g[i].silent < send.switch.GONE_ROUNDS {
+            i += 1
+            continue
+        }
+        World.line("eta-send: ${s.g[i].title()} doesn't answer; switched off")
+        s.list_gone(i, now)
+        s.take_out(i)
+        dropped = true
+    }
+    if dropped {
+        s.group_caps()
+        s.save_group()
+    }
+}
+
+/// A new receiver: it needs the settings for its path, and a first stream that is watched.
+pub fn Sender.new_receiver(mut s: Sender, watch: bool) {
+    s.trial.anew(watch, mut s.cfg.cycle_us)
+    if s.on_wifi == .Wifi { s.on_wifi = .Unknown }
+}
+
+/// From here on we play to seen[k] alone.
+pub fn Sender.play_to(mut s: Sender, k: u64, now: u64) needs { World, Player } {
+    s.songs_end(.None)
+    s.new_receiver(true)
+    s.g.clear()
+    let m = Member.new(if s.chosen { s.seen[k].text } else { "" })
+    m.paired = true
+    m.id = s.seen[k].id
+    // not new audio: another sender that got there first keeps it [SPEC 1.7]
+    m.yielded = true
+    m.peer = s.seen[k].addr
+    // DISCOVERING, with HELLO at once: only its CAPS makes it READY (a STATUS has no name or formats)
+    s.g.push(m)
+    s.next_hello = now
+    // else a restart goes back to the old one
+    if s.chosen && !s.cfg.receivers { s.save_group() }
+    // a member from here on
+    s.seen[k].at = 0
+    s.found()
+}
+
+/// Our one receiver doesn't answer; does another take its place? Asked at every HELLO.
+pub fn Sender.switch_receiver(mut s: Sender, now: u64) -> bool needs { World, Player } {
+    let alone = s.g.len() == 1
+    // --receivers is the user's choice
+    if s.cfg.receivers || (alone && !s.g[0].paired && s.g[0].sel == "") { return false }
+    if !alone {
+        // only once nobody in the group answers
+        for i in 0..s.g.len() {
+            if s.g[i].answers() { return false }
+        }
+    }
+    if s.lost_at == 0 { s.lost_at = now }
+    // while it is updated it restarts: it isn't gone
+    if s.no_switch || s.updating() { return false }
+    // it plays what it has stored
+    if s.songs_pending() && now < s.songs.until() { return false }
+    let paired = alone && s.g[0].paired
+    if paired && s.g[0].id.is_none() { return false }
+    let o: Vec<send.switch.Seen> = []
+    let at: Vec<u64> = []
+    // our own is never in this list
+    for k in 0..s.seen.len() {
+        let x = s.seen[k]
+        let .Some(id) = x.id else { continue }
+        if since(now, x.at) > send.switch.HEARD { continue }
+        o.push(.{ same_addr: paired && x.addr.same(s.g[0].peer), busy: x.busy, wifi: s.wifi, used: s.known.find(id), since: x.since })
+        at.push(k)
+    }
+    let .Some(p) = send.switch.pick(o, s.lost_at, now) else { return false }
+    let k = at[p]
+    World.line("eta-send: ${s.g[0].title()} is gone; switched to ${s.seen[k].name}")
+    s.switched_from = if s.g[0].name != "" { s.g[0].name.clone() } else { "another receiver" }
+    s.switched_at = now
+    for i in 0..s.g.len() { s.list_gone(i, now) }
+    s.play_to(k, now)
+    true
+}
+
+/// The paired receiver's CAPS came from another address: it moved interface or binding, or restarted elsewhere [SPEC 11.1]. Answer there from
+/// now on; any stream on the old path is over, so open a new one, probing again: the new path may carry a different packet size.
+pub fn Sender.move_peer(mut s: Sender, i: u64, src: send.net.Addr) needs { World } {
+    World.line("${s.who(i)}: receiver moved: ${s.g[i].peer.text()} -> ${src.text()}")
+    s.g[i].peer = src
+    s.g[i].max_packet = 0
+    // on_caps takes DISCOVERING and FAULT to READY
+    if s.g[i].answers() { s.fall(i, .Ready) }
+}
+
+/// The receivers to play to, with commas between (NAME or DEVICE_ID in hex), the first leading the clock. "": one receiver, the first to answer.
+/// False: too many, or too long.
+pub fn Sender.set_group(mut s: Sender, list: str, now: u64) -> bool needs { World, Player } {
+    let sel: Vec<str> = []
+    for p in list.split(",") {
+        let t = trim_spaces(p)
+        if t == "" { continue }
+        if sel.len() == MEMBERS || t.len() >= 65 { return false }
+        sel.push(t)
+    }
+    s.chosen = !sel.is_empty()
+    // a member the user leaves out stays out, unless it wasn't there to begin with
+    let stay: Vec<bool> = []
+    let left: u64 = 0
+    for i in 0..s.g.len() {
+        let named = sel.is_empty() && i == 0
+        for x in sel { named = named || s.g[i].named(x) }
+        if !named && s.g[i].id is .Some(id) && s.g[i].answers() && s.out.touch(id, true) { s.save_known("taken_out") }
+        let stays = left < sel.len() && sel[left] == s.g[i].sel
+        stay.push(stays)
+        if stays { left += 1 }
+    }
+    if s.g.len() > 1 && s.streaming && !sel.is_empty() && left == sel.len() {
+        // none is added: the others play on
+        let i = s.g.len()
+        while i > 0 {
+            i -= 1
+            if !stay[i] { s.remove_member(i, now) }
+        }
+        return true
+    }
+    if sel.is_empty() { sel.push("") }
+    // a receiver added while one chosen before doesn't answer takes its place [SPEC 11.6]
+    let at: Vec<Option<u64>> = []
+    let added = false
+    for x in sel {
+        let k: Option<u64> = .None
+        for j in 0..s.g.len() {
+            if s.g[j].named(x) { k = .Some(j) }
+        }
+        added = added || (k.is_none() && x != "")
+        at.push(k)
+    }
+    let kept: Vec<str> = []
+    for i in 0..sel.len() {
+        if added && at[i] is .Some(j) && s.g[j].gone_since != 0 && since(now, s.g[j].gone_since) >= send.switch.GONE_NOW {
+            World.line("eta-send: ${s.g[j].title()} doesn't answer; the new choice takes its place")
+            s.list_gone(j, now)
+            continue
+        }
+        kept.push(sel[i].clone())
+    }
+    // chosen again
+    for x in kept {
+        for j in 0..s.gone.all.len() {
+            let g = s.gone.all[j]
+            if g.at != 0 && names(x, g.name, .Some(g.id)) { s.gone.all[j].at = 0 }
+        }
+    }
+    s.stop_group(now, true)
+    // nobody will say where the DAC stopped
+    if s.songs_pending() { s.songs_end(.Some(s.songs.playing(now))) }
+    let next: Vec<Member> = Vec.with_capacity(MEMBERS)
+    for x in kept {
+        let m = Member.new(x)
+        // a receiver already in the group keeps its session
+        for j in 0..s.g.len() {
+            if s.g[j].sel == x {
+                m = std.mem.replace(mut s.g[j], Member.new(""))
+                break
+            }
+        }
+        next.push(m)
+    }
+    // leaving: one more CLOSE, then forgotten
+    for j in 0..s.g.len() {
+        if s.g[j].st == .Closing { s.send_close(j, now) }
+    }
+    s.g = next
+    s.leader = .None
+    // not in a group, whose streams have one cycle [SPEC 11.7]
+    if s.g.len() > 1 { s.trial.anew(false, mut s.cfg.cycle_us) }
+    s.group_caps()
+    if s.g.len() == 1 {
+        World.line("eta-send: one receiver")
+    } else {
+        World.line("eta-send: group: ${std.text.join(kept, ", ")}")
+    }
+    true
+}
+
+priv fn trim_spaces(p: str) -> str {
+    let a: u64 = 0
+    let b = p.len()
+    while a < b && p.byte(a) == ' ' { a += 1 }
+    while b > a && p.byte(b - 1) == ' ' { b -= 1 }
+    p[a..b].clone()
+}

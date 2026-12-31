@@ -1,0 +1,556 @@
+/// What the sender hears: control packets from the receivers. Anything can be in them.
+namespace send.session
+
+priv fn id_of(v: [u8]) -> Option<[u8; 16]> {
+    if v.len() != 16 { return .None }
+    let id: [u8; 16] = [0; 16]
+    let _ = std.slice.copy_from(mut id, v)
+    .Some(id)
+}
+
+priv fn has_text(b: [u8], text: str) -> bool { std.bytes.find(b, 0, b.len(), text) < b.len() }
+
+priv fn u16_of(v: [u8]) -> Option<u16> { if v.len() == 2 { .Some(std.bytes.load_u16_le(v, 0)) } else { .None } }
+priv fn u32_of(v: [u8]) -> Option<u32> { if v.len() == 4 { .Some(std.bytes.load_u32_le(v, 0)) } else { .None } }
+priv fn u64_of(v: [u8]) -> Option<u64> { if v.len() == 8 { .Some(std.bytes.load_u64_le(v, 0)) } else { .None } }
+
+/// FORMATS: one byte and a rate each. ponytail: a format of a later revision is left out here, not kept as an unknown one.
+priv fn formats(b: [u8], mut list: [u8], mut out: Vec<eta.format.Cap>) {
+    out.clear()
+    let n = (try eta.proto.join(b, eta.tag.FORMATS, mut list)).ok() ?? 0
+    let i: u64 = 0
+    while i + 5 <= n && i / 5 < CAPS_MAX {
+        if eta.proto.Format.from_code(list[i]) is .Some(f) { out.push(.{ format: f, rate: std.bytes.load_u32_le(list, i + 1) }) }
+        i += 5
+    }
+}
+
+/// As ALSA calls it.
+pub fn format_name(f: eta.proto.Format) -> str {
+    match f { .S16 => "S16_LE", .S24Packed => "S24_3LE", .S24 => "S24_LE", .S32 => "S32_LE", .DsdBe => "DSD_U32_BE", .DsdLe => "DSD_U32_LE" }
+}
+
+/// " S16_LE@44100 S32_LE@44100"
+priv fn listing(c: [eta.format.Cap]) -> str {
+    let out = ""
+    for x in c { out.push(" ${format_name(x.format)}@${x.rate}") }
+    out
+}
+
+/// A changed epoch means that the receiver restarted: version and max_packet are void.
+priv fn Sender.new_epoch(mut s: Sender, i: u64, epoch: u16) -> bool needs { World, Player } {
+    let was = s.g[i].epoch
+    s.g[i].epoch = .Some(epoch)
+    let .Some(old) = was else { return false }
+    if old == epoch { return false }
+    World.line("${s.who(i)}: receiver restarted (new epoch)")
+    s.g[i].ew.changed(old)
+    s.g[i].max_packet = 0
+    // it may have been updated
+    s.g[i].only_500 = false
+    if i == 0 { s.songs_end(.None) }
+    true
+}
+
+/// The format to send what the device plays in, chosen from the formats every member lists.
+pub fn Sender.choose_format(mut s: Sender) needs { World, Device } {
+    if !s.cfg.driver || !s.listed || s.playing || s.streaming { return }
+    // the device's now, not the one at the start
+    let d = s.device_format()
+    if d.known { s.cfg.rate = d.rate }
+    match eta.format.choose(d.phys, s.cfg.rate, s.caps) {
+        // it may switch any time; wait for one the DAC takes
+        .None => {
+            s.fmt_wait = true
+            World.line("eta-send: the DAC${if s.g.len() > 1 { "s" } else { "" }} doesn't take ${s.cfg.rate} Hz; waiting for Linux to play at a rate it lists")
+        }
+        .Some(w) => {
+            s.fmt_wait = false
+            if w != s.cfg.fmt { World.line("eta-send: sending as ${format_name(w)} at ${s.cfg.rate} Hz") }
+            s.send_as(w)
+        }
+    }
+}
+
+pub fn Sender.send_as(mut s: Sender, w: eta.proto.Format) {
+    s.cfg.fmt = w
+    s.bpf = w.frame_bytes()
+}
+
+/// Whether each member takes the format we send; one that doesn't sits out (alone, we stop if it doesn't list it).
+pub fn Sender.check_members(mut s: Sender) needs { World } fails { Quit } {
+    let f = s.cfg.fmt
+    let rate = s.cfg.rate
+    for i in 0..s.g.len() {
+        if !s.g[i].paired { continue }
+        let was = s.g[i].pair_ok
+        s.g[i].pair_ok = !s.fmt_wait && s.g[i].takes(f, rate)
+        if !lists(s.g[i].caps, f, rate) && !s.g[i].caps.is_empty() && !s.fmt_wait && !s.playing && !s.cfg.player_only {
+            let text = "${s.who(i)}: receiver doesn't list ${format_name(f)} at $rate Hz. It lists:${listing(s.g[i].caps)}"
+            if s.ends() {
+                World.line("${text}eta-send: ")
+                fail Quit { code: 1 }
+            }
+            World.line("$text; it sits this stream out")
+            s.g[i].last_error = "doesn't list ${format_name(f)} at $rate Hz"
+        }
+        if was && !s.g[i].pair_ok && s.g[i].st == .Streaming { s.member_stop(i, .Ready) }
+    }
+}
+
+/// Does a CAPS answer this member's selector?
+priv fn Member.selected(m: Member, b: [u8], t: eta.proto.Tlvs) -> bool {
+    if m.sel == "" || t.get(b, eta.tag.NAME).eq(m.sel) { return true }
+    let .Some(id) = id_of(t.get(b, eta.tag.DEVICE_ID)) else { return false }
+    m.sel.len() >= 8 && send.text.hex(id).starts_with(std.text.ascii_lower_str(m.sel))
+}
+
+/// A receiver that answered but isn't a member, for `peers` and `group`.
+pub fn Sender.note_seen(mut s: Sender, b: [u8], t: eta.proto.Tlvs, src: send.net.Addr, now: u64) {
+    let id = id_of(t.get(b, eta.tag.DEVICE_ID))
+    let text = if id is .Some(i) { send.text.hex(i) } else { src.text() }
+    let name = send.text.cut(t.get(b, eta.tag.NAME), 64)
+    // available, off
+    s.back(name, id)
+    let i: u64 = 0
+    while i < s.seen.len() && s.seen[i].text != text { i += 1 }
+    if i == s.seen.len() {
+        let new = Seen { text: "", id: .None, name: "", at: 0, since: 0, busy: false, busy_at: 0, addr: src }
+        if i == SEEN {
+            i -= 1
+            new.since = s.seen[i].since
+            s.seen[i] = new
+        } else {
+            s.seen.push(new)
+        }
+    }
+    let busy = t.get(b, eta.tag.STATE).eq([eta.state.STREAMING])
+    let fresh = since(now, s.seen[i].at) > send.switch.LAPSE
+    s.seen[i] = .{
+        text, id, name, at: now, since: if fresh { now } else { s.seen[i].since }, busy
+        busy_at: if busy { now } else { s.seen[i].busy_at }, addr: src
+    }
+}
+
+/// OUTPUTS: flags, id length, id, name length, name.
+priv fn outputs(b: [u8], mut out: Vec<Output>) {
+    out.clear()
+    let i: u64 = 0
+    while i + 3 <= b.len() && out.len() < 8 {
+        let k = b[i + 1].to_u64()
+        if k > 64 || i + 3 + k > b.len() { return }
+        let n = b[i + 2 + k].to_u64()
+        let end = i + 3 + k + n
+        if n > 40 || end > b.len() { return }
+        out.push(.{ id: send.text.cut(b[i + 2..i + 2 + k], 65), name: send.text.cut(b[i + 3 + k..end], 41), flags: b[i] })
+        i = end
+    }
+}
+
+/// WAITING: DEVICE_ID, name length, name.
+priv fn waiting(b: [u8], mut out: Vec<Waiting>) {
+    out.clear()
+    let i: u64 = 0
+    while i + 17 <= b.len() && out.len() < 4 {
+        let end = i + 17 + b[i + 16].to_u64()
+        let .Some(id) = id_of(b[i..i + 16]) else { return }
+        if b[i + 16] > 40 || end > b.len() { return }
+        out.push(.{ id, name: send.text.cut(b[i + 17..end], 41) })
+        i = end
+    }
+}
+
+priv fn Sender.on_caps(mut s: Sender, i: u64, b: [u8], t: eta.proto.Tlvs, src: send.net.Addr, epoch: u16, now: u64)
+    needs { World, Device, Player } fails { Quit } {
+    let versions = (try eta.proto.join(b, eta.tag.VERSIONS, mut s.list)).ok() ?? 0
+    if std.bytes.find_byte(s.list, 0, versions, eta.proto.VERSION) == versions { return }
+    let id = id_of(t.get(b, eta.tag.DEVICE_ID))
+    let name = send.text.cut(t.get(b, eta.tag.NAME), 64)
+    if !s.g[i].paired {
+        s.g[i].peer = src
+        s.g[i].paired = true
+        s.g[i].id = .None
+        s.g[i].only_500 = false
+        s.new_receiver(s.g.len() == 1)
+        let device = if id is .Some(x) { send.text.hex(x) } else { "none (1.2: matched by address)" }
+        World.line("eta-send: paired with ${src.text()} \"${send.text.cut(t.get(b, eta.tag.NAME), 256)}\", device $device")
+    }
+    // from pairing, or a 1.2 receiver upgraded at the same address
+    if s.g[i].id.is_none() { s.g[i].id = id }
+    s.back(name, id)
+    s.g[i].name = name
+    s.g[i].dac = send.text.cut(t.get(b, eta.tag.DAC_NAME), 64)
+    s.g[i].last_error = ""
+    s.last_error = ""
+    let restarted = s.new_epoch(i, epoch)
+    s.g[i].caps_max_packet = (u16_of(t.get(b, eta.tag.MAX_PACKET)) ?? 0).to_u32()
+    let level = eta.proto.buffer_caps(t.get(b, eta.tag.BUFFER_MS), t.get(b, eta.tag.BUFFER_US))
+    s.g[i].buffer_us = level.level
+    s.g[i].buffer_min_us = level.least
+    let block = t.get(b, eta.tag.BLOCK_US)
+    let says = block.len() == 8
+    s.g[i].block_us = if says { std.bytes.load_u32_le(block, 0) } else { 0 }
+    s.g[i].block_auto = says && std.bytes.load_u32_le(block, 4) == 0
+    s.g[i].block_most = if says { u32_of(t.get(b, eta.tag.BLOCK_MAX_US)) ?? 2000 } else { 0 }
+    s.g[i].ahead_bytes = u64_of(t.get(b, eta.tag.AHEAD_BYTES)) ?? 0
+    // aim for the largest level asked [SPEC 10.2, 11.4]
+    s.set_level()
+    let n = (try eta.proto.join(b, eta.tag.WAITING, mut s.list)).ok() ?? 0
+    waiting(s.list[..n], mut s.g[i].waiting)
+    let k = (try eta.proto.join(b, eta.tag.OUTPUTS, mut s.list)).ok() ?? 0
+    outputs(s.list[..k], mut s.g[i].outputs)
+    formats(b, mut s.list, mut s.g[i].caps)
+    s.g[i].refused.clear()
+    if s.g[i].caps.is_empty() { s.g[i].last_error = "the receiver finds no DAC" } else if s.sits_out(i) { s.g[i].last_error = NEEDS_500 }
+    if i == 0 { s.first_caps(b, t, epoch) }
+    s.group_caps()
+    s.choose_format()
+    s.check_members()?
+    if !s.g[i].pair_ok && !s.fmt_wait && !s.playing && s.g[i].caps.is_empty() { World.line("${s.who(i)}: receiver has no DAC; waiting") }
+    // CAPS counts like STATUS [SPEC 12.1, FAULT]
+    s.g[i].last_status = now
+    if restarted {
+        // it relearns our name and HOST_ID only from HELLO
+        s.send_hello(s.g[i].peer)
+        s.fall(i, .Ready)
+    } else if s.g[i].st is .Discovering | .Fault {
+        s.go(i, .Ready)
+    }
+}
+
+/// What only the first receiver is asked for: its system, for updates [SPEC 7.5].
+priv fn Sender.first_caps(mut s: Sender, b: [u8], t: eta.proto.Tlvs, epoch: u16) {
+    match eta.update.System.parse(t.get(b, eta.tag.SYSTEM)) {
+        .Some(x) => {
+            s.rx_system = x.name
+            s.rx_version = x.version
+        }
+        .None => {
+            s.rx_system = ""
+            s.rx_version = ""
+        }
+    }
+    s.rx_no_way_back = t.get(b, eta.tag.NO_WAY_BACK).eq([1])
+    s.rx_other = send.update.other_name(t.get(b, eta.tag.OTHER_SYSTEM))
+    s.upd.caps(s.rx_system, s.rx_version, !s.g[0].caps.is_empty(), epoch)
+}
+
+/// Another sender wants or has this receiver. Nobody chose a guest here, so it leaves [SPEC 11.8]: true, and it is out of the list.
+priv fn Sender.let_go(mut s: Sender, i: u64, now: u64) -> bool needs { World, Player } {
+    if !s.guest(i) { return false }
+    if s.g[i].id is .Some(id) && s.seen_at(id) is .Some(k) { s.seen[k].busy_at = now }
+    // it isn't ours to CLOSE any more
+    s.fall(i, .Ready)
+    s.remove_member(i, now)
+    true
+}
+
+/// Another sender's audio has the receiver, as TAKEN_OVER says [SPEC 1.7], or its STATUS should that be lost. We ask for it again each second,
+/// without TAKEOVER.
+priv fn Sender.taken_over(mut s: Sender, i: u64, now: u64) needs { World, Player } {
+    if s.let_go(i, now) { return }
+    World.line("${s.who(i)}: another sender plays there; we resume when it stops")
+    s.g[i].last_error = "another sender took over the receiver"
+    s.g[i].yielded = true
+    s.g[i].retry_at = now + 1000 * MS
+    if s.g[i].st == .Streaming && s.g.len() == 1 { s.songs_end(.None) }
+    s.fall(i, .Ready)
+}
+
+const EARLY: u64 = 300 * MS
+
+priv fn counters(v: [u8]) -> [u32; 6] {
+    let c: [u32; 6] = [0; 6]
+    for i in 0u64..6 { c[i] = std.bytes.load_u32_le(v, 4 * i) }
+    c
+}
+
+/// A report while the last stream is one of songs sent ahead [SPEC 10.4]. True: nothing more to do.
+priv fn Sender.songs_status(mut s: Sender, i: u64, b: [u8], t: eta.proto.Tlvs, streaming: bool, now: u64) -> bool needs { World, Player } {
+    let gen = u16_of(t.get(b, eta.tag.GENERATION))
+    let at = u64_of(t.get(b, eta.tag.PLAYED_POS))
+    let early = since(now, s.g[i].join_at) < EARLY
+    if gen == .Some(s.songs.s.gen) && at is .Some(played) {
+        if !streaming {
+            // faded out, or played to the end
+            s.songs_end(.Some(played))
+            return false
+        }
+        s.g[i].counters = counters(t.get(b, eta.tag.COUNTERS))
+        s.g[i].rx_running = t.get(b, eta.tag.OUTPUT_RUNNING)[0] != 0
+        if u64_of(t.get(b, eta.tag.ARRIVED_TO)) is .Some(arrived) {
+            s.songs.t.status(played, arrived, now)
+            s.songs.running = s.g[i].rx_running
+        }
+        if s.g[i].st == .Ready && s.g[i].gen == s.songs.s.gen {
+            // it wasn't there to hear that it is over
+            s.close(i, now)
+            return true
+        }
+        return s.g[i].st == .Streaming
+    }
+    // without a generation it is still fading out: the next report says where, or READY gives up after 2 s
+    if gen.is_some() && !early { s.songs_end(.None) }
+    if s.g[i].st == .Streaming && streaming && !early {
+        // another sender took it while we didn't hear each other
+        s.taken_over(i, now)
+        return true
+    }
+    false
+}
+
+priv fn Sender.on_status(mut s: Sender, i: u64, b: [u8], t: eta.proto.Tlvs, epoch: u16, now: u64) needs { World, Player } {
+    let gen = u16_of(t.get(b, eta.tag.GENERATION))
+    let played = u64_of(t.get(b, eta.tag.PLAYED_POS))
+    let count = t.get(b, eta.tag.COUNTERS)
+    let state = t.get(b, eta.tag.STATE)
+    let running = t.get(b, eta.tag.OUTPUT_RUNNING)
+    if state.len() != 1 || running.len() != 1 {
+        s.dropped += 1
+        return
+    }
+    s.g[i].rstate = state[0]
+    let streaming = state[0] == eta.state.STREAMING
+    let whole = gen.is_some() && played.is_some() && count.len() == 24 && t.get(b, eta.tag.OUTPUT_DELAY).len() == 4 && t.get(b, eta.tag.RING_LEVEL).len() == 4
+    if streaming && !whole {
+        s.dropped += 1
+        return
+    }
+    if streaming { s.g[i].rgen = gen ?? 0 }
+    s.g[i].status_armed = true
+    s.g[i].last_status = now
+    if s.new_epoch(i, epoch) && s.g[i].st != .Closing && s.g[i].st != .Discovering {
+        // back, or another one at its address [SPEC 11.5]: its CAPS says which. Else its DAC, its version and what it can store may be new
+        if s.g[i].st == .Fault { s.go(i, .Discovering) } else { s.fall(i, .Ready) }
+        s.send_hello(s.g[i].peer)
+        return
+    }
+    // it plays nothing, so nobody else has it any more. Not in the first second, while it changes hands
+    if !streaming && now >= s.g[i].retry_at && s.g[i].last_error.contains("another sender") { s.g[i].last_error = "" }
+    if s.songs.on && i == 0 && s.g.len() == 1 && s.songs_status(i, b, t, streaming, now) { return }
+    let st = s.g[i].st
+    // closed once it isn't playing our stream: another sender may have taken it at once [SPEC 12.1]
+    if st == .Fault || (st == .Closing && (!streaming || gen != .Some(s.g[i].gen))) {
+        s.go(i, .Ready)
+        return
+    }
+    if st == .Streaming && state[0] == eta.state.IDLE && since(now, s.g[i].join_at) > EARLY {
+        // the receiver ended our stream (its DACs were switched, T_IDLE, a restart we missed): open a new one at once rather than at the next
+        // track, as the Mac does. If another sender gets it first (its TAKEN_OVER to us late or lost), we get BUSY and wait
+        World.line("${s.who(i)}: receiver is IDLE but we are streaming; opening a new stream")
+        s.member_stop(i, .Ready)
+        let _ = s.count_failure(i, false, now)
+        return
+    }
+    if st != .Streaming || !streaming { return }
+    if gen != .Some(s.g[i].gen) {
+        // not a report from just before our OPEN_OK: another sender's stream
+        if since(now, s.g[i].join_at) > EARLY { s.taken_over(i, now) }
+        return
+    }
+    s.g[i].counters = counters(count)
+    s.g[i].rx_running = running[0] != 0
+    let lag = t.get(b, eta.tag.SYNC_LAG)
+    s.g[i].have_lag = lag.len() == 8
+    if s.g[i].have_lag {
+        s.g[i].lag_ns = std.bytes.load_u32_le(lag, 0).cast_signed()
+        s.g[i].slips = std.bytes.load_u32_le(lag, 4)
+        s.g[i].lag_at = now
+    }
+    // the clock follows the leader's DAC only
+    if !s.streaming || s.leader != .Some(i) { return }
+    if s.g[i].counters[3] != s.g[i].underruns_seen {
+        // pause the integration
+        s.g[i].underruns_seen = s.g[i].counters[3]
+        // its lag starts afresh: no need to hold [SPEC 11.8]
+        s.grown_at = 0
+        s.clk.underrun()
+    }
+    let sent = s.clk.evenly(s.pos + s.lead, s.sent_ns, now, s.cycle)
+    let _ = s.clk.on_status(sent.wrapping_sub(s.g[i].base), played ?? 0, s.g[i].rx_running, now)
+}
+
+priv fn Sender.on_error(mut s: Sender, i: u64, b: [u8], t: eta.proto.Tlvs, now: u64) needs { World, Device, Player } fails { Quit } {
+    let .Some(code) = u16_of(t.get(b, eta.tag.ERROR_CODE)) else {
+        s.dropped += 1
+        return
+    }
+    let text = send.text.cut(t.get(b, eta.tag.ERROR_TEXT), 256)
+    let hex = std.bytes.Bytes.new()
+    hex.push_hex(code.to_u64(), 4, .Lower)
+    World.line("${s.who(i)}: receiver ERROR 0x${hex.into_str_lossy()} $text")
+    match code {
+        eta.err.UNSUPPORTED_VERSION => {
+            if s.ends() { fail quit(1, "no protocol version in common") }
+            s.g[i].last_error = "no protocol version in common"
+            s.g[i].pair_ok = false
+            if s.g[i].st == .Streaming { s.member_stop(i, .Ready) }
+        }
+        eta.err.NOT_PAIRED => {
+            s.g[i].last_error = "the receiver doesn't know this PC: pair it from the receiver"
+            if s.ends() { fail quit(1, "the receiver doesn't know this PC: pair it from the receiver, or run eta-rx --unpair there") }
+            // run on, so pairing from the receiver just works
+            s.fall(i, .Discovering)
+            s.g[i].paired = false
+            s.g[i].id = .None
+        }
+        eta.err.UNSUPPORTED_FORMAT => {
+            if s.ends() { fail quit(1, "receiver refused the format") }
+            let c = eta.format.Cap { format: s.g[i].fmt, rate: s.g[i].rate }
+            s.g[i].last_error = "refused ${format_name(c.format)} at ${c.rate} Hz"
+            // until its next CAPS
+            if s.g[i].takes(c.format, c.rate) { s.g[i].refused.push(c) }
+            s.fall(i, .Ready)
+            // another format: receivers send one ERROR a second, so its first tries may go unanswered and the last won't
+            s.g[i].retry_at = now + 300 * MS
+            s.group_caps()
+            s.choose_format()
+            s.check_members()?
+        }
+        eta.err.NO_DAC => {
+            // whatever its CAPS said: wait for the next [SPEC 9.1]
+            s.g[i].caps.clear()
+            s.fall(i, .Ready)
+            s.group_caps()
+            s.check_members()?
+        }
+        eta.err.BUSY => {
+            // another paired sender is playing: wait, then try again. Only ever a reply to OPEN
+            if s.g[i].st != .Opening || s.let_go(i, now) { return }
+            if !s.g[i].busy_said { World.line("${s.who(i)}: the receiver is playing from another sender; waiting") }
+            s.g[i].busy_said = true
+            s.g[i].last_error = "playing from another sender; waiting"
+            s.g[i].retry_at = now + 1000 * MS
+            s.go(i, .Ready)
+        }
+        eta.err.TAKEN_OVER => {
+            if s.g[i].st is .Streaming | .Opening { s.taken_over(i, now) }
+        }
+        eta.err.BAD_PACKET_SIZE => {
+            // probe again; a receiver before 1.6 only takes the 500 us cycle [SPEC 9.1]
+            if s.cycle != eta.proto.CYCLE_US {
+                World.line("${s.who(i)}: the receiver refused a ${s.cycle} us cycle (older than revision 1.6?): using 500")
+                s.g[i].only_500 = true
+                // until it streams
+                s.g[i].last_error = NEEDS_500
+            } else if s.g.len() == 1 {
+                s.trial.failed()
+            }
+            s.g[i].max_packet = 0
+            s.fall(i, .Ready)
+        }
+        // our SET was refused; nothing changed, the stream plays on [SPEC 7.4]
+        eta.err.BAD_SETTING => s.g[i].last_error = send.text.cut("receiver refused the setting: $text", 96)
+        _ => {
+            if s.g.len() == 1 && s.g[i].st is .Streaming | .Opening { s.trial.failed() }
+            s.fall(i, .Fault)
+            let _ = s.count_failure(i, false, now)
+        }
+    }
+}
+
+/// Whose packet it is [SPEC 11.1]: each receiver is recognised by DEVICE_ID when it sent one, else by its address. `.None`: nobody's.
+priv fn Sender.whose(mut s: Sender, caps: bool, b: [u8], t: eta.proto.Tlvs, src: send.net.Addr, now: u64) -> Option<u64>
+    needs { World, Player } {
+    let id: Option<[u8; 16]> = if caps { id_of(t.get(b, eta.tag.DEVICE_ID)) } else { .None }
+    if id.is_some() {
+        for i in 0..s.g.len() {
+            if !s.g[i].paired || s.g[i].id != id { continue }
+            if !src.same(s.g[i].peer) { s.move_peer(i, src) }
+            return .Some(i)
+        }
+    }
+    for i in 0..s.g.len() {
+        if !s.g[i].paired || !src.same(s.g[i].peer) { continue }
+        if id.is_none() || s.g[i].id.is_none() { return .Some(i) }
+        // its address with another DEVICE_ID. The same NAME: the receiver was set up again (a new card, a lost state directory), so take the
+        // new ID. Another name: another device lives there now
+        let raw = t.get(b, eta.tag.NAME)
+        if raw.len() > 0 && raw.len() < 64 && s.g[i].name == send.text.cut(raw, 64) {
+            World.line("${s.who(i)}: ${s.g[i].name} was set up again: paired with its new identity")
+            // on_caps stores the new one
+            s.g[i].id = .None
+        } else if s.g.len() == 1 && !s.cfg.receivers && !s.no_switch && !s.g[0].answers() {
+            s.note_seen(b, t, src, now)
+            // a new card in the same computer [SPEC 11.5]
+            if !s.switch_receiver(now) { return .None }
+        } else {
+            let why = "another receiver answers at the paired one's address: unpair, then pair again"
+            if s.g[i].last_error != why { World.line("${s.who(i)}: $why") }
+            // until the CAPS that pairs it
+            s.g[i].last_error = why
+            s.dropped += 1
+            return .None
+        }
+        return .Some(i)
+    }
+    if caps {
+        // a receiver answering HELLO: the first member waiting for one like it
+        for i in 0..s.g.len() {
+            if !s.g[i].paired && s.g[i].selected(b, t) { return .Some(i) }
+        }
+        if t.has(eta.tag.NAME) {
+            s.note_seen(b, t, src, now)
+            if s.maybe_join(b, t, src, now) is .Some(i) { return .Some(i) }
+        }
+    }
+    s.dropped += 1
+    .None
+}
+
+pub fn Sender.on_packet(mut s: Sender, b: [u8], src: send.net.Addr, now: u64) needs { World, Device, Player } fails { Quit } {
+    // not ours: drop silently
+    if b.len() < 4 || !b[..2].eq(eta.proto.MAGIC) { return }
+    let (h, t) = match (try eta.proto.Control.read(b), try eta.proto.Tlvs.read(b)) {
+        (.Ok(h), .Ok(t)) => (h, t)
+        _ => {
+            s.dropped += 1
+            return
+        }
+    }
+    let caps = h.kind == eta.msg.CAPS
+    if caps && s.osw.active() { s.switch_caps(b, t, src, h.epoch, now) }
+    let .Some(i) = s.whose(caps, b, t, src, now) else { return }
+    let cur: Option<u16> = if s.g[i].paired { s.g[i].epoch } else { .None }
+    if s.g[i].ew.packet(cur, h.epoch, now) is .Stray { first } {
+        if first { World.line("${s.who(i)}: two receivers answer at one address; keeping to the one that came last") }
+        return
+    }
+    // answer the port it last used; identity ignores it
+    if s.g[i].peer is .Udp { ip, scope, .. } && src is .Udp { port, .. } { s.g[i].peer = .Udp { ip, scope, port } }
+    let gen = u16_of(t.get(b, eta.tag.GENERATION))
+    match h.kind {
+        eta.msg.CAPS => {
+            let whole = t.has(eta.tag.VERSIONS) && t.has(eta.tag.NAME) && t.has(eta.tag.FORMATS) && t.get(b, eta.tag.MAX_PACKET).len() == 2
+            if whole && t.get(b, eta.tag.STATE).len() == 1 { s.on_caps(i, b, t, src, h.epoch, now)? } else { s.dropped += 1 }
+        }
+        eta.msg.STATUS => s.on_status(i, b, t, h.epoch, now)
+        eta.msg.PROBE_OK => {
+            let size = u16_of(t.get(b, eta.tag.PROBE_SIZE))
+            if s.g[i].st == .Probing && size is .Some(n) && n.to_u32() == s.g[i].probe_size {
+                s.g[i].max_packet = s.g[i].probe_size
+                s.start_open(i, now)?
+            }
+        }
+        eta.msg.OPEN_OK => {
+            if s.g[i].st == .Opening && gen == .Some(s.g[i].gen) { s.member_streams(i, u32_of(t.get(b, eta.tag.AHEAD_FRAMES)) ?? 0, now) }
+        }
+        // what is missing of a song sent ahead
+        eta.msg.NACK => {
+            let miss: [u8; 1200] = [0; 1200]
+            let n = (try eta.proto.join(b, eta.tag.MISSING, mut miss)).ok() ?? 0
+            if s.songs_pending() && i == 0 && n > 0 && gen == .Some(s.songs.s.gen) { s.songs.t.nack(miss[..n], now) }
+        }
+        eta.msg.UPDATE_STATE => {
+            if i == 0 {
+                let result = t.get(b, eta.tag.UPDATE_RESULT)
+                s.upd.answer(result, t.get(b, eta.tag.UPDATE_PLACE), now)
+                s.osw.answer(result, now)
+                s.update_pump(now)
+                s.switch_pump(now)
+            }
+        }
+        eta.msg.ERROR => s.on_error(i, b, t, now)?
+        _ => s.dropped += 1
+    }
+}

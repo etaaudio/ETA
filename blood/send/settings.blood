@@ -1,0 +1,304 @@
+/// What the user sets, here and at the receiver, and ETA's defaults when nothing plays [SPEC 11.7]. Saved: a restart keeps it.
+namespace send.session
+
+pub fn dsd_name(d: eta.format.Dsd) -> str { match d { .Auto => "auto", .Native => "native", .Dop => "dop", .Pcm => "pcm" } }
+pub fn dither_name(d: eta.feed.DitherMode) -> str { match d { .Auto => "auto", .On => "on", .Off => "off" } }
+pub fn mode_name(m: Mode) -> str { match m { .Normal => "normal", .Priority => "priority", .Standby => "standby" } }
+
+/// Crossfeed as it is written: "off", or dB, Hz and us. Anything else changes nothing.
+pub fn Sender.use_feed(mut s: Sender, how: str) {
+    let .Ok(f) = try eta.feed.parse(how) else { return }
+    s.cfg.feed = how.clone()
+    s.shape.cross.feed = f
+}
+
+/// From the next DSD track.
+priv fn Sender.set_dsd(mut s: Sender, d: eta.format.Dsd) needs { World, Player } {
+    World.save("dsd", "${dsd_name(d)}\n")
+    s.cfg.dsd = d
+    Player.dsd_changed()
+    World.line("eta-send: dsd ${dsd_name(d)} (from the next track)")
+}
+
+priv fn Sender.save_cycle(mut s: Sender) needs { World } {
+    s.cfg.cycle_set = s.cfg.cycle_us
+    World.save("cycle_us", "${s.cfg.cycle_us}\n")
+}
+
+/// A stream reopens at it: it is fixed per stream [SPEC 8.2].
+priv fn Sender.set_cycle(mut s: Sender, us: u32, now: u64) needs { World } {
+    let buffer = s.group_buffer_us()
+    if us * 2 > buffer {
+        s.last_error = "cycle: the ${ms(buffer)} ms buffer needs half that or less"
+        return
+    }
+    s.last_error = ""
+    // the user's own choice from here
+    s.trial = .Off
+    let changed = us != s.cycle_us()
+    s.cfg.cycle_us = us
+    // asked for once more
+    for i in 0..s.g.len() { s.g[i].only_500 = false }
+    s.save_cycle()
+    World.line("eta-send: send cycle $us us")
+    if changed && s.streaming { s.stop_group(now, true) }
+}
+
+priv fn buffer_set(mut b: [u8], epoch: u16, us: u32) fails { eta.proto.Bad } {
+    eta.proto.begin(mut b, eta.msg.SET, epoch)?
+    eta.proto.add_buffer(mut b, us)?
+}
+
+priv fn Sender.ask_buffer(mut s: Sender, i: u64, us: u32) needs { World } {
+    let made = try buffer_set(mut s.cbuf, s.epoch, us)
+    s.send_ctrl(made, s.g[i].peer)
+}
+
+/// `rx buffer <ms>`: to every paired receiver.
+priv fn Sender.set_buffer(mut s: Sender, us: u32) needs { World } {
+    let least = s.group_min_us()
+    if us < least {
+        s.last_error = "rx buffer: the receiver's smallest is ${ms(least)} ms"
+        return
+    }
+    if us < 2 * s.cycle_us() {
+        s.last_error = "rx buffer: ${ms(us)} ms needs a send cycle of half that or less"
+        return
+    }
+    let any = false
+    for i in 0..s.g.len() {
+        if !s.g[i].paired { continue }
+        s.ask_buffer(i, us)
+        any = true
+    }
+    if !any {
+        s.last_error = "rx buffer: no receiver connected"
+        return
+    }
+    s.last_error = ""
+    s.trial = .Off
+    World.line("eta-send: asked for a ${ms(us)} ms buffer")
+}
+
+/// From the cable to Wi-Fi or back: ETA's defaults for it, before the next stream. True if they were asked for.
+pub fn Sender.path_settings(mut s: Sender, i: u64, now: u64) -> bool needs { World } {
+    let was = s.on_wifi
+    let had = s.g[i].buffer_us
+    let set = send.switch.Setting { cycle_us: s.cfg.cycle_us, buffer_us: had }
+    let change = send.switch.path_step(mut s.on_wifi, s.wifi, mut set, s.g[i].buffer_min_us)
+    if s.on_wifi != was { World.save("on_wifi", if s.on_wifi == .Wifi { "1\n" } else { "0\n" }) }
+    if !change { return false }
+    s.cfg.cycle_us = set.cycle_us
+    s.save_cycle()
+    if set.buffer_us != had {
+        // twice: Wi-Fi may lose one
+        s.ask_buffer(i, set.buffer_us)
+        s.ask_buffer(i, set.buffer_us)
+    }
+    // its CAPS comes first
+    s.g[i].retry_at = now + 500 * MS
+    let path = if s.on_wifi == .Wifi { "Wi-Fi" } else { "the cable" }
+    World.line("eta-send: the receiver is on $path: ETA's defaults for it, ${ms(set.buffer_us)} ms, ${ms(set.cycle_us)} ms")
+    true
+}
+
+/// The first stream to a new receiver failed: ETA's defaults for the next one, or back from them.
+pub fn Sender.change_settings(mut s: Sender, i: u64, now: u64) needs { World } {
+    let undo = s.trial is .Undo { .. }
+    let was = s.g[i].buffer_us
+    let set = send.switch.Setting { cycle_us: s.cfg.cycle_us, buffer_us: was }
+    if !s.trial.step(s.wifi, mut set, s.g[i].buffer_min_us) { return }
+    s.cfg.cycle_us = set.cycle_us
+    if set.buffer_us != 0 && set.buffer_us != was { s.ask_buffer(i, set.buffer_us) }
+    // its CAPS comes first
+    s.g[i].retry_at = now + 500 * MS
+    if undo {
+        s.say(now, "ETA's default settings didn't help; yours are back")
+    } else {
+        World.line("eta-send: the first stream failed; trying ETA's defaults: ${ms(set.buffer_us)} ms, ${ms(set.cycle_us)} ms")
+    }
+}
+
+/// After FIRST_OK of a first stream: does the DAC play?
+pub fn Sender.first_stream(mut s: Sender, i: u64, now: u64) needs { World } {
+    let trying = s.trial is .On { .. }
+    if !(trying || s.trial == .Watch) || since(now, s.g[i].join_at) < send.switch.FIRST_OK { return }
+    if !s.g[i].rx_running {
+        World.line("eta-send: the receiver doesn't play the stream")
+        s.trial.failed()
+        s.stop_group(now, true)
+        return
+    }
+    if trying {
+        s.save_cycle()
+        s.say(now, "Using ETA's default settings: ${ms(s.group_buffer_us())} ms, ${ms(s.cfg.cycle_us)} ms")
+    }
+    s.trial = .Off
+}
+
+priv fn outputs_set(mut b: [u8], epoch: u16, ids: str) fails { eta.proto.Bad } {
+    eta.proto.begin(mut b, eta.msg.SET, epoch)?
+    for id in ids.split(" ") {
+        if id != "" { eta.proto.add(mut b, eta.tag.OUTPUT_ID, id)? }
+    }
+}
+
+/// `rx output <id> [<id>...]`: one OUTPUT_ID each, in order, to the first receiver. Several play in sync, the first leading.
+priv fn Sender.set_output(mut s: Sender, ids: str) needs { World } {
+    if !s.g[0].paired {
+        s.last_error = "rx output: no receiver connected"
+        return
+    }
+    let made = try outputs_set(mut s.cbuf, s.epoch, ids)
+    s.send_ctrl(made, s.g[0].peer)
+    s.last_error = ""
+    World.line("eta-send: asked ${if s.g[0].name != "" { s.g[0].name.clone() } else { "the receiver" }} for output $ids")
+}
+
+priv fn block_set(mut b: [u8], epoch: u16, us: u32) fails { eta.proto.Bad } {
+    eta.proto.begin(mut b, eta.msg.SET, epoch)?
+    eta.proto.add_u32(mut b, eta.tag.BLOCK_US, us)?
+}
+
+/// `rx usb <ms|auto>`, for tests: the first receiver's USB block; 0: automatic.
+priv fn Sender.set_block(mut s: Sender, us: u32) needs { World } {
+    let m = s.g[0]
+    let no = if !m.paired {
+        "no receiver connected"
+    } else if m.block_us == 0 {
+        "this receiver can't change its USB blocks"
+    } else if us > m.block_most {
+        "this receiver takes USB blocks of 2 ms at most"
+    } else if us > m.asks_us() / 2 {
+        "a USB block can be half the buffer at most"
+    } else {
+        ""
+    }
+    if no != "" {
+        s.last_error = "rx usb: $no"
+        return
+    }
+    s.last_error = ""
+    let made = try block_set(mut s.cbuf, s.epoch, us)
+    s.send_ctrl(made, s.g[0].peer)
+    World.line("eta-send: asked for USB blocks of $us us (0 = automatic)")
+}
+
+priv fn pair_set(mut b: [u8], epoch: u16, id: [u8; 16]) fails { eta.proto.Bad } {
+    eta.proto.begin(mut b, eta.msg.SET, epoch)?
+    eta.proto.add(mut b, eta.tag.PAIR_ID, id)?
+}
+
+/// `rx pair <id>`: lets a sender that waits pair with our first receiver.
+priv fn Sender.pair(mut s: Sender, id: [u8; 16]) needs { World } {
+    if !s.g[0].paired {
+        s.last_error = "rx pair: no receiver connected"
+        return
+    }
+    let made = try pair_set(mut s.cbuf, s.epoch, id)
+    s.send_ctrl(made, s.g[0].peer)
+    World.line("eta-send: asked the receiver to pair sender ${send.text.hex(id)}")
+}
+
+/// What plays goes on the new way.
+priv fn Sender.set_ahead(mut s: Sender, on: bool, now: u64) needs { World } {
+    World.save("ahead", "${send.text.on_off(on)}\n")
+    if on == s.ahead { return }
+    s.ahead = on
+    World.line("eta-send: songs ahead ${send.text.on_off(on)}")
+    if s.streaming && s.playing && (s.songs_streaming() || s.songs_not().is_none()) { s.stop_group(now, true) }
+    // being opened: its OPEN_OK may still come. songs_end or the next live stream frees it
+    if !on && !s.songs_pending() && s.g[0].st != .Opening { s.songs.free() }
+}
+
+/// `unpair`.
+priv fn Sender.unpair(mut s: Sender, now: u64) needs { World, Player } {
+    s.stop_group(now, true)
+    // nobody chose it: it may join again
+    let i = s.g.len()
+    while i > 0 {
+        i -= 1
+        if s.g[i].aut { s.remove_member(i, now) }
+    }
+    // whoever answers first, also when the selector had a name by now
+    if s.g.is_empty() || !s.chosen { let _ = s.set_group("", now) }
+    if !s.cfg.receivers { s.save_group() }
+    for k in 0..s.g.len() {
+        s.g[k].paired = false
+        s.g[k].id = .None
+        s.g[k].waiting.clear()
+        s.g[k].outputs.clear()
+        s.go(k, .Discovering)
+    }
+    s.failed = send.switch.Known.new()
+    s.switched_from = ""
+    World.line("eta-send: unpaired from the status socket")
+}
+
+/// What the clients of the status socket asked for, in the order it always had.
+pub fn Sender.do_asked(mut s: Sender, now: u64) needs { World, Player, Board } {
+    let r = std.mem.replace(mut s.asked, Requests.new())
+    if r.unpair { s.unpair(now) }
+    if r.cycle_us is .Some(us) { s.set_cycle(us, now) }
+    if r.buffer_us is .Some(us) { s.set_buffer(us) }
+    if r.block_us is .Some(us) { s.set_block(us) }
+    if r.dsd is .Some(d) { s.set_dsd(d) }
+    let queue = Player.album_queue()
+    if queue != s.queue {
+        s.queue = queue
+        World.save("album_queue", "${send.text.on_off(queue)}\n")
+        World.line("eta-send: album queue ${send.text.on_off(queue)}")
+    }
+    if r.dither is .Some(d) {
+        s.shape.dither = d
+        Player.dsd_changed()
+        World.save("dither", "${dither_name(d)}\n")
+        World.line("eta-send: dither ${dither_name(d)}")
+    }
+    if r.feed is .Some(how) {
+        s.use_feed(how)
+        s.again = now + 300 * MS
+        World.save("crossfeed", "$how\n")
+    }
+    // live, crossfeed glides there. A song stored in the receiver is sent again, once nobody moves a slider any more
+    if s.again != 0 && now >= s.again {
+        s.again = 0
+        if s.streaming && s.playing && s.songs_streaming() && s.pfmt != .Dsd32 { s.stop_group(now, true) }
+    }
+    s.do_mode(r.mode, now)
+    if r.auto_switch is .Some(on) && on == s.no_switch {
+        s.no_switch = !on
+        World.save("auto_switch", "${send.text.on_off(on)}\n")
+        World.line("eta-send: switching to another receiver by itself: ${send.text.on_off(on)}")
+    }
+    if r.ahead is .Some(on) { s.set_ahead(on, now) }
+    if r.interface is .Some(name) { s.choose_interface(name, now) }
+    if r.pair is .Some(id) { s.pair(id) }
+    if r.outputs is .Some(ids) { s.set_output(ids) }
+    if r.group is .Some(list) {
+        if s.set_group(list, now) { s.save_group() } else { s.last_error = "group: at most 8 receivers, names under 65 bytes" }
+    }
+}
+
+priv fn Sender.do_mode(mut s: Sender, asked: Option<Mode>, now: u64) needs { World, Player } {
+    let to = asked
+    // asked every time: one from before standby must not end it
+    let pressed = Player.take_pressed()
+    if s.mode == .Standby || to == .Some(.Standby) {
+        // pressing play ends standby. A song that is due doesn't: it was going, or only had to be loaded
+        if !s.songs_pending() {
+            // it is loaded, and a seek shows
+            let _ = Player.want()
+        }
+        if (Player.take_started() || pressed) && to.is_none() {
+            to = .Some(.Normal)
+            s.unyield_all()
+        }
+    }
+    let .Some(m) = to else { return }
+    if m == s.mode { return }
+    s.mode = m
+    if m == .Standby { s.stop_group(now, true) }
+    World.save("sender_mode", "${mode_name(m)}\n")
+    World.line("eta-send: sender ${mode_name(m)}")
+}

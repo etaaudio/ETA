@@ -1,0 +1,45 @@
+/// `--file`: a WAV the wire carries unchanged, or headerless samples.
+namespace send.wav
+
+@derive(Copy)
+pub struct Wav {
+    pub fmt: eta.proto.Format
+    pub rate: u32
+    /// Where its samples begin.
+    pub at: u64
+    pub frames: u64
+}
+
+/// `.None`: not a WAV. `.Err`: one that can't be sent bit-perfect.
+pub fn read(b: [u8], fmt: Option<eta.proto.Format>, rate: u32) -> Result<Option<Wav>, str> {
+    if b.len() < 12 || b[..4] != b"RIFF" || b[8..12] != b"WAVE" { return .Ok(.None) }
+    let found: Option<(eta.proto.Format, u32)> = .None
+    let at: u64 = 12
+    while at + 8 <= b.len() {
+        let n = std.bytes.load_u32_le(b, at + 4).to_u64()
+        let v = at + 8
+        if b[at..at + 4] == b"fmt " && n >= 16 && n <= 40 {
+            if v + n > b.len() { break }
+            let .Some(w) = wire(b[v..v + n]) else { return .Err("WAV must be stereo 16-, 24- or 32-bit integer PCM to send it unchanged") }
+            if (fmt.is_some() && fmt != .Some(w.0)) || (rate != 0 && rate != w.1) {
+                return .Err("--format/--rate don't match the WAV (leave them out for a WAV)")
+            }
+            found = .Some(w)
+        } else if b[at..at + 4] == b"data" && found is .Some((f, r)) {
+            return .Ok(.Some(.{ fmt: f, rate: r, at: v, frames: n / f.frame_bytes() }))
+        }
+        at = v + n + n % 2
+    }
+    .Err("not a usable WAV (no fmt or data chunk)")
+}
+
+/// What its fmt chunk says, if it is one of ours.
+priv fn wire(c: [u8]) -> Option<(eta.proto.Format, u32)> {
+    let tag = std.bytes.load_u16_le(c, 0)
+    // extensible: the sub-format's GUID starts with the tag
+    if tag == 0xFFFE && c.len() >= 26 { tag = std.bytes.load_u16_le(c, 24) }
+    let f: eta.proto.Format = match std.bytes.load_u16_le(c, 14) { 16 => .S16, 24 => .S24Packed, 32 => .S32, _ => return .None }
+    let rate = std.bytes.load_u32_le(c, 4)
+    if tag != 1 || rate == 0 || std.bytes.load_u16_le(c, 2) != 2 || std.bytes.load_u16_le(c, 12).to_u64() != f.frame_bytes() { return .None }
+    .Some((f, rate))
+}
