@@ -14,27 +14,27 @@ pub struct Key {
 }
 
 /// Why a line didn't count.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum Fault {
     Long
     NoEquals
-    Unknown
+    Unknown { key: str }
     /// The only one that must stop the program.
-    ValueLong
-    NotText
+    ValueLong { key: str }
+    NotText { key: str }
 }
 
 pub fn Fault.message(f: Fault) -> str {
     match f {
         .Long => "line too long, ignored"
         .NoEquals => "no '=', ignored"
-        .Unknown => "unknown key, ignored"
-        .ValueLong => "value too long"
-        .NotText => "not UTF-8, ignored"
+        .Unknown { key } => "unknown key '$key', ignored"
+        .ValueLong { key } => "value for '$key' too long"
+        .NotText { key } => "value for '$key' isn't UTF-8, ignored"
     }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Note {
     pub line: u64
     pub fault: Fault
@@ -75,9 +75,9 @@ priv fn set(line: [u8], mut keys: [Key]) -> Option<Fault> {
     let value = trim(s[eq + 1..])
     for i in 0..keys.len() {
         if !name.eq(keys[i].name) { continue }
-        if value.len() > VALUE_MAX { return .Some(.ValueLong) }
-        keys[i].value = std.bytes.to_str(value) catch { std.Malformed { .. } => { return .Some(.NotText) } }
+        if value.len() > VALUE_MAX { return .Some(.ValueLong { key: keys[i].name.clone() }) }
+        keys[i].value = std.bytes.to_str(value) catch { std.Malformed { .. } => { return .Some(.NotText { key: keys[i].name.clone() }) } }
         return .None
     }
-    .Some(.Unknown)
+    .Some(.Unknown { key: std.text.from_utf8_lossy(name) })
 }

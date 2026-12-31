@@ -179,7 +179,8 @@ pub struct DsdWay {
 pub fn dsd_way(asked: Dsd, word_rate: u32, caps: [Cap]) -> Option<DsdWay> {
     let native: Option<DsdWay> = if choose(.Dsd32, word_rate, caps).is_some() { .Some(.{ way: .Native, phys: .Dsd32, rate: word_rate }) } else { .None }
     if native.is_some() && asked is .Auto | .Native { return native }
-    if asked == .Dop && choose(.S24Packed, word_rate * 2, caps).is_some() { return .Some(.{ way: .Dop, phys: .S24Packed, rate: word_rate * 2 }) }
+    let double = word_rate.saturating_mul(2)
+    if asked == .Dop && choose(.S24Packed, double, caps).is_some() { return .Some(.{ way: .Dop, phys: .S24Packed, rate: double }) }
     let base = if word_rate % 48000 != 0 { 44100u32 } else { 48000 }
     if word_rate >= 2 * base && word_rate % (2 * base) == 0 {
         for phys in [Phys.S24Packed, .S16] {

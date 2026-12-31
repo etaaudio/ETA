@@ -408,15 +408,14 @@ pub fn check(b: [u8], frame_bytes: u64) -> u64 fails { Bad } {
     packet_len(b)
 }
 
-/// The length of the UTF-8 character at `at` (1 to 4 bytes), or 0 if there isn't a valid one. Names from the network are UTF-8 [5]:
+/// The length of the UTF-8 character at `at` (1 to 4 bytes), or 0 if there isn't a valid one. Names from the network are UTF-8 [1.4]:
 /// status JSON keeps the characters that are, and replaces only the rest.
 pub fn utf8_len(b: [u8], at: u64) -> u64 {
-    if at >= b.len() { return 0 }
-    let next = std.bytes.utf8_step(b, at) ?? at
-    next - at
+    if at >= b.len() { 0 } else { std.bytes.utf8_step(b, at) ?? 0 }
 }
 
-/// HOST_ID from the machine's own id [11.3]: the same for every sender on one computer.
+/// HOST_ID from the machine's own id [11.3]: the same for every sender on one computer. `machine`: the 32 characters of
+/// /etc/machine-id, without the newline after them.
 /// ponytail: FNV-1a, not a cryptographic hash. It only has to be the same and not show the raw id; like DEVICE_ID it proves nothing [14].
 pub fn host_id(machine: [u8]) -> [u8; 16] {
     let id: [u8; 16] = [0; 16]
@@ -432,7 +431,7 @@ pub fn host_id(machine: [u8]) -> [u8; 16] {
 }
 
 /// A number as people type it.
-priv fn typed(s: str) -> Option<f64> { (try std.num.parse_f64(s.trim_start())).ok() }
+priv fn typed(s: str) -> Option<f64> { (try std.num.parse_f64(std.text.trim_start_view(s))).ok() }
 
 /// A buffer level as people type it, "1.5" or "20" ms, in us (revision 1.12). From 10 ms up it is whole, as BUFFER_MS carries it.
 pub fn buffer_parse(s: str) -> Option<u32> {

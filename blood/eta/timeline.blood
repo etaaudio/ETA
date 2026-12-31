@@ -50,7 +50,8 @@ pub struct Mark {
     pub ppb: i64
 }
 
-/// A mark that one thread or program writes and others read, without a lock. `seq` is odd while it is written.
+/// A mark that one thread writes and others read, without a lock. `seq` is odd while it is written.
+/// ponytail: for one program's threads. Its fields aren't in the C's order, so it can't share memory with the Mac's plug-in in C.
 pub struct Anchor {
     priv seq: Atomic<u32>
     priv sample: Atomic<u64>
@@ -62,7 +63,7 @@ pub fn Anchor.new() -> Anchor { Anchor { seq: Atomic.new(0), sample: Atomic.new(
 
 /// For the one that writes.
 pub fn Anchor.publish(a: Anchor, m: Mark) {
-    // odd already: the last writer's process ended halfway
+    // odd already: the last writer ended halfway
     let s = a.seq.load(.Relaxed) | 1
     a.seq.store(s, .Relaxed)
     std.sync.fence(.Release)

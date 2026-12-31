@@ -50,6 +50,9 @@ int c_utf8_len(const uint8_t *b, size_t n)
 /* s: with its NUL */
 uint32_t c_buffer_parse(const uint8_t *s, size_t n) { (void)n; return eta_buffer_parse((const char *)s); }
 int c_block_parse(const uint8_t *s, size_t n) { (void)n; return eta_block_parse((const char *)s); }
+uint32_t c_fill_ms(uint32_t v) { return eta_alsa_fill_ms(v); }
+uint32_t c_fill_us(uint32_t v) { return eta_alsa_fill_us(v); }
+int c_utf8_at(const uint8_t *b, size_t n, uint32_t at) { (void)n; return eta_utf8_len(b + at); }
 uint64_t c_buffer_caps(const uint8_t *ms, size_t mn, const uint8_t *us, size_t un)
 {
     uint32_t least, v = eta_buffer_caps(ms, (uint8_t)mn, us, (uint8_t)un, &least);
@@ -80,6 +83,8 @@ void c_sync_sample(uint64_t pos, double played, uint64_t now) { eta_sync_sample(
 int c_sync_slip(int32_t target, int32_t latency) { return eta_sync_slip(&s, target, latency); }
 int32_t c_sync_lag(int32_t latency) { return eta_sync_lag_ns(&s, latency); }
 double c_sync_drift(void) { return s.drift; }
+void c_sync_lost(void) { s.have = false; }
+void c_sync_step(uint32_t step) { s.step = step; }
 
 static eta_clock c;
 void c_clock_init(uint32_t rate, int64_t ppb, double integral) { eta_clock_init(&c, rate, ppb, integral); }
@@ -116,6 +121,7 @@ int c_dithered(int p, int w, const uint8_t *in, size_t n, uint8_t *out, size_t o
 
 static eta_shape shape;
 void c_shape_reset(void) { memset(&shape, 0, sizeof shape); }
+void c_shape_restart(void) { shape.begun = false; }
 void c_shape_set(uint8_t on, double db, double hz, double us, int d)
 {
     shape.cross.on = on;
@@ -228,4 +234,19 @@ void c_ed25519_sign(const uint8_t *seed, size_t sn, const uint8_t *m, size_t mn,
     crypto_ed25519_key_pair(sec, pub, copy);
     crypto_ed25519_sign(sig, sec, m, mn);
     memcpy(key, pub, 32);
+}
+
+/* The names with their NUL. board "": the system has none. -100: not a header. */
+int c_allowed(const uint8_t *b, size_t n, const uint8_t *sys, size_t sn, const uint8_t *board, size_t bn, const uint8_t *running, size_t rn, uint32_t max)
+{
+    eta_update u;
+    (void)sn; (void)rn;
+    if (eta_update_parse(b, n, &u)) return -100;
+    return eta_update_allowed(&u, (const char *)sys, bn > 1 ? (const char *)board : NULL, (const char *)running, max);
+}
+int c_data(const uint8_t *b, size_t n, const uint8_t *data, size_t dn)
+{
+    eta_update u;
+    if (eta_update_parse(b, n, &u)) return -100;
+    return eta_update_data(&u, data, dn);
 }

@@ -11,6 +11,7 @@ pub fn settings(path: str, mut keys: [eta.conf.Key]) -> Vec<eta.conf.Note> needs
 }
 
 /// After a crash the file holds the old data or the new, never a mix. Only its owner can read it. When this fails, the old file is as it was.
+/// Where the directory can't be synced, the new file counts but may not survive a power cut.
 pub fn save(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let f = std.sys.AtomicFile.create(path, 0o600)?
     let wrote = try f.write_all(data)
@@ -18,20 +19,25 @@ pub fn save(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError 
         f.abort()
         fail e
     }
-    f.commit_durable(.Stable)?
+    f.commit_durable_staged(.Stable) catch { e => { if !e.is_published() { fail e.into_io_error() } } }
 }
 
 pub fn load(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read_regular_bounded(path, FILE_MAX)?.view_of().to_vec() }
 
+pub struct DeviceId {
+    pub id: [u8; 16]
+    /// Why it couldn't be saved. It still counts, until the program ends.
+    pub unsaved: Option<std.sys.IoError>
+}
+
 /// This device's DEVICE_ID [SPEC 11.1]: random, made on first use and kept.
-pub fn device_id(path: str) -> [u8; 16] needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+pub fn device_id(path: str) -> DeviceId needs { std.sys.Fs, std.sys.Random } fails { std.os.Errno } {
     let id: [u8; 16] = [0; 16]
     let kept = (try load(path)).ok() ?? []
-    if kept.len() == 16 {
-        let _ = std.slice.copy_bytes(mut id, kept)
-        return id
+    if kept.len() >= 16 {
+        let _ = std.slice.copy_bytes(mut id, kept[..16])
+        return .{ id, unsaved: .None }
     }
     let _ = std.slice.copy_bytes(mut id, std.sys.Random.bytes(16)?)
-    save(path, id)?
-    id
+    .{ id, unsaved: (try save(path, id)).err() }
 }
