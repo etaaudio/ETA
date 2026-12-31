@@ -1,0 +1,80 @@
+namespace library.look
+
+/// A rectangle in one colour, 0xRRGGBB, in units of a 24th of the cover: left, top, right, bottom.
+@derive(Copy)
+priv struct Patch { x0: u64, y0: u64, x1: u64, y1: u64, colour: u32 }
+
+priv fn part(colour: u32, i: u64) -> u8 { (colour >> (16 - 8 * i.to_u32()) & 255).to_u8() }
+
+priv fn picture(patches: [Patch], side: u64, order: Pixels) -> Vec<u8> {
+    let out = Vec.filled(side * side * 4, 0u8)
+    let f = side / 24
+    for p in patches {
+        for y in p.y0 * f..p.y1 * f {
+            for x in p.x0 * f..p.x1 * f {
+                for c in 0u64..3 { out[(y * side + x) * 4 + (if order == .RedFirst { c } else { 2 - c })] = part(p.colour, c) }
+            }
+        }
+    }
+    out
+}
+
+priv fn is_tone(c: [f32; 3], want: u32) -> bool {
+    for i in 0u64..3 { if std.f64.abs(c[i].to_f64() * 255.0 - part(want, i).to_f64()) > 1.5 { return false } }
+    true
+}
+
+priv fn colour_of(c: u32) -> [f32; 3] { [part(c, 0).to_f32() / 255.0, part(c, 1).to_f32() / 255.0, part(c, 2).to_f32() / 255.0] }
+
+test "the glow's second colour" {
+    let red = Patch { x0: 0, y0: 0, x1: 24, y1: 24, colour: 0xC02020 }
+    let white = Patch { x0: 0, y0: 0, x1: 24, y1: 24, colour: 0xFFFFFF }
+    // the picture, its main hue if that is known, the main hue then, the second colour
+    let all: Vec<(Vec<Patch>, Option<f64>, f64, Option<u32>)> = [
+        ([red, Patch { x0: 4, y0: 4, x1: 12, y1: 12, colour: 0x2040C0 }], .Some(0.0), 0.0, .Some(0x2244CC)),
+        ([red, Patch { x0: 4, y0: 4, x1: 12, y1: 12, colour: 0x2040C0 }], .None, 0.0, .Some(0x2244CC)),
+        ([red, Patch { x0: 4, y0: 4, x1: 12, y1: 12, colour: 0xC06020 }], .Some(0.0), 0.0, .None),
+        (
+            [Patch { x0: 0, y0: 0, x1: 24, y1: 24, colour: 0x2040C0 }, Patch { x0: 0, y0: 0, x1: 12, y1: 8, colour: 0xD0C030 }, Patch { x0: 12, y0: 12, x1: 18, y1: 18, colour: 0x30B040 }], .Some(0.6333), 0.6333,
+            .Some(0xD0C030),
+        ),
+        ([white, Patch { x0: 4, y0: 11, x1: 20, y1: 12, colour: 0xE02010 }], .Some(-1.0), -1.0, .Some(0xE02010)),
+        ([white, Patch { x0: 4, y0: 11, x1: 20, y1: 12, colour: 0xE02010 }], .None, -1.0, .Some(0xE02010)),
+        ([white, Patch { x0: 4, y0: 11, x1: 7, y1: 12, colour: 0xE02010 }], .Some(-1.0), -1.0, .None),
+        ([Patch { x0: 0, y0: 0, x1: 24, y1: 24, colour: 0x808080 }, Patch { x0: 4, y0: 4, x1: 12, y1: 12, colour: 0x303030 }], .None, -1.0, .None),
+        ([Patch { x0: 0, y0: 0, x1: 24, y1: 24, colour: 0x604830 }, Patch { x0: 2, y0: 2, x1: 12, y1: 12, colour: 0x203860 }], .Some(0.0833), 0.0833, .Some(0x4477CC)),
+    ]
+    for (patches, main, then, want) in all {
+        for side in [24u64, 48, 240] {
+            for order in [Pixels.RedFirst, Pixels.BlueFirst] {
+                let (hue, colour) = second(picture(patches, side, order), side, side * 4, order, main)
+                assert std.f64.abs(hue - then) < 0.01 && colour.is_some() == want.is_some()
+                if colour is .Some(c) && want is .Some(w) { assert is_tone(c, w) }
+            }
+        }
+    }
+}
+
+test "the glow stands out from what is behind it" {
+    let all: [(f64, Option<u32>, u32, bool, u32); 11] = [
+        (0.0, .Some(0x3355CC), 0x421111, true, 0x4060CF), (0.0, .Some(0x3355CC), 0xEB9B9B, false, 0x3355CC), (0.6333, .Some(0xCC4433), 0x421111, true, 0xE0D196), (-1.0, .Some(0xF0D040), 0xEBEBEB, false, 0x9A8629),
+        (0.0, .None, 0x421111, true, 0x26BEBE), (0.0, .None, 0xEB9B9B, false, 0x156969), (0.1667, .None, 0x111142, true, 0xFFFFFF), (0.6667, .None, 0xEBEB9B, false, 0), (-1.0, .None, 0x292929, true, 0xFFFFFF),
+        (-1.0, .None, 0xEBEBEB, false, 0), (0.0, .Some(0xCCAA33), 0x421111, true, 0x6DB583),
+    ]
+    for (main, second, back, dark, want) in all { assert is_tone(glow(main, if second is .Some(s) { .Some(colour_of(s)) } else { .None }, colour_of(back), dark), want) }
+}
+
+test "what a cover looks like" {
+    for order in [Pixels.RedFirst, Pixels.BlueFirst] {
+        let all: [(u32, str); 6] = [(0xC02020, "Red"), (0x2040C0, "Blue"), (0x30B040, "Green"), (0xFFFFFF, "White"), (0x101010, "Black"), (0x808080, "Grey")]
+        for (colour, name) in all {
+            let seen = look(picture([Patch { x0: 0, y0: 0, x1: 24, y1: 24, colour }], 24, order), order)
+            assert library.order.colour(seen.hue, seen.light) == name
+            assert seen.small[..3] == [part(colour, 0), part(colour, 1), part(colour, 2)][..]
+        }
+        // a white cover with a little gold text stands with the white ones
+        let gold = picture([Patch { x0: 0, y0: 0, x1: 24, y1: 24, colour: 0xFFFFFF }, Patch { x0: 4, y0: 4, x1: 16, y1: 8, colour: 0xD0A020 }], 24, order)
+        assert look(gold, order).hue < 0.0 && hue(gold, order) > 0.1
+        assert hue([], order) < 0.0
+    }
+}

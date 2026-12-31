@@ -18,6 +18,8 @@ One folder, without submodules or links:
 | `eta/decode/` | music files: FLAC, WAV, AIFF, DSF and DFF; long DSD files are loaded while they play |
 | `rx/` | the receiver for Linux: raw Ethernet and UDP, ALSA, direct USB, several DACs, groups, pairing, songs sent ahead, updates |
 | `rx/main/` | its program, `eta-rx` |
+| `library/` | ETA Player's music library: tags and covers of eight kinds of files, search, order, albums that are one, tempo, key, colours |
+| `radio/` | internet radio: titles in the sound, and what the player gets |
 | `oracle/` | runs 2.8.1's own C and the Blood code on the same inputs. `oracle/c/` is a copy of that C; never change it |
 
 ## Testing
@@ -60,3 +62,10 @@ commands for both.
   about that DAC.
 - **The command line:** `-h` prints only the usage, a wrong option's message is worded differently, and `--seconds` takes plain numbers only.
 - **Sound is copied once more** on its way: a packet leaves the network's buffer at once, and doesn't wait there until it is played.
+- **The music library, numbers in tags:** a track number below 0 or too large counts as none, and the next one in the file is used. Sample rates and channel
+  counts from 2^31 up are unknown. "0x78", "inf" and "nan" are no tempo and no year. The C takes them all, some as negative numbers.
+- **The music library, sound:** tempo, key and glow are the same to the last bit only with the same mathematics functions as the C. With the system's own, the
+  tempo and key of every made-up song stayed the same.
+- **The music library, order:** songs with the same track number keep their order; the C doesn't promise it.
+- **A FLAC file** with more than 1000 blocks of metadata is read up to there.
+- **Radio titles** are whole. The C cuts them at 511 bytes.

@@ -1,0 +1,10 @@
+/// Blood's cosines, logarithms and so on, for shim_same.c.
+namespace oracle.library.mathematics
+
+@export("blood_cos") pub fn cos(x: f64) -> f64 { std.f64.cos(x) }
+@export("blood_sin") pub fn sin(x: f64) -> f64 { std.f64.sin(x) }
+@export("blood_log2") pub fn log2(x: f64) -> f64 { std.f64.log2(x) }
+@export("blood_exp") pub fn exp(x: f64) -> f64 { std.f64.exp(x) }
+@export("blood_atan2") pub fn atan2(y: f64, x: f64) -> f64 { std.f64.atan2(y, x) }
+@export("blood_logf") pub fn logf(x: f32) -> f32 { std.f32.ln(x) }
+@export("blood_powf") pub fn powf(x: f32, y: f32) -> f32 { std.f32.pow(x, y) }

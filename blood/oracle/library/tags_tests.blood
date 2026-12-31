@@ -1,0 +1,343 @@
+/// The library's Blood code against 2.8.1's C, on the same inputs: first the tags. Every file here is made up.
+namespace oracle.library.tags
+
+extern service C {
+    fn tags(file: [u8], ending: [u8], path: [u8], picture: i32, mut numbers: [i64], mut real: [f64], mut out: [u8]) -> u64 = "c_tags"
+    fn date(s: [u8]) -> i32 = "c_date"
+    fn chosen_cover(s: [u8]) -> i32 = "c_chosen_cover"
+    fn date_name(year: i32, day: i32, mut out: [u8]) -> u64 = "c_date_name"
+    fn clean(s: [u8], mut out: [u8]) -> u64 = "c_clean"
+}
+
+/// What C says: its numbers, the seconds and BPM, and its texts and picture one after the other.
+priv struct Theirs {
+    numbers: [i64; 10]
+    real: [f64; 2]
+    parts: Vec<Vec<u8>>
+}
+
+priv fn theirs(file: [u8], ending: str, path: str, picture: bool) -> Theirs needs { C } {
+    let numbers: [i64; 10] = [0; 10]
+    let real: [f64; 2] = [0.0; 2]
+    let out = Vec.filled(1 << 18, 0u8)
+    let n = C.tags(file, ending, path, if picture { 1 } else { 0 }, mut numbers, mut real, mut out)
+    let parts: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i < n {
+        let l = std.bytes.load_u32_le(out, i).to_u64()
+        parts.push(out.slice(i + 4, i + 4 + l))
+        i += 4 + l
+    }
+    Theirs { numbers, real, parts: move parts }
+}
+
+/// Below 0 is what C can't hold, 2^31 samples a second or more: not known, for us.
+priv fn known(n: i64) -> u32 { std.num.max(n, 0).to_u32() }
+
+priv fn assert_same(file: [u8], ending: str, path: str, picture: bool) -> library.tags.Tags needs { C } fails { std.sys.IoError } {
+    let c = theirs(file, ending, path, picture)
+    // track -7: no number, for us, and the next one counts
+    let minus = c.numbers[3] < 0
+    let t = library.tags.Tags {}
+    if !ending.is_empty() {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.write("/x.$ending", file.to_vec())?
+            t = library.tags.read("/x.$ending", picture)?
+        }
+    }
+    if !path.is_empty() { t.fill_from_name(path) }
+    assert (t.understood, t.year, t.day) == (c.numbers[0] != 0, known(c.numbers[1]), known(c.numbers[2]))
+    assert minus || t.track == known(c.numbers[3])
+    assert (t.kbps, t.original, t.first_out()) == (known(c.numbers[4]), known(c.numbers[5]), known(c.numbers[6]))
+    assert (t.sound.rate, t.sound.bits, t.sound.channels) == (known(c.numbers[7]), known(c.numbers[8]), known(c.numbers[9]))
+    assert t.seconds.to_bits() == (if c.real[0] <= 0.0 { 0.0 } else { c.real[0] }).to_bits() && t.bpm.to_bits() == c.real[1].to_bits()
+    let ours: [str; 7] = [t.sound.kind.clone(), t.title.clone(), t.artist.clone(), t.album.clone(), t.album_artist.clone(), t.genre.clone(), t.composer.clone()]
+    for i in 0u64..7 { assert ours[i] == std.text.from_utf8_lossy(c.parts[i]) }
+    assert t.picture == c.parts[7]
+    t
+}
+
+// ---- made-up files ----
+
+priv const WORDS: [str; 24] = [
+    "North Window", "Odalys Verne", "Harbour of Blue", "1959-08-17", "1959", "77", "3/9", "(17)Rock", "(17)", "17", "98.4", "  tidy \t", "", "Été", "\u{6E2F}\u{306E}\u{9752}",
+    "\u{1F3B5} song", "2004-03", "128", "0", "1e2", "a\nb", "Кирпич", "-7", "99999999999999999999",
+]
+
+priv fn word(mut r: std.rand.Rng) -> str { WORDS[r.below(24)].clone() }
+
+/// A cover as good as any here; at times a large one, behind what is read in one go.
+priv fn cover(mut r: std.rand.Rng) -> Vec<u8> { [r.next().to_u8() for _ in 0..(if r.below(40) == 0 { r.below(100_000) } else { r.below(40) })] }
+
+/// A text frame in one of the four ways, at times with several values, no end, or half a surrogate pair.
+priv fn text_frame(mut r: std.rand.Rng, s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let how = r.below(4).to_u8()
+    b.push_byte(how)
+    if how is 0 | 3 {
+        b.push_str(s)
+        if r.below(3) == 0 { b.push_str("\0more") }
+    } else {
+        if how == 1 && r.below(4) > 0 { b.push_u16_be(if r.below(2) == 0 { 0xFEFF } else { 0xFFFE }) }
+        let big = how == 2 || b.len() == 3 && b.view_of()[1] == 0xFE
+        for u in std.utf16.utf8_to_utf16(s) { if big { b.push_u16_be(u) } else { b.push_u16_le(u) } }
+        if r.below(8) == 0 { if big { b.push_u16_be(0xD83C) } else { b.push_u16_le(0xDC01) } }
+        if r.below(3) == 0 { b.push_u16_be(0) }
+        if r.below(5) == 0 { b.push_byte(65) }
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv const LONG: [str; 15] = ["TIT2", "TPE1", "TALB", "TPE2", "TCOM", "TCON", "TRCK", "TBPM", "TYER", "TDRC", "TDOR", "TORY", "TDRL", "TDAT", "TXXX"]
+priv const SHORT: [str; 11] = ["TT2", "TP1", "TAL", "TP2", "TCM", "TCO", "TRK", "TBP", "TYE", "TOR", "TDA"]
+
+priv fn id3(mut r: std.rand.Rng) -> Vec<u8> {
+    let version = 2 + r.below(3).to_u8()
+    let frames: Vec<(str, Vec<u8>)> = []
+    for _ in 0..r.below(9) {
+        if r.below(5) == 0 {
+            let b = std.bytes.Bytes.new()
+            let wide = r.below(2) == 0
+            b.push_byte(if wide { 1 } else { 0 })
+            b.push_str(if version == 2 { "PNG" } else { "image/png\0" })
+            b.push_byte(r.below(5).to_u8())
+            b.push_str(if wide { "a\0b\0\0\0" } else { "front\0" })
+            b.push_bytes(cover(mut r))
+            frames.push((if version == 2 { "PIC" } else { "APIC" }, std.bytes.Bytes.into_vec(move b)))
+        } else {
+            let s = word(mut r)
+            let id = if version == 2 { SHORT[r.below(11)].clone() } else if r.below(8) == 0 { "${SHORT[r.below(11)]}\0" } else { LONG[r.below(15)].clone() }
+            frames.push((move id, text_frame(mut r, s)))
+        }
+    }
+    let b = library.make.id3(version, frames)
+    // what is packed, out of step, behind something, or has its length twice
+    if r.below(3) == 0 { b[5] = [0x80u8, 0x40, 0xC0, 0x10][r.below(4)] }
+    if r.below(3) == 0 && b.len() > 20 { b[19] = [1u8, 4, 8, 0x40, 0x80][r.below(5)] }
+    if r.below(4) == 0 { b.append_copy(Vec.filled(r.below(30), 0u8)) }
+    b
+}
+
+priv fn padded(s: str) -> Vec<u8> { std.bytes.of_str("$s\0") }
+
+priv fn file_of(mut r: std.rand.Rng, kind: str) -> Vec<u8> {
+    let sound = Vec.filled(960, 7u8)
+    match kind {
+        "flac" => {
+            let list: Vec<str> = []
+            for _ in 0..r.below(9) {
+                let key = ["TITLE", "artist", "Album", "ALBUMARTIST", "album artist", "genre", "COMPOSER", "DATE", "year", "originaldate", "ORIGINALYEAR", "releasedate", "TRACKNUMBER", "bpm", "TEMPO", "x"][r.below(16)]
+                list.push(if r.below(20) == 0 { key.clone() } else { "$key=${word(mut r)}" })
+            }
+            let blocks: Vec<(u8, Vec<u8>)> = [(4u8, library.make.comments(list)), (1, Vec.filled(r.below(50), 0u8))]
+            for _ in 0..r.below(3) { blocks.push((6u8, library.make.picture(r.below(5).to_u32(), "image/png", cover(mut r)))) }
+            let b = if r.below(4) == 0 { id3(mut r) } else { [] }
+            b.append_copy(library.make.flac([44100u32, 96000, 0, 192000][r.below(4)], 24, r.below(1 << 36), blocks))
+            b
+        }
+        "dsf" => {
+            let b = eta.decode.make.dsf([2822400u32, 11289600][r.below(2)], true, 4, b"\x69\x69\x69\x69", b"\x69\x69\x69\x69")
+            let at = b.len()
+            std.bytes.store_u64_le_slice(mut b, 20, at)
+            b.append_copy(id3(mut r))
+            b
+        }
+        "wav" => {
+            let b = eta.decode.make.wav(48000, 24, sound)
+            let info = std.bytes.of_str("INFO")
+            for _ in 0..r.below(6) { info.append_copy(library.make.chunk(["INAM", "IART", "IPRD", "IGNR", "ICRD", "ITRK", "ISFT"][r.below(7)], padded(word(mut r)), false)) }
+            b.append_copy(library.make.chunk("LIST", info, false))
+            if r.below(2) == 0 { b.append_copy(library.make.chunk(["id3 ", "ID3 "][r.below(2)], id3(mut r), false)) }
+            b
+        }
+        "aif" => {
+            let b = eta.decode.make.aiff([44100u32, 192000][r.below(2)], 24, ["", "sowt"][r.below(2)], sound)
+            for _ in 0..r.below(4) { b.append_copy(library.make.chunk(["NAME", "AUTH", "ANNO"][r.below(3)], std.bytes.of_str(word(mut r)), true)) }
+            if r.below(2) == 0 { b.append_copy(library.make.chunk("ID3 ", id3(mut r), true)) }
+            b
+        }
+        "dff" => {
+            let b = eta.decode.make.dff([2822400u32, 5644800][r.below(2)], sound, sound)
+            for _ in 0..r.below(4) {
+                let what = ["DITI", "DIAR", "DIIN", "ID3 "][r.below(4)]
+                let x = if what == "ID3 " { id3(mut r) } else { library.make.chunk("", std.bytes.of_str(word(mut r)), true) }
+                b.append_copy(std.bytes.of_str(what))
+                // lengths of 8 bytes, that of the box around says nothing here
+                b.append_copy(b"\x00\x00\x00\x00")
+                if what == "DIIN" { b.append_copy(b"\x00\x00\x00\x00") } else { b.append_copy(library.make.chunk("", x, true)) }
+            }
+            b
+        }
+        "mp3" => {
+            let b = library.make.mp3(if r.below(5) == 0 { Vec.new<u8>() } else { id3(mut r) })
+            let at = b.len() - 834
+            // the versions, rates and channels there are; the second frame is then at another place, or not
+            if r.below(2) == 0 { b[at + 1] = [0xFBu8, 0xF3, 0xE3][r.below(3)] }
+            if r.below(2) == 0 { b[at + 2] = r.next().to_u8() }
+            if r.below(2) == 0 { b[at + 3] = r.next().to_u8() }
+            if r.below(2) == 0 {
+                let x = at + [36u64, 21, 13][r.below(3)]
+                for i in 0u64..12 { b[x + i] = b"Xing\x00\x00\x00\x01\x00\x00\x10\x64"[i] }
+            }
+            b.append_copy(Vec.filled(r.below(40_000), 0u8))
+            b
+        }
+        "m4a" => {
+            let tags: Vec<([u8; 4], Vec<u8>)> = []
+            for _ in 0..r.below(8) {
+                tags.push(match r.below(12) {
+                    0 => (b"\xA9nam", std.bytes.of_str(word(mut r))), 1 => (b"\xA9ART", std.bytes.of_str(word(mut r))), 2 => (b"\xA9alb", padded(word(mut r)))
+                    3 => (b"aART", std.bytes.of_str(word(mut r))), 4 => (b"\xA9gen", std.bytes.of_str(word(mut r))), 5 => (b"\xA9wrt", padded(word(mut r)))
+                    6 => (b"\xA9day", std.bytes.of_str(word(mut r))), 7 => (b"gnre", [0u8, r.next().to_u8()]), 8 => (b"trkn", b"\x00\x00\x00\x07\x00\x09")
+                    9 => (b"tmpo", [0u8, r.next().to_u8()]), 10 => (b"tmpo", [0u8, 0, 1, r.next().to_u8()]), _ => (b"covr", cover(mut r))
+                })
+            }
+            let b = library.make.m4a([44100u32, 192000][r.below(2)], [0u8, 24][r.below(2)], r.below(1 << 24).to_u32(), tags)
+            b.append_copy(Vec.filled(r.below(40_000), 0u8))
+            b
+        }
+        _ => {
+            let lists: [Vec<Vec<u8>>; 2] = [[], []]
+            for k in 0u64..2 {
+                for _ in 0..r.below(7) {
+                    let name = ["WM/AlbumTitle", "wm/genre", "WM/Year", "WM/AlbumArtist", "WM/Composer", "WM/OriginalReleaseTime", "WM/OriginalReleaseYear", "WM/TrackNumber", "WM/BeatsPerMinute", "Author", "Other"][r.below(11)]
+                    lists[k].push(match r.below(4) {
+                        0 => library.make.named(name, 3, [r.next().to_u8(), r.below(8).to_u8(), 0, 0], k == 1)
+                        1 => {
+                            let x: Vec<u8> = [r.below(5).to_u8(), 4, 0, 0, 0]
+                            x.append_copy(library.make.wide("image/png"))
+                            x.append_copy(library.make.wide(word(mut r)))
+                            x.append_copy(cover(mut r))
+                            library.make.named("WM/Picture", 1, x, k == 1)
+                        }
+                        _ => library.make.named(name, r.below(4).to_u16() / 3 * 2, library.make.wide(word(mut r)), k == 1)
+                    })
+                }
+            }
+            library.make.wma([44100u32, 96000][r.below(2)], [0u16, 24][r.below(2)], r.below(1 << 30), word(mut r), word(mut r), lists[0], lists[1])
+        }
+    }
+}
+
+priv const KINDS: [str; 9] = ["flac", "dsf", "wav", "aif", "dff", "mp3", "m4a", "wma", "alac"]
+
+/// Damages it in one of the ways that hurt: some bytes, a size that lies, an end that is missing, a piece twice.
+priv fn damage(mut r: std.rand.Rng, mut b: Vec<u8>) {
+    if b.len() < 8 { return }
+    for _ in 0..=r.below(3) {
+        let at = if r.below(2) == 0 { r.below(b.len() - 4) } else { r.below(std.num.min(b.len() - 4, 160)) }
+        match r.below(6) {
+            0 => b[at] = r.next().to_u8()
+            1 => b[at] ^= 1 << r.below(8).to_u8()
+            2 => {
+                let lie = [0u32, 1, 7, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF, 0xFFFF_FFF8, 0x0100_0000, 0x7F7F_7F7F, b.len().to_u32()][r.below(10)]
+                std.bytes.store_u32_be_slice(mut b, at, lie)
+            }
+            3 => {
+                let lie = [0u32, 1, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF, 0xFFFF_FFF0, b.len().to_u32()][r.below(7)]
+                std.bytes.store_u32_le_slice(mut b, at, lie)
+            }
+            4 => b.truncate(std.num.max(at, 8))
+            _ => {
+                let piece = b.slice(at, std.num.min(b.len(), at + r.below(200)))
+                b.append_copy(piece)
+            }
+        }
+        if b.len() < 12 { return }
+    }
+}
+
+test "files as they should be" {
+    provide { C } {
+        let r = std.rand.seeded(1)
+        let understood: u64 = 0
+        for i in 0u64..4500 {
+            let kind = KINDS[i % 9]
+            let t = assert_same(file_of(mut r, if kind == "alac" { "m4a" } else { kind }), kind, "", r.below(4) > 0)?
+            if t.understood { understood += 1 }
+        }
+        // the rest have no rate, or an MP3 frame that isn't one
+        assert understood > 3500
+    }
+}
+
+test "files that are damaged, cut short, or lie" {
+    provide { C } {
+        let r = std.rand.seeded(2)
+        let understood: u64 = 0
+        for i in 0u64..72_000 {
+            let kind = KINDS[i % 9]
+            let b = file_of(mut r, if kind == "alac" { "m4a" } else { kind })
+            damage(mut r, mut b)
+            let t = assert_same(b, kind, "", true)?
+            if t.understood { understood += 1 }
+        }
+        assert understood > 20_000 && understood < 70_000
+    }
+}
+
+test "files under another's name, and noise" {
+    provide { C } {
+        let r = std.rand.seeded(3)
+        for i in 0u64..1800 {
+            let b = if r.below(3) == 0 { [r.next().to_u8() for _ in 0..1 + r.below(3000)] } else { file_of(mut r, KINDS[r.below(8)]) }
+            let _ = assert_same(b, KINDS[i % 9], "", true)?
+        }
+    }
+}
+
+test "every place a file can end" {
+    provide { C } {
+        let r = std.rand.seeded(4)
+        for kind in KINDS {
+            let b = file_of(mut r, if kind == "alac" { "m4a" } else { kind })
+            for n in 1..std.num.min(b.len(), 700) { let _ = assert_same(b.view_of()[..n], kind, "", true)? }
+        }
+    }
+}
+
+test "names of files and folders" {
+    provide { C } {
+        let r = std.rand.seeded(5)
+        let bits: [str; 32] = [
+            "/", "/", "\\", " - ", " - ", "-", ".", " ", "_", "05", "1-05 ", "05. ", "123", "1234", "(DSD256)", "[DSD64]", "_DSD128", "DSD 64", "(", ")", "[", "]", "SACD", "dff", "DoP", "Music", "Downloads",
+            "Odalys Verne", "Harbour of Blue", "Été", "\u{6E2F}\u{306E}\u{9752}", ".dsf",
+        ]
+        let out = Vec.filled(4096, 0u8)
+        for _ in 0u64..60_000 {
+            let s = ""
+            for _ in 0..1 + r.below(9) { s.push(bits[r.below(32)]) }
+            let _ = assert_same([], "", s, false)?
+            let n = C.clean(s, mut out)
+            assert std.bytes.of_str(library.tags.clean(s)) == out.slice(0, n)
+        }
+    }
+}
+
+test "dates, and what is chosen" {
+    provide { C } {
+        let r = std.rand.seeded(6)
+        let out = Vec.filled(64, 0u8)
+        for _ in 0u64..60_000 {
+            let s: Vec<u8> = [b"0011122359-/.T "[r.below(15)] for _ in 0..r.below(12)]
+            assert library.tags.date(s) == known(C.date(s).to_i64())
+            let (year, day) = (r.below(3000).to_u32(), r.below(1400).to_u32())
+            let n = C.date_name(year.to_i32(), day.to_i32(), mut out)
+            assert std.bytes.of_str(library.tags.date_name(year, day)) == out.slice(0, n)
+        }
+        let mark = b"\x89PNG".to_vec()
+        mark.append_copy(Vec.filled(33, 0u8))
+        mark.append_copy(b"tEXtComment\x00ETA chosen cover")
+        let jpeg = b"\xFF\xD8\xFF\xFE\x00\x12ETA chosen cover...".to_vec()
+        for made in [mark, jpeg] {
+            let b = made.clone()
+            for i in 0..b.len() {
+                assert library.tags.is_chosen_cover(b.view_of()[..i]) == (C.chosen_cover(b.view_of()[..i]) != 0)
+                b[i] ^= 1
+                assert library.tags.is_chosen_cover(b) == (C.chosen_cover(b) != 0)
+                b[i] ^= 1
+            }
+            assert library.tags.is_chosen_cover(b) && C.chosen_cover(b) != 0
+        }
+    }
+}

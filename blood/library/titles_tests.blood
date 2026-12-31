@@ -1,0 +1,72 @@
+/// The same promises as 2.8.1's tests/core_test.c; oracle/library/titles_tests.blood compares with 2.8.1 itself.
+namespace library.titles
+
+test "one title begins with another" {
+    assert begins("harbour of blue (legacy)", "harbour of blue") && begins("a", "a") && !begins("volume 10", "volume 1") && !begins("a", "ab") && !begins("a", "") && begins("", "")
+    assert begins("青\u{FF08}x", "青") && begins("a\u{A0}b", "a") && begins("a\u{2014}b", "a") && !begins("a\u{E9}", "a") && !begins("a\u{FF11}", "a")
+}
+
+test "discs" {
+    let numbers: Vec<(str, u32)> = [
+        ("The Pier (Disc 1)", 1), ("Ultramarine (Disc Two)", 2), ("Box [CD 12 of 14]", 12), ("Lattice Disc 2of2", 2), ("Discount", 0), ("1999", 0), ("", 0),
+        ("The Beacons (Paper Album) [Disc 2] [2009 Mono Remaster]", 2), ("Paper Album (Disk 1) [MFSL]", 1), ("1967: Citrus Weather 1/2", 1), ("X (2/2)", 2),
+        ("8 1/2", 0), ("Volume 2 1982-1984", 2), ("Vol. 3", 3), ("Volumes 1", 0), ("Volume 2nd", 0), ("1/2", 0), ("X 3/2", 0), ("X 9/11/01", 0),
+    ]
+    for (title, n) in numbers { assert disc_number(title) == n }
+    let left: Vec<(str, u64)> = [
+        ("Lattice Disc 2of2", 7), ("The Pier (Disc 1)", 8), ("The Pier, CD two of 3", 8), ("Disc 1", 6), ("ABCD 1", 6), ("Discount", 8), ("1967: Citrus Weather 1/2", 20), ("8 1/2", 5),
+    ]
+    for (title, n) in left { assert without_disc(title).len() == n }
+}
+
+test "editions" {
+    let left: Vec<(str, u64)> = [
+        ("Undertow [2009 Mono Remaster]", 8), ("Undertow (Deluxe Edition) [MFSL]", 8), ("Canopy - Remastered 2009", 6), ("Halt! (50th Anniversary Super Deluxe Version)", 5), ("Undertow", 8),
+        ("Alive (Live) [Remastered]", 12), ("Box (Disc 1)", 12), ("1988 (Marlow's Version)", 23), ("[Mono]", 6), ("The Beacons (Paper Album)", 25), ("Trip - Mono Lake", 16), ("a) [mono", 8), ("", 0),
+        (" - mono", 7), ("-", 1), ("X [MFSL Gold CD]", 1), ("X (Japan SHM-CD)", 1), ("X (Original Master Recording)", 1), ("X (Remaster CD 2)", 17), ("X (Bonus CD)", 12), ("Green Room [RM 1999]", 10),
+        ("Slow Neon (Gold)", 9),
+    ]
+    for (title, n) in left { assert without_edition(title).len() == n }
+    let left: Vec<(str, u64)> = [
+        ("Green Room (Live at Dover) [2009 Remaster]", 10), ("Green Room - Live", 10), ("Green Room (Marlow's Version)", 29), ("Live", 4), ("X (Live Disc 2)", 15), ("Must Live", 9),
+    ]
+    for (title, n) in left { assert without_take(title).len() == n }
+    assert edition("Box [Disc 2] [Mono]") == "box mono" && edition("Box [Mono] (Disc 1)") == "box mono" && edition("Volume 2 1982-1984") == "volume" && edition("?!") == "?! "
+}
+
+test "what a title says of its mastering" {
+    for title in ["Undertow", "Undertow (Deluxe Edition)", "Undertow (Stereo)", "Live at Dover", "The Remix Album"] { assert mastering(title) == 0 }
+    assert mastering("Undertow [2009 Remaster]") == mastering("undertow (remastered 2009)") && mastering("Undertow [2009 Remaster]") != mastering("Undertow [2015 Remaster]")
+    assert mastering("Undertow [Mono]") != mastering("Undertow [Mono Remaster]") && mastering("Slow Neon (Gold)") != 0
+    for title in ["Paper Album (Disk 2) [MFSL]", "X [Mobile Fidelity Sound Lab]", "X (Original Master Recording)"] { assert mastering(title) == MFSL }
+    assert mastering("/m/X MFSL/01.flac") & MFSL != 0 && mastering("X [DCC Gold CD]") & MFSL == 0
+    assert mastering("X (Live)") & TAKE != 0 && mastering("X (2018 Mix)") & TAKE != 0 && mastering("X (Mono Mix)") & TAKE == 0 && mastering("X (Stereo Mix)") & TAKE == 0
+}
+
+/// `copies`: those with the same number are one song.
+priv fn odd_of(tracks: Vec<u32>, copies: bool) -> Odd { odd_tracks([(tracks[i], if copies { tracks[i] } else { i.to_u32() }) for i in 0..tracks.len()]) }
+
+test "track numbers that look wrong, and those that only look so" {
+    assert odd_of([1403, 1404, 1405, 1406], false) == .High(1406) && odd_of([1, 2, 3, 4, 141, 142], false) == .High(142) && odd_of([32, 33, 34], false) == .High(34)
+    assert odd_of([202, 203, 204], false) == .High(204) && odd_of([1, 1987], false) == .High(1987) && odd_of([1, 1, 1], false) == .Same(1, 3)
+    assert odd_of(Vec.filled(11, 5u32), false) == .Same(5, 11)
+    // a song twice, and one that should be 13
+    assert odd_of([1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], false) == .Same(1, 3)
+    assert odd_of([1, 2, 3], false) == .Not && odd_of([1999], false) == .Not && odd_of([0, 0, 0, 0], false) == .Not && odd_of([1, 1, 2, 3], false) == .Not
+    // a long album, some of its songs, disc 2 that goes on from disc 1
+    assert odd_of([t for t in 1u32..=60], false) == .Not && odd_of([1, 7, 15, 24, 33, 41], false) == .Not && odd_of([24, 25, 26, 27, 28, 29, 30, 31, 32], false) == .Not
+    // a box of 11 discs, each a little shorter
+    let box_: Vec<u32> = []
+    for d in 0u32..11 { for t in 1..=32 - 2 * d { box_.push(t) } }
+    assert odd_of(box_, false) == .Not
+    // discs, in one folder or in their numbers
+    assert odd_of([1, 1, 1, 2, 2, 2, 3, 3], false) == .Not && odd_of([101, 102, 103, 201, 202, 203, 301, 302], false) == .Not
+    let discs: Vec<u32> = []
+    for t in 0u32..35 {
+        discs.push(101 + t)
+        discs.push(201 + t)
+    }
+    assert odd_of(discs, false) == .Not
+    // one song, three files
+    assert odd_of([1, 1, 1], true) == .Not && odd_of([1, 1, 1, 2, 2, 2], true) == .Not
+}

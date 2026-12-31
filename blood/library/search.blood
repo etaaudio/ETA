@@ -1,0 +1,289 @@
+/// The library's search: what runs for every song at every key pressed, and how what was typed is taken apart. Texts are "plain": in small letters
+/// and without accents, as the system does that; [[fold]] does it for ASCII.
+namespace library.search
+
+/// In small letters. None: it isn't ASCII.
+pub fn fold(text: [u8]) -> Option<Vec<u8>> {
+    if std.bytes.find_non_ascii(text, 0, text.len()) < text.len() { .None } else { .Some([std.text.ascii_lower(c) for c in text]) }
+}
+
+/// Is `word` in the text, byte for byte? An empty word is in every text.
+pub fn find(text: [u8], word: [u8]) -> bool { word.is_empty() || std.bytes.find(text, 0, text.len(), word) < text.len() }
+
+/// The same for a text that isn't folded yet; the word is. None: not ASCII, or too long to say.
+pub fn find_folded(text: [u8], word: [u8]) -> Option<bool> {
+    if text.len() > 1024 { return .None }
+    fold(text).map({ move t => find(t, word) })
+}
+
+/// Where each ASCII letter is in the word, as bits. None: it can't be looked for like this.
+priv fn letters_of(word: [u8]) -> Option<[u64; 128]> {
+    if word.is_empty() || word.len() > 64 { return .None }
+    let letters: [u64; 128] = [0; 128]
+    for i in 0..word.len() {
+        if word[i] > 127 { return .None }
+        letters[word[i].to_u64()] |= 1 << i
+    }
+    .Some(letters)
+}
+
+/// How far the text is from having the word of `m` letters in it. Myers' bit-parallel edit distance (1999): one column of the table in two words of
+/// 64 bits, whose first row is all zeros so that a match starts anywhere. Stops as soon as it is as near as `enough`.
+priv fn nearest(text: [u8], letters: [u64; 128], m: u64, enough: u64) -> u64 {
+    let up = std.u64.MAX
+    let down: u64 = 0
+    let last: u64 = 1 << (m - 1)
+    let away = m
+    let best = m
+    for c in text {
+        if best <= enough { break }
+        let eq = if c < 128 { letters[c.to_u64()] } else { 0 }
+        let v = eq | down
+        let h = (eq & up).wrapping_add(up) ^ up | eq
+        let right = down | (h | up) ^ std.u64.MAX
+        let left = up & h
+        if right & last != 0 { away += 1 }
+        if left & last != 0 { away -= 1 }
+        best = std.num.min(best, away)
+        right <<= 1
+        up = left << 1 | (v | right) ^ std.u64.MAX
+        down = right & v
+    }
+    best
+}
+
+/// Is something at most `typos` letters away from `word` in the text? A letter wrong, missing or too many is one. The word: ASCII, 1 to 64 letters.
+pub fn near(text: [u8], word: [u8], typos: u64) -> bool { if letters_of(word) is .Some(l) { nearest(text, l, word.len(), typos) <= typos } else { false } }
+
+/// For each word, one after the other in `text` from starts[i] to starts[i + 1]: how many letters it is away from having `word` in it, 3 for more
+/// than 2. The word as for [[near]].
+pub fn words_away(text: [u8], starts: [u32], word: [u8], mut out: [u8]) {
+    let letters = letters_of(word)
+    for i in 1..starts.len() {
+        let there = text[starts[i - 1].to_u64()..starts[i].to_u64()]
+        out[i - 1] = if letters is .Some(l) { std.num.min(nearest(there, l, word.len(), 0), 3).to_u8() } else { 3 }
+    }
+}
+
+/// How what was typed means a name, the best first.
+@derive(Copy, Eq, Ord)
+pub enum Fit {
+    Name
+    /// The name begins with it.
+    Begins
+    /// A word of it does.
+    Word
+    Inside
+    /// With a letter or two wrong.
+    Typo
+    /// Letters that begin words or follow each other, as "saveline" for "sol aveline"; spaces don't count.
+    Letters
+}
+
+priv fn is_gap(c: u8) -> bool { c < 128 && !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'z') }
+
+/// Does what was typed mean this name? Under 3 bytes only the name itself.
+pub fn name_fit(name: [u8], typed: [u8]) -> Option<Fit> {
+    let (n, m) = (name.len(), typed.len())
+    if n == 0 || m == 0 { return .None }
+    if name.eq(typed) { return .Some(.Name) }
+    if m < 3 { return .None }
+    let at = std.bytes.find(name, 0, n, typed)
+    if at == 0 { return .Some(.Begins) }
+    if at < n {
+        while at < n {
+            if is_gap(name[at - 1]) { return .Some(.Word) }
+            at = std.bytes.find(name, at + 1, n, typed)
+        }
+        return .Some(.Inside)
+    }
+    if m >= 5 && near(name, typed, if m < 8 { 1 } else { 2 }) { return .Some(.Typo) }
+    // can the letters so far end here?
+    let ends: [bool; 256] = [false; 256]
+    if n > 256 { return .None }
+    let letters: u64 = 0
+    for c in typed {
+        if c == ' ' { continue }
+        // they can end somewhere before i; right before it
+        let before = letters == 0
+        let last = false
+        let any = false
+        for i in 0..n {
+            let was = ends[i]
+            ends[i] = name[i] == c && (last || before && (i == 0 || is_gap(name[i - 1])))
+            any = any || ends[i]
+            last = letters > 0 && was
+            before = before || last
+        }
+        if !any { return .None }
+        letters += 1
+    }
+    if letters >= 3 { .Some(.Letters) } else { .None }
+}
+
+/// Where the last / of a plain absolute path is. None: not one ("", "a/b", "/a/", "/a//b").
+pub fn slash(path: [u8]) -> Option<u64> {
+    if path.is_empty() || path[0] != '/' || path[path.len() - 1] == '/' { return .None }
+    let at: u64 = 0
+    for i in 1..path.len() {
+        if path[i] == '/' {
+            if path[i - 1] == '/' { return .None }
+            at = i
+        }
+    }
+    .Some(at)
+}
+
+/// Is this the name of a box's folder: "CD 1", "disc_02 (live)"? None: not ASCII.
+pub fn is_disc(name: [u8]) -> Option<bool> {
+    let n = name.len()
+    if std.bytes.find_non_ascii(name, 0, n) < n { return .None }
+    let i: u64 = if library.text.begins(name, "cd") { 2 } else if library.text.begins(name, "disc") || library.text.begins(name, "disk") { 4 } else { return .Some(false) }
+    i += library.text.span(name[i..], " _-")
+    let digits = library.text.digits(name[i..])
+    i += digits
+    .Some(digits > 0 && (i == n || !library.text.is_letter(name[i]) && name[i] != '_'))
+}
+
+// ---- what is typed ----
+
+/// One part of a search: "odalys blue", artist:"odalys verne", year:1950-1960, bpm:>140, color:blue, format:dsd. All of them must be found.
+pub enum Term {
+    /// Anywhere in what a song says of itself.
+    Word(str)
+    Title(str)
+    Album(str)
+    Artist(str)
+    Genre(str)
+    Composer(str)
+    /// cover: something on it.
+    Thing(str)
+    /// format: as [[library.sound.Sound.fits]] has it.
+    Sound(str)
+    /// From and to.
+    Bpm(f64, f64)
+    Year(f64, f64)
+    /// A cover's colour, or its first letters; and unless empty this word in the text will do as well.
+    Colour(str, str)
+}
+
+/// The search taken apart: at most 32 terms of at most 127 bytes.
+pub fn terms(query: str) -> Vec<Term> {
+    let q: [u8] = query
+    let out: Vec<Term> = []
+    let i: u64 = 0
+    while i < q.len() && out.len() < 32 {
+        // quotes keep words together
+        let w: Vec<u8> = []
+        let quoted = false
+        while i < q.len() {
+            let quote = mark(q[i..], QUOTES)
+            if quote > 0 {
+                quoted = !quoted
+                i += quote
+                continue
+            }
+            let space = mark(q[i..], SPACES)
+            if space > 0 && !quoted {
+                i += space
+                break
+            }
+            for _ in 0..std.num.max(space, 1) {
+                if w.len() < 511 { w.push(q[i]) }
+                i += 1
+            }
+        }
+        // format:44.1 kHz
+        let hertz = w.view_of().eq("khz") && !out.is_empty() && out[out.len() - 1] is .Sound(s) && !s.is_empty() && library.text.is_digit(s.byte(0))
+        if !w.is_empty() && !hertz && term(w) is .Some(t) { out.push(move t) }
+    }
+    out
+}
+
+priv const QUOTES: [str; 3] = ["\"", "\u{201C}", "\u{201D}"]
+/// Also the one that doesn't break and the wide one.
+priv const SPACES: [str; 8] = [" ", "\t", "\n", "\u{b}", "\u{c}", "\r", "\u{A0}", "\u{3000}"]
+
+/// How long the one is that it begins with; 0: none.
+priv fn mark(s: [u8], marks: [str]) -> u64 {
+    for m in marks { if s.starts_with(m) { return m.len() } }
+    0
+}
+
+/// None: a field that isn't finished yet ("bpm:"), which finds everything.
+priv fn term(w: [u8]) -> Option<Term> {
+    let colon = std.bytes.find_byte(w, 0, w.len(), ':')
+    let field = if colon < w.len() { std.text.from_utf8_lossy(w[..colon]) } else { "" }
+    let known = field is "artist" | "title" | "album" | "genre" | "composer" | "cover" | "format" | "bpm" | "tempo" | "year" | "color" | "colour"
+    let v = if known { w[colon + 1..] } else { w }
+    if v.is_empty() { return .None }
+    let word = cut(v)
+    if !known { return .Some(if is_colour(word) == .Whole { colour(word) } else { .Word(move word) }) }
+    match field {
+        "artist" => .Some(.Artist(move word))
+        "title" => .Some(.Title(move word))
+        "album" => .Some(.Album(move word))
+        "genre" => .Some(.Genre(move word))
+        "composer" => .Some(.Composer(move word))
+        "cover" => .Some(.Thing(move word))
+        "format" => .Some(.Sound(move word))
+        // heard tempos are a little off
+        "bpm" | "tempo" => range(v, 2.0).map({ move r => .Bpm(r.0, r.1) })
+        "year" => range(v, 0.0).map({ move r => .Year(r.0, r.1) })
+        _ => .Some(colour(word))
+    }
+}
+
+/// No more than 127 bytes, and no half letter.
+priv fn cut(v: [u8]) -> str {
+    let n = std.num.min(v.len(), 127)
+    while n < v.len() && n > 0 && v[n] & 0xC0 == 0x80 { n -= 1 }
+    std.text.from_utf8_lossy(v[..n])
+}
+
+/// "120", "120-130", ">140", "<90".
+priv fn range(v: [u8], slack: f64) -> Option<(f64, f64)> {
+    let sign = if v[0] is '<' | '>' { v[0] } else { ' ' }
+    let i: u64 = if sign == ' ' { 0 } else { 1 }
+    if library.text.digits(v[i..]) == 0 { return .None }
+    let (a, n) = library.text.number(v[i..])
+    i += n
+    if sign != ' ' {
+        if i < v.len() { return .None }
+        return .Some(if sign == '<' { (-std.f64.INFINITY, before(a)) } else { (after(a), std.f64.INFINITY) })
+    }
+    let b = a
+    let wide = slack
+    if i < v.len() && v[i] == '-' {
+        // "1950-": only 1950 until the other one is there
+        i += 1
+        wide = 0.0
+        if library.text.digits(v[i..]) > 0 {
+            let (to, n) = library.text.number(v[i..])
+            b = to
+            i += n
+        }
+    }
+    if i < v.len() { .None } else { .Some((std.f64.min(a, b) - wide, std.f64.max(a, b) + wide)) }
+}
+
+/// The next number above one that isn't below 0.
+priv fn after(a: f64) -> f64 { if a == std.f64.INFINITY { a } else { std.f64.from_bits(a.to_bits() + 1) } }
+priv fn before(a: f64) -> f64 { if a == 0.0 { -std.f64.from_bits(1) } else { std.f64.from_bits(a.to_bits() - 1) } }
+
+priv const COLOURS: [str; 11] = ["red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "white", "grey", "black"]
+
+@derive(Copy, Eq)
+priv enum Colour { None, Start, Whole }
+
+priv fn is_colour(w: str) -> Colour {
+    let found = Colour.None
+    for c in COLOURS {
+        if c == w || w == "gray" { return .Whole }
+        if c.starts_with(w) { found = .Start }
+    }
+    found
+}
+
+/// Half typed, only covers: "bl" is in too many words.
+priv fn colour(w: str) -> Term { .Colour(if w == "gray" { "grey" } else { w.clone() }, if is_colour(w) == .Start { "" } else { w.clone() }) }

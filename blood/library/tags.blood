@@ -1,0 +1,230 @@
+/// What a music file says about itself: title, artist, album, dates, length, format and cover, from its own bytes. FLAC, WAV, AIFF, DSF, DFF,
+/// MP3, M4A (ALAC and AAC) and WMA.
+///
+/// Files come from anywhere: every size in one is checked against what is there, nothing in it can trap, and no part of more than 24 MB is loaded.
+namespace library.tags
+
+pub struct Tags {
+    /// Empty: not known. A byte that isn't UTF-8 becomes U+FFFD, as on the Mac.
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub album_artist: str = ""
+    pub genre: str = ""
+    pub composer: str = ""
+    /// 0: not known.
+    pub year: u32 = 0
+    /// Of the release: 817 for August 17, 800 for only August.
+    pub day: u32 = 0
+    pub track: u32 = 0
+    /// When it first came out, as [[date]] has it, of a remaster or a later edition, whose own date is `year` and `day`. [[Tags.first_out]].
+    pub original: u32 = 0
+    pub seconds: f64 = 0.0
+    pub bpm: f64 = 0.0
+    /// Of MP3, AAC and WMA: the average of the sound alone, without tags and picture.
+    pub kbps: u32 = 0
+    pub sound: library.sound.Sound = library.sound.Sound {}
+    /// The cover's file (JPEG, PNG), when asked for.
+    pub picture: Vec<u8> = []
+    /// The file was understood to the end that matters. Without it, the rest is what was found until then.
+    pub understood: bool = false
+    /// While reading. The picture says that it is the front.
+    pub front: bool = false
+    /// While reading. Dates that count only where the main one says less: the original release, this release, day and month alone.
+    pub others: [u32; 3] = [0, 0, 0]
+}
+
+/// The first text that says something stays.
+priv fn set(mut to: str, s: [u8]) {
+    let from: u64 = 0
+    let end = s.len()
+    while from < end && s[from] <= ' ' { from += 1 }
+    while from < end && s[end - 1] <= ' ' { end -= 1 }
+    if !to.is_empty() || from == end { return }
+    let clean = s[from..end].to_vec()
+    for c in mut clean { if c < ' ' { c = ' ' } }
+    to = std.text.from_utf8_lossy(clean)
+}
+
+/// 0 is how some programs write "unknown".
+priv fn set_tempo(mut t: Tags, s: [u8]) {
+    let b = library.text.number(s).0
+    if t.bpm == 0.0 && b >= 20.0 && b <= 400.0 { t.bpm = b }
+}
+
+priv fn set_track(mut t: Tags, s: [u8]) { if t.track == 0 { t.track = library.text.whole(s) } }
+
+// ---- dates ----
+
+/// "1959-08-17T07:00:00Z", "1959/08" or "1959": 19590817, 19590800, 19590000. January 1 is how programs write "only the year". 0: none; "77" or
+/// "unknown" is as if it weren't there.
+pub fn date(s: [u8]) -> u32 {
+    if library.text.digits(s) < 4 || s[0] == '0' { return 0 }
+    let y = library.text.whole(s[..4])
+    let (m, i) = two(s, 4, 12)
+    let d = if m != 0 { two(s, i, 31).0 } else { 0 }
+    y * 10_000 + (if m == 1 && d == 1 { 0 } else { m * 100 + d })
+}
+
+/// Two digits from 1 to `most` at `from`, after a separator or none, and where they end; 0: something else.
+priv fn two(s: [u8], from: u64, most: u32) -> (u32, u64) {
+    let i = if from < s.len() && (s[from] is '-' | '/' | '.') { from + 1 } else { from }
+    if i + 2 > s.len() || library.text.digits(s[i..i + 2]) < 2 { return (0, from) }
+    let n = library.text.whole(s[i..i + 2])
+    (if n <= most { n } else { 0 }, i + 2)
+}
+
+/// "Aug 17, 1959", "Aug 1959" or "1959". `day` as in [[Tags]].
+pub fn date_name(year: u32, day: u32) -> str {
+    let (m, d) = (day / 100, day % 100)
+    if m < 1 || m > 12 { return "$year" }
+    let at = 3 * (m.to_u64() - 1)
+    let month = "JanFebMarAprMayJunJulAugSepOctNovDec"[at..at + 3]
+    if d == 0 { "$month $year" } else { "$month $d, $year" }
+}
+
+/// What the library goes by, as [[date]] has it: the original date where there is one, else the year and day.
+pub fn Tags.first_out(t: Tags) -> u32 {
+    if t.original == 0 || t.original % 10_000 == 0 && t.original / 10_000 == t.year { t.year * 10_000 + t.day } else { t.original }
+}
+
+priv fn set_date(mut t: Tags, s: [u8]) {
+    let d = date(s)
+    if t.year == 0 {
+        t.year = d / 10_000
+        t.day = d % 10_000
+    } else if t.day == 0 && d / 10_000 == t.year {
+        t.day = d % 10_000
+    }
+}
+
+priv const ORIGINAL: u64 = 0
+priv const RELEASE: u64 = 1
+priv const DAY: u64 = 2
+
+priv fn set_other(mut t: Tags, which: u64, d: u32) { if t.others[which] % 10_000 == 0 { t.others[which] = d } }
+
+priv fn set_original(mut t: Tags, s: [u8]) {
+    let d = date(s)
+    if d == 0 { return }
+    set_other(mut t, ORIGINAL, d)
+    if t.original == 0 || t.original % 10_000 == 0 && t.original / 10_000 == d / 10_000 { t.original = d }
+}
+
+/// The year stays the main one's; another date of that year may know the day.
+priv fn settle_dates(mut t: Tags) {
+    for i in ORIGINAL..=RELEASE {
+        let (y, d) = (t.others[i] / 10_000, t.others[i] % 10_000)
+        if t.year == 0 { t.year = y }
+        if t.year == y && t.day == 0 { t.day = d }
+    }
+    if t.year != 0 && t.day == 0 && t.others[DAY] != 101 { t.day = t.others[DAY] }
+}
+
+// ---- pictures ----
+
+/// The front cover, or else the first picture.
+priv fn set_picture(mut t: Tags, p: [u8], front: bool) {
+    if p.is_empty() || !t.picture.is_empty() && (t.front || !front) { return }
+    t.picture = p.to_vec()
+    t.front = front
+}
+
+const MARK: str = "ETA chosen cover"
+
+/// Of a cover.jpg or cover.png, its first 65 bytes: it was chosen in Album Art and couldn't be put into the songs, so it goes before the
+/// pictures in them. A comment right at the start: in JPEG a segment, in PNG a chunk behind the first one.
+pub fn is_chosen_cover(b: [u8]) -> bool {
+    b.len() >= 22 && b.starts_with(b"\xFF\xD8\xFF\xFE\x00\x12") && b[6..].starts_with(MARK)
+        || b.len() >= 65 && b.starts_with(b"\x89PNG") && b[37..].starts_with(b"tEXtComment\x00") && b[49..].starts_with(MARK)
+}
+
+// ---- names ----
+
+/// Fills in what is missing of title, artist and album from the names of the file and its folder, which is often all a DSD file has:
+/// "05 - Artist - Title (DSD256).dsf" in "Artist - Album [DSD64]".
+pub fn Tags.fill_from_name(mut t: Tags, path: str) {
+    let p: [u8] = path
+    let slash = last_slash(p)
+    let name = p[(if slash is .Some(i) { i + 1 } else { 0 })..]
+    let above = if slash is .Some(i) { p[..i] } else { p[..0] }
+    let folder = clean(std.text.from_utf8_lossy(above[(if last_slash(above) is .Some(i) { i + 1 } else { 0 })..]))
+    // not an album
+    if std.text.ascii_lower_str(folder) is "downloads" | "desktop" | "documents" | "music" | "dsd" | "sacd" { folder = "" }
+    let whole = name
+    for i in 1..std.num.max(name.len(), 1) { if name[i] == '.' { whole = name[..i] } }
+    let tidy = clean(std.text.from_utf8_lossy(whole))
+    let s: [u8] = tidy
+    let rest = s[after_number(s)..]
+    if library.text.find(rest, 0, " - ") is .Some(a) {
+        set(mut t.artist, rest[..a])
+        rest = rest[a + 3..]
+        if library.text.find(rest, 0, " - ") is .Some(b) {
+            set(mut t.album, rest[..b])
+            rest = rest[b + 3..]
+        }
+    }
+    set(mut t.title, rest)
+    set(mut t.title, whole)
+    if library.text.find(folder, 0, " - ") is .Some(f) {
+        set(mut t.artist, folder[..f])
+        set(mut t.album, folder[f + 3..])
+    }
+    set(mut t.album, folder)
+}
+
+priv fn last_slash(p: [u8]) -> Option<u64> {
+    let i = p.len()
+    while i > 0 {
+        i -= 1
+        if p[i] is '/' | '\\' { return .Some(i) }
+    }
+    .None
+}
+
+/// Behind "05 - ", "1-05 " or "05. ".
+priv fn after_number(s: [u8]) -> u64 {
+    let p = library.text.digits(s)
+    if p == 0 || p > 3 { return 0 }
+    if p + 1 < s.len() && (s[p] is '-' | '.') && library.text.is_digit(s[p + 1]) && p < 3 {
+        let n = library.text.digits(s[p + 1..])
+        if n > 3 { return 0 }
+        p += 1 + n
+    }
+    p += library.text.span(s[p..], " ")
+    let sign = p < s.len() && (s[p] is '-' | '.' | ')')
+    if sign { p += 1 }
+    if p == s.len() || (if sign { s[p] } else { s[p - 1] }) != ' ' { return 0 }
+    p + library.text.span(s[p..], " ")
+}
+
+/// Without rate labels ("(DSD256)", "[DSD64]", "_DSD128"), underscores and doubled spaces.
+pub fn clean(name: str) -> str {
+    let s = std.bytes.of_str(name)
+    for c in mut s { if c == '_' { c = ' ' } }
+    let o = Vec.with_capacity<u8>(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let n = label(s.view_of()[i..], o.is_empty() || o[o.len() - 1] == ' ')
+        if n == 0 { o.push(s[i]) }
+        i += std.num.max(n, 1)
+    }
+    s.clear()
+    for c in o { if c != ' ' || !s.is_empty() && s[s.len() - 1] != ' ' { s.push(c) } }
+    while !s.is_empty() && (s[s.len() - 1] is ' ' | '-') { s.truncate(s.len() - 1) }
+    std.text.from_utf8_lossy(s.view_of()[library.text.span(s, " -")..])
+}
+
+/// How long the rate label is that `s` begins with; 0: none. `word`: it is the start of one.
+priv fn label(s: [u8], word: bool) -> u64 {
+    if s[0] is '(' | '[' {
+        let .Some(end) = std.bytes.find_any2(s, ')', ']') else { return 0 }
+        for i in 0..end { if ["DSD", "DSF", "DFF", "SACD", "DoP"].any({ x => library.text.begins(s[i..], x) }) { return end + 1 } }
+        return 0
+    }
+    if !word || !["DSD", "DSF", "DFF"].any({ x => library.text.begins(s, x) }) { return 0 }
+    let i: u64 = if s.len() > 3 && s[3] == ' ' { 4 } else { 3 }
+    let n = library.text.digits(s[i..])
+    i += n
+    if n >= 2 && n <= 4 && (i == s.len() || !library.text.is_letter(s[i])) { i } else { 0 }
+}

@@ -1,0 +1,189 @@
+/// Titles and albums that are one, against 2.8.1's. All names are made up.
+namespace oracle.library.titles
+
+extern service C {
+    fn begins(a: [u8], b: [u8]) -> i32 = "c_begins"
+    fn title(t: [u8], mut out: [u64]) -> () = "c_title"
+    fn edition(t: [u8], mut out: [u8]) -> u64 = "c_edition"
+    fn odd(tracks: [i32], titles: [i32], mut out: [i32]) -> () = "c_odd"
+    fn loose(path: [u8]) -> i32 = "c_loose"
+    fn together(all: [u8], editions: i32, mut root: [i32]) -> () = "c_together"
+}
+
+priv fn one_of(mut r: std.rand.Rng, list: [str]) -> str { list[r.below(list.len())].clone() }
+
+priv const BASES: [str; 22] = [
+    "north window", "kaleido", "the beacons", "volume 1", "vol. 2 1982-1984", "volume 12", "1967: citrus weather", "live", "x", "early lighting", "\u{E9}t\u{E9}", "\u{6E2F}\u{306E}\u{9752}", "rope & tide",
+    "rope and tide", "don't", "dont", "the complete studio recordings -1971 lattice", "box - 1969 kaleido", "inkroom vvr-725582j", "8 1/2", "?!", "kaleido live",
+]
+priv const TAILS: [str; 50] = [
+    "1/123", "(1/23)", "disc 1                         of 2", "[cd 000000000000000000000000000000001]", "disc 2                                 ", "cd 1 of 0000000000000000000000000002",
+    "[2009 mono remaster]", "(remastered)", "[mfsl]", "(deluxe edition)", "(paper album)", "[disc 1]", "(disc 2)", "(disk 1 of 2)", ", disc two", " cd 3", "1/2", "(2/2)", "(live)", "(live at dover)", "- live",
+    "- live at the harbour", "(2018 mix)", "(mono mix)", "(stereo mix)", "(bonus disc)", "[bonus cd]", "(side 4)", "- rca", "live", "ii", "(1981)", "(1955)", "(the red album)", "(red album)", "- mono", "- remastered 2009",
+    "[mfsl gold cd]", "(marlow's version)", "(demos)", "[", ")", "-", "(original master recording)", "[1990 harbour bros.] germany", "(50th anniversary super deluxe version)", "(remaster cd 2)", "\u{2014}", "\u{FF08}x\u{FF09}", "\u{2019}s",
+]
+priv const ARTISTS: [str; 11] = ["?!", "!? ?!", "", "the beacons", "beacons", "kaleido", "sol aveline", "sol aveline and the harbourmasters", "finch, marlow", "marlow finch", "x"]
+
+priv fn title(mut r: std.rand.Rng, artist: str) -> str {
+    let s = if r.below(6) == 0 && !artist.is_empty() { "$artist - ${one_of(mut r, BASES)}" } else { one_of(mut r, BASES) }
+    for _ in 0..r.below(4) {
+        if r.below(12) > 0 { s.push(" ") }
+        s.push(one_of(mut r, TAILS))
+    }
+    if r.below(4) == 0 { s = std.text.from_utf8_lossy([if c < 128 && r.below(3) == 0 { std.text.ascii_upper(c) } else { c } for c in std.bytes.of_str(s)]) }
+    s
+}
+
+test "titles" {
+    provide { C } {
+        let r = std.rand.seeded(31)
+        let theirs: [u64; 5] = [0; 5]
+        let out = Vec.filled(512, 0u8)
+        for i in 0u64..150_000 {
+            // titles as there are, and signs and words without sense
+            let t = title(mut r, "x")
+            if i % 3 == 0 {
+                t = ""
+                for _ in 0..r.below(10) { t.push(one_of(mut r, ["(", ")", "[", "]", " ", " ", "-", " - ", "/", "1", "2", "12", "2009", "cd", "disc", "of", "two", "mono", "live", "mix", "stereo", "version", "x", "_", ",", "\u{E9}", "gold"])) }
+            }
+            C.title(t, mut theirs)
+            assert library.titles.without_disc(t).len() == theirs[0] && library.titles.disc_number(t).to_u64() == theirs[1]
+            assert library.titles.without_edition(t).len() == theirs[2] && library.titles.without_take(t).len() == theirs[3]
+            assert library.titles.mastering(t).to_u64() == theirs[4]
+            let n = C.edition(t, mut out)
+            assert library.titles.edition(t) == std.text.from_utf8_lossy(out.view_of()[..n])
+            let other = if r.below(2) == 0 { title(mut r, "") } else { std.text.from_utf8_lossy(std.bytes.of_str(t).view_of()[..r.below(t.len() + 1)]) }
+            assert library.titles.begins(t, other) == (C.begins(t, other) != 0) && library.titles.begins(other, t) == (C.begins(other, t) != 0)
+        }
+        for path in ["/m/Unsorted/a", "C:\\Unsorted\\a", "/m/Unsorted", "Unsorted/", ""] { assert library.together.is_loose(path) == (C.loose(path) != 0) }
+    }
+}
+
+test "track numbers" {
+    provide { C } {
+        let r = std.rand.seeded(32)
+        let seen: [u64; 3] = [0; 3]
+        for i in 0u64..150_000 {
+            let some: [u32; 28] = [0, 1, 1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 12, 20, 21, 22, 40, 30, 31, 100, 101, 102, 201, 203, 999, 1000, 2147483647]
+            let songs: Vec<(u32, u32)> = [(some[r.below(if i % 2 == 0 { 13 } else if i % 4 == 1 { 20 } else { 28 })], r.below(if i % 5 == 0 { 2 } else { 90 }).to_u32()) for _ in 0..r.below(14)]
+            let out: [i32; 3] = [0; 3]
+            C.odd([s.0.to_i32() for s in songs], [s.1.to_i32() for s in songs], mut out)
+            seen[out[0].to_u64()] += 1
+            assert library.titles.odd_tracks(songs) == (match out[0] { 0 => .Not, 1 => .High(out[1].to_u32()), _ => .Same(out[1].to_u32(), out[2].to_u64()) })
+        }
+        for n in seen { assert n > 1000 }
+    }
+}
+
+priv const SONGS: [str; 18] = [
+    "?!", "?! !? (a)", "!? (live)", "?! - ?!",
+    "alder", "alder (remastered 2009)", "bound", "carry us along", "don't settle", "dont settle", "track 1", "track 02", "01 alder", "kaleido - bound", "1999", "undertow (live)", "rope & tide", "",
+]
+
+/// A few albums that have much in common, or a whole library of them.
+priv fn albums(mut r: std.rand.Rng, n: u64) -> Vec<library.together.Album> {
+    let shades: [[u8; 432]; 3] = [[20; 432]; 3]
+    for i in 0u64..432 {
+        shades[1][i] = 20 + r.below(3).to_u8()
+        shades[2][i] = r.next().to_u8()
+    }
+    let out: Vec<library.together.Album> = []
+    for i in 0..n {
+        let artist = one_of(mut r, ARTISTS)
+        // at times the songs of one before, nearly
+        let songs: Vec<library.together.Song> = []
+        if i > 0 && r.below(2) == 0 {
+            songs = out[r.below(i)].songs.clone()
+            for s in mut songs { if r.below(6) == 0 { s.seconds += r.below(14).to_f64() } }
+            // in another language: only their lengths and order say that they are the same
+            if r.below(3) == 0 {
+                let far = [3u64, 6, 9, 60][r.below(4)]
+                for k in 0..songs.len() {
+                    songs[k].title = "\u{6E2F}$i $k"
+                    songs[k].track = k.to_u32() + 1
+                    songs[k].seconds += r.below(far).to_f64()
+                }
+            }
+            if r.below(3) == 0 && !songs.is_empty() { let _ = songs.pop() ?? library.together.Song { title: "", seconds: 0.0, track: 0 } }
+        } else {
+            for k in 0..[0u64, 1, 2, 3, 4, 6, 9, 7, 12, 70][r.below(if r.below(9) == 0 { 10 } else { 9 })] {
+                songs.push(library.together.Song {
+                    title: if k < 9 { one_of(mut r, SONGS) } else { "song $k" }, seconds: (r.below(40) * 7).to_f64() + 0.5, track: if r.below(5) == 0 { 0 } else { k.to_u32() + 1 },
+                })
+            }
+            songs.sort_by({ a, b => a.title.cmp(b.title).then(if a.seconds < b.seconds { .Less } else if a.seconds > b.seconds { .Greater } else { .Equal }) })
+        }
+        let kind = r.below(5)
+        out.push(library.together.Album {
+            title: std.text.ascii_lower_str(if i > 0 && r.below(4) == 0 { out[r.below(i)].title.clone() } else { title(mut r, artist) }), artist, id: "$i", hue: r.below(2).to_f64(), light: 0.5,
+            small: if kind > 1 { .Some(shades[kind - 2]) } else { .None }, seen: kind > 0, gone: kind == 1 && r.below(3) == 0, tagged: r.below(4) > 0, loose: r.below(4) == 0, songs,
+        })
+    }
+    out
+}
+
+/// The same for both.
+priv fn assert_same(all: [library.together.Album], editions: bool) -> Vec<u64> needs { C } {
+    let b = std.bytes.Bytes.new()
+    for a in all {
+        for s in [a.title.clone(), a.artist.clone(), a.id.clone()] {
+            b.push_str(s)
+            b.push_byte(0)
+        }
+        b.push_u64_le(a.hue.to_bits())
+        b.push_u64_le(a.light.to_bits())
+        let flags: [bool; 5] = [a.seen, a.gone, a.tagged, a.loose, a.small.is_some()]
+        let f: u8 = 0
+        for i in 0u8..5 { if flags[i.to_u64()] { f |= 1 << i } }
+        b.push_byte(f)
+        if a.small is .Some(s) { b.push_bytes(s) }
+        b.push_byte(a.songs.len().to_u8())
+        for s in a.songs {
+            b.push_str(s.title)
+            b.push_byte(0)
+            b.push_u64_le(s.seconds.to_bits())
+            b.push_u64_le(s.track.to_f64().to_bits())
+        }
+    }
+    let root = Vec.filled(all.len(), 0i32)
+    C.together(b, if editions { 1 } else { 0 }, mut root)
+    let ours = library.together.together(all, editions)
+    assert ours == [i.to_u64() for i in root]
+    ours
+}
+
+test "albums that are one" {
+    provide { C } {
+        let r = std.rand.seeded(33)
+        let joined: u64 = 0
+        let pairs: u64 = 0
+        for i in 0u64..60_000 {
+            let ours = assert_same(albums(mut r, 2 + r.below(2)), i % 3 > 0)
+            pairs += 1
+            if ours[1] == ours[0] { joined += 1 }
+        }
+        // neither nearly all nor nearly none
+        assert joined > pairs / 10 && joined < pairs * 9 / 10
+        for i in 0u64..150 { let _ = assert_same(albums(mut r, 90), i % 3 > 0) }
+    }
+}
+
+test "the same album in another language" {
+    provide { C } {
+        let r = std.rand.seeded(34)
+        let joined: u64 = 0
+        for _ in 0u64..5000 {
+            let n = 4 + r.below(10)
+            let far = 5 + r.below(8)
+            let songs: Vec<library.together.Song> = [library.together.Song { title: "a$k", seconds: (k * 40).to_f64(), track: k.to_u32() + 1 } for k in 0..n]
+            let other: Vec<library.together.Song> = [library.together.Song { title: "\u{6E2F}$k", seconds: (k * 40 + r.below(far)).to_f64(), track: k.to_u32() + 1 } for k in 0..n]
+            let all: Vec<library.together.Album> = [
+                library.together.Album { title: "kaleido", artist: "finch", id: "1", hue: 0.0, light: 0.5, small: .Some([10; 432]), seen: true, gone: false, tagged: true, loose: false, songs },
+                library.together.Album { title: "kaleido", artist: "finch", id: "2", hue: 0.0, light: 0.5, small: .Some([200; 432]), seen: true, gone: false, tagged: true, loose: false, songs: other },
+            ]
+            let ours = assert_same(all, true)
+            if ours[0] == ours[1] { joined += 1 }
+        }
+        assert joined > 1000 && joined < 4000
+    }
+}
