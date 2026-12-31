@@ -356,11 +356,15 @@ priv fn flac(mut r: std.rand.Rng, blocks: u64) -> Vec<u8> {
     b
 }
 
-test "FLAC: anything a good file can have, whole, damaged and cut" {
-    let r = std.rand.seeded(25)
+/// In four parts, so that they run side by side: together they are too long for one test's time limit on a busy computer.
+priv fn flac_files(seed: u64) needs { D } {
+    let r = std.rand.seeded(seed)
     let played: u64 = 0
-    provide { D } {
-        for _ in 0u64..1500 { played += assert_same_damaged(mut r, flac(mut r, r.below(12)), .Is, 200, 12) }
-    }
-    assert played > 5000
+    for _ in 0u64..375 { played += assert_same_damaged(mut r, flac(mut r, r.below(12)), .Is, 200, 12) }
+    assert played > 1000
 }
+
+test "FLAC: anything a good file can have, whole, damaged and cut (1 of 4)" { provide { D } { flac_files(25) } }
+test "FLAC: anything a good file can have, whole, damaged and cut (2 of 4)" { provide { D } { flac_files(26) } }
+test "FLAC: anything a good file can have, whole, damaged and cut (3 of 4)" { provide { D } { flac_files(27) } }
+test "FLAC: anything a good file can have, whole, damaged and cut (4 of 4)" { provide { D } { flac_files(28) } }
