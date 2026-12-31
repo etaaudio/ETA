@@ -1,14 +1,17 @@
 name: CI, Mac again
 
 # A Mac job that got no machine within 10 minutes is started again. One that waits its turn is left alone.
+# A release gets a Mac first: its tag, a pull request into release/*, or one with the label release-blocker. The other Mac jobs that
+# only wait are held until then, and start again by themselves (eta-protocol's mac-again.yml).
 on:
-  workflow_run: { workflows: [CI], types: [completed] }
+  workflow_run: { workflows: [CI, Release], types: [requested, completed] }
+  pull_request_target: { types: [labeled, unlabeled] }   # safe: nothing of the pull request is checked out
   schedule: [{ cron: '*/5 * * * *' }]
 
 permissions: {}
 
 jobs:
   again:
-    if: github.event_name == 'schedule' || github.event.workflow_run.conclusion == 'failure'
-    permissions: { actions: write, contents: read, pull-requests: write }
-    uses: etaaudio/eta-protocol/.github/workflows/mac-again.yml@6e7d8d8dd23cd499dea41ae8fe89b2657f9fe3fb
+    if: github.event_name != 'pull_request_target' || github.event.label.name == 'release-blocker'
+    permissions: { actions: write, contents: read, pull-requests: write, statuses: write }
+    uses: etaaudio/eta-protocol/.github/workflows/mac-again.yml@393eb9b53770ecfa2380c4c2dd236213faf8e11f
