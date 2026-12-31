@@ -44,6 +44,7 @@ pub struct Answer {
 
 /// Asks, and goes where it is sent: https only. Read it with [[body]] or [[read]], and end with `Web.close()`.
 pub fn open(url: str, what: What) -> Answer needs { Web } fails { Broken } {
+    errdefer Web.close()
     let at = url.clone()
     for _ in 0..HOPS + 1 {
         if !at.starts_with("https://") { fail .NoAnswer }

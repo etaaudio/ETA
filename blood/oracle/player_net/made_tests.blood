@@ -74,7 +74,7 @@ pub fn Net.piece(mut n: Net) -> Vec<u8> fails { web.Broken } {
     n.open = .Some((o.0, o.1 + 1))
     if o.0 == n.replies.len() { return [] }
     let r = n.replies[o.0].clone()
-    if o.1 < r.body.len() { return r.body[o.1].clone() }
+    if o.1 < r.body.len() && !r.body[o.1].is_empty() { return r.body[o.1].clone() }
     match r.end { .Whole => [], .Breaks(b) => { fail b }, .Never => Vec.filled(65536, 'x') }
 }
 
