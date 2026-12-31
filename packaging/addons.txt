@@ -1,0 +1,9 @@
+# The add-ons that the installers bring, from the releases of github.com/etaaudio/eta-addons: packaging/addons.sh reads this, and nothing else names them.
+# A newer version, another add-on or another system is a line here. The SHA-256 is the one in the release's SHA256SUMS.
+# licenses: the texts that belong to it, packaging/licenses/LICENSE-<name>.txt, or - for none.
+#
+# add-on     version       system   file                  SHA-256                                                           licenses
+eta-filter   0.1.0-beta.1  mac      libeta_filter.dylib   25ebf6dd91ae00561cde3b2a5f26f4214d267f24641fcc8c4706473dff29998a  eta-filter
+eta-filter   0.1.0-beta.1  windows  eta_filter.dll        3a5884fa64d2f01df6cd69b72dc6ceaa6fac41f51d300a8b2c5bab8c5a3ee744  eta-filter MinGW-w64-runtime
+eta-suggest  0.2.0         mac      eta-suggest           2d2f4c146b06e1b86826a1a4b4e721cf7057b2c0f6828e030f9f859855a7fe66  eta-suggest Go golang.org-x-text
+eta-suggest  0.2.0         windows  eta-suggest.exe       715e1d7d37e0de6cbc092579b5570442f1d8df9972d6ecf94b688ddd442ce0d9  eta-suggest Go golang.org-x-text
