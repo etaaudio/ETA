@@ -1,0 +1,67 @@
+/// The window without a screen, for tests: what is clicked and typed goes in as it would from the Mac, and what VoiceOver says comes out.
+namespace app.stage
+
+pub struct Stage {
+    pub w: app.Window
+    pub deck: app.Deck
+    pub scene: ui.Scene<app.Msg>
+}
+
+/// With `n` albums. Nothing plays yet, and Mix has its first songs.
+pub fn new(n: u64, folders: Vec<str> = ["/Music"]) -> Stage {
+    let p = player.Player.new({ _k => .None }, move std.rand.seeded(5))
+    p.watched = true
+    let w = app.Window.new(move p, app.Shelf.new(app.made_up(n), folders.clone()), time.TimeZone.utc(), 1_800_000_000.0, { _s => .None })
+    let s = Stage { w, deck: app.Deck.new(9), scene: ui.Scene.open<app.Msg>(2048, 1240.0, 760.0) }
+    if n > 0 { s.w.player.more() }
+    s.deck.serve(mut s.w)
+    s.show()
+    s
+}
+
+priv fn paint(w: app.Window, mut v: ui.View<app.Msg>) { app.draw(w, mut v) }
+
+pub fn Stage.show(mut s: Stage) {
+    s.scene.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = s.scene.step_with(s.w, mut sh, ui.OutlineText {}, paint)
+}
+
+pub fn Stage.tell(mut s: Stage, move m: app.Msg) {
+    let none = ui.Cmds.new<app.Msg>()
+    app.on(mut s.w, move m, mut none)
+    s.deck.serve(mut s.w)
+    s.show()
+}
+
+pub fn Stage.act(mut s: Stage, move i: ui.Input) {
+    s.scene.input_with(mut s.w, i, paint, { mut w, move m, move c =>
+        let cmds = c
+        app.on(mut w, move m, mut cmds)
+        cmds
+    })
+    s.deck.serve(mut s.w)
+    s.show()
+}
+pub fn Stage.press(mut s: Stage, key: ui.KeyIn) { s.act(.Key { key }) }
+
+pub fn Stage.click_at(mut s: Stage, x: f32, y: f32) {
+    s.act(.Down { x, y })
+    s.act(.Up { x, y })
+}
+/// In the middle of it.
+pub fn Stage.click(mut s: Stage, id: ui.Id) {
+    let .Some(r) = s.scene.rect_of(id) else { assert false }
+    s.click_at(r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+pub fn Stage.passes(mut s: Stage, seconds: f64) { s.tell(.Tick(s.w.now + seconds)) }
+
+pub fn Stage.says(s: Stage, id: ui.Id) -> str { s.scene.a11y.speak(id) }
+pub fn Stage.there(s: Stage, id: ui.Id) -> bool { s.scene.rect_of(id).is_some() }
+/// What lies on top of something else or outside its box.
+pub fn Stage.faults(s: Stage) -> u64 { ui.lint_layout(s.scene, ui.LayoutLintConfig {}).len() }
+
+pub fn page() -> ui.Id { ui.key("window").child("page") }
+pub fn bar() -> ui.Id { page().child("bar") }
+pub fn row(i: u64) -> ui.Id { page().child("mix").index(i) }
+pub fn foot() -> ui.Id { ui.key("window").child("foot").child("room").child("player") }

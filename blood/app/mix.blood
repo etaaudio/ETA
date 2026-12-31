@@ -1,0 +1,228 @@
+/// Mix: what plays, the moods, the listener's own numbers, and the songs to come. Nobody edits the list; a click plays a song, and the list
+/// goes on from there.
+namespace app
+
+priv const HEAD: f32 = 132.0
+priv const GAP: f32 = 16.0
+priv const CARDS: f32 = 270.0
+
+/// The window is tall enough for the cards.
+pub fn Window.roomy(w: Window) -> bool { w.h - TOP >= 640.0 }
+fn Window.numbers(w: Window) -> bool { w.log is .Some(l) && l.speaks() }
+fn Window.head_height(w: Window) -> f32 {
+    let says: f32 = if w.says().is_some() { line(12.0) + GAP } else { 0.0 }
+    GAP + HEAD + GAP + 40.0 + GAP + says + line(12.0) + GAP
+}
+
+fn mix(w: Window, k: Look, mut v: ui.View<Msg>) {
+    let at = w.list.shown()
+    if at.count == 0 {
+        nothing(w, k, mut v)
+        return
+    }
+    v.key(.PageUp, ui.Mods {}, .Leaf(-1.0))
+    v.key(.PageDown, ui.Mods {}, .Leaf(1.0))
+    v.key(.Home, ui.Mods {}, .Leaf(-1.0e4))
+    v.key(.End, ui.Mods {}, .Leaf(1.0e4))
+    let first = w.first()
+    v.list("mix", ui.Box { h: .Fill }, at) { mut v =>
+        for r in at.first..at.end {
+            if r == 0 { top(w, k, mut v) } else if r + 1 == at.count { v.row_ix(r, ui.Box { h: .Fixed(FOOT) }) { mut v => v.space() } } else { song(w, r, w.player.list.rows[first + r - 1], k, mut v) }
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => if e.kind is .Wheel { dy, .. } { .Send(Msg.Scroll(dy)) } else { .Pass } }
+}
+
+// ---- with no songs ----
+
+fn nothing(w: Window, k: Look, mut v: ui.View<Msg>) {
+    v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets { left: 40.0, right: 40.0, top: 0.0, bottom: FOOT } }) { mut v =>
+        if w.shelf.folders.is_empty() {
+            page(mut v, k, "Add your music", ["Mix picks songs from your library that go together. It is still empty: add your music folder, or drop it here.", "ETA Player plays FLAC, ALAC, WAV, AIFF, CAF, MP3, AAC and WMA. DSF and DFF are in beta."])
+            add(mut v, k, true)
+        } else if w.player.list.question.is_some() || w.shelf.doing.is_some() {
+            ui.kit.spinner(mut v, "busy", 20.0, k.second())
+            words(mut v, "say", w.shelf.doing.clone() ?? "Picking songs…", .Fill, 13.0, ui.FACE_REGULAR, k.second(), .Center)
+        } else {
+            page(mut v, k, "No songs to choose from", [w.player.note.clone() ?? "Mix found no songs in your library."])
+            add(mut v, k, false)
+        }
+    }
+}
+priv fn page(mut v: ui.View<Msg>, k: Look, title: str, lines: [str]) {
+    symbol(mut v, "symbol", "music.note.list", 52.0, 42.0, k.second())
+    words(mut v, "title", title, .Fill, 22.0, ui.FACE_BOLD, k.text(), .Center)
+    v.describe_heading()
+    for i in 0..lines.len() { words(mut v, "line$i", lines[i], .Fill, 13.0, ui.FACE_REGULAR, k.second(), .Center) }
+}
+priv fn add(mut v: ui.View<Msg>, k: Look, main: bool) {
+    let style = ui.Style { radius: 6.0, bg: .Some(if main { k.tint } else { k.on(0.14) }), color: .Some(if main { grey(1.0) } else { k.text() }), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center) }
+    v.button_box("add", "Add Music…", .Fixed(104.0), .Fixed(26.0), v.style(style), .AddMusic)
+}
+
+// ---- the head ----
+
+fn top(w: Window, k: Look, mut v: ui.View<Msg>) {
+    v.col_ix(0, ui.Box { h: .Fixed(w.head_height()), gap: GAP, pad: ui.Insets.xy(SIDE, GAP) }) { mut v =>
+        if w.head() is .Some(t) { header(w, t, k, mut v) }
+        moods(w, k, mut v)
+        if w.says() is .Some(s) { words(mut v, "says", s, .Fill, 12.0, ui.FACE_REGULAR, k.second()) }
+        numbers(w, k, mut v)
+    }
+    // a click beside what is there leads to the library. VoiceOver has the button in the bar for that
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Left, clicks: 1 } { .Send(Msg.Empty) } else { .Pass } }
+}
+
+priv fn header(w: Window, t: player.Track, k: Look, mut v: ui.View<Msg>) {
+    let plays = w.player.plays()
+    v.row("head", ui.Box { h: .Fixed(HEAD), gap: 24.0, align: .Center }) { mut v =>
+        if w.art {
+            cover(w, mut v, "cover", t.path, HEAD, k, ui.Style { shadow_blur: 10.0, shadow_dy: 5.0, shadow_alpha: 0.35 })
+            mine(mut v)
+        }
+        v.col("names", ui.Box { gap: 4.0 }) { mut v =>
+            words(mut v, "title", t.title, .Fill, 26.0, ui.FACE_BOLD, k.text())
+            v.describe_heading()
+            if !t.artist.is_empty() {
+                v.row("artist", ui.Box { w: .Hug }) { mut v =>
+                    v.on_click(.Artist(t.artist.clone()))
+                    words(mut v, "name", t.artist, .Hug, 17.0, ui.FACE_REGULAR, k.text())
+                }
+            }
+            if !t.album.is_empty() { words(mut v, "album", t.album, .Fill, 13.0, ui.FACE_REGULAR, k.second()) }
+            v.row("buttons", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 10.0, bottom: 0.0 } }) { mut v =>
+                v.row("play", ui.Box { w: .Fixed(130.0), h: .Fixed(36.0), gap: 6.0, align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Capsule, bg: .Some(k.ink) }) }) { mut v =>
+                    v.on_click(.PlayPause)
+                    let ink = grey(if k.dark { 0.0 } else { 1.0 })
+                    symbol(mut v, "symbol", if plays { "pause.fill" } else { "play.fill" }, 18.0, 15.0, ink)
+                    words(mut v, "word", if plays { "Pause" } else { "Play" }, .Hug, 15.0, ui.FACE_SEMIBOLD, ink)
+                }
+                v.row("add", ui.Box { w: .Fixed(36.0), h: .Fixed(36.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(k.on(0.12)) }) }) { mut v =>
+                    v.on_click(.AddMusic)
+                    v.describe_label("Add Music")
+                    symbol(mut v, "symbol", "plus", 18.0, 15.0, k.text(), 2)
+                }
+            }
+        }
+    }
+}
+/// A click on this isn't one on the empty space around it.
+priv fn mine(mut v: ui.View<Msg>) { v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Take } }
+
+// ---- the moods ----
+
+priv fn help(m: player.Mood) -> str { if m == .Shuffle { "Any song of your library, at random" } else { "Songs that go together, not at random. The one that plays goes on" } }
+
+fn moods(w: Window, k: Look, mut v: ui.View<Msg>) {
+    let busy = w.player.list.renews()
+    v.row("moods", ui.Box { w: .Hug, h: .Fixed(40.0), gap: 8.0, align: .Center }) { mut v =>
+        v.describe_label("Mood")
+        v.row("rings", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v => rings(w, k, mut v, 28.0) }
+        // from the keyboard and VoiceOver one press is enough; the pointer needs a double-click
+        v.on_click(.Refresh)
+        v.describe_label("Refresh Mix")
+        v.describe(0, if busy { "Picking songs" } else { "" })
+        v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Left, clicks } { if clicks == 2 { .Send(Msg.Refresh) } else { .Take } } else { .Pass } }
+        for i in 0..player.MOODS.len() {
+            let m = player.MOODS[i]
+            let on = m == w.player.mood
+            let style = v.style(ui.Style { corners: .Capsule, bg: .Some(k.on(if on { 0.2 } else { 0.07 })), pad: ui.Insets.xy(14.0, 0.0) })
+            v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, style }) { mut v => words(mut v, "name", m.title(), .Hug, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, k.text()) }
+            v.on_click(.Mood(m))
+            v.describe_label(m.title())
+            v.describe(if on { ui.SELECTED } else { 0 }, "")
+        }
+        if w.player.list.question.is_some() { ui.kit.spinner(mut v, "busy", 14.0, k.second()) }
+    }
+}
+
+/// Two rings, open at opposite sides. Their colour says whether Mix picked the song that plays, and they turn against each other while it picks.
+pub fn rings(w: Window, k: Look, mut v: ui.View<Msg>, side: f32) {
+    let song = if w.player.starting.is_some() { w.player.starting.clone() } else { w.player.playing() }
+    let on = song is .Some(t) && w.player.list.row(t.id) is .Some(r) && w.player.list.rows[r].mood().is_some()
+    let busy = w.player.list.renews()
+    draw_rings(mut v, side, side / 12.5, if on { k.tint } else { k.text() }, if busy && !w.still { 1.0 } else { 0.0 }, busy && w.still)
+}
+/// turns: how often they go round in 0.7 seconds. pale: without motion they only turn pale.
+fn draw_rings(mut v: ui.View<Msg>, side: f32, width: f32, ink: ui.Color, turns: f32, pale: bool) {
+    let deg = std.f32.PI / 180.0
+    v.canvas("mark", ui.Size { w: side, h: side }) { mut c, _t =>
+        if pale { c.set_alpha(0.4) }
+        let mid = ui.canvas.Pt.new(side / 2.0, side / 2.0)
+        let speed = turns * 2.0 * std.f32.PI / 0.7
+        for (radius, from, way) in [(side / 2.0 - 1.0, -20.0f32, -1.0f32), (side / 4.0 - 0.5, 160.0f32, 1.0f32)] {
+            let drift = if turns > 0.0 { ui.canvas.Drift.Spin { rad_per_s: way * speed } } else { ui.canvas.Drift.Still }
+            c.arc(mid, radius, from * deg, (from + 290.0) * deg, ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND, drift })
+        }
+    }
+    v.decorative()
+}
+
+// ---- the numbers ----
+
+fn numbers(w: Window, k: Look, mut v: ui.View<Msg>) {
+    v.row("numbers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        if w.log is .Some(l) && l.paused {
+            words(mut v, "say", "The listening log is paused, so there are no numbers.", .Hug, 12.0, ui.FACE_REGULAR, k.second())
+            link(mut v, "resume", "Resume", k, .Listen)
+        } else if !w.numbers() {
+            words(mut v, "say", "No numbers yet: the listening log is empty. Play a song, and it counts. The log stays on this Mac.", .Fill, 12.0, ui.FACE_REGULAR, k.second())
+        }
+    }
+}
+/// Words that are a button, as a link.
+pub fn link(mut v: ui.View<Msg>, key: str, text: str, k: Look, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug }) { mut v =>
+        v.on_click(move msg)
+        words(mut v, "word", text, .Hug, 12.0, ui.FACE_REGULAR, k.tint)
+    }
+}
+
+// ---- a song ----
+
+/// "last today", "last yesterday", "last Mar 4", "last Mar 4, 2025".
+pub fn last(at: f64, now: f64, zone: time.TimeZone) -> str {
+    let day = player.day.number(zone, at)
+    let today = player.day.number(zone, now)
+    if day == today { return "last today" }
+    if day == today - 1 { return "last yesterday" }
+    let d = std.time.civil_from_days(day)
+    let name = "last ${std.time.month_short(d.month)} ${d.day.to_u64()}"
+    if d.year == std.time.civil_from_days(today).year { name } else { "$name, ${d.year}" }
+}
+
+fn Window.played(w: Window, t: player.Track) -> str {
+    let .Some(l) = w.log else { return "" }
+    if l.played(t) is .Some(n) { return "${n.0} play${if n.0 == 1 { "" } else { "s" }}, ${last(n.1, w.now, w.zone)}" }
+    if l.speaks() { "No plays yet" } else { "" }
+}
+
+fn song(w: Window, r: u64, x: player.Row, k: Look, mut v: ui.View<Msg>) {
+    let t = x.track
+    let playing = if w.player.starting.is_some() { w.player.starting.clone() } else { w.player.playing() }
+    let now = playing is .Some(p) && p.id == t.id
+    let why = std.text.join([y.said() for y in x.why], ", ")
+    let more = std.text.join([s.clone() for s in [t.artist.clone(), why] if !s.is_empty()], " · ")
+    let state = if now { if w.player.paused() { "Paused" } else { "Playing" } } else if x.mood().is_some() { "Picked by Mix" } else { "" }
+    let played = w.played(t)
+    v.col_ix(r, ui.Box { h: .Fixed(ROW), pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+        v.row("song", ui.Box { h: .Fixed(ROW - 1.0), gap: 14.0, align: .Center }) { mut v =>
+            v.row("sign", ui.Box { w: .Fixed(26.0), h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v =>
+                if now { symbol(mut v, "state", if w.player.paused() { "pause.fill" } else { "speaker.wave.2.fill" }, 18.0, 13.0, k.text()) } else if x.mood().is_some() { draw_rings(mut v, 14.0, 1.2, k.second(), 0.0, false) }
+            }
+            if w.art { cover(w, mut v, "cover", t.path, 40.0, k, ui.Style {}) }
+            v.col("names", ui.Box { gap: 1.0, min_w: 150.0 }) { mut v =>
+                words(mut v, "title", t.title, .Fill, 13.0, if now { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if t.playable { k.text() } else { k.second() })
+                if !more.is_empty() { words(mut v, "more", more, .Fill, 12.0, ui.FACE_REGULAR, k.second()) }
+            }
+            words(mut v, "album", t.album, .Fixed(190.0), 13.0, ui.FACE_REGULAR, k.second())
+            words(mut v, "played", played, .Fixed(150.0), 12.0, ui.FACE_REGULAR, if played == "No plays yet" { k.third() } else { k.second() })
+            words(mut v, "format", t.format, .Fixed(92.0), 13.0, ui.FACE_REGULAR, if t.playable { k.second() } else { k.third() })
+            words(mut v, "time", mmss(t.seconds), .Fixed(44.0), 13.0, ui.FACE_REGULAR, k.second(), .Right)
+        }
+        v.rect("line", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(k.on(0.1)) }) })
+        v.decorative()
+    }
+    v.on_click(.Song(t.id))
+    v.describe_label(std.text.join([s.clone() for s in [state, t.title.clone(), more, t.album.clone(), played, t.format.clone(), mmss(t.seconds)] if !s.is_empty()], ", "))
+}

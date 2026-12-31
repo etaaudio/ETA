@@ -1,134 +1,97 @@
-/// The window: search on top, the list, and what plays below it. The colours are 2.8.1's: ETA's purple
-/// (hue 0.72) while there is no cover to take one from.
+/// The main window: the bar, the page, and the player floating over it.
 namespace app
 
-pub fn search_id() -> ui.Id { ui.key("window").child("top").child("search") }
-
-@derive(Copy)
-struct Look { bg: ui.Color, raised: ui.Color, picked: ui.Color, text: ui.Color, dim: ui.Color }
-
-fn look(dark: bool) -> Look {
-    // hue 0.72 at 2.8.1's saturation and brightness: 0.75 and 0.31 in the dark, 0.34 and 0.92 in the light
-    let (bg, ink) = if dark { (0x27144fu32, 0xffffffu32) } else { (0xb49bebu32, 0x000000u32) }
-    Look {
-        bg: ui.Color.from_rgb(bg, 1.0)
-        raised: ui.Color.from_rgb(ink, 0.07)
-        picked: ui.Color.from_rgb(ink, 0.16)
-        text: ui.Color.from_rgb(ink, 0.92)
-        dim: ui.Color.from_rgb(ink, 0.62)
-    }
-}
-
-fn clock(seconds: u64) -> str {
-    let s = seconds % 60
-    "${seconds / 60}:${if s < 10 { "0" } else { "" }}$s"
-}
-
-pub fn draw(l: app.List, dark: bool, mut v: ui.View<app.Msg>) {
-    let k = look(dark)
-    v.col("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(k.bg) }) }) { mut v =>
-        keys(mut v)
-        top(l, k, mut v)
-        rows(l, k, mut v)
-        bar(l, k, mut v)
-    }
-}
-
-fn keys(mut v: ui.View<app.Msg>) {
-    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .ToSearch)
-    v.key(.Space, ui.Mods {}, .Space)
-    v.key(.Enter, ui.Mods {}, .Enter)
-    v.key(.Escape, ui.Mods {}, .Leave)
-    v.key(.Up, ui.Mods {}, .Step(.Up))
-    v.key(.Down, ui.Mods {}, .Step(.Down))
-    v.key(.PageUp, ui.Mods {}, .Step(.PageUp))
-    v.key(.PageDown, ui.Mods {}, .Step(.PageDown))
-    v.key(.Home, ui.Mods {}, .Step(.First))
-    v.key(.End, ui.Mods {}, .Step(.Last))
-}
-
-fn top(l: app.List, k: Look, mut v: ui.View<app.Msg>) {
-    let n = l.found.len()
-    // 84 points on the left are the window's own buttons
-    v.row("top", ui.Box { h: .Fixed(app.TOP), gap: 12.0, align: .Center, pad: ui.Insets { left: 84.0, right: 14.0, top: 0.0, bottom: 0.0 } }) { mut v =>
-        v.text("title", "Songs", v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(k.text) }))
-        v.describe_heading()
-        v.text("count", if l.query.is_empty() { "$n" } else { "$n of ${l.songs.len()}" },
-            v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(k.dim) }))
-        v.space()
-        let field = v.style(ui.Style {
-            bg: .Some(k.raised), color: .Some(k.text), corners: .Capsule, font: ui.Font.sized(13.0, ui.FACE_REGULAR)
-            pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 0.0 }
-        })
-        v.field("search", "Search", l.query, ui.FieldSpec { w: .Fixed(260.0), h: .Fixed(30.0), style: field }) { move q => Msg.Search(move q) }
-        // a field on a Mac keeps these two for its caret; here they move through what it found
-        v.on_key(.Up, ui.Mods {}, .Step(.Up))
-        v.on_key(.Down, ui.Mods {}, .Step(.Down))
-    }
-}
-
-fn rows(l: app.List, k: Look, mut v: ui.View<app.Msg>) {
-    let at = l.rows.shown()
-    if at.count == 0 {
-        v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.text("say", "Nothing found", v.style(ui.Style { color: .Some(k.dim) }))
+pub fn draw(w: Window, mut v: ui.View<Msg>) {
+    let k = w.look()
+    v.stack("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(k.ground), transition: .Inherit }) }) { mut v =>
+        v.key(.Space, ui.Mods {}, .PlayPause)
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            bar(w, k, mut v)
+            match w.page { .Mix => mix(w, k, mut v), .Library | .Radio => v.spacer("later", .Fill, .Fill) }
         }
+        v.col("foot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: SIDE, right: SIDE, top: 0.0, bottom: 16.0 } }) { mut v =>
+            player_bar(w, k.floating(), mut v)
+        }
+    }
+}
+
+priv const TAB: f32 = 60.0
+priv const ORDERS: [Order; 6] = [.Colour, .Tempo, .Genre, .Format, .Artist, .Date]
+
+fn bar(w: Window, k: Look, mut v: ui.View<Msg>) {
+    // 84 points on the left are the window's own buttons
+    v.row("bar", ui.Box { h: .Fixed(TOP), gap: 10.0, align: .Center, pad: ui.Insets { left: 84.0, right: 12.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+        pages(w, k, mut v)
+        orders(w, k, mut v)
+        symbol_round(mut v, "editions", "square.stack", "Editions as One Album", k, w.editions, .Editions)
+        v.space()
+    }
+}
+
+/// Mix or Library.
+fn pages(w: Window, k: Look, mut v: ui.View<Msg>) {
+    v.row("pages", ui.Box { w: .Fixed(128.0), h: .Fixed(28.0), align: .Center, pad: ui.Insets.all(2.0), style: v.style(ui.Style { bg: .Some(k.on(0.09)), radius: 7.0 }) }) { mut v =>
+        v.describe_label("Show")
+        for i in 0..2u64 {
+            let page = if i == 0 { Page.Mix } else { Page.Library }
+            // the radio is behind a double-click on Mix
+            tab(mut v, i, if i == 0 { "Mix" } else { "Library" }, 62.0, 24.0, 5.0, (w.page == .Library) == (page == .Library), k) { twice => .Show { page, twice } }
+        }
+    }
+}
+
+/// The library's orders on a slider.
+fn orders(w: Window, k: Look, mut v: ui.View<Msg>) {
+    v.row("orders", ui.Box { w: .Fixed(TAB * 6.0 + 6.0), h: .Fixed(34.0), align: .Center, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(k.on(0.09)), corners: .Capsule }) }) { mut v =>
+        v.describe_label("Sort by")
+        for i in 0..6u64 {
+            let o = ORDERS[i]
+            let on = o == w.order || o == .Tempo && w.order == .Key || w.order == .Both && o.half()
+            let name = if o == .Tempo && w.by_key { Order.Key.label() } else { o.label() }
+            tab(mut v, i, name, TAB, 28.0, 14.0, on, k) { twice => .Order { order: o, twice } }
+        }
+    }
+}
+
+/// One part of a switch. The second click of a double-click says so; the first one was a click already.
+fn tab(mut v: ui.View<Msg>, i: u64, name: str, wide: f32, high: f32, radius: f32, on: bool, k: Look, send: |bool| -> Msg) {
+    let style = ui.Style { radius }
+    if on { style = ui.Style { bg: .Some(k.knob), border_w: 0.5, border: .Some(k.on(0.2)), shadow_blur: 5.0, shadow_dy: 1.5, shadow_alpha: 0.2, ..style } }
+    v.row_ix(i, ui.Box { w: .Fixed(wide), h: .Fixed(high), align: .Center, justify: .Center, style: v.style(style) }) { mut v =>
+        let ink = if on { ui.Color.over_srgb(k.knob, k.ink, 0.9) } else { k.text() }
+        words(mut v, "name", name, .Fill, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, ink, .Center)
+        v.decorative()
+    }
+    v.on_click(send(false))
+    v.describe_label(name)
+    v.describe(if on { ui.SELECTED } else { 0 }, "")
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Left, clicks: 2 } { .Send(send(true)) } else { .Pass } }
+}
+
+/// A round button that stays on or off.
+fn symbol_round(mut v: ui.View<Msg>, key: str, name: str, says: str, k: Look, on: bool, move msg: Msg) {
+    v.row(key, ui.Box { w: .Fixed(34.0), h: .Fixed(34.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(k.on(0.09)) }) }) { mut v =>
+        let knob = if on { ui.Style { corners: .Circle, bg: .Some(k.knob), border_w: 0.5, border: .Some(k.on(0.2)) } } else { ui.Style {} }
+        v.row("knob", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(knob) }) { mut v =>
+            symbol(mut v, "symbol", name, 20.0, 13.0, if on { ui.Color.over_srgb(k.knob, k.ink, 0.9) } else { k.second() }, if on { 2 } else { 0 })
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(says)
+    v.describe(if on { ui.SELECTED } else { 0 }, if on { "On" } else { "Off" })
+}
+
+/// A square picture, or a note where there is none.
+pub fn cover(w: Window, mut v: ui.View<Msg>, key: str, path: str, side: f32, k: Look, style: ui.Style) {
+    let id = w.pictures.lookup(w.picture_of(path)) ?? ui.ImageId.none()
+    if !id.is_none() {
+        v.image_styled(key, ui.Size { w: side, h: side }, id, v.style(style))
+        v.decorative()
         return
     }
-    v.list("songs", ui.Box { h: .Fill }, at) { mut v =>
-        for r in at.first..at.end { row(l, r, k, mut v) }
-    }
-    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e =>
-        if e.kind is .Wheel { dy, .. } { .Send(Msg.Scroll(dy)) } else { .Pass }
+    v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(k.on(0.12)), ..style }) }) { mut v =>
+        symbol(mut v, "note", "music.note", side, side * 0.42, k.second())
     }
 }
-
-fn row(l: app.List, r: u64, k: Look, mut v: ui.View<app.Msg>) {
-    let song = l.found[r]
-    let s = l.songs[song]
-    let picked = l.selected == .Some(song)
-    let now = l.playing == .Some(song)
-    let line = v.style(ui.Style { color: .Some(k.text), font: ui.Font.sized(13.0, if now { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) })
-    let dim = v.style(ui.Style { color: .Some(k.dim), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let end = v.style(ui.Style { color: .Some(k.dim), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-    let style = v.style(ui.Style {
-        radius: 8.0, bg: if picked { .Some(k.picked) } else { .None }, hover_bg: if picked { .None } else { .Some(k.raised) }
-        pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 0.0 }
-    })
-    v.row_ix(r, ui.Box { h: .Fixed(app.ROW), gap: 14.0, align: .Center, style }) { mut v =>
-        v.text_box("sign", if !now { "" } else if l.paused { "II" } else { "▶" }, .Fixed(18.0), .Fixed(16.0), dim)
-        v.col("song", ui.Box { gap: 1.0, min_w: 150.0 }) { mut v =>
-            v.text_box("title", s.title, .Fill, .Fixed(17.0), line)
-            v.text_box("artist", s.artist, .Fill, .Fixed(16.0), dim)
-        }
-        v.text_box("album", s.album, .Fixed(190.0), .Fixed(16.0), dim)
-        v.text_box("format", s.format, .Fixed(92.0), .Fixed(16.0), dim)
-        v.text_box("time", clock(s.seconds), .Fixed(44.0), .Fixed(16.0), end)
-    }
-    v.describe_label("${s.title}, ${s.artist}, ${s.album}, ${s.format}, ${clock(s.seconds)}")
-    v.describe(if picked { ui.SELECTED } else { 0 }, if !now { "" } else if l.paused { "Paused" } else { "Playing" })
-    v.on_click(.Pick(r))
-    v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
-        if e.kind is .Down { button: .Left, clicks: 2 } { .Send(Msg.Open(r)) } else { .Pass }
-    }
-}
-
-fn bar(l: app.List, k: Look, mut v: ui.View<app.Msg>) {
-    let style = v.style(ui.Style { bg: .Some(k.raised), pad: ui.Insets { left: 16.0, right: 16.0, top: 0.0, bottom: 0.0 } })
-    v.row("bar", ui.Box { h: .Fixed(app.BAR), gap: 14.0, align: .Center, style }) { mut v =>
-        let button = v.style(ui.Style { bg: .Some(k.picked), color: .Some(k.text), corners: .Capsule, font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) })
-        let running = l.playing is .Some(_) && !l.paused
-        v.button_box("play", if running { "Pause" } else { "Play" }, .Fixed(76.0), .Fixed(32.0), button, .Space)
-        v.col("now", ui.Box { gap: 1.0 }) { mut v =>
-            let title = v.style(ui.Style { color: .Some(k.text), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
-            let dim = v.style(ui.Style { color: .Some(k.dim), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-            if l.playing is .Some(i) {
-                let s = l.songs[i]
-                v.text_box("title", s.title, .Fill, .Fixed(17.0), title)
-                v.text_box("more", "${s.artist} — ${s.album}", .Fill, .Fixed(16.0), dim)
-            } else {
-                v.text_box("title", "Nothing plays", .Fill, .Fixed(17.0), dim)
-            }
-        }
-    }
-}
+/// The name of the picture for this song.
+pub fn Window.picture_of(w: Window, path: str) -> str { if w.shelf.with(path) is .Some(a) { "album $a" } else { path.clone() } }

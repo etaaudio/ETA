@@ -1,0 +1,113 @@
+/// Stands in for `etad`, `library` and the files until they are here: it takes songs, and they play by the clock. Everything it is asked is
+/// done at once.
+namespace app
+
+pub struct Deck {
+    songs: Vec<player.Track>
+    /// The song that plays; none: nothing does.
+    at: Option<u64>
+    /// Where it was at `since`.
+    pos: f64
+    since: f64
+    paused: bool
+    pub kept: Map<str, str>
+    pub said: Vec<str>
+    rng: std.rand.Rng
+}
+
+pub fn Deck.new(seed: u64) -> Deck { Deck { songs: [], at: .None, pos: 0.0, since: 0.0, paused: false, kept: Map.new(), said: [], rng: std.rand.seeded(seed) } }
+
+fn Deck.place(d: Deck, now: f64) -> f64 { if d.paused { d.pos } else { d.pos + now - d.since } }
+fn Deck.start(mut d: Deck, i: u64, now: f64) {
+    d.at = if i < d.songs.len() { .Some(i) } else { .None }
+    d.pos = 0.0
+    d.since = now
+    d.paused = false
+}
+
+fn Deck.status(mut d: Deck, now: f64) -> player.Status {
+    while d.at is .Some(i) && d.place(now) >= d.songs[i].seconds { d.start(i + 1, now) }
+    let s = player.Status { state: "STREAMING", player: .None }
+    if d.at is .Some(i) {
+        let t = d.songs[i]
+        let (bits, rate): (str, i64) = if t.format.contains("16/44.1") { ("16-bit", 44_100) } else if t.format.contains("192") { ("24-bit", 192_000) } else { ("24-bit", 96_000) }
+        s.player = .Some(player.Plays {
+            state: if d.paused { "paused" } else { "playing" }, index: i + 1, track: t.file(), position_s: d.place(now), duration_s: t.seconds, format: .Some(bits), rate
+        })
+    }
+    s
+}
+
+fn Deck.tell(mut d: Deck, cmd: str, now: f64) {
+    let .Some(i) = d.at else { return }
+    let here = d.place(now)
+    match cmd {
+        "play next" => d.start(i + 1, now)
+        "play prev" => d.start(if here > 3.0 { i } else { i.saturating_sub(1) }, now)
+        "play stop" => d.at = .None
+        "play pause" | "play resume" | "play toggle" => {
+            d.pos = here
+            d.since = now
+            d.paused = cmd == "play pause" || cmd == "play toggle" && !d.paused
+        }
+        _ => if cmd.starts_with("play seek ") {
+            d.pos = std.num.parse_f64(cmd[10..]) ?? here
+            d.since = now
+        }
+    }
+}
+
+/// Does what the window left to do, until nothing is left.
+pub fn Deck.serve(mut d: Deck, mut w: Window) {
+    for _ in 0..100u64 {
+        for x in w.todo() { if x is .Say(s) { d.said.push(s.clone()) } else if x is .Keep(s) { d.kept.insert(s.key(), w.saved(s)) } }
+        let all = w.player.todo()
+        if all.is_empty() { break }
+        for x in all { d.does(mut w, x) }
+    }
+    w.fit()
+}
+
+priv fn Deck.does(mut d: Deck, mut w: Window, x: player.Do) {
+    let now = w.now
+    match x {
+        .Open(way) => { let _ = w.player.opened(way.clone()) }
+        .Hand(way) => {
+            d.songs = way.songs.clone()
+            d.start(way.start, now)
+            d.pos = way.at
+            d.paused = way.held
+            w.player.handed(way.clone(), .None)
+        }
+        .Tell { cmd, .. } => {
+            d.tell(cmd, now)
+            w.player.told(cmd, .None)
+        }
+        .Switch { .. } => w.player.look()
+        .Look(t) => {
+            let s = d.status(now)
+            w.player.answered(t, .Some(s), .None)
+        }
+        .Read(r) => {
+            let new: Vec<player.Track> = []
+            for p in r.paths { if w.shelf.track(p) is .Some(t) { new.push(t) } }
+            w.player.read(r, new)
+        }
+        .There(a) => w.player.there(a, true)
+        .Reach(p) => w.player.reached(p, true)
+        .Find(s) => {
+            let r = std.rand.seeded(d.rng.below(1 << 40))
+            let files: Map<str, player.Track> = Map.new()
+            let all = w.shelf.songs()
+            for p in all { if w.shelf.track(p.path) is .Some(t) { files.insert(p.path.clone(), t) } }
+            let rows = try player.shuffled(s, all, { => r.unit() }, { some =>
+                let m: Map<str, player.Track> = Map.new()
+                for p in some { if files.lookup(p) is .Some(t) { m.insert(p.clone(), t) } }
+                m
+            }, { => false })
+            w.player.found(s, rows)
+        }
+        .Keep(s) => d.kept.insert(s.key(), w.player.saved(s))
+        _ => {}
+    }
+}
