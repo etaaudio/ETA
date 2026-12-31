@@ -4,7 +4,11 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-## [2.8.1-beta.1] - 2026-12-30
+## [2.8.1] - 2026-12-30
+
+**ETA's add-ons come with it, and Mix is on Windows**
+
+What is new since 2.8.0. It is the same program as 2.8.1-beta.1.
 
 **Add-ons**
 
@@ -34,6 +38,10 @@ All notable changes to ETA. Format: [Keep a Changelog](https://keepachangelog.co
 **Receivers**
 
 - **The lag in the status** is never a made-up number any more. If it is too large to report, beyond 2.1 seconds, it shows that limit.
+
+## [2.8.1-beta.1] - 2026-12-30
+
+The same as 2.8.1, to try it first.
 
 ## [2.8.0] - 2026-12-30
 
