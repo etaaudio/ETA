@@ -1,0 +1,130 @@
+/// The same promises as 2.8.1's tests/test_decode.c, with files that are in the program. oracle/decode_tests.blood compares with 2.8.1 itself.
+namespace eta.decode.flac
+
+const FILES: [str; 4] = [S16, S20, S24, S32]
+const PHYS: [eta.format.Phys; 4] = [.S16, .S24Packed, .S24Packed, .S32]
+const BITS: [u32; 4] = [16, 20, 24, 32]
+const RATES_OF: [u32; 4] = [44100, 48000, 96000, 192000]
+
+priv fn file(i: u64) -> Vec<u8> fails { std.Malformed } { std.enc.base64_decode_vec(std.bytes.of_str(FILES[i].replace("\n", "")), .Standard)? }
+
+/// All of it, in pieces of every size.
+priv fn all(mut f: Flac, file: [u8], phys: eta.format.Phys) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n: u64 = 1
+    let buf = Vec.filled(4096 * 8, 0u8)
+    loop {
+        let got = f.read(file, phys, mut buf, n)
+        out.append_cloned(buf.slice(0, got * phys.frame_bytes()))
+        if got < n { return out }
+        n = n * 7 % 1021 + 1
+    }
+}
+
+/// As the encoder's MD5 has the samples: whole bytes, right-justified.
+priv fn right_justified(sound: [u8], bits: u32, phys: eta.format.Phys) -> Vec<u8> {
+    let size = phys.frame_bytes() / 2
+    let out: Vec<u8> = []
+    for i in 0..sound.len() / size {
+        let v = 0u32
+        for k in 0..size { v |= sound[i * size + k].to_u32() << (32 - 8 * size + 8 * k).to_u32() }
+        let x = v.to_i32() >> (32 - bits).to_i32()
+        for k in 0..size { out.push((x >> (8 * k).to_i32() & 0xFF).to_u8()) }
+    }
+    out
+}
+
+test "every sample as it went into the encoder, and from anywhere the same" {
+    let r = std.rand.seeded(1)
+    for i in 0u64..4 {
+        let b = file(i)?
+        let f = Flac.open(b)?
+        assert (f.rate, f.bits) == (RATES_OF[i], BITS[i])
+        let sound = all(mut f, b, PHYS[i])
+        let size = PHYS[i].frame_bytes()
+        assert sound.len() == f.frames * size && f.damaged == 0
+        assert std.crypto.md5(right_justified(sound, f.bits, PHYS[i])).eq(b[26..42])
+        let buf = Vec.filled(300 * size, 0u8)
+        for k in 0u64..200 {
+            let at = match k { 0 => 0, 1 => f.frames, 2 => f.frames - 1, _ => r.below(f.frames) }
+            assert f.seek(b, at)
+            let n = std.num.min(300, f.frames - at)
+            assert f.read(b, PHYS[i], mut buf, 300) == n
+            assert buf.view_of()[..n * size].eq(sound.view_of()[at * size..(at + n) * size])
+        }
+        assert !f.seek(b, f.frames + 1)
+    }
+}
+
+test "a damaged FLAC frame is skipped and counted, and the rest is exact" {
+    for i in 0u64..4 {
+        let b = file(i)?
+        let f = Flac.open(b)?
+        let size = PHYS[i].frame_bytes()
+        let sound = all(mut f, b, PHYS[i])
+        b[b.len() / 2] ^= 0x10
+        let f = Flac.open(b)?
+        let left = all(mut f, b, PHYS[i])
+        assert f.damaged == 1 && left.len() == sound.len() - f.longest * size
+        // what is before it, then what is after it
+        let same: u64 = 0
+        while left[same] == sound[same] { same += 1 }
+        let gap = same / size / f.longest * f.longest
+        assert left.view_of()[..gap * size].eq(sound.view_of()[..gap * size])
+        assert left.view_of()[gap * size..].eq(sound.view_of()[(gap + f.longest) * size..])
+        // a jump into it goes on right after it
+        let one = Vec.filled(size, 0u8)
+        for at in 0..f.frames {
+            assert f.seek(b, at)
+            let on = f.start + f.i
+            assert on == (if at / f.longest * f.longest == gap { gap + f.longest } else { at })
+            assert f.read(b, PHYS[i], mut one, 1) == 1 && one.view_of().eq(sound.view_of()[on * size..(on + 1) * size])
+        }
+    }
+}
+
+test "what isn't played, and why" {
+    let b = file(0)?
+    let bad: Vec<(u64, u64, u8, str)> = [
+        (0, 0, 'f', "not a FLAC file"), (0, 41, 0, "not a FLAC file"), (4, 0, 1, "damaged FLAC header"), (7, 0, 33, "damaged FLAC header"),
+        (0, 60, 'f', "damaged FLAC header"), (20, 0, 0x40, "not stereo"), (20, 0, 0x42, "unusual FLAC"), (0, 134, 'f', "FLAC without sound data"),
+    ]
+    for (at, cut, v, says) in bad {
+        let c = if cut == 0 { b.clone() } else { b.slice(0, cut) }
+        c[at] = v
+        if at == 20 && v == 0x42 { c[21] = 0 }
+        if at == 0 && v == 'f' && cut == 0 { c[0] = 'F' }
+        assert (try Flac.open(c)).err() == .Some(eta.decode.Refused { why: says.clone() })
+    }
+    for i in 18..21 { b[i] = 0 }
+    assert (try Flac.open(b)).err() == .Some(eta.decode.Refused { why: "FLAC without a sample rate" })
+}
+
+test "whatever is in the file, it ends" {
+    let r = std.rand.seeded(2)
+    let buf = Vec.filled(5000 * 8, 0u8)
+    let opened: u64 = 0
+    for k in 0u64..6000 {
+        let i = k % 4
+        let b = file(i)?
+        if k < 4 * 64 {
+            // each byte of the header in turn
+            b[k / 4] ^= 0x5A
+        } else {
+            for _ in 0..r.below(20) { b[r.below(b.len())] = r.next().to_u8() }
+            if r.below(2) == 0 { b.truncate(r.below(b.len() + 1)) }
+        }
+        let f = Flac.open(b) catch { eta.decode.Refused { .. } => continue }
+        opened += 1
+        let n: u64 = 0
+        loop {
+            let got = f.read(b, .S32, mut buf, 5000)
+            n += got
+            if got < 5000 { break }
+        }
+        assert n < 100_000
+        let _ = f.seek(b, r.below(2000))
+        let _ = f.read(b, .S32, mut buf, 5000)
+    }
+    assert opened > 2000
+}

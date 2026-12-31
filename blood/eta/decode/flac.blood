@@ -1,0 +1,472 @@
+/// FLAC from memory, as RFC 9639 has it: exact samples, 4 to 32 bits, stereo. Every frame's checksum is looked at; a damaged frame is skipped
+/// and counted, and the music goes on at the next good one. It allocates only when it is opened.
+///
+/// Not the `flac` package: that one refuses a stream with any damage in it, and doesn't seek.
+namespace eta.decode.flac
+
+@derive(Default)
+pub struct Flac {
+    pub rate: u32
+    pub bits: u32
+    /// 0: the file doesn't say.
+    pub frames: u64
+    /// FLAC frames skipped because their checksum or contents were wrong.
+    pub damaged: u32
+    /// Where the first FLAC frame is in the file, and the next to decode.
+    priv first: u64
+    priv pos: u64
+    /// Samples in the longest block, and in all blocks but the last of a stream that numbers its frames.
+    priv longest: u64
+    priv fixed: u64
+    /// The current block: its samples, how many there are, how many are read, and the place of the first.
+    priv left: Vec<i64>
+    priv right: Vec<i64>
+    priv n: u64
+    priv i: u64
+    priv start: u64
+}
+
+/// How the two channels are stored.
+@derive(Copy, Eq)
+priv enum Pair { LeftRight, LeftSide, SideRight, MidSide }
+
+@derive(Copy)
+priv struct Head {
+    block: u64
+    pair: Pair
+    /// Its first sample.
+    sample: u64
+    bytes: u64
+}
+
+// ---- bits ----
+
+/// A place in `p`, in bits. Past the end there are zeros.
+@derive(Copy)
+priv struct Bits { at: u64 }
+
+/// The next 64 bits; the last 7 can be missing.
+@inline(always)
+@overflow(wrap)
+priv fn Bits.ahead(b: Bits, p: [u8]) -> u64 {
+    let i = b.at >> 3
+    let w = if p.len() >= 8 && i <= p.len() - 8 { std.bytes.load_u64_be(p, i) } else { tail(p, i) }
+    w << (b.at & 7)
+}
+
+@cold
+priv fn tail(p: [u8], i: u64) -> u64 {
+    let w = 0u64
+    for k in i..i + 8 { w = w << 8 | (if k < p.len() { p[k].to_u64() } else { 0 }) }
+    w
+}
+
+/// `k` up to 32.
+@inline
+@overflow(wrap)
+priv fn Bits.take(mut b: Bits, p: [u8], k: u64) -> u64 {
+    if k == 0 { return 0 }
+    let v = b.ahead(p) >> (64 - k)
+    b.at += k
+    v
+}
+
+/// `k` up to 33.
+@inline
+@overflow(wrap)
+priv fn Bits.signed(mut b: Bits, p: [u8], k: u64) -> i64 {
+    if k == 0 { return 0 }
+    let v = b.ahead(p).to_i64() >> (64 - k).to_i64()
+    b.at += k
+    v
+}
+
+priv fn Bits.over(b: Bits, p: [u8]) -> bool { b.at > p.len() * 8 }
+
+/// Zeros before the next 1. None any more: it is past the end.
+@overflow(wrap)
+priv fn Bits.unary(mut b: Bits, p: [u8]) -> u64 {
+    let from = b.at
+    while b.at < p.len() * 8 {
+        let w = b.ahead(p)
+        if w != 0 {
+            b.at += w.leading_zeros() + 1
+            return b.at - from - 1
+        }
+        b.at += 64 - (b.at & 7)
+    }
+    b.at = p.len() * 8 + 1
+    0
+}
+
+// ---- checksums ----
+
+@overflow(wrap)
+priv fn crc8(p: [u8]) -> u8 {
+    let c = 0u8
+    for x in p {
+        c ^= x
+        for _ in 0u64..8 { c = if c & 0x80 != 0 { c << 1 ^ 0x07 } else { c << 1 } }
+    }
+    c
+}
+
+@overflow(wrap)
+priv fn crc16_table() -> [u16; 256] {
+    let t: [u16; 256] = [0; 256]
+    for i in 0u64..256 {
+        let c = i.to_u16() << 8
+        for _ in 0u64..8 { c = if c & 0x8000 != 0 { c << 1 ^ 0x8005 } else { c << 1 } }
+        t[i] = c
+    }
+    t
+}
+
+const CRC16: [u16; 256] = crc16_table()
+
+@overflow(wrap)
+priv fn crc16(p: [u8]) -> u16 {
+    let c = 0u16
+    for x in p { c = c << 8 ^ CRC16[(c >> 8 ^ x.to_u16()).to_u64()] }
+    c
+}
+
+// ---- frame headers ----
+
+const RATES: [u32; 12] = [0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000]
+/// 3 is reserved.
+const DEPTHS: [u32; 8] = [0, 8, 12, 0, 16, 20, 24, 32]
+
+/// The frame header at `at`, if there is one that fits this stream.
+@overflow(wrap)
+priv fn Flac.head(f: Flac, file: [u8], at: u64) -> Option<Head> {
+    let p = file[at..]
+    if p.len() < 6 || p[0] != 0xFF || p[1] & 0xFE != 0xF8 { return .None }
+    let size = p[2] >> 4
+    let rate = (p[2] & 15).to_u64()
+    let channels = p[3] >> 4
+    let depth = (p[3] >> 1 & 7).to_u64()
+    if size == 0 || rate == 15 || channels > 10 || depth == 3 || p[3] & 1 != 0 { return .None }
+    // the frame's number, or its first sample's in a stream with blocks of any size, as UTF-8 writes one, up to 36 bits
+    let ones = (~p[4]).leading_zeros()
+    if ones == 1 || ones == 8 { return .None }
+    let i = 4 + std.num.max(ones, 1).to_u64()
+    // room for the longest block size, rate and checksum behind it
+    if i + 5 > p.len() { return .None }
+    let number = (p[4] & 0x7F >> ones).to_u64()
+    for x in p[5..i] {
+        if x & 0xC0 != 0x80 { return .None }
+        number = number << 6 | (x & 0x3F).to_u64()
+    }
+    let block = match size {
+        1 => 192u64
+        2 | 3 | 4 | 5 => 576u64 << (size - 2).to_u64()
+        6 => {
+            i += 1
+            p[i - 1].to_u64() + 1
+        }
+        7 => {
+            i += 2
+            std.bytes.load_u16_be(p, i - 2).to_u64() + 1
+        }
+        _ => 256u64 << (size - 8).to_u64()
+    }
+    let hz = match rate {
+        12 => {
+            i += 1
+            p[i - 1].to_u32() * 1000
+        }
+        13 | 14 => {
+            i += 2
+            std.bytes.load_u16_be(p, i - 2).to_u32() * (if rate == 14 { 10 } else { 1 })
+        }
+        _ => RATES[rate]
+    }
+    if crc8(p[..i]) != p[i] { return .None }
+    // the stream doesn't change format
+    if rate != 0 && hz != f.rate || depth != 0 && DEPTHS[depth] != f.bits || block > f.longest { return .None }
+    let pair = match channels {
+        1 => Pair.LeftRight
+        8 => Pair.LeftSide
+        9 => Pair.SideRight
+        10 => Pair.MidSide
+        _ => { return .None }
+    }
+    .Some(.{ block, pair, sample: if p[1] & 1 != 0 { number } else { number * f.fixed }, bytes: i + 1 })
+}
+
+/// The first good header from `from` on, and where it is.
+priv fn Flac.find(f: Flac, file: [u8], from: u64) -> Option<(u64, Head)> {
+    let i = from
+    while i + 6 <= file.len() {
+        i = std.bytes.find_byte(file, i, file.len(), 0xFF)
+        if i == file.len() { return .None }
+        if f.head(file, i) is .Some(h) { return .Some((i, h)) }
+        i += 1
+    }
+    .None
+}
+
+// ---- subframes ----
+
+/// What the prediction from the `order` samples before missed, into `s`. False: damaged.
+@overflow(wrap)
+priv fn residual(mut b: Bits, p: [u8], mut s: [i64], order: u64) -> bool {
+    let method = b.take(p, 2)
+    if method > 1 { return false }
+    let width = 4 + method
+    let raw = (1u64 << width) - 1
+    let parts = b.take(p, 4)
+    let each = s.len() >> parts
+    if each << parts != s.len() || each < order { return false }
+    let i = order
+    for part in 1..=(1u64 << parts) {
+        let k = b.take(p, width)
+        if k == raw {
+            let k = b.take(p, 5)
+            for j in i..part * each { s[j] = b.signed(p, k) }
+        } else {
+            rice(mut b, p, mut s[i..part * each], k)
+        }
+        i = part * each
+        if b.over(p) { return false }
+    }
+    true
+}
+
+/// `k` up to 30.
+@overflow(wrap)
+priv fn rice(mut b: Bits, p: [u8], mut s: [i64], k: u64) {
+    let at = b
+    for x in mut s {
+        let w = at.ahead(p)
+        let zeros = w.leading_zeros()
+        let u = 0u64
+        if zeros + 1 + k <= 57 {
+            u = zeros << k | w << zeros << 1 >> 1 >> (63 - k)
+            at.at += zeros + 1 + k
+        } else {
+            u = at.unary(p) << k
+            u |= at.take(p, k)
+        }
+        x = (u >> 1).to_i64() ^ -(u & 1).to_i64()
+    }
+    b = at
+}
+
+/// Adds to each sample from `c.len()` on what `c` makes of those before it, the oldest first. Wraps instead of trapping: a damaged frame is
+/// only found out by its checksum.
+@overflow(wrap)
+priv fn predict(mut s: [i64], c: [i64], shift: i64) {
+    let order = c.len()
+    for i in order..s.len() {
+        let sum = 0i64
+        let before = s[i - order..i]
+        for j in 0..order { sum += c[j] * before[j] }
+        s[i] += sum >> shift
+    }
+}
+
+/// The predictors without coefficients in the file, the oldest sample first.
+const FIXED: [[i64; 4]; 5] = [[0, 0, 0, 0], [1, 0, 0, 0], [-1, 2, 0, 0], [1, -3, 3, 0], [-1, 4, -6, 4]]
+
+/// One channel's samples. False: damaged.
+@overflow(wrap)
+priv fn subframe(mut b: Bits, p: [u8], mut s: [i64], depth: u64) -> bool {
+    if b.take(p, 1) != 0 { return false }
+    let kind = b.take(p, 6)
+    // low bits that are zero in all samples
+    let zeros = if b.take(p, 1) != 0 { b.unary(p) + 1 } else { 0 }
+    if zeros >= depth { return false }
+    let bits = depth - zeros
+    match kind {
+        0 => s.fill(b.signed(p, bits))
+        1 => { for x in mut s { x = b.signed(p, bits) } }
+        8 | 9 | 10 | 11 | 12 => {
+            let order = kind - 8
+            if order > s.len() { return false }
+            for j in 0..order { s[j] = b.signed(p, bits) }
+            if !residual(mut b, p, mut s, order) { return false }
+            predict(mut s, FIXED[order][..order], 0)
+        }
+        _ => {
+            // the rest is reserved
+            if kind < 32 { return false }
+            let order = kind - 31
+            if order > s.len() { return false }
+            for j in 0..order { s[j] = b.signed(p, bits) }
+            let width = b.take(p, 4) + 1
+            let shift = b.signed(p, 5)
+            if width == 16 || shift < 0 { return false }
+            let c: [i64; 32] = [0; 32]
+            for j in 0..order { c[order - 1 - j] = b.signed(p, width) }
+            if !residual(mut b, p, mut s, order) { return false }
+            predict(mut s, c[..order], shift)
+        }
+    }
+    if zeros != 0 { for x in mut s { x = x << zeros.to_i64() } }
+    !b.over(p)
+}
+
+/// Decodes the FLAC frame at `pos` and goes on to what is behind it. False: it is damaged, and `pos` stays.
+@overflow(wrap)
+priv fn Flac.frame(mut f: Flac, file: [u8]) -> bool {
+    let .Some(h) = f.head(file, f.pos) else { return false }
+    let p = file[f.pos..]
+    let b = Bits { at: h.bytes * 8 }
+    let depth = f.bits.to_u64()
+    // a side channel has one bit more
+    let (left, right) = match h.pair { .LeftRight => (depth, depth), .SideRight => (depth + 1, depth), _ => (depth, depth + 1) }
+    if !subframe(mut b, p, mut f.left.slice_mut(0, h.block), left) || !subframe(mut b, p, mut f.right.slice_mut(0, h.block), right) { return false }
+    let end = (b.at + 7) >> 3
+    if end + 2 > p.len() || crc16(p[..end]) != std.bytes.load_u16_be(p, end) { return false }
+    unpair(h.pair, mut f.left.slice_mut(0, h.block), mut f.right.slice_mut(0, h.block))
+    f.pos += end + 2
+    f.start = h.sample
+    f.n = h.block
+    f.i = 0
+    true
+}
+
+@overflow(wrap)
+priv fn unpair(pair: Pair, mut left: [i64], mut right: [i64]) {
+    match pair {
+        .LeftRight => {}
+        .LeftSide => { for i in 0..left.len() { right[i] = left[i] - right[i] } }
+        .SideRight => { for i in 0..left.len() { left[i] += right[i] } }
+        .MidSide => {
+            for i in 0..left.len() {
+                let side = right[i]
+                let twice = left[i] << 1 | side & 1
+                left[i] = twice + side >> 1
+                right[i] = twice - side >> 1
+            }
+        }
+    }
+}
+
+/// The next good FLAC frame becomes the current block. False at the end.
+priv fn Flac.next(mut f: Flac, file: [u8]) -> bool {
+    f.n = 0
+    f.i = 0
+    while f.pos < file.len() {
+        if f.frame(file) { return true }
+        let .Some((at, _)) = f.find(file, f.pos + 1) else { break }
+        f.damaged = f.damaged.wrapping_add(1)
+        f.pos = at
+    }
+    f.pos = file.len()
+    false
+}
+
+// ---- the file ----
+
+/// `file` is the whole file. Every other call gets the same bytes.
+pub fn Flac.open(file: [u8]) -> Flac fails { eta.decode.Refused } {
+    let i: u64 = 0
+    if file.len() >= 10 && file.starts_with("ID3") {
+        // a tag that some programs put first
+        for k in 6u64..10 { i = i << 7 | (file[k] & 0x7F).to_u64() }
+        i += if file[5] & 0x10 != 0 { 20 } else { 10 }
+    }
+    if i + 42 > file.len() || !file[i..].starts_with("fLaC") { fail eta.decode.Refused { why: "not a FLAC file" } }
+    i += 4
+    let info: Option<u64> = .None
+    loop {
+        if i + 4 > file.len() { fail eta.decode.Refused { why: "damaged FLAC header" } }
+        let kind = file[i]
+        let len = std.bytes.load_u24_be(file, i + 1).to_u64()
+        i += 4
+        if len > file.len() - i { fail eta.decode.Refused { why: "damaged FLAC header" } }
+        if kind & 0x7F == 0 {
+            if len < 34 { fail eta.decode.Refused { why: "damaged FLAC header" } }
+            info = .Some(i)
+        } else if info.is_none() {
+            fail eta.decode.Refused { why: "damaged FLAC header" }
+        }
+        i += len
+        if kind & 0x80 != 0 { break }
+    }
+    let .Some(at) = info else { fail eta.decode.Refused { why: "damaged FLAC header" } }
+    let longest = std.bytes.load_u16_be(file, at + 2).to_u64()
+    // rate: 20 bits, channels less 1: 3, depth less 1: 5, frames: 36
+    let v = std.bytes.load_u64_be(file, at + 10)
+    let rate = (v >> 44).to_u32()
+    let bits = (v >> 36 & 31).to_u32() + 1
+    if rate == 0 { fail eta.decode.Refused { why: "FLAC without a sample rate" } }
+    if v >> 41 & 7 != 1 { fail eta.decode.Refused { why: "not stereo" } }
+    if bits < 4 || longest < 16 { fail eta.decode.Refused { why: "unusual FLAC" } }
+    let f = Flac {
+        rate, bits, frames: v & 0xF_FFFF_FFFF, damaged: 0, first: i, pos: i, longest, fixed: 0,
+        left: Vec.filled(longest, 0), right: Vec.filled(longest, 0), n: 0, i: 0, start: 0,
+    }
+    let .Some((first, h)) = f.find(file, i) else { fail eta.decode.Refused { why: "FLAC without sound data" } }
+    f.pos = first
+    f.fixed = h.block
+    f
+}
+
+/// The next `frames`, little-endian and left-justified in 2, 3 or 4 bytes a sample, as `phys` has them. Fewer only at the end.
+pub fn Flac.read(mut f: Flac, file: [u8], phys: eta.format.Phys, mut out: [u8], frames: u64) -> u64 {
+    let size = phys.frame_bytes()
+    let done: u64 = 0
+    while done < frames {
+        if f.i >= f.n && !f.next(file) { break }
+        let k = std.num.min(f.n - f.i, frames - done)
+        pack(f.left[f.i..f.i + k], f.right[f.i..f.i + k], f.bits, phys, mut out[done * size..(done + k) * size])
+        f.i += k
+        done += k
+    }
+    done
+}
+
+@overflow(wrap)
+priv fn pack(left: [i64], right: [i64], bits: u32, phys: eta.format.Phys, mut out: [u8]) {
+    match phys {
+        .S16 => {
+            for i in 0..left.len() {
+                std.bytes.store_u16_le_slice(mut out, 4 * i, (left[i].to_u32() << (16 - bits)).to_u16())
+                std.bytes.store_u16_le_slice(mut out, 4 * i + 2, (right[i].to_u32() << (16 - bits)).to_u16())
+            }
+        }
+        .S24Packed => {
+            for i in 0..left.len() {
+                eta.format.put(.S24Packed, mut out, 2 * i, left[i].to_u32() << (32 - bits))
+                eta.format.put(.S24Packed, mut out, 2 * i + 1, right[i].to_u32() << (32 - bits))
+            }
+        }
+        _ => {
+            for i in 0..left.len() {
+                std.bytes.store_u32_le_slice(mut out, 8 * i, left[i].to_u32() << (32 - bits))
+                std.bytes.store_u32_le_slice(mut out, 8 * i + 4, right[i].to_u32() << (32 - bits))
+            }
+        }
+    }
+}
+
+/// Goes to `frame`; in a damaged part, to what comes right after it. False past the end.
+pub fn Flac.seek(mut f: Flac, file: [u8], frame: u64) -> bool {
+    if f.frames != 0 && frame > f.frames { return false }
+    // the last FLAC frame that starts at or before it; a header that isn't one is found out by its checksum and skipped
+    let lo = f.first
+    let hi = file.len()
+    f.pos = f.first
+    while hi - lo > 64 {
+        let mid = lo + (hi - lo) / 2
+        match f.find(file, mid) {
+            .Some((at, h)) if at < hi && h.sample <= frame => {
+                f.pos = at
+                lo = at + 1
+            }
+            _ => { hi = mid }
+        }
+    }
+    while f.next(file) {
+        if frame < f.start + f.n {
+            f.i = frame.saturating_sub(f.start)
+            return true
+        }
+    }
+    // the very end
+    frame == f.frames
+}

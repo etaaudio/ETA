@@ -1,0 +1,323 @@
+/// A long DSD file loaded while it is read, against the whole file, in pieces of 16 KB and as if no memory were free.
+namespace eta.decode
+
+const SMALL: Loading = Loading { piece: 16384, room: 0, give_up_ms: 300 }
+
+priv fn part_of(path: str) -> Decoder needs { std.sys.Fs, std.sys.Threads } fails { std.sys.IoError } {
+    match move open_part(std.sys.Fs.open(path, .Read)?, SMALL, { => false }) {
+        .Ok(d) => d
+        .Err(fd) => {
+            std.sys.close_quiet(move fd)
+            fail std.sys.IoError { path: "not in pieces", kind: .Invalid }
+        }
+    }
+}
+
+/// Native, DoP or PCM.
+priv fn set(mut d: Decoder, way: u64) {
+    if way == 1 { d.set_dop() }
+    if way == 2 { assert d.set_pcm(.S24Packed, 88200, false) }
+}
+
+priv fn sound_of(file: [u8], way: u64) -> Vec<u8> {
+    match move (try open(file.to_vec())) {
+        .Err(_) => []
+        .Ok(d) => {
+            set(mut d, way)
+            let all = read_all(mut d)
+            end(move d)
+            all
+        }
+    }
+}
+
+/// Only what is ready, from `at` to `to`: it is the whole file's. How far it came.
+priv fn follow(mut d: Decoder, all: [u8], from: u64, to: u64) -> u64 {
+    let size = d.phys.frame_bytes()
+    let out = Vec.filled(8192 * size, 0u8)
+    let at = from
+    let waited: u64 = 0
+    while at < to && waited < 5000 {
+        let ask = std.num.min(d.ready(), 8192)
+        if ask == 0 {
+            nap(2)
+            waited += 1
+            continue
+        }
+        let got = d.read(mut out, ask).to_u64()
+        assert out.view_of()[..got * size].eq(all[at * size..(at + got) * size])
+        at += got
+        if got < ask.to_u64() { break }
+    }
+    at
+}
+
+/// A DSF or DFF of 8 seconds.
+priv fn long_file(form: u64) -> Vec<u8> {
+    let left = noise(6 + form, 352_800 * 8)
+    let right = noise(8 + form, 352_800 * 8)
+    if form == 0 { make.dsf(2822400, true, 4096, left, right) } else { make.dff(2822400, left, right) }
+}
+
+test "in pieces: as the whole file, from anywhere, and silence for what isn't there" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        std.r#test.with_temp_dir("eta") { dir =>
+            for form in 0u64..2 {
+                let file = long_file(form)
+                std.sys.Fs.write("$dir/long", file)?
+                for way in 0u64..3 {
+                    let all = sound_of(file, way)
+                    let d = part_of("$dir/long")?
+                    assert d.kind == (if form == 0 { Kind.Dsf } else { Kind.Dff }) && d.phys == .Dsd32 && d.rate == 88200 && d.frames == 88200 * 8
+                    set(mut d, way)
+                    let (n, size) = (d.frames, d.phys.frame_bytes())
+                    assert follow(mut d, all, 0, n) == n
+                    for at in [n / 2, 100, n - 5000, n / 3, n / 3 + 9000] {
+                        assert d.seek(at)
+                        assert follow(mut d, all, at, std.num.min(at + 50000, n)) >= std.num.min(at + 50000, n)
+                    }
+                    let silent: u64 = 0
+                    // faster than it loads, unless this thread had to wait
+                    for _ in 0u64..50 {
+                        if silent == 0 { silent = rush(mut d, all, way) }
+                    }
+                    assert silent > 0
+                    end(move d)
+                }
+            }
+        }?
+    }
+}
+
+/// Reads from the middle to the end without waiting for anything: music and silence, and all of the music. How much silence.
+priv fn rush(mut d: Decoder, all: [u8], way: u64) -> u64 {
+    let (n, size) = (d.frames, d.phys.frame_bytes())
+    let out = Vec.filled(8192 * size, 0u8)
+    // what was loaded is gone
+    assert d.seek(0)
+    while d.ready() == 0 { nap(2) }
+    assert d.seek(n / 2)
+    let at = n / 2
+    let silent: u64 = 0
+    let mark: u8 = 0
+    let quiet: u8 = if way == 2 { 0 } else { 0x69 }
+    let before = std.perf.heap_allocs()
+    // an odd number, so that DoP's silence ends on either marker
+    loop {
+        let got = d.read(mut out, 8191).to_u64()
+        for i in 0..got {
+            let f = out.view_of()[i * size..(i + 1) * size]
+            let music = way == 1
+            if way == 1 {
+                // the markers go on in turn
+                assert f[2] == f[5] && f[2] != mark && (f[2] == 0x05 || f[2] == 0xFA)
+                mark = f[2]
+                music = at < n && f[..2].eq(all[at * size..at * size + 2]) && f[3..5].eq(all[at * size + 3..at * size + 5])
+            } else {
+                music = at < n && f.eq(all[at * size..(at + 1) * size])
+            }
+            if music {
+                at += 1
+            } else {
+                for k in 0..size { assert f[k] == quiet || way == 1 && k % 3 == 2 }
+                silent += 1
+            }
+        }
+        if got < 8191 { break }
+    }
+    assert at == n && std.perf.heap_allocs() == before
+    silent
+}
+
+/// The file as it is now has only its first `keep` bytes, or `all` of them again.
+priv fn change(path: str, keep: u64, all: [u8]) -> bool needs { std.sys.Fs } {
+    let done = try {
+        let fd = std.sys.Fs.open(path, .ReadWrite)?
+        defer std.sys.close_quiet(move fd)
+        std.sys.Fs.truncate(fd, keep)?
+        std.sys.Fs.write_all(fd, all)?
+    }
+    done.is_ok()
+}
+
+/// A decoder whose loader is this test: it says what is there.
+priv fn by_hand(file: [u8]) -> Decoder needs { std.sys.Threads } fails { Refused, std.sys.IoError } {
+    let kind = sniff(file) ?? .Flac
+    let x = parse(kind, file, file.len())?
+    let slots: Vec<std.bytes.Bytes> = []
+    for i in 0..SLOTS {
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(file[std.num.min(i * 16384, file.len())..std.num.min((i + 1) * 16384, file.len())])
+        slots.push(move b)
+    }
+    let thread = match move std.sys.Thread.spawn(0u8, .{ name: .None }, { move _ => () }) {
+        .Ok(t) => t
+        .Err(e) => fail e.error
+    }
+    let pieces = std.sync.Shared.new_mutex(Pieces { slots: move slots, lo: 0, hi: 16384, at: 0, gone: false, stop: false })
+    decoder(kind, x, .{ ram: [], part: .Some(.{ pieces: move pieces, thread: move thread, size: file.len(), piece: 16384 }) })
+}
+
+priv fn loaded(d: Decoder, to: u64, gone: bool) {
+    let .Some(p) = d.file.part else { return }
+    p.pieces.with_mutex({ mut w =>
+        w.hi = to
+        w.gone = gone
+    })
+}
+
+/// Whether these frames are silence. DoP's markers go on from `mark`.
+priv fn silent(b: [u8], way: u64, mut mark: u8) -> bool {
+    let size: u64 = if way == 0 { 8 } else { 6 }
+    let all = true
+    for i in 0..b.len() {
+        if way == 1 && i % size == 2 { mark = if mark == 0x05 { 0xFA } else { 0x05 } }
+        all = all && b[i] == (if way == 2 { 0 } else if way == 1 && i % 3 == 2 { mark } else { 0x69 })
+    }
+    all
+}
+
+test "in pieces: to the last frame that is there, silence, and on in turn when half a second is there" {
+    provide { std.sys.Threads.Live } {
+        for form in 0u64..2 {
+            let left = noise(6, 352_800 * 2)
+            let right = noise(7, 352_800 * 2)
+            let file = if form == 0 { make.dsf(2822400, true, 4096, left, right) } else { make.dff(2822400, left, right) }
+            for way in 0u64..3 {
+                let all = sound_of(file, way)
+                let d = by_hand(file)?
+                set(mut d, way)
+                let size = d.phys.frame_bytes()
+                let out = Vec.filled((d.frames + 9) * size, 0u8)
+                loaded(d, 10 * 16384, false)
+                let n = d.ready().to_u64()
+                // all but what one more frame needs: a block or two
+                assert n > (9 * 16384 - 8192) / 8 * d.frames / 176400 && n < 10 * 16384 / 8 * d.frames / 176400
+                assert d.read(mut out, n.to_u32() + 3).to_u64() == n + 3
+                assert out.view_of()[..n * size].eq(all.view_of()[..n * size])
+                let mark = out[n * size - 1]
+                assert silent(out.view_of()[n * size..(n + 3) * size], way, mut mark)
+                // crumbs
+                loaded(d, 12 * 16384, false)
+                assert d.ready() > 0 && d.read(mut out, 2) == 2 && silent(out.view_of()[..2 * size], way, mut mark)
+                // enough. 5 were silent: one more, so that DoP goes on in turn
+                loaded(d, 75 * 16384, false)
+                let more: u64 = if way == 2 { 0 } else { 1 }
+                assert d.read(mut out, 1000) == 1000 && silent(out.view_of()[..more * size], way, mut mark)
+                assert out.view_of()[more * size..1000 * size].eq(all.view_of()[n * size..(n + 1000 - more) * size])
+                let at = n + 1000 - more
+                // the file is gone: what is there, then the end
+                loaded(d, 75 * 16384, true)
+                let rest = d.ready().to_u64()
+                assert rest > 0 && at + rest < d.frames && d.read(mut out, rest.to_u32() + 5).to_u64() == rest
+                assert out.view_of()[..rest * size].eq(all.view_of()[at * size..(at + rest) * size])
+                assert d.ready() == std.u32.MAX && d.read(mut out, 5) == 0
+                // and it is back
+                loaded(d, file.len(), false)
+                assert d.ready() == std.u32.MAX && d.read(mut out, d.frames.to_u32()).to_u64() == d.frames - at - rest
+                assert out.view_of()[..(d.frames - at - rest) * size].eq(all.view_of()[(at + rest) * size..])
+                end(move d)
+            }
+        }
+    }
+}
+
+/// A read that gives less than it should takes long, as on a network disk that is away.
+priv layer Away: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let got = std.sys.Fs.read_at(fd, at, len, mut into)?
+        if got < len { nap(1000) }
+        got
+    }
+    ..
+}
+
+test "in pieces: a file that is away for a while, and one that is gone" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        std.r#test.with_temp_dir("eta") { dir =>
+            let file = long_file(0)
+            std.sys.Fs.write("$dir/long", file)?
+            let all = sound_of(file, 0)
+            let out = Vec.filled(8192 * 8, 0u8)
+            let n = all.len() / 8
+            let half = file.len() / 2 / 16384 * 16384
+            {
+                let d = part_of("$dir/long")?
+                assert change("$dir/long", 100, [])
+                assert d.read(mut out, 8192) == 8192
+                // longer than the loader waits
+                nap(800)
+                assert ready_now(d).1
+                // it is back before what is loaded has been played
+                assert change("$dir/long", 0, file)
+                nap(300)
+                assert !ready_now(d).1 && follow(mut d, all, 8192, n) == n
+                end(move d)
+            }
+            for way in 0u64..3 {
+                // what is loaded, then the end
+                let all = sound_of(file, way)
+                assert change("$dir/long", 0, file)
+                let d = part_of("$dir/long")?
+                set(mut d, way)
+                assert change("$dir/long", half, [])
+                let came = follow(mut d, all, 0, d.frames)
+                // in words
+                let words = came * n / d.frames
+                assert words < n && words * 8 <= half && words * 8 > half - 3 * 16384 && d.read(mut out, 100) == 0
+                // its beginning can still be read
+                assert d.seek(100)
+                while ready_now(d).1 || d.ready() == 0 { nap(2) }
+                assert follow(mut d, all, 100, 5000) >= 5000
+                end(move d)
+            }
+            provide { Away } {
+                // the time counts from before the first read that failed
+                assert change("$dir/long", 0, file)
+                let d = part_of("$dir/long")?
+                assert change("$dir/long", half, []) && d.seek(n - 100)
+                let from = std.sync.wait_clock_ns()
+                while d.ready() == 0 { nap(2) }
+                let ms = (std.sync.wait_clock_ns() - from) / MS
+                assert ms >= 1000 && ms < 1900 && d.read(mut out, 100) == 0
+                end(move d)
+            }
+        }?
+    }
+}
+
+/// Whether the file came back.
+priv fn whole_instead(path: str, how: Loading) -> bool needs { std.sys.Fs, std.sys.Threads } fails { std.sys.IoError } {
+    match move open_part(std.sys.Fs.open(path, .Read)?, how, { => true }) {
+        .Ok(d) => {
+            // before it is loaded
+            end(move d)
+            false
+        }
+        .Err(fd) => {
+            std.sys.Fs.close(move fd)?
+            true
+        }
+    }
+}
+
+test "only a DSD file that doesn't fit is loaded in pieces" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        std.r#test.with_temp_dir("eta") { dir =>
+            let file = long_file(1)
+            std.sys.Fs.write("$dir/dff", file)?
+            std.sys.Fs.write("$dir/wav", make.wav(96000, 24, noise(9, 60000)))?
+            std.sys.Fs.write("$dir/short", make.dff(2822400, noise(9, 5000), noise(9, 5000)))?
+            assert !whole_instead("$dir/dff", SMALL)?
+            assert !whole_instead("$dir/dff", .{ room: file.len() + SPARE * SMALL.piece - 1, ..SMALL })?
+            assert whole_instead("$dir/dff", .{ room: file.len() + SPARE * SMALL.piece, ..SMALL })?
+            assert whole_instead("$dir/wav", SMALL)?
+            assert whole_instead("$dir/short", SMALL)?
+            file[79] = 'T'
+            std.sys.Fs.write("$dir/dff", file)?
+            assert whole_instead("$dir/dff", SMALL)?
+        }?
+        // the computer's memory, in bytes
+        if std.os.target() is .Linux { assert room() > 1 << 24 && room() < 1 << 50 }
+    }
+}

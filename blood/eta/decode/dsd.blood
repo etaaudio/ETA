@@ -1,0 +1,308 @@
+/// DSD as it is, as DoP and as PCM.
+namespace eta.decode
+
+/// A file's DSD. A DFF is a DSF with blocks of 1 byte.
+@derive(Copy)
+priv struct Dsd {
+    /// Where its first byte is in the file.
+    at: u64
+    /// So many bytes of the left channel, then as many of the right.
+    block: u64
+    /// In each byte the oldest bit is the lowest, not the highest.
+    lsb_first: bool
+    /// Words of 32 bits a second.
+    words: u32
+    /// Of one channel.
+    bytes: u64
+}
+
+/// Where in the file the block with a channel's byte `c` is, and the right channel's behind it.
+priv fn block_at(x: Dsd, c: u64) -> u64 { x.at + c / x.block * x.block * 2 }
+
+const CHUNK: u64 = 4096
+
+/// A piece of both channels, each byte as the file has it.
+priv struct Channels {
+    left: Vec<u8>
+    right: Vec<u8>
+    from: u64
+    n: u64
+}
+
+priv fn channels(size: u64) -> Channels { Channels { left: Vec.filled(size, 0), right: Vec.filled(size, 0), from: 0, n: 0 } }
+
+/// Where a channel's bytes from `from` on are in `left` and `right`, at least `n` of them. Loads more when they aren't.
+priv fn Channels.at(mut c: Channels, f: File, x: Dsd, from: u64, n: u64) -> u64 {
+    if from < c.from || from + n > c.from + c.n {
+        c.from = from
+        c.n = c.fill(f, x, std.num.min(c.left.len(), x.bytes - from))
+    }
+    from - c.from
+}
+
+priv fn Channels.fill(mut c: Channels, f: File, x: Dsd, n: u64) -> u64 {
+    let done: u64 = 0
+    while done < n {
+        let from = c.from + done
+        let inside = from % x.block
+        let k = std.num.min(n - done, x.block - inside)
+        let got: u64 = 0
+        if x.block == 1 {
+            let both: [u8; 1024] = [0; 1024]
+            k = std.num.min(n - done, 512)
+            got = load(f, x.at + 2 * from, mut both[..2 * k]) / 2
+            for i in 0..got {
+                c.left[done + i] = both[2 * i]
+                c.right[done + i] = both[2 * i + 1]
+            }
+        } else {
+            let at = block_at(x, from) + inside
+            got = std.num.min(load(f, at, mut c.left.slice_mut(done, done + k)), load(f, at + x.block, mut c.right.slice_mut(done, done + k)))
+        }
+        done += got
+        if got < k { break }
+    }
+    done
+}
+
+/// The bits of each byte, the oldest on top.
+@inline
+priv fn oldest_first(x: Dsd, w: u32) -> u32 { if x.lsb_first { w.reverse_bits().swap_bytes() } else { w } }
+
+/// The words from `pos` on, the oldest byte first.
+priv fn read_words(mut d: Decoder, x: Dsd, mut out: [u8], frames: u64) {
+    let done: u64 = 0
+    while done < frames {
+        let n = std.num.min(frames - done, CHUNK / 4)
+        let i = d.channels.at(d.file, x, 4 * (d.pos + done), 4 * n)
+        let left = d.channels.left.view_of()[i..i + 4 * n]
+        let right = d.channels.right.view_of()[i..i + 4 * n]
+        let to = done * 8
+        for k in 0..n {
+            std.bytes.store_u32_le_slice(mut out, to + 8 * k, oldest_first(x, std.bytes.load_u32_le(left, 4 * k)))
+            std.bytes.store_u32_le_slice(mut out, to + 8 * k + 4, oldest_first(x, std.bytes.load_u32_le(right, 4 * k)))
+        }
+        done += n
+    }
+}
+
+/// DoP 1.1: 24-bit PCM at twice the word rate, so it goes the way of bit-perfect PCM. Each sample is a marker over 16 DSD bits, the older
+/// byte in the middle.
+priv fn read_dop(mut d: Decoder, x: Dsd, mut out: [u8], frames: u64) {
+    let done: u64 = 0
+    while done < frames {
+        let n = std.num.min(frames - done, CHUNK / 2)
+        let i = d.channels.at(d.file, x, 2 * (d.pos + done), 2 * n)
+        for k in 0..n {
+            let mark = marker(d.pos + done + k)
+            let left = std.bytes.load_u16_be(d.channels.left, i + 2 * k).to_u32()
+            let right = std.bytes.load_u16_be(d.channels.right, i + 2 * k).to_u32()
+            eta.format.put(.S24Packed, mut out, 2 * (done + k), mark << 24 | oldest_first(x, left) << 8)
+            eta.format.put(.S24Packed, mut out, 2 * (done + k) + 1, mark << 24 | oldest_first(x, right) << 8)
+        }
+        done += n
+    }
+}
+
+priv fn marker(frame: u64) -> u32 { if frame & 1 != 0 { 0xFA } else { 0x05 } }
+
+/// DSD only, once: from now on DoP.
+pub fn Decoder.set_dop(mut d: Decoder) {
+    let .Dsd(x, .Native) = d.body else { return }
+    d.body = .Dsd(x, .Dop)
+    d.phys = .S24Packed
+    d.rate *= 2
+    d.frames *= 2
+    d.pos *= 2
+}
+
+/// Silence as this file's frames.
+priv fn silence(mut d: Decoder, mut out: [u8]) {
+    let .Dsd(_, way) = d.body else { return }
+    if way == .Pcm {
+        out.fill(0)
+        return
+    }
+    let n = out.len() / d.phys.frame_bytes()
+    let so_far = d.gap ?? 0
+    out.fill(0x69)
+    if way == .Dop {
+        for i in 0..n {
+            let mark = marker(d.pos + so_far + i).to_u8()
+            out[6 * i + 2] = mark
+            out[6 * i + 5] = mark
+        }
+    }
+    d.gap = .Some(so_far + n)
+}
+
+// ---- as PCM ----
+
+/// The second low-pass has so many taps on either side of its middle.
+const HALF: u64 = 84
+
+/// DSD to PCM: a low-pass by the byte gives twice 44.1 or 48 kHz, a second one half of that.
+@derive(Default)
+priv struct Low {
+    /// What each value of the k-th byte adds, at 256 * k.
+    table: Vec<f32>
+    /// Bytes of a channel that make one frame, and from one frame to the next.
+    taps: u64
+    step: u64
+    /// The second low-pass, its middle first. Empty: there is none.
+    second: Vec<f64>
+    /// The first one's last frames, those before `to`, for the second.
+    mid: Vec<(f64, f64)>
+    to: i64
+    dither: Option<eta.format.Dither>
+}
+
+priv fn bessel(x: f64) -> f64 {
+    let s = 1.0f64
+    let t = 1.0f64
+    let k = 1.0f64
+    while t > s * 1e-17 {
+        t *= x / (2.0 * k) * (x / (2.0 * k))
+        s += t
+        k += 1.0
+    }
+    s
+}
+
+/// A windowed sinc (Kaiser, 120 dB), `t` samples from its middle. `cut`: its middle in parts of the rate. `half`: where it ends, more than `t`.
+priv fn sinc(t: f64, cut: f64, half: f64) -> f64 {
+    let u = t / half
+    let x = 2.0 * std.f64.PI * cut * t
+    (if x.abs() < 1e-12 { 1.0 } else { x.sin() / x }) * bessel(0.1102 * (120.0 - 8.7) * (1.0 - u * u).sqrt())
+}
+
+/// DSD only, once: from now on PCM for a DAC that can't take the DSD, S24Packed or S16, at 44.1 or 48 kHz or twice that
+/// ([[eta.format.dsd_way]] chooses). Flat to 20 kHz; as loud as the DSD, so it never clips. False: not that rate from this one, and nothing
+/// has changed. This takes a moment.
+pub fn Decoder.set_pcm(mut d: Decoder, phys: eta.format.Phys, rate: u32, dither: bool) -> bool {
+    let .Dsd(x, .Native) = d.body else { return false }
+    if !(phys is .S24Packed | .S16) { return false }
+    let base = if x.words % 48000 != 0 { 44100u32 } else { 48000 }
+    let step = (x.words / (2 * base) * 4).to_u64()
+    if step == 0 || x.words % (2 * base) != 0 || rate != base && rate != 2 * base { return false }
+    // flat to 20 kHz, nothing above 44.1 (48): DSD's own noise is up there
+    let fs = x.words.to_f64() * 32.0
+    let wide = (base - 20000).to_f64() / fs
+    let cut = (base + 20000).to_f64() / 2.0 / fs
+    let taps = (112.0 / (2.285 * 6.283185307 * wide) / 8.0 / 2.0 + 1.0).to_u64() * 2
+    let n = taps * 8
+    let middle = (n - 1).to_f64() / 2.0
+    let h = [sinc(i.to_f64() - middle, cut, n.to_f64() / 2.0) for i in 0..n]
+    let sum = 0.0f64
+    for v in h { sum += v }
+    let table = Vec.with_capacity<f32>(taps * 256)
+    for k in 0..taps {
+        for byte in 0u32..256 {
+            let v = 0.0f64
+            for j in 0u32..8 {
+                let one = byte >> (if x.lsb_first { j } else { 7 - j }) & 1 != 0
+                v += (if one { 1.0 } else { -1.0 }) * h[8 * k + j.to_u64()]
+            }
+            table.push((v / sum).to_f32())
+        }
+    }
+    let second: Vec<f64> = []
+    if rate == base {
+        // flat to 20 kHz; what is above 24.1 (28) is gone, so nothing comes back below 20
+        second = [sinc(k.to_f64(), 0.25, (HALF + 1).to_f64()) for k in 0..=HALF]
+        let sum = second[0]
+        for v in second.view_of()[1..] { sum += 2.0 * v }
+        for v in mut second { v /= sum }
+    }
+    let every = if second.is_empty() { step } else { 2 * step }
+    d.body = .Dsd(x, .Pcm)
+    d.phys = phys
+    d.rate = rate
+    d.frames = x.bytes / every
+    d.pos = d.pos * 4 / every
+    d.channels = channels(taps + 256 * step)
+    d.low = .{
+        table: move table, taps, step, mid: Vec.filled(if second.is_empty() { 0 } else { 256 }, (0.0, 0.0)), to: std.i64.MIN, second: move second,
+        dither: if dither { .Some(eta.format.Dither.new()) } else { .None },
+    }
+    true
+}
+
+/// Frame `n` of the first low-pass. Beyond the file's beginning and end it is mirrored: there the level stays, and nothing clicks.
+priv fn Low.first(w: Low, mut c: Channels, f: File, x: Dsd, n: i64) -> (f64, f64) {
+    let from = n * w.step.to_i64() - (w.taps / 2).to_i64()
+    let to = from + w.taps.to_i64()
+    let all = x.bytes.to_i64()
+    if from >= 0 && to <= all {
+        let i = c.at(f, x, from.to_u64(), w.taps)
+        return add(w.table, c.left.view_of()[i..i + w.taps], c.right.view_of()[i..i + w.taps])
+    }
+    // the bytes that it touches: `count` from `base` on
+    let base = if from < 0 { 0i64 } else { std.num.max(0, std.num.min(from, 2 * all - to)) }
+    let count = if from < 0 { std.num.min(std.num.max(-from, to), all) } else { all - base }
+    let i = c.at(f, x, base.to_u64(), count.to_u64())
+    let left = 0.0f64
+    let right = 0.0f64
+    for k in 0..w.taps {
+        let at = from + k.to_i64()
+        if at < 0 { at = -1 - at }
+        if at >= all { at = 2 * all - 1 - at }
+        // a file shorter than the low-pass
+        if at < 0 || at >= all { continue }
+        let j = i + (at - base).to_u64()
+        left += w.table[256 * k + c.left[j].to_u64()].to_f64()
+        right += w.table[256 * k + c.right[j].to_u64()].to_f64()
+    }
+    (left, right)
+}
+
+/// Both channels at once: each sum has to wait for its last addition, so the second one is free.
+@overflow(wrap)
+priv fn add(table: [f32], a: [u8], b: [u8]) -> (f64, f64) {
+    let left = 0.0f64
+    let right = 0.0f64
+    for k in 0..a.len() {
+        let t = table[256 * k..256 * k + 256]
+        left += t[a[k].to_u64()].to_f64()
+        right += t[b[k].to_u64()].to_f64()
+    }
+    (left, right)
+}
+
+priv fn Low.frame(mut w: Low, mut c: Channels, f: File, x: Dsd, n: i64) -> (f64, f64) {
+    if w.second.is_empty() { return w.first(mut c, f, x, n) }
+    let from = 2 * n - HALF.to_i64()
+    let last = 2 * n + HALF.to_i64()
+    // the first one, or after a jump
+    if w.to < from || w.to > last + 1 { w.to = from }
+    while w.to <= last {
+        w.mid[(w.to & 255).to_u64()] = w.first(mut c, f, x, w.to)
+        w.to += 1
+    }
+    let at = (2 * n & 255).to_u64()
+    let (left, right) = w.mid[at]
+    left *= w.second[0]
+    right *= w.second[0]
+    for k in 1..=HALF {
+        let (l0, r0) = w.mid[at + 256 - k & 255]
+        let (l1, r1) = w.mid[at + k & 255]
+        left += w.second[k] * (l0 + l1)
+        right += w.second[k] * (r0 + r1)
+    }
+    (left, right)
+}
+
+priv fn read_pcm(mut d: Decoder, x: Dsd, mut out: [u8], frames: u64) {
+    let format = if d.phys == .S16 { eta.proto.Format.S16 } else { eta.proto.Format.S24Packed }
+    let (top, shift) = eta.format.steps(format)
+    let dither = d.low.dither.is_some()
+    let dice = d.low.dither ?? eta.format.Dither.new()
+    for i in 0..frames {
+        let (left, right) = d.low.frame(mut d.channels, d.file, x, (d.pos + i).to_i64())
+        for (c, v) in [(0u64, left), (1, right)] {
+            let noise = if dither { dice.noise() } else { 0.0 }
+            eta.format.put(format, mut out, 2 * i + c, eta.format.round(v * top + noise, top).to_u32() << shift)
+        }
+    }
+    if dither { d.low.dither = .Some(dice) }
+}
