@@ -1,0 +1,6 @@
+/// The tests of what ETA Player says to the internet, a receiver and a phone. Every answer is made up: nothing here asks a real network.
+Package {
+    name: "oracle.player_net"
+    caps: [.Clock, .Env, .Fs, .Process]
+    deps: [Dep { name: "eta" }, Dep { name: "web", caps: [.Clock, .Process] }, Dep { name: "updates", caps: [.Clock, .Fs, .Process] }]
+}

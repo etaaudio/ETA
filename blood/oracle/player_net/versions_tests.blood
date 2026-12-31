@@ -1,0 +1,18 @@
+namespace oracle.player_net
+
+test "versions: what 2.8.1's own code says of them" {
+    provide { std.sys.SystemFs } {
+        let n: u64 = 0
+        for line in std.sys.Fs.read_text("oracle/player_net/swift/versions.txt")?.split("\n") {
+            let f = line.split("|")
+            // without a number before the "-" it is no version, whatever comes of comparing it
+            if f.len() != 5 || f[0].starts_with("-") || f[1].starts_with("-") { continue }
+            n += 1
+            // the Mac app has no longest version
+            assert updates.versions.ok(f[0]) == (f[2] == "1" && f[0].len() <= 38)
+            assert updates.versions.older(f[0], f[1]) == (f[3] == "1")
+            assert updates.versions.older(f[1], f[0]) == (f[4] == "1")
+        }
+        assert n > 1000
+    }
+}

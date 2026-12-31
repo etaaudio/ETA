@@ -1,0 +1,60 @@
+/// Which of two versions is the older one: for updates and the add-ons.
+namespace updates.versions
+
+/// The longest one that counts. 2.8.1's Windows app has the same limit, its Mac app none.
+const LONGEST: u64 = 38
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// "1.2.0", "1.3.0-beta.10": numbers with a dot between them, and for a test version a word.
+pub fn ok(v: str) -> bool {
+    let (numbers, word) = apart(v)
+    v.len() <= LONGEST
+        && numbers.split(".").view_of().all({ n => !n.is_empty() && std.bytes.of_str(n).all({ c => digit(c) }) })
+        && (numbers.len() == v.len() || !word.is_empty() && std.bytes.of_str(word).all({ c => digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' }))
+}
+
+/// Up to the first "-", and what is behind it.
+priv fn apart(v: str) -> (str, str) {
+    let i = std.bytes.find_byte(v, 0, v.len(), '-')
+    (v[..i].clone(), if i < v.len() { v[i + 1..].clone() } else { "" })
+}
+
+/// A number without the zeros before it; `at` moves past it.
+priv fn number(s: [u8], mut at: u64) -> [u8] from { s } {
+    while at < s.len() && s[at] == '0' { at += 1 }
+    let from = at
+    while at < s.len() && digit(s[at]) { at += 1 }
+    s[from..at]
+}
+
+/// Numbers go by their value, however long they are: "beta.3" comes before "beta.10".
+priv fn by_number(a: [u8], b: [u8]) -> std.Ordering {
+    let i: u64 = 0
+    let k: u64 = 0
+    while i < a.len() && k < b.len() {
+        if digit(a[i]) && digit(b[k]) {
+            let x = number(a, mut i)
+            let y = number(b, mut k)
+            if x.len() != y.len() { return x.len().cmp(y.len()) }
+            for n in 0..x.len() { if x[n] != y[n] { return x[n].cmp(y[n]) } }
+        } else {
+            if a[i] != b[k] { return a[i].cmp(b[k]) }
+            i += 1
+            k += 1
+        }
+    }
+    (i < a.len()).cmp(k < b.len())
+}
+
+/// 1.2.0-beta.3 < 1.2.0-beta.10 < 1.2.0 < 1.10.0. Nothing is older or newer than no version.
+pub fn older(a: str, b: str) -> bool {
+    let (x, x_word) = apart(a)
+    let (y, y_word) = apart(b)
+    if x.is_empty() || y.is_empty() { return false }
+    let c = by_number(std.bytes.of_str(x), std.bytes.of_str(y))
+    if c != .Equal { return c == .Less }
+    // a test version comes before its release
+    if x_word.is_empty() != y_word.is_empty() { return y_word.is_empty() }
+    by_number(std.bytes.of_str(x_word), std.bytes.of_str(y_word)) == .Less
+}

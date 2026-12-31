@@ -1,0 +1,81 @@
+/// One question to a web server at a time, over https and nothing else, also when the server sends it on to another address.
+/// What comes may be anyone's: whoever reads it says how much and how long.
+namespace web
+
+/// Why there is no answer, or not a whole one.
+@derive(Copy, Eq, Show)
+pub enum Broken { NoInternet, NoAnswer }
+
+/// The beginning of an answer.
+@derive(Eq, Show)
+pub struct Head {
+    pub code: u32
+    /// Of what follows, if the server says it.
+    pub length: Option<u64>
+    /// Where it sends the question instead.
+    pub location: Option<str>
+    /// X-RateLimit-Reset and Retry-After.
+    pub reset: Option<str>
+    pub after: Option<str>
+}
+
+/// What is wanted of an answer: all of it, or only its head.
+@derive(Copy, Eq, Show)
+pub enum What { All, Head }
+
+/// The way to the servers. It follows no `location` itself: [[open]] does.
+pub service Web {
+    /// Asks, and waits 15 seconds for the head. An answer that is still open is closed first.
+    fn ask(url: str, what: What) -> Head fails { Broken };
+    /// The next bytes. Empty: that was all, and the answer was whole as far as the connection can tell.
+    fn read() -> Vec<u8> fails { Broken };
+    fn close();
+}
+
+/// As many as macOS follows.
+const HOPS: u64 = 20
+
+/// An open answer, and the address that gave it.
+@derive(Eq, Show)
+pub struct Answer {
+    pub head: Head
+    pub url: str
+}
+
+/// Asks, and goes where it is sent: https only. Read it with [[body]] or [[read]], and end with `Web.close()`.
+pub fn open(url: str, what: What) -> Answer needs { Web } fails { Broken } {
+    let at = url.clone()
+    for _ in 0..HOPS + 1 {
+        if !at.starts_with("https://") { fail .NoAnswer }
+        let head = Web.ask(at, what)?
+        if !(head.code is 301 | 302 | 303 | 307 | 308) || head.location.is_none() { return .{ head: move head, url: at } }
+        let .Ok(to) = try std.url.resolve(at, head.location ?? "") else { fail .NoAnswer }
+        at = to.href()
+    }
+    fail .NoAnswer
+}
+
+/// What an answer may have, and until when ([[std.sys.Clock]]'s `now`).
+@derive(Copy)
+pub struct Limit {
+    pub bytes: u64
+    pub until: u64
+}
+
+/// More came than was allowed.
+@derive(Copy, Eq, Show)
+pub struct TooLarge {}
+
+/// Gives each piece of the open answer to `take`. An answer that ends early is no answer.
+pub fn read(a: Answer, limit: Limit, take: [u8] -> () from { take } fails E) needs { Web, std.sys.Clock } fails { Broken, TooLarge, E } {
+    let got: u64 = 0
+    loop {
+        let piece = Web.read()?
+        if piece.is_empty() { break }
+        got += piece.len()
+        if got > limit.bytes { fail TooLarge {} }
+        if std.sys.Clock.now() > limit.until { fail Broken.NoAnswer }
+        take(piece)?
+    }
+    if a.head.length is .Some(n) && n != got { fail Broken.NoInternet }
+}
