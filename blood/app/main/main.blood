@@ -9,6 +9,10 @@ struct Program {
     deck: app.Deck
     /// Time goes by; not for a picture.
     live: bool
+    /// Covers as they are, as long as `library` has none.
+    covers: Vec<app.Picture>
+    slab: str
+    frame: u64
 }
 
 const W: f32 = 1240.0
@@ -23,6 +27,7 @@ fn shell(p: Program, mut sh: ui.app.Shell<ui.app.Main, app.Msg>) {
     })
     sh.on_change { i => app.Msg.Sized { w: i.w, h: i.h } }
     if p.live { sh.every("tick", std.time.millis(1000), .Tick(0.0)) }
+    if p.live && p.w.moves() { sh.every("glide", std.time.millis(8), .Browse(.Frame(0.0))) }
 }
 fn paint(_id: ui.app.Main, p: Program, mut v: ui.View<app.Msg>) { app.draw(p.w, mut v) }
 fn now() -> f64 needs { std.sys.Clock } { std.time.wall_ns().to_f64() / 1.0e9 }
@@ -53,16 +58,36 @@ fn Program.new(words: [str], at: f64) -> Program {
     w.art = !has(words, "noart")
     w.w = W
     w.h = if has(words, "small") { 560.0 } else { H }
-    Program { w, deck: app.Deck.new(3), live: false }
+    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0 }
 }
 
 fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
     app.on(mut p.w, move m, mut cmds)
     p.deck.serve(mut p.w)
-    p.w.hue = if p.w.player.shown() is .Some(t) && p.w.art && p.w.shelf.with(t.path) is .Some(a) { p.w.shelf.albums[a].hue } else { .Some(app.ETA) }
 }
 
 fn has(words: [str], one: str) -> bool { words.any({ w => w == one }) }
+
+/// Makes the pictures that the row needs, at most so many of those that stay. True: there are new ones to show.
+fn Program.prepare(mut p: Program, mut sh: ui.Window, most: u64) -> bool needs { ui.WindowHost } {
+    let new = false
+    for b in p.w.bakes(most) {
+        let hue = p.w.shelf.albums[b.album].hue
+        // ponytail: the light is the hue across the wheel; `library` takes it from the cover
+        let light = app.hue_ink(if hue is .Some(h) { .Some((h + 0.45) % 1.0) } else { .Some(0.12) })
+        let x = app.lean(p.covers[b.album], b.lean, if b.lit { .Some(((light.r * 255.0).to_u8(), (light.g * 255.0).to_u8(), (light.b * 255.0).to_u8())) } else { .None }, if b.slot.is_some() { app.GLIDES } else { app.STANDS })
+        let old = p.w.pictures.lookup(b.name()) ?? ui.ImageId.none()
+        p.w.pictures.insert(b.name(), sh.replace_image(old, x.rgba, x.w, x.h))
+        new = true
+    }
+    if p.w.page == .Library && p.w.slab_name() != p.slab {
+        p.slab = p.w.slab_name()
+        let x = p.w.slab()
+        p.w.pictures.insert("slab", sh.replace_image(p.w.pictures.lookup("slab") ?? ui.ImageId.none(), x.rgba, x.w, x.h))
+        new = true
+    }
+    new
+}
 
 /// What the picture is to show, one step after the other.
 fn Program.stage(mut p: Program, words: [str]) {
@@ -79,8 +104,18 @@ fn Program.stage(mut p: Program, words: [str]) {
             "paused" => p.on(.PlayPause, mut none)
             "scrolled" => p.on(.Scroll(340.0), mut none)
             "library" => p.on(.Show { page: .Library, twice: false }, mut none)
+            "genre" => p.on(.Order { order: .Genre, twice: false }, mut none)
+            "colour" => p.on(.Order { order: .Colour, twice: false }, mut none)
+            "format" => p.on(.Order { order: .Format, twice: false }, mut none)
+            "between" => p.w.flow.jump(p.w.flow.at + 0.4)
+            "open" => p.on(.Browse(.Open), mut none)
+            "origin" => p.on(.Playing, mut none)
+            "covers" => p.on(.Browse(.Back), mut none)
+            "choose" => p.w.mark = .Some((0.3, 0.55))
+            "pick" => p.on(.Browse(.Step(1)), mut none)
             _ => {}
         }
+        p.w.ground = p.w.colour()
     }
 }
 
@@ -94,11 +129,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock } {
         defer r.close()
         p.stage(words)
         if !r.next(mut p, shell, paint, { mut p, move m, mut c => p.on(move m, mut c) }) { return 2 }
+        for i in 0..p.w.shelf.albums.len() { p.covers.push(.{ w: 264, h: 264, rgba: picture(p.w.shelf.albums[i].hue, 264, i) }) }
         let _ = r.with_window(ui.app.MAIN) { mut w =>
-            for i in 0..p.w.shelf.albums.len() { p.w.pictures.insert("album $i", w.upload_image(picture(p.w.shelf.albums[i].hue, 264, i), 264, 264)) }
+            for i in 0..p.covers.len() { p.w.pictures.insert("album $i", w.upload_image(p.covers[i].rgba, 264, 264)) }
         }
         if shot {
             for _ in 0..3u64 {
+                let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = p.prepare(mut w, 100) } }
                 r.invalidate_all()
                 if !r.next(mut p, shell, paint, { mut p, move m, mut c => p.on(move m, mut c) }) { return 2 }
             }
@@ -107,7 +144,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock } {
             return if done { 0 } else { 1 }
         }
         p.live = true
-        while r.next(mut p, shell, paint, { mut p, move m, mut c => p.on(if m is .Tick(_) { .Tick(now()) } else { move m }, mut c) }) {}
+        while r.next(mut p, shell, paint, { mut p, move m, mut c =>
+            let t = std.sys.Clock.now()
+            let m = if m is .Tick(_) { app.Msg.Tick(now()) } else if m is .Browse(.Frame(_)) { app.Msg.Browse(.Frame(if p.frame == 0 { 0.008 } else { (t - p.frame).to_f64() / 1.0e9 })) } else { move m }
+            p.on(move m, mut c)
+            p.frame = if !p.w.moves() { 0 } else { t }
+        }) {
+            let new = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => new = p.prepare(mut w, 3) }
+            if new { r.invalidate_all() }
+        }
         if r.open_error_count() > 0 { 2 } else { 0 }
     }
 }

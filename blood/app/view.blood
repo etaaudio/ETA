@@ -7,10 +7,15 @@ pub fn draw(w: Window, mut v: ui.View<Msg>) {
         v.key(.Space, ui.Mods {}, .PlayPause)
         v.col("page", ui.Box { h: .Fill }) { mut v =>
             bar(w, k, mut v)
-            match w.page { .Mix => mix(w, k, mut v), .Library | .Radio => v.spacer("later", .Fill, .Fill) }
+            match w.page { .Mix => mix(w, k, mut v), .Library => library(w, k, mut v), .Radio => v.spacer("later", .Fill, .Fill) }
         }
         v.col("foot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: SIDE, right: SIDE, top: 0.0, bottom: 16.0 } }) { mut v =>
             player_bar(w, k.floating(), mut v)
+        }
+        // the second click of a double-click on a cover, wherever that is by now
+        if w.again.is_some() {
+            v.col("again", ui.Box.fill()) { mut v => v.space() }
+            v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(Msg.Browse(.Again)) }
         }
     }
 }

@@ -160,7 +160,7 @@ test "the rings make a new list by a double-click, and by one press without a po
 test "without songs Mix says what to do" {
     let none = app.stage.new(0, [])
     let page = app.stage.page().child("none")
-    assert none.says(page.child("title")).contains("Add your music") && none.faults() == 0
+    assert none.says(page.child("title")).contains("Add your music") && none.faults().is_empty()
     none.act(.Activate { id: page.child("add") })
     assert none.w.page == .Mix
     let some = app.stage.new(0)
@@ -170,14 +170,14 @@ test "without songs Mix says what to do" {
 test "nothing lies on top of something else, wide and small, with a song and without covers" {
     let s = app.stage.new(30)
     s.press(.Space)
-    assert s.faults() == 0
+    assert s.faults().is_empty()
     s.act(.Resize { width: 1218.0, height: 560.0 })
     s.tell(.Sized { w: 1218.0, h: 560.0 })
-    assert s.faults() == 0
+    assert s.faults().is_empty()
     s.tell(.Art)
-    assert s.faults() == 0 && s.deck.kept.lookup("albumArt") == .Some("false")
+    assert s.faults().is_empty() && s.deck.kept.lookup("albumArt") == .Some("false")
     s.tell(.Leaf(1.0e4))
-    assert s.faults() == 0
+    assert s.faults().is_empty()
 }
 
 test "the last song can be scrolled clear of the player" {

@@ -64,8 +64,42 @@ pub enum Msg {
     Cards
     Art
     Listen
+    Browse(Browse)
     AddMusic
     Empty
+}
+
+/// Clicks and keys in the library.
+@derive(Copy)
+pub enum Browse {
+    /// A cover of the row, by its place in what shows.
+    Cover(u64)
+    /// The second click of a double-click on a cover: by then its album is open, or it is on its way to the middle.
+    Again
+    /// The album in the middle opens.
+    Open
+    /// Escape, or a click on empty space: from the album to the covers, then out of the search.
+    Back
+    /// By so many covers.
+    Go(i64)
+    /// Two fingers or a wheel over the covers.
+    Wheel { by: f32, fine: bool }
+    /// The covers under the pointer, dragged by so many of them.
+    Drag { by: f64, done: bool }
+    /// The bar of colours.
+    Bar(ui.DragEvent)
+    /// A name below the bar: to this place in the row.
+    Jump(u64)
+    All
+    /// So many milliseconds went by. The number: of what it was asked for.
+    Later(u64)
+    /// The covers glide on by so many seconds.
+    Frame(f64)
+    /// A song of the album, by its place: a click, and a double-click.
+    Pick(u64)
+    PlayFrom(u64)
+    Step(i64)
+    Turn(f32)
 }
 
 pub struct Window {
@@ -87,8 +121,37 @@ pub struct Window {
     pub plain: bool = false
     pub art: bool = true
     pub cards: bool = true
-    /// Of the cover that shows; none: it has no colour.
-    pub hue: Option<f64> = .Some(ETA)
+    /// The window's colour: it eases over to that of another cover.
+    pub ground: ui.Color
+    priv from_ground: ui.Color
+    priv part: f64 = 1.0
+    pub query: str = ""
+    /// The row: the albums that the search finds, in order, and their sections. As places in the shelf.
+    pub found: Vec<u64>
+    pub parts: Vec<Part>
+    /// A stretch of the row that was chosen on the bar; empty: all of it shows.
+    pub chosen: Set<u64>
+    pub shown: Vec<u64>
+    pub flow: Flow = Flow {}
+    /// The album you went to: it stays in the middle when the order changes.
+    pub picked: Option<u64> = .None
+    /// The cover of the last click, for as long as a second one counts.
+    pub again: Option<u64> = .None
+    /// Where a drag began.
+    pub from: Option<f64> = .None
+    /// While the bubble on the bar is held, or a stretch is marked beside it: places on the bar, 0 to 1.
+    pub held: Option<f64> = .None
+    pub mark: Option<(f64, f64)> = .None
+    priv grip: bool = false
+    /// The hues you were on, the last one at the end.
+    pub trail: Vec<f64>
+    /// The covers between two places, with how much each leans: their pictures are made for that.
+    pub moving: Vec<(u64, f64)>
+    /// The songs of the album in the middle, or of the open one; the one picked is a place in them.
+    pub songs: ui.VList
+    pub pick: Option<u64> = .None
+    priv songs_of: Option<(u64, bool)> = .None
+    priv waits: u64 = 0
     /// Pictures, by what they are of.
     pub pictures: Map<str, ui.ImageId>
     /// What became of a drop, for a moment.
@@ -110,7 +173,8 @@ pub const SIDE: f32 = 28.0
 
 /// kept: the settings, as 2.8.1 writes them; a switch is "true" or "false".
 pub fn Window.new(move p: player.Player, move shelf: Shelf, zone: time.TimeZone, now: f64, kept: Setting -> Option<str>) -> Window {
-    let w = Window { player: move p, log: .None, shelf: move shelf, zone: zone.clone(), now, pictures: Map.new(), list: ui.VList.from(0, 0, [], [], 0.0, 0.0), made: (0, 0.0), doing: [] }
+    let w = Window { player: move p, log: .None, shelf: move shelf, zone: zone.clone(), now, ground: ui.Color.clear(), from_ground: ui.Color.clear(), pictures: Map.new(), list: ui.VList.from(0, 0, [], [], 0.0, 0.0), made: (0, 0.0), doing: []
+        found: [], parts: [], chosen: Set.new(), shown: [], trail: [], moving: [], songs: ui.VList.from(0, 0, [], [], 0.0, 0.0) }
     if kept(.Art) == .Some("false") { w.art = false }
     if kept(.Cards) == .Some("false") { w.cards = false }
     if kept(.Editions) == .Some("false") { w.editions = false }
@@ -118,7 +182,12 @@ pub fn Window.new(move p: player.Player, move shelf: Shelf, zone: time.TimeZone,
     if kept(.Radio) == .Some("true") { w.page = .Radio }
     // as 2.8.1: with a song to go back to, the window opens with the covers
     if kept(.Library) == .Some("true") || w.player.shown().is_some() && !w.shelf.folders.is_empty() { w.page = .Library }
+    w.by_key = w.order == .Key
+    // the album that played last is in the middle
+    if w.player.shown() is .Some(t) { w.picked = w.shelf.with(t.path) }
+    w.arrange()
     w.fit()
+    w.ground = w.colour()
     w
 }
 /// The order as the settings have it: "Date" shows as Decade.
@@ -132,7 +201,32 @@ pub fn Window.saved(w: Window, s: Setting) -> str {
 pub fn Window.todo(mut w: Window) -> Vec<Do> { std.mem.replace(mut w.doing, move []) }
 fn Window.keep(mut w: Window, s: Setting) { if !w.doing.contains(.Keep(s)) { w.doing.push(.Keep(s)) } }
 
-pub fn Window.look(w: Window) -> Look { look(w.hue, w.dark, w.plain) }
+pub fn Window.look(w: Window) -> Look { look(w.ground, w.dark) }
+
+/// The window's colour is that of a cover: of the one you stopped at in the library, else of the song that shows. Deep in the dark and pale in the light, so that text
+/// always reads the same. ETA's purple while there is no cover, grey for one without colour.
+pub fn Window.colour(w: Window) -> ui.Color {
+    if w.plain { return grey(if w.dark { 0.09 } else { 0.9 }) }
+    let shelf = w.page == .Library
+    let album: Option<u64> = if shelf { w.album() } else if w.art && w.player.shown() is .Some(t) { w.shelf.with(t.path) } else { .None }
+    let hue: Option<f64> = if album is .Some(a) { w.shelf.albums[a].hue } else { .Some(ETA) }
+    hsb(hue ?? 0.0, if hue.is_none() { 0.0 } else if w.dark { 0.75 } else { 0.34 }, if !w.dark { 0.92 } else if !shelf { 0.31 } else if hue.is_none() { 0.16 } else { 0.26 })
+}
+/// Something glides: [[Browse.Frame]] is wanted often.
+pub fn Window.moves(w: Window) -> bool { !w.flow.rests() || w.part < 1.0 || w.ground != w.colour() }
+/// Over to another colour in 0.8 seconds; while the covers rush by it waits.
+fn Window.ease(mut w: Window, dt: f64) {
+    let to = w.colour()
+    if w.ground == to { w.part = 1.0 }
+    if w.ground == to || !w.flow.rests() { return }
+    if w.part >= 1.0 {
+        w.from_ground = w.ground
+        w.part = 0.0
+    }
+    w.part = if w.still { 1.0 } else { std.f64.min(w.part + std.f64.max(dt, 0.0) / 0.8, 1.0) }
+    let t = w.part
+    w.ground = if t >= 1.0 { to } else { ui.Color.mix_srgb(w.from_ground, to, (t * t * (3.0 - 2.0 * t)).to_f32()) }
+}
 
 // ---- Mix ----
 
@@ -164,6 +258,7 @@ fn Window.fit(mut w: Window) {
         w.list.view = ui.engine.height_units(view)
         let _ = w.list.scroll_to(w.list.offset())
     }
+    w.fit_songs()
 }
 
 /// The row of the song that plays comes into view, in the middle.
@@ -188,6 +283,8 @@ pub fn on(mut w: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             w.dark = dark
             w.still = still
             w.plain = plain
+            w.ground = w.colour()
+            w.part = 1.0
         }
         // a click on Mix always shows ETA's list, a double-click the radio
         .Show { page, twice } => w.show(if page == .Mix && twice { .Radio } else { page })
@@ -235,6 +332,7 @@ pub fn on(mut w: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Listen => w.doing.push(.PauseLog(false))
         .AddMusic => w.doing.push(.AddMusic)
+        .Browse(b) => browse(mut w, move b, mut cmds)
         // a click on empty space leads to the covers
         .Empty => if w.page != .Library { w.show(.Library) }
     }
@@ -247,7 +345,7 @@ pub fn on(mut w: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 
 fn Window.show(mut w: Window, page: Page) {
     // with an album open, Library leads back to the covers
-    if page == .Library && w.page == .Library { w.opened = .None }
+    if page == .Library && w.page == .Library { w.close() }
     if page == w.page { return }
     w.page = page
     w.keep(.Library)
@@ -257,8 +355,13 @@ fn Window.show(mut w: Window, page: Page) {
 fn Window.to_album(mut w: Window) {
     let .Some(t) = w.player.shown() else { return }
     let .Some(a) = w.shelf.with(t.path) else { return }
+    w.query = ""
+    w.chosen = Set.new()
+    w.picked = .Some(a)
+    w.arrange()
     w.show(.Library)
-    w.opened = .Some(a)
+    w.open(a)
+    if w.shelf.albums[a].songs.find_index({ s => s.path == t.path }) is .Some(i) { w.pick_into_view(i) }
 }
 
 /// From the covers a second click on Tempo changes to key and back. From anywhere else a click leads to the covers in that order.
@@ -267,6 +370,8 @@ fn Window.sort(mut w: Window, o: Order, twice: bool) {
     if o == .Tempo && w.order.keyed() && !away { w.by_key = !w.by_key }
     w.order = if o.half() && twice { .Both } else if o == .Tempo && w.by_key { .Key } else { o }
     w.keep(.Order)
+    if w.opened is .Some(a) { w.picked = .Some(a) }
+    w.arrange()
     if away {
         w.opened = .None
         w.show(.Library)

@@ -38,26 +38,27 @@ fn mix(w: Window, k: Look, mut v: ui.View<Msg>) {
 fn nothing(w: Window, k: Look, mut v: ui.View<Msg>) {
     v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets { left: 40.0, right: 40.0, top: 0.0, bottom: FOOT } }) { mut v =>
         if w.shelf.folders.is_empty() {
-            page(mut v, k, "Add your music", ["Mix picks songs from your library that go together. It is still empty: add your music folder, or drop it here.", "ETA Player plays FLAC, ALAC, WAV, AIFF, CAF, MP3, AAC and WMA. DSF and DFF are in beta."])
-            add(mut v, k, true)
+            page(mut v, k, "music.note.list", "Add your music", ["Mix picks songs from your library that go together. It is still empty: add your music folder, or drop it here.", "ETA Player plays FLAC, ALAC, WAV, AIFF, CAF, MP3, AAC and WMA. DSF and DFF are in beta."])
+            add(mut v, k, "Add Music…", true)
         } else if w.player.list.question.is_some() || w.shelf.doing.is_some() {
             ui.kit.spinner(mut v, "busy", 20.0, k.second())
             words(mut v, "say", w.shelf.doing.clone() ?? "Picking songs…", .Fill, 13.0, ui.FACE_REGULAR, k.second(), .Center)
         } else {
-            page(mut v, k, "No songs to choose from", [w.player.note.clone() ?? "Mix found no songs in your library."])
-            add(mut v, k, false)
+            page(mut v, k, "music.note.list", "No songs to choose from", [w.player.note.clone() ?? "Mix found no songs in your library."])
+            add(mut v, k, "Add Music…", false)
         }
     }
 }
-priv fn page(mut v: ui.View<Msg>, k: Look, title: str, lines: [str]) {
-    symbol(mut v, "symbol", "music.note.list", 52.0, 42.0, k.second())
+/// A page with nothing on it, and why.
+fn page(mut v: ui.View<Msg>, k: Look, sign: str, title: str, lines: [str]) {
+    symbol(mut v, "symbol", sign, 52.0, 42.0, k.second())
     words(mut v, "title", title, .Fill, 22.0, ui.FACE_BOLD, k.text(), .Center)
     v.describe_heading()
     for i in 0..lines.len() { words(mut v, "line$i", lines[i], .Fill, 13.0, ui.FACE_REGULAR, k.second(), .Center) }
 }
-priv fn add(mut v: ui.View<Msg>, k: Look, main: bool) {
+fn add(mut v: ui.View<Msg>, k: Look, name: str, main: bool) {
     let style = ui.Style { radius: 6.0, bg: .Some(if main { k.tint } else { k.on(0.14) }), color: .Some(if main { grey(1.0) } else { k.text() }), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center) }
-    v.button_box("add", "Add Music…", .Fixed(104.0), .Fixed(26.0), v.style(style), .AddMusic)
+    v.button_box("add", name, .Fixed(104.0), .Fixed(26.0), v.style(style), .AddMusic)
 }
 
 // ---- the head ----
@@ -91,12 +92,7 @@ priv fn header(w: Window, t: player.Track, k: Look, mut v: ui.View<Msg>) {
             }
             if !t.album.is_empty() { words(mut v, "album", t.album, .Fill, 13.0, ui.FACE_REGULAR, k.second()) }
             v.row("buttons", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 10.0, bottom: 0.0 } }) { mut v =>
-                v.row("play", ui.Box { w: .Fixed(130.0), h: .Fixed(36.0), gap: 6.0, align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Capsule, bg: .Some(k.ink) }) }) { mut v =>
-                    v.on_click(.PlayPause)
-                    let ink = grey(if k.dark { 0.0 } else { 1.0 })
-                    symbol(mut v, "symbol", if plays { "pause.fill" } else { "play.fill" }, 18.0, 15.0, ink)
-                    words(mut v, "word", if plays { "Pause" } else { "Play" }, .Hug, 15.0, ui.FACE_SEMIBOLD, ink)
-                }
+                play_button(mut v, k, if plays { "Pause" } else { "Play" }, if plays { "pause.fill" } else { "play.fill" }, .PlayPause)
                 v.row("add", ui.Box { w: .Fixed(36.0), h: .Fixed(36.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(k.on(0.12)) }) }) { mut v =>
                     v.on_click(.AddMusic)
                     v.describe_label("Add Music")
@@ -106,8 +102,17 @@ priv fn header(w: Window, t: player.Track, k: Look, mut v: ui.View<Msg>) {
         }
     }
 }
+/// The large button of a page.
+fn play_button(mut v: ui.View<Msg>, k: Look, name: str, sign: str, move msg: Msg) {
+    v.row("play", ui.Box { w: .Fixed(130.0), h: .Fixed(36.0), gap: 6.0, align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Capsule, bg: .Some(k.ink) }) }) { mut v =>
+        v.on_click(move msg)
+        let ink = grey(if k.dark { 0.0 } else { 1.0 })
+        symbol(mut v, "symbol", sign, 18.0, 15.0, ink)
+        words(mut v, "word", name, .Hug, 15.0, ui.FACE_SEMIBOLD, ink)
+    }
+}
 /// A click on this isn't one on the empty space around it.
-priv fn mine(mut v: ui.View<Msg>) { v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Take } }
+fn mine(mut v: ui.View<Msg>) { v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Take } }
 
 // ---- the moods ----
 

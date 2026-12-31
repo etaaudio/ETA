@@ -36,10 +36,8 @@ pub fn hsb(hue: f64, saturation: f64, brightness: f64) -> ui.Color {
 priv fn byte(x: f64) -> u8 { std.f64.round(std.f64.clamp(x, 0.0, 1.0) * 255.0).to_u8() }
 pub fn grey(white: f64) -> ui.Color { ui.Color.srgb(byte(white), byte(white), byte(white), 1.0) }
 
-/// The window in the colour of a cover, deep in the dark and pale in the light, so that text always reads the same. None: a cover without colour.
-/// plain: less transparency is asked for.
-pub fn look(hue: Option<f64>, dark: bool, plain: bool = false) -> Look {
-    let ground = if plain { grey(if dark { 0.09 } else { 0.9 }) } else { hsb(hue ?? 0.0, if hue.is_none() { 0.0 } else if dark { 0.75 } else { 0.34 }, if dark { 0.31 } else { 0.92 }) }
+/// The words and signs on a window of this colour.
+pub fn look(ground: ui.Color, dark: bool) -> Look {
     Look {
         dark, ground
         ink: grey(if dark { 1.0 } else { 0.0 })
