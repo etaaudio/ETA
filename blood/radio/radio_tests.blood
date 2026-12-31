@@ -1,0 +1,92 @@
+namespace radio
+
+/// A station's bytes: sound that counts up, and a title after every `every` bytes.
+priv fn station(every: u64, titles: [str]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let x: u64 = 0
+    for t in titles {
+        for _ in 0..every {
+            b.push_byte((x % 256).to_u8())
+            x += 1
+        }
+        let len = (t.len() + 15) / 16
+        b.push_byte(len.to_u8())
+        b.push_str(t)
+        for _ in t.len()..len * 16 { b.push_byte(0) }
+    }
+    b.into_vec()
+}
+
+test "titles are taken out of the sound, wherever it is cut" {
+    let all = station(1000, ["StreamTitle='Odalys Verne - North Window';StreamUrl='x';", "", "StreamTitle='It's Only a Paper Moonrise';", "StreamTitle='';", "StreamUrl='y';"])
+    let step: u64 = 1
+    while step < 1300 {
+        let t = titles(1000)
+        let got: Vec<str> = []
+        let sound: u64 = 0
+        let i: u64 = 0
+        while i < all.len() {
+            let piece = all.view_of()[i..std.num.min(i + step, all.len())].to_vec()
+            let (n, news) = t.take(mut piece)
+            for k in 0..n { assert piece[k].to_u64() == (sound + k) % 256 }
+            sound += n
+            if news { got.push(t.title.clone()) }
+            i += step
+        }
+        assert sound == 5000
+        // two in one piece: the last one counts
+        if step < 1000 { assert got == ["Odalys Verne - North Window", "It's Only a Paper Moonrise", ""] }
+        step += if step < 40 { 1 } else { 97 }
+    }
+}
+
+test "real stations' titles, iHeart's lists among them" {
+    // the forms that stations sent on 2026-12-27, shortened, with made-up names
+    let all: [(str, str); 19] = [
+        ("Copper Fable - text=\"Blue Shift\" song_spot=\"M\" MediaBaseId=\"1234567\" amgTrackId=\"-1\" amgArtworkURL=\"https://i.iheart.com/v3/catalog/track/12345678?ops=fit(200,200),format(%22jpeg%22)\" spotInstanceId=\"0\"", "Copper Fable - Blue Shift"),
+        ("PAPER COMET$$ - text=\"Headin' Out\" song_spot=\"M\" spEventID=\"033f\" ", "PAPER COMET$$ - Headin' Out"),
+        ("title=\"The Map Room\",artist=\"SOL AVELINE / HANA ORLOV / ODALYS VERNE\",url=\"song_spot=\"F\" MediaBaseId=\"0\" amgArtworkURL=\"null\" spotInstanceId=\"6aef1f87\"\"", "SOL AVELINE / HANA ORLOV / ODALYS VERNE - The Map Room"),
+        ("title=\"NYE Countdown Promos Bcast NYE 8p\",artist=\"null\",url=\"song_spot=\"F\" MediaBaseId=\"0\"\"", ""), (" - text=\"PROMO-WXYZ-CHRP-103124-LINER A-7\" song_spot=\"T\" spotInstanceId=\"-1\" ", ""),
+        ("* - text=\"WXYZ-CHRP-082624-LINER G-1\" song_spot=\"T\" ", ""), ("The Harbour's #1 Hit Music Station - text=\"100.0 Harbour FM\" song_spot=\"T\" MediaBaseId=\"0\"", ""),
+        (" - text=\"Spot Block End\" amgTrackId=\"9876543\" length=\"00:00:00\"", ""), ("adContext=\"aHR0cHM6Ly9uMmZhLWUy=\"", ""),
+        (" - text=\"TOP40_1977_2_YE\" artist=\"\" song_spot=\"\" length=\"03:06:45\" amgArtworkURL=\"\"", ""), ("Velvet Parallax x Bl\u{F6}e x Juniper Static - Undertow", "Velvet Parallax x Bl\u{F6}e x Juniper Static - Undertow"), ("", ""),
+        // and made up
+        ("A - text=\"The \"Real\" Thing\" song_spot=\"M\"", "A - The \"Real\" Thing"), ("A - text=\"\" song_spot=\"M\"", ""), ("A - context=\"B\"", "A - context=\"B\""), ("A - text=\"half", "A - text=\"half"), ("title=\"B\"", ""),
+        ("My title=\"B\",artist=\"A\"", "My title=\"B\",artist=\"A\""), ("title", "title"),
+    ]
+    for (sent, want) in all {
+        for end in ["';StreamUrl='';adw_ad='true';", "';", "'", ""] {
+            if end == "" && sent.ends_with("'") { continue }
+            let t = titles(1)
+            let b = station(1, ["StreamTitle='$sent$end"])
+            assert t.take(mut b) == (1, true) && t.title == want
+        }
+    }
+}
+
+test "titles that aren't UTF-8 are Latin-1" {
+    let b: Vec<u8> = [7, 1, 83, 116, 114, 101, 97, 109, 84, 105, 116, 108, 101, 61, 39, 0xF6, 39, 59]
+    b[1] = 2
+    b.append_copy(Vec.filled(16, 0u8))
+    let t = titles(1)
+    assert t.take(mut b) == (1, true) && t.title == "\u{F6}"
+}
+
+test "the longest title, without an end" {
+    let b = station(1, ["StreamTitle='${std.text.join(["a" for _ in 0u64..4067], "")}"])
+    let t = titles(1)
+    assert b.len() == 4082 && t.take(mut b) == (1, true) && t.title.len() == 4067
+}
+
+test "a station without titles is all sound" {
+    let b: Vec<u8> = [1, 2, 3]
+    let none = titles(0)
+    assert none.take(mut b) == (3, false) && b == [1, 2, 3]
+    let some = titles(5)
+    b.clear()
+    assert some.take(mut b) == (0, false)
+}
+
+test "a lost station is asked less and less often" { assert [wait(n) for n in [0u32, 1, 4, 5, 4_000_000_000]] == [1100, 2200, 17600, 33000, 33000] }
+
+test "the head for the player" { assert head(44100, 24, false)[..] == b"ETALIVE1\x44\xac\0\0\x18\0\0\0"[..] && head(192000, 16, true)[8..] == [0u8, 0xEE, 2, 0, 16, 1, 0, 0][..] }

@@ -1,0 +1,226 @@
+/// Parts of small music files, for the tests of what reads them. eta.decode.make has whole WAV, AIFF, DSF and DFF files.
+namespace library.make
+
+/// Only what is before the sound. `blocks`: their types and what is in them.
+pub fn flac(rate: u32, bits: u32, frames: u64, blocks: Vec<(u8, Vec<u8>)>) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("fLaC")
+    b.push_byte(if blocks.is_empty() { 128 } else { 0 })
+    b.push_u24_be(34)
+    b.push_u32_be(0x1000_1000)
+    b.push_u48(0)
+    b.push_u64_be(rate.to_u64() << 44 | 1 << 41 | (bits.to_u64() - 1) << 36 | frames)
+    b.push_u64_be(0)
+    b.push_u64_be(0)
+    for i in 0..blocks.len() {
+        b.push_byte(blocks[i].0 | (if i + 1 == blocks.len() { 128 } else { 0 }))
+        b.push_u24_be(blocks[i].1.len().to_u32())
+        b.push_bytes(blocks[i].1)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn std.bytes.Bytes.push_u48(mut b: std.bytes.Bytes, v: u64) {
+    b.push_u16_be((v >> 32).to_u16())
+    b.push_u32_be(v.to_u32())
+}
+
+/// A FLAC file's tags: "TITLE=North Window".
+pub fn comments(list: Vec<str>) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(4)
+    b.push_str("test")
+    b.push_u32_le(list.len().to_u32())
+    for s in list {
+        b.push_u32_le(s.len().to_u32())
+        b.push_str(s)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// A FLAC file's picture. `kind`: 3 is the front.
+pub fn picture(kind: u32, mime: str, file: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(kind)
+    b.push_u32_be(mime.len().to_u32())
+    b.push_str(mime)
+    for _ in 0u64..5 { b.push_u32_be(0) }
+    b.push_u32_be(file.len().to_u32())
+    b.push_bytes(file)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// An ID3 tag of version 2, 3 or 4. `frames`: names and all that is in them.
+pub fn id3(version: u8, frames: Vec<(str, Vec<u8>)>) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for (id, x) in frames {
+        let n = x.len().to_u32()
+        b.push_str(id)
+        match version { 2 => b.push_u24_be(n), 3 => b.push_u32_be(n), _ => b.push_u32_be(sevens(n)) }
+        if version > 2 { b.push_u16_be(0) }
+        b.push_bytes(x)
+    }
+    let o = std.bytes.Bytes.new()
+    o.push_str("ID3")
+    o.push_byte(version)
+    o.push_u16_be(0)
+    o.push_u32_be(sevens(b.len().to_u32()))
+    o.push_bytes(b)
+    std.bytes.Bytes.into_vec(move o)
+}
+
+priv fn sevens(n: u32) -> u32 { (n >> 21 & 127) << 24 | (n >> 14 & 127) << 16 | (n >> 7 & 127) << 8 | n & 127 }
+
+/// Two MP3 frames of 128 kbit/s at 44.1 kHz behind `tag`.
+pub fn mp3(tag: [u8]) -> Vec<u8> {
+    let b = tag.to_vec()
+    for _ in 0u64..2 {
+        for x in b"\xFF\xFB\x90\x64" { b.push(x) }
+        for _ in 0u64..413 { b.push(0) }
+    }
+    b
+}
+
+/// A chunk as WAV has it, or with `big` as AIFF.
+pub fn chunk(id: str, x: [u8], big: bool) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(id)
+    if big { b.push_u32_be(x.len().to_u32()) } else { b.push_u32_le(x.len().to_u32()) }
+    b.push_bytes(x)
+    if x.len() % 2 == 1 { b.push_byte(0) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// A box of an M4A.
+pub fn boxed(id: [u8], x: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be((x.len() + 8).to_u32())
+    b.push_bytes(id)
+    b.push_bytes(x)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// `bits`: 0 for AAC. `tags`: their names, 4 bytes each, and their values.
+pub fn m4a(rate: u32, bits: u8, ms: u32, tags: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
+    let head = std.bytes.Bytes.new()
+    for x in [0u32, 0, 0, 1000, ms] { head.push_u32_be(x) }
+    for _ in 0u64..20 { head.push_u32_be(0) }
+    let e = std.bytes.Bytes.new()
+    e.push_u64_be(1)
+    e.push_u32_be(if bits == 0 { 36 } else { 72 })
+    e.push_str(if bits == 0 { "mp4a" } else { "alac" })
+    e.push_u64_be(0)
+    e.push_u64_be(0)
+    e.push_u32_be(0x2_0010)
+    e.push_u32_be(0)
+    e.push_u32_be(rate << 16)
+    if bits != 0 {
+        e.push_u32_be(36)
+        e.push_str("alac")
+        e.push_u64_be(4096)
+        e.push_byte(0)
+        e.push_byte(bits)
+        e.push_u24_be(0)
+        e.push_byte(2)
+        for _ in 0u64..10 { e.push_byte(0) }
+        e.push_u32_be(rate)
+    }
+    let list = std.bytes.Bytes.new()
+    for (id, v) in tags {
+        let data = std.bytes.Bytes.new()
+        data.push_u64_be(1 << 32)
+        data.push_bytes(v)
+        list.push_bytes(boxed(id, boxed("data", data)))
+    }
+    let meta = std.bytes.Bytes.new()
+    meta.push_u32_be(0)
+    meta.push_bytes(boxed("ilst", list))
+    let all = std.bytes.Bytes.new()
+    all.push_bytes(boxed("mvhd", head))
+    all.push_bytes(boxed("trak", boxed("mdia", boxed("minf", boxed("stbl", boxed("stsd", e))))))
+    all.push_bytes(boxed("udta", boxed("meta", meta)))
+    let o = boxed("ftyp", "M4A ")
+    o.append_copy(boxed("moov", all))
+    o
+}
+
+/// UTF-16 with its end, as WMA has it.
+pub fn wide(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for u in std.utf16.utf8_to_utf16(s) { b.push_u16_le(u) }
+    b.push_u16_le(0)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// One of WMA's named values. `library`: as in the list for big ones.
+pub fn named(name: str, what: u16, v: [u8], library: bool) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let n = wide(name)
+    if library { b.push_u32_le(0) }
+    b.push_u16_le(n.len().to_u16())
+    if library {
+        b.push_u16_le(what)
+        b.push_u32_le(v.len().to_u32())
+        b.push_bytes(n)
+    } else {
+        b.push_bytes(n)
+        b.push_u16_le(what)
+        b.push_u16_le(v.len().to_u16())
+    }
+    b.push_bytes(v)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn object(id: [u8; 16], x: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(id)
+    b.push_u64_le(x.len() + 24)
+    b.push_bytes(x)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn listed(id: [u8; 16], values: Vec<Vec<u8>>) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_le(values.len().to_u16())
+    for v in values { b.push_bytes(v) }
+    object(id, b)
+}
+
+/// `values` and `more`: made by [[named]], the second kind for the library.
+pub fn wma(rate: u32, bits: u16, ms: u64, title: str, artist: str, values: Vec<Vec<u8>>, more: Vec<Vec<u8>>) -> Vec<u8> {
+    let file = std.bytes.Bytes.new()
+    for _ in 0u64..5 { file.push_u64_le(0) }
+    // with 3.15 seconds before the sound
+    for x in [(ms + 3150) * 10_000, 0, 3150, 0, 0] { file.push_u64_le(x) }
+    let sound = std.bytes.Bytes.new()
+    sound.push_bytes(library.tags.AUDIO)
+    for _ in 0u64..38 { sound.push_byte(0) }
+    sound.push_u16_le(if bits == 0 { 0x161 } else { 0x163 })
+    sound.push_u16_le(2)
+    sound.push_u32_le(rate)
+    sound.push_u32_le(16000)
+    sound.push_u16_le(5945)
+    sound.push_u16_le(if bits == 0 { 16 } else { bits })
+    let content = std.bytes.Bytes.new()
+    content.push_u16_le(wide(title).len().to_u16())
+    content.push_u16_le(wide(artist).len().to_u16())
+    for _ in 0u64..3 { content.push_u16_le(0) }
+    content.push_bytes(wide(title))
+    content.push_bytes(wide(artist))
+    let ext = std.bytes.Bytes.new()
+    for _ in 0u64..11 { ext.push_u16_le(0) }
+    ext.push_bytes(listed(library.tags.LIBRARY, more))
+    let all = std.bytes.Bytes.new()
+    all.push_bytes(object(library.tags.FILE, file))
+    all.push_bytes(object(library.tags.STREAM, sound))
+    all.push_bytes(object(library.tags.CONTENT, content))
+    all.push_bytes(listed(library.tags.NAMES, values))
+    all.push_bytes(object(library.tags.EXTENSION, ext))
+    let o = std.bytes.Bytes.new()
+    o.push_bytes(library.tags.HEADER)
+    o.push_u64_le(all.len() + 30)
+    o.push_u32_le(5)
+    o.push_u16_le(0x201)
+    o.push_bytes(all)
+    std.bytes.Bytes.into_vec(move o)
+}

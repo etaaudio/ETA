@@ -1,0 +1,332 @@
+/// The files: where each kind keeps its tags and what it says of its sound.
+namespace library.tags
+
+/// A cover of more is none.
+const MOST_TAG: u64 = 24 << 20
+
+/// On a NAS every read is a way there and back, and most files need only one or two of these.
+const PIECE: u64 = 32 << 10
+
+priv linear struct Source {
+    fd: std.os.Fd
+    size: u64
+    /// The last piece asked for, and where in the file it is.
+    b: std.bytes.Bytes
+    at: u64
+}
+
+/// Reads the file at `path`; its name's ending says what it is. `picture`: with the cover, which is the largest part.
+pub fn read(path: str, picture: bool) -> Tags needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    let size = std.sys.Fs.size(fd) ?? 0
+    let f = Source { fd: move fd, size, b: std.bytes.Bytes.with_capacity(PIECE), at: 0 }
+    let t = Tags {}
+    t.understood = read_as(mut f, ending(path), picture, mut t)
+    settle_dates(mut t)
+    let Source { fd, .. } = move f
+    std.sys.close_quiet(move fd)
+    t
+}
+
+/// In small letters, without the dot.
+priv fn ending(path: str) -> str {
+    let p: [u8] = path
+    let i = p.len()
+    while i > 1 && !(p[i - 1] is '/' | '\\') {
+        i -= 1
+        if p[i] == '.' && !(p[i - 1] is '/' | '\\') { return std.text.ascii_lower_str(std.text.from_utf8_lossy(p[i + 1..])) }
+    }
+    ""
+}
+
+priv fn read_as(mut f: Source, ending: str, picture: bool, mut t: Tags) -> bool needs { std.sys.Fs } {
+    if f.size < 4 { return false }
+    match ending {
+        "flac" => {
+            // some have the other tag in front: its own counts, that has what is missing
+            let at = id3_length(mut f, 0)
+            let ok = flac(mut f, at, picture, mut t)
+            if at != 0 { id3(mut f, 0, picture, mut t) }
+            ok
+        }
+        "dsf" => dsf(mut f, picture, mut t)
+        "mp3" => mp3(mut f, picture, mut t)
+        "m4a" | "alac" => m4a(mut f, picture, mut t)
+        "wma" => wma(mut f, picture, mut t)
+        _ => chunks(mut f, picture, mut t)
+    }
+}
+
+/// Fills `to` from `at` on. False: that isn't there.
+priv fn get(mut f: Source, at: u64, mut to: [u8]) -> bool needs { std.sys.Fs } {
+    if at > f.size || to.len() > f.size - at { return false }
+    if at < f.at || at + to.len() > f.at + f.b.len() {
+        f.b.clear()
+        f.at = at
+        let _ = try std.sys.Fs.read_at(f.fd, at, std.num.max(PIECE, to.len()), mut f.b)
+        if f.b.len() < to.len() { return false }
+    }
+    let _ = std.slice.copy_bytes(mut to, f.b.view_of()[at - f.at..])
+    true
+}
+
+/// `n` bytes from the file. None: they aren't there, or too many.
+priv fn part(mut f: Source, at: u64, n: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if n > MOST_TAG || at > f.size || n > f.size - at { return .None }
+    let b = Vec.filled(n, 0u8)
+    if get(mut f, at, mut b) { .Some(move b) } else { .None }
+}
+
+/// 0, not known, for more than there can be.
+priv fn believable(n: u32) -> u32 { if n > std.i32.MAX.to_u32() { 0 } else { n } }
+
+// ---- FLAC (RFC 9639) ----
+
+priv fn flac(mut f: Source, at: u64, picture: bool, mut t: Tags) -> bool needs { std.sys.Fs } {
+    let h: [u8; 34] = [0; 34]
+    if !get(mut f, at, mut h[..4]) || !h[..].starts_with("fLaC") { return false }
+    t.sound.kind = "FLAC"
+    let known = false
+    let i = at + 4
+    // real files have a few blocks; one of only zeros would be billions of empty ones
+    for _ in 0u64..1000 {
+        if !get(mut f, i, mut h[..4]) { break }
+        let kind = h[0] & 127
+        let last = h[0] & 128 != 0
+        let n = std.bytes.load_u24_be(h, 1).to_u64()
+        i += 4
+        if kind == 0 && n >= 34 {
+            if !get(mut f, i, mut h) { return false }
+            let x = std.bytes.load_u64_be(h, 10)
+            t.sound.rate = (x >> 44).to_u32()
+            t.sound.channels = (x >> 41 & 7).to_u32() + 1
+            t.sound.bits = (x >> 36 & 31).to_u32() + 1
+            if t.sound.rate != 0 {
+                t.seconds = (x & (1 << 36) - 1).to_f64() / t.sound.rate.to_f64()
+                known = true
+            }
+        } else if kind == 4 {
+            if part(mut f, i, n) is .Some(b) { comments(mut t, b) }
+        } else if kind == 6 && picture {
+            if part(mut f, i, n) is .Some(b) { flac_picture(mut t, b) }
+        }
+        i += n
+        if last { break }
+    }
+    known
+}
+
+priv fn comments(mut t: Tags, b: [u8]) {
+    if b.len() < 4 { return }
+    // past the name of the program that wrote it, and how many there are
+    let i = 8 + std.bytes.load_u32_le(b, 0).to_u64()
+    while i + 4 <= b.len() {
+        let l = std.bytes.load_u32_le(b, i).to_u64()
+        i += 4
+        if l > b.len() - i { break }
+        let s = b[i..i + l]
+        if std.bytes.find_byte_opt(s, '=') is .Some(eq) { comment(mut t, s[..eq], s[eq + 1..]) }
+        i += l
+    }
+}
+
+priv fn comment(mut t: Tags, key: [u8], value: [u8]) {
+    if key.len() > 12 { return }
+    let short = value[..std.num.min(value.len(), 15)]
+    match std.text.ascii_lower_str(std.text.from_utf8_lossy(key)) {
+        "title" => set(mut t.title, value)
+        "artist" => set(mut t.artist, value)
+        "album" => set(mut t.album, value)
+        "albumartist" | "album artist" => set(mut t.album_artist, value)
+        "genre" => set(mut t.genre, value)
+        "composer" => set(mut t.composer, value)
+        "date" | "year" => set_date(mut t, short)
+        "originaldate" | "originalyear" => set_original(mut t, short)
+        "releasedate" => set_other(mut t, RELEASE, date(short))
+        "tracknumber" => t.track = library.text.whole(short)
+        "bpm" | "tempo" => set_tempo(mut t, short)
+        _ => {}
+    }
+}
+
+priv fn flac_picture(mut t: Tags, b: [u8]) {
+    let n = b.len()
+    if n < 32 { return }
+    let mime = std.bytes.load_u32_be(b, 4).to_u64()
+    if mime + 12 > n { return }
+    let from = 32 + mime + std.bytes.load_u32_be(b, 8 + mime).to_u64()
+    if from > n { return }
+    let l = std.bytes.load_u32_be(b, from - 4).to_u64()
+    if l <= n - from { set_picture(mut t, b[from..from + l], std.bytes.load_u32_be(b, 0) == 3) }
+}
+
+// ---- DSF ----
+
+priv fn dsf(mut f: Source, picture: bool, mut t: Tags) -> bool needs { std.sys.Fs } {
+    let h: [u8; 80] = [0; 80]
+    if !get(mut f, 0, mut h) || !h[..].starts_with("DSD ") { return false }
+    let rate = believable(std.bytes.load_u32_le(h, 56))
+    t.sound = .{ kind: "DSF", rate, bits: 1, channels: believable(std.bytes.load_u32_le(h, 52)) }
+    if rate > 0 { t.seconds = std.bytes.load_u64_le(h, 64).to_f64() / rate.to_f64() }
+    let at = std.bytes.load_u64_le(h, 20)
+    if at != 0 { id3(mut f, at, picture, mut t) }
+    rate > 0
+}
+
+// ---- WAV, AIFF, DFF: chunks ----
+
+@derive(Copy, Eq)
+priv enum Chunks { Wav, Aiff, Dff }
+
+priv fn chunks(mut f: Source, picture: bool, mut t: Tags) -> bool needs { std.sys.Fs } {
+    let h: [u8; 18] = [0; 18]
+    if !get(mut f, 0, mut h[..16]) { return false }
+    let b = h[..]
+    let kind = Chunks.Aiff
+    if b.starts_with("FRM8") { kind = .Dff } else if b.starts_with("RIFF") || b.starts_with("RF64") { kind = .Wav } else if !b.starts_with("FORM") {
+        return false
+    }
+    t.sound.kind = match kind { .Dff => "DFF", .Wav => "WAV", .Aiff => "AIFF" }
+    let head: u64 = if kind == .Dff { 12 } else { 8 }
+    let at = head + 4
+    let data: u64 = 0
+    let align: u32 = 0
+    // a DFF's title and artist, for one without the other tag: that has them better, and may come later
+    let title = ""
+    let artist = ""
+    for _ in 0u64..200 {
+        if !get(mut f, at, mut h[..head]) { break }
+        let len = match kind { .Dff => std.bytes.load_u64_be(h, 4), .Wav => std.bytes.load_u32_le(h, 4).to_u64(), .Aiff => std.bytes.load_u32_be(h, 4).to_u64() }
+        let id: [u8; 4] = [h[0], h[1], h[2], h[3]]
+        at += head
+        if library.text.same(id, "ID3 ") { id3(mut f, at, picture, mut t) }
+        match (kind, std.text.from_utf8_lossy(id)) {
+            // step into it: "SND ", then its own chunks
+            (.Dff, "PROP") => {
+                at += 4
+                continue
+            }
+            (.Dff, "DIIN") => { continue }
+            (.Dff, "FS  ") => {
+                if get(mut f, at, mut h[..4]) {
+                    t.sound.rate = believable(std.bytes.load_u32_be(h, 0))
+                    t.sound.bits = 1
+                }
+            }
+            (.Dff, "CHNL") => { if get(mut f, at, mut h[..2]) { t.sound.channels = std.bytes.load_u16_be(h, 0).to_u32() } }
+            (.Dff, "DSD ") => {
+                let channels = if t.sound.channels == 0 { 2 } else { t.sound.channels }
+                if t.sound.rate != 0 { t.seconds = len.to_f64() * 8.0 / channels.to_f64() / t.sound.rate.to_f64() }
+            }
+            (.Dff, "DITI") => set(mut title, sized_text(mut f, at, len))
+            (.Dff, "DIAR") => set(mut artist, sized_text(mut f, at, len))
+            (.Wav, "fmt ") => {
+                if len >= 16 && get(mut f, at, mut h[..16]) {
+                    t.sound.channels = std.bytes.load_u16_le(h, 2).to_u32()
+                    t.sound.rate = believable(std.bytes.load_u32_le(h, 4))
+                    align = std.bytes.load_u16_le(h, 12).to_u32()
+                    t.sound.bits = std.bytes.load_u16_le(h, 14).to_u32()
+                }
+            }
+            (.Wav, "data") => data = len
+            (.Wav, "LIST") => { if len < 1 << 20 && part(mut f, at, len) is .Some(b) { info(mut t, b) } }
+            (.Aiff, "COMM") => {
+                if len >= 18 && get(mut f, at, mut h) {
+                    t.sound.channels = std.bytes.load_u16_be(h, 0).to_u32()
+                    t.sound.bits = std.bytes.load_u16_be(h, 6).to_u32()
+                    // an 80-bit float
+                    let e = (std.bytes.load_u16_be(h, 8) & 0x7FFF).to_u64()
+                    t.sound.rate = if e >= 16383 && e < 16383 + 31 { (std.bytes.load_u64_be(h, 10) >> (63 - (e - 16383))).to_u32() } else { 0 }
+                    if t.sound.rate != 0 { t.seconds = std.bytes.load_u32_be(h, 2).to_f64() / t.sound.rate.to_f64() }
+                }
+            }
+            (.Aiff, "NAME") => { if len < 4096 && part(mut f, at, len) is .Some(b) { set(mut t.title, library.text.until_zero(b)) } }
+            (.Aiff, "AUTH") => { if len < 4096 && part(mut f, at, len) is .Some(b) { set(mut t.artist, library.text.until_zero(b)) } }
+            _ => {}
+        }
+        if len > 1 << 48 { break }
+        at += len + (len & 1)
+    }
+    set(mut t.title, title)
+    set(mut t.artist, artist)
+    if kind == .Wav && align != 0 && t.sound.rate != 0 { t.seconds = data.to_f64() / align.to_f64() / t.sound.rate.to_f64() }
+    t.sound.rate > 0
+}
+
+/// A DFF's text, after its length.
+priv fn sized_text(mut f: Source, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } {
+    if len <= 4 || len >= 4096 { return [] }
+    let .Some(b) = part(mut f, at, len) else { return [] }
+    text(b.view_of()[4..4 + std.num.min(std.bytes.load_u32_be(b, 0).to_u64(), len - 4)], .Latin1)
+}
+
+/// A WAV's own tags.
+priv fn info(mut t: Tags, b: [u8]) {
+    if !b.starts_with("INFO") { return }
+    let i: u64 = 4
+    while i + 8 <= b.len() {
+        let l = std.bytes.load_u32_le(b, i + 4).to_u64()
+        if l > b.len() - i - 8 { break }
+        let s = library.text.until_zero(b[i + 8..i + 8 + l])
+        match std.text.from_utf8_lossy(b[i..i + 4]) {
+            "INAM" => set(mut t.title, s)
+            "IART" => set(mut t.artist, s)
+            "IPRD" => set(mut t.album, s)
+            "IGNR" => set(mut t.genre, s)
+            "ICRD" => set_date(mut t, s)
+            "ITRK" => set_track(mut t, s)
+            _ => {}
+        }
+        i += 8 + l + (l & 1)
+    }
+}
+
+// ---- MP3 ----
+
+/// kbit/s in all.
+priv fn average(bytes: u64, seconds: f64) -> u32 {
+    let k = bytes.to_f64() * 8.0 / seconds / 1000.0
+    if k > 0.0 && k < 1e6 { (k + 0.5).to_u32() } else { 0 }
+}
+
+/// Of MPEG 1, and of MPEG 2 and 2.5, by the frame's number for it.
+const KBPS: [[u32; 15]; 2] = [
+    [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+]
+
+/// Layer III begins here.
+priv fn is_frame(b: [u8], i: u64) -> bool { b[i] == 0xFF && b[i + 1] & 0xE6 == 0xE2 }
+
+priv fn mp3(mut f: Source, picture: bool, mut t: Tags) -> bool needs { std.sys.Fs } {
+    t.sound.kind = "MP3"
+    let at = id3_length(mut f, 0)
+    id3(mut f, 0, picture, mut t)
+    let .Some(b) = part(mut f, at, std.num.min(65536, f.size.saturating_sub(at))) else { return false }
+    let n = b.len()
+    for i in 0..n.saturating_sub(200) {
+        if !is_frame(b, i) { continue }
+        let (version, bits, speed) = (b[i + 1] >> 3 & 3, (b[i + 2] >> 4).to_u64(), b[i + 2] >> 2 & 3)
+        if version == 1 || bits == 0 || bits == 15 || speed == 3 { continue }
+        let first = version == 3
+        let rate = (match speed { 0 => 44100u32, 1 => 48000, _ => 32000 }) >> (match version { 3 => 0u32, 2 => 1, _ => 2 })
+        let kbps = KBPS[if first { 0 } else { 1 }][bits]
+        let per: u32 = if first { 1152 } else { 576 }
+        let len = (per / 8 * kbps * 1000 / rate + (b[i + 2] >> 1 & 1).to_u32()).to_u64()
+        // no frame after it: chance
+        if i + len + 1 < n && !is_frame(b, i + len) { continue }
+        let mono = b[i + 3] >> 6 == 3
+        t.sound.rate = rate
+        t.sound.channels = if mono { 1 } else { 2 }
+        let x = i + 4 + (match (first, mono) { (true, true) | (false, false) => 17u64, (true, false) => 32, (false, true) => 9 })
+        let bytes = f.size - at - i
+        let v = b.view_of()[std.num.min(x, n)..]
+        if v.len() >= 12 && (v.starts_with("Xing") || v.starts_with("Info")) && v[7] & 1 != 0 {
+            t.seconds = std.bytes.load_u32_be(v, 8).to_f64() * per.to_f64() / rate.to_f64()
+        } else {
+            t.seconds = bytes.to_f64() * 8.0 / (kbps.to_f64() * 1000.0)
+        }
+        if t.seconds > 0.0 { t.kbps = average(bytes, t.seconds) }
+        return true
+    }
+    false
+}

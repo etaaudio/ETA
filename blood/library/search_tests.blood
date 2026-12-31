@@ -1,0 +1,73 @@
+/// The same promises as 2.8.1's tests/core_test.c and tests/answers.txt; oracle/library/search_tests.blood compares with 2.8.1 itself.
+namespace library.search
+
+test "finding" {
+    assert fold("Harbour OF Blue 2") == .Some(std.bytes.of_str("harbour of blue 2")) && fold("Été") is .None && fold("") == .Some([])
+    assert find("harbour of blue", "of b") && !find("harbour", "harbours") && find("x", "") && find("", "") && !find("", "x")
+    assert find_folded("/Music/CD 1", "cd 1") == .Some(true) && find_folded("/Music", "cd") == .Some(false) && find_folded("/É", "e") is .None
+    assert find_folded(Vec.filled(1024, 65u8), "aa") == .Some(true) && find_folded(Vec.filled(1025, 65u8), "aa") is .None
+}
+
+test "with typos" {
+    // a letter wrong, missing, too many
+    assert near("odalys verne", "odalis", 1) && near("odalys verne", "odlys", 1) && near("odalys verne", "odaalys", 1) && !near("odalys verne", "odlis", 1)
+    assert near("odalys verne", "odlis", 2) && near("xx odalys", "odalys", 0) && !near("odalys", "", 5) && !near("odalys", Vec.filled(65, 97u8), 65)
+    assert near(Vec.filled(100, 97u8), Vec.filled(64, 97u8), 0) && !near("é", "é", 2) && near("", "ab", 2) && !near("", "abc", 2)
+    let out: [u8; 4] = [9; 4]
+    words_away("odalysharbourxodals", [0, 6, 13, 14, 19], "odalys", mut out)
+    assert out == [0, 3, 3, 1]
+    words_away("odalys", [0, 6], "", mut out[..1])
+    assert out[0] == 3
+}
+
+test "does it mean this name?" {
+    assert name_fit("odalys verne", "over") == .Some(.Letters) && name_fit("sol aveline", "sol aveline") == .Some(.Name) && name_fit("sol aveline", "sol") == .Some(.Begins)
+    assert name_fit("sol aveline", "avel") == .Some(.Word) && name_fit("sol aveline", "veli") == .Some(.Inside) && name_fit("sol aveline", "saveline") == .Some(.Typo)
+    assert name_fit("sol aveline", "so") is .None && name_fit("so", "so") == .Some(.Name) && name_fit("sol aveline", "xyz") is .None && name_fit("", "") is .None
+    // the word, though it is inside before
+    assert name_fit("overs over", "ver") == .Some(.Inside) && name_fit("clover over", "over") == .Some(.Word) && name_fit("sol aveline", "s a v") == .Some(.Letters)
+}
+
+test "paths and discs" {
+    assert slash("/a/b") == .Some(2) && slash("/a") == .Some(0) && slash("") is .None && slash("a/b") is .None && slash("/a/") is .None && slash("/a//b") is .None
+    for name in ["CD 1", "disc_02 (live)", "Disk-3", "cd1", "CD  _-9"] { assert is_disc(name) == .Some(true) }
+    for name in ["CD", "Disco 2", "cd 1a", "disc 2_", "", "c", "My CD 1"] { assert is_disc(name) == .Some(false) }
+    assert is_disc("CD 1 é") is .None
+}
+
+/// A search as text: what each term is and has.
+priv fn shown(query: str) -> str {
+    let list: Vec<str> = []
+    for t in terms(query) {
+        list.push(match t {
+            .Word(s) => "word $s"
+            .Title(s) => "title $s"
+            .Album(s) => "album $s"
+            .Artist(s) => "artist $s"
+            .Genre(s) => "genre $s"
+            .Composer(s) => "composer $s"
+            .Thing(s) => "thing $s"
+            .Sound(s) => "sound $s"
+            .Bpm(a, b) => "bpm $a $b"
+            .Year(a, b) => "year $a $b"
+            .Colour(s, also) => "colour $s/$also"
+        })
+    }
+    std.text.join(list, "; ")
+}
+
+test "a search taken apart" {
+    assert shown("\"odalys blue\" artist:\"odalys verne\"  title:x") == "word odalys blue; artist odalys verne; title x"
+    assert shown("\u{201C}a b\u{201D}\u{3000}c\u{A0}d") == "word a b; word c; word d" && shown("") == "" && shown(" \t") == "" && shown("\"\"") == ""
+    assert shown("bpm:120 bpm:120-130 tempo:130-120 bpm:120- bpm: bpm:x bpm:nan bpm:1x") == "bpm 118.0 122.0; bpm 120.0 130.0; bpm 120.0 130.0; bpm 120.0 120.0"
+    assert shown("year:1950-1960 year:1959 year:195") == "year 1950.0 1960.0; year 1959.0 1959.0; year 195.0 195.0"
+    assert shown("blue gray bl color:bl colour:gray color:x") == "colour blue/blue; colour grey/gray; word bl; colour bl/; colour grey/gray; colour x/x"
+    assert shown("format:44.1 kHz format:dsd khz") == "sound 44.1; word kHz; sound dsd; word khz" && shown("format:44.1 khz genre:") == "sound 44.1"
+    assert shown("cover:cat http://x") == "thing cat; word http://x"
+    let t = terms("bpm:>140 bpm:<90")
+    assert t.len() == 2 && t[0] is .Bpm(a, b) && a > 140.0 && a < 140.00001 && b == std.f64.INFINITY
+    assert t[1] is .Bpm(a, b) && a == -std.f64.INFINITY && b < 90.0 && b > 89.9999
+    assert terms("a ".repeat(50)).len() == 32
+    let t = terms("é".repeat(100))
+    assert t.len() == 1 && t[0] is .Word(w) && w == "é".repeat(63)
+}

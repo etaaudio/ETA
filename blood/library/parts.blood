@@ -1,0 +1,175 @@
+/// Titles taken apart, to compare them.
+namespace library.titles
+
+/// "The Beacons (Paper Album) [Disc 2] [2009 Mono Remaster]". Empty: there is none.
+pub struct Parts {
+    /// Without the disc: "beacons paper album 2009 mono remaster".
+    pub full: Vec<u8> = []
+    /// And without the edition: "beacons paper album".
+    pub name: Vec<u8> = []
+    /// And without what is in brackets, the year or the artist before it: "beacons".
+    pub key: Vec<u8> = []
+    /// What is in brackets: "paper album".
+    pub also: Vec<u8> = []
+    /// What the key may be without a label, a number or "live" at its end: "early lighting" of "Early Lighting - RCA".
+    pub cut: Vec<u8> = []
+    /// "beacons"
+    pub artist: Vec<u8> = []
+    /// Of its songs [[song_name]].
+    pub songs: Vec<u64> = []
+    pub disc: u32 = 0
+    /// Before the name: "1967: Citrus Weather".
+    pub year: u32 = 0
+    /// "live" was cut.
+    pub live: bool = false
+    /// "(Bonus Disc)", "(Deluxe Edition)", "(Side 4)", "(Live)", but not only a mastering: it may have no song of the album.
+    pub extra: bool = false
+    /// `disc` is the volume, and the names are only "volume".
+    pub is_volume: bool = false
+}
+
+/// Letters and numbers only, one space between them, "and" for "&": "Rope & Tide" and "Rope and Tide", "Don't" and "Dont" are the same. As it was if
+/// nothing is left. Without "The" before it.
+priv fn folded(s: [u8]) -> Vec<u8> {
+    let o: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s[i]
+        i += 1
+        if c == '\'' { continue }
+        let sign = c < 128 && !library.text.is_letter(c)
+        if c == 0xE2 && i + 1 < s.len() && s[i] == 0x80 {
+            i += 2
+            if s[i - 1] is 0x98 | 0x99 { continue }
+            sign = true
+        }
+        if !sign { o.push(std.text.ascii_lower(c)) } else if !o.is_empty() && o[o.len() - 1] != ' ' { o.push(' ') }
+        if c == '&' { o.append_copy(std.bytes.of_str("and ")) }
+    }
+    if !o.is_empty() && o[o.len() - 1] == ' ' { o.truncate(o.len() - 1) }
+    if o.is_empty() { o = s.to_vec() }
+    after(o, "the").to_vec()
+}
+
+/// What follows this word, if something does.
+priv fn after(s: [u8], word: [u8]) -> [u8] from { s } {
+    let n = word.len()
+    if n > 0 && s.len() > n + 1 && s.starts_with(word) && s[n] == ' ' { s[n + 1..] } else { s }
+}
+
+/// 1900 to 2099, with a space and something behind it; 0: none.
+priv fn year_before(s: [u8]) -> u32 {
+    if library.text.digits(s) == 4 && (s.starts_with("19") || s.starts_with("20")) && s.len() > 5 && s[4] == ' ' { library.text.whole(s) } else { 0 }
+}
+
+/// "Velvet Parallax IV" in "The Complete Studio Recordings -1971 Velvet Parallax IV": where what a box says after a line and a year begins; or 0.
+priv fn in_box(t: [u8]) -> u64 {
+    let at: u64 = 0
+    for i in 1..t.len() {
+        if t[i] != '-' { continue }
+        let y = i + 1 + library.text.span(t[i + 1..], " ")
+        if year_before(t[y..]) == 0 { continue }
+        y += 4
+        y += library.text.span(t[y..], " -")
+        if y < t.len() && (library.text.is_letter(t[y]) || t[y] >= 128) { at = y }
+    }
+    at
+}
+
+/// Up to `i`, unless what is behind makes it another recording.
+priv fn up_to(s: [u8], i: u64) -> u64 { if edition_in(s[i..], false, true) == .NoEdition { s.len() } else { i } }
+
+/// How much of a name is left without a label, a number or "live" at its end, and is it "live"?
+priv fn cut_at(s: [u8]) -> (u64, bool) {
+    let n = s.len()
+    let i = n
+    while i > 1 {
+        i -= 1
+        if s[i] == '-' && s[i - 1] == ' ' && i + 1 < n && s[i + 1] == ' ' { return (up_to(s, i), false) }
+    }
+    for i in 1..n.saturating_sub(4) { if s[i] == ' ' && word_in(s[i + 1..i + 5], " live ") && (i + 5 == n || s[i + 5] == ' ') { return (i, true) } }
+    // "Undertow [1990 Harbour Bros.] Germany"
+    if n > 0 && !(s[n - 1] is ')' | ']') { for i in 2..n { if (s[i] is '(' | '[') && s[i - 1] == ' ' { return (up_to(s, i), false) } } }
+    // "Inkroom VVR-725582J"
+    let digits: u64 = 0
+    let letters: u64 = 0
+    i = n
+    while i > 0 && s[i - 1] != ' ' {
+        i -= 1
+        if library.text.is_digit(s[i]) { digits += 1 } else if library.text.is_letter(s[i]) { letters += 1 }
+    }
+    (if i > 0 && digits >= 4 && letters > 0 { i } else { n }, false)
+}
+
+/// `artist`: as the title may begin with it.
+pub fn take_apart(title: [u8], artist: [u8]) -> Parts {
+    let whole = without(title, .Edition, true)
+    let p = Parts { artist: folded(artist), disc: disc_at(whole).1 }
+    let head = if p.disc > 0 { before_disc(whole) } else { whole }
+    let full = head.to_vec()
+    full.push(' ')
+    full.append_copy(title[whole.len()..].to_vec())
+    p.full = folded(full)
+    let name = without(head, .Edition, true)
+    let box_name = in_box(name)
+    let own = name[box_name..]
+    p.name = folded(own)
+    let bare = without(own, .SomeName, true)
+    let long = folded(bare)
+    let key = after(after(long, p.artist), "the")
+    p.year = year_before(key)
+    if p.year > 0 { key = after(key[5..], "the") }
+    // they begin the same
+    let before = long.len() - key.len()
+    p.name = p.name.view_of()[std.num.min(before, p.name.len())..].to_vec()
+    if box_name == 0 { p.full = p.full.view_of()[std.num.min(before, p.full.len())..].to_vec() }
+    p.key = key.to_vec()
+    if bare.len() < own.len() { p.also = folded(own[bare.len()..]) }
+    let (at, live) = cut_at(bare)
+    p.live = live
+    if at < bare.len() {
+        let short = folded(bare[..at])
+        let cut = after(after(short, p.artist), "the")
+        if year_before(cut) > 0 { cut = after(cut[5..], "the") }
+        if library.text.span(cut, "0123456789 ") < cut.len() && !cut.eq(p.artist) { p.cut = cut.to_vec() }
+    }
+    let is_mastering = mastering(std.text.from_utf8_lossy(title)) & 0xFFFF & (TAKE ^ 0xFFFF_FFFF) != 0
+    let is_side = p.also.view_of().starts_with("side ") && p.also.len() > 5 && library.text.is_digit(p.also[5])
+    p.extra = box_name == 0 && (p.full != p.name && !is_mastering || is_side)
+    let v = volume(title)
+    if p.disc > 0 || v == 0 { return p }
+    let name = std.bytes.of_str("volume")
+    Parts { full: name.clone(), name: name.clone(), key: name, artist: p.artist.clone(), disc: v, year: p.year, live, is_volume: true }
+}
+
+/// Where [[summed]] begins.
+const SUM: u64 = 14695981039346656037
+
+/// FNV-1a, with a 0 behind the text.
+pub fn summed(h: u64, s: [u8]) -> u64 {
+    let sum = h
+    for c in s { sum = (sum ^ c.to_u64()).wrapping_mul(1099511628211) }
+    sum.wrapping_mul(1099511628211)
+}
+
+/// It begins with the number of its track.
+priv fn has_number(s: [u8], track: u32) -> bool { track > 0 && library.text.whole(s) == track }
+
+/// "04 Stairwell to Harbour" and "Velvet Parallax - Stairwell to Harbour" are "stairwell to harbour", as a number. 0: it has no name, or only "Track 4".
+/// `take`: of a concert, where each song may say "(Live)".
+pub fn song_name(title: str, track: u32, artist: [u8], take: bool) -> u64 {
+    let name = folded(without(title, .Edition, take))
+    let t = after(name, "track")
+    let n = library.text.digits(t)
+    if n == t.len() {
+        // "1999" is a name
+        return if t.len() == name.len() && n > 0 && !has_number(t, track) { summed(SUM, t) } else { 0 }
+    }
+    t = name
+    for _ in 0u64..2 {
+        let n = library.text.digits(t)
+        if n > 0 && has_number(t, track) && t[n] == ' ' { t = t[n + 1..] }
+        t = after(t, artist)
+    }
+    summed(SUM, after(t, "the"))
+}

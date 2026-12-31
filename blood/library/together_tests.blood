@@ -1,0 +1,328 @@
+/// The same promises as 2.8.1's tests/core_test.c, on albums made up by it; oracle/library/together_tests.blood compares with 2.8.1 itself.
+namespace library.together
+
+priv fn songs(list: Vec<(str, f64, u32)>) -> Vec<Song> { [Song { title: s.0.clone(), seconds: s.1, track: s.2 } for s in list] }
+
+/// As the tables below call them.
+priv fn songs_of(name: str) -> Vec<Song> {
+    songs(match name {
+        "a1" => [("a", 100.0, 1), ("b & c", 200.0, 2), ("don't", 300.0, 3)]
+        "a2" => [("p", 100.0, 1), ("q", 200.0, 2), ("r", 300.0, 3)]
+        "b1" => [("a", 106.0, 1), ("b and c", 195.0, 2), ("dont", 303.0, 3)]
+        "b2" => [("p", 92.0, 1), ("q", 203.0, 2), ("r", 301.0, 3)]
+        "x2" => [("u", 111.0, 1), ("v", 222.0, 2), ("w", 333.0, 3)]
+        "dx" => [("01 a", 90.0, 1), ("velvet parallax - b & c", 220.0, 2), ("03 don't", 320.0, 3)]
+        "z1" => [("a", 103.0, 1), ("b & c", 201.0, 2), ("don't", 304.0, 3)]
+        "li" => [("a", 30.0, 1), ("b & c", 150.0, 2), ("don't", 500.0, 3)]
+        "un" => [("track 1", 101.0, 1), ("track 2", 201.0, 2), ("track 3", 299.0, 3)]
+        "st" => [("a", 100.0, 1), ("b", 200.0, 2), ("c", 300.0, 3), ("d", 400.0, 4)]
+        "mo" => [("a", 104.0, 1), ("b - remastered 2009", 195.0, 2), ("c", 306.0, 3), ("d", 440.0, 4), ("e", 90.0, 5)]
+        "re" => [("a", 160.0, 1), ("b", 260.0, 2), ("c", 390.0, 3), ("d", 480.0, 4)]
+        _ => [("p", 130.0, 1), ("q", 170.0, 2), ("r", 300.0, 3), ("s", 440.0, 4)]
+    })
+}
+
+/// An album with a cover of one shade, tagged.
+priv fn album(title: str, artist: str, id: str, shade: u8, move songs: Vec<Song>) -> Album {
+    Album { title: title.clone(), artist: artist.clone(), id: id.clone(), small: .Some([shade; 432]), hue: -1.0, light: 0.1, seen: true, tagged: true, songs: move songs }
+}
+
+priv fn cover(title: str, artist: str, id: str, small: Option<[u8; 432]>) -> Album {
+    Album { title: title.clone(), artist: artist.clone(), id: id.clone(), small, hue: -1.0, light: 0.5, seen: true }
+}
+
+test "covers" {
+    // the same in another size with a longer title; one that differs a little; a copy without its picture; one whose picture is gone
+    let r = std.rand.seeded(1)
+    let p: [[u8; 432]; 4] = [[0; 432]; 4]
+    for i in 0u64..432 {
+        p[0][i] = r.below(200).to_u8()
+        p[1][i] = p[0][i] + 25
+        p[2][i] = p[0][i] + (if i == 7 { 9 } else { 0 })
+        p[3][i] = r.below(200).to_u8()
+    }
+    let all: Vec<Album> = [
+        cover("blue", "odalys", "a", .Some(p[0])), cover("blue (deluxe)", "odalys", "b", .Some(p[1])), cover("green", "odalys", "c", .Some(p[2])),
+        cover("blue", "odalys", "d", .None), cover("blue", "odalys", "e", .None), cover("blue", "", "f", .Some(p[3])), cover("red", "", "g", .Some(p[0])),
+    ]
+    all[3].seen = false
+    all[4].gone = true
+    let one = together(all, true)
+    assert one[1] == one[0] && one[3] == one[0]
+    for i in 0u64..7 { for k in 0..i { assert (one[i] == one[k]) == (i == 1 && k == 0 || i == 3 && k < 2) } }
+}
+
+priv fn named(title: str, artist: str, id: str, tagged: bool, loose: bool, list: Vec<(str, f64, u32)>) -> Album {
+    Album { title: title.clone(), artist: artist.clone(), id: id.clone(), tagged, loose, songs: songs(list) }
+}
+
+test "tags and songs, in any order" {
+    // two "hits" of two artists, a loose song of each and one of a third; the same three songs under another name, and ten seconds longer
+    let all: Vec<Album> = [
+        named("hits", "kestrel", "0", true, false, [("a", 100.0, 1), ("b", 200.0, 2), ("c", 300.0, 3)]),
+        named("hits", "arlo", "1", true, false, [("p", 100.0, 1), ("q", 200.0, 2), ("r", 300.0, 3)]),
+        named("hits", "kestrel", "2", true, true, [("a", 100.0, 1)]), named("hits", "arlo", "3", true, true, [("p", 100.0, 1)]),
+        named("hits", "copper", "4", true, true, [("p", 100.0, 1)]),
+        named("copy", "", "5", false, false, [("a", 101.0, 0), ("b", 199.0, 0), ("c", 302.0, 0)]),
+        named("live", "", "6", false, false, [("a", 110.0, 1), ("b", 210.0, 2), ("c", 310.0, 3)]),
+    ]
+    let want: [u64; 7] = [0, 1, 0, 1, 2, 0, 3]
+    for turn in 0u64..7 {
+        let one = together([all[(i + turn) % 7].clone() for i in 0u64..7], true)
+        for i in 0u64..7 { for k in 0..i { assert (one[i] == one[k]) == (want[(i + turn) % 7] == want[(k + turn) % 7]) } }
+    }
+}
+
+test "editions, whatever the cover" {
+    // the second one's title, artist and songs beside "st"; are they one?
+    let cases: Vec<(str, str, str, str, bool)> = [
+        ("x [2009 mono remaster]", "x [2009 stereo remaster]", "y", "mo", true), ("x", "x [mfsl]", "y", "mo", true),
+        ("x (deluxe edition)", "x", "y", "re", true), ("x", "x (paper album)", "y", "mo", true), ("x", "x [mono]", "z", "mo", false),
+        ("x", "x [mono]", "y", "no", false), ("x", "x (live)", "y", "mo", true), ("x", "x - live at the y", "y", "mo", true),
+        ("x", "x (2018 mix)", "y", "mo", true), ("x", "x (live)", "y", "no", true), ("x", "x live", "y", "mo", true),
+        ("x", "x live", "y", "no", false), ("x", "x (bonus disc)", "y", "no", true), ("x", "x - rca", "y", "mo", true),
+        ("x", "x - rca", "y", "no", false), ("y", "y (deluxe edition)", "y", "no", false), ("x", "x (y's version)", "y", "mo", false),
+        ("x", "x (1981)", "y", "re", false), ("x (1955)", "x (1981)", "y", "mo", false), ("x", "x ii", "y", "mo", false),
+    ]
+    for (a, b, by, sung, one) in cases {
+        for turn in 0u64..2 {
+            let all: Vec<Album> = [album(a, "y", "0", 20, songs_of("st")), album(b, by, "1", 220, songs_of(sung))]
+            if turn == 1 { all.reverse() }
+            let r = together(all, true)
+            assert (r[0] == r[1]) == one
+            if one {
+                // each by itself, even with the same cover, but copies are one
+                all[1].small = all[0].small
+                assert together(all, false) == [0, 1]
+                all[1].title = all[0].title.clone()
+                let r = together(all, false)
+                assert r[0] == r[1]
+            }
+        }
+    }
+}
+
+test "as they are in a real library" {
+    // which album each is, and with each edition by itself
+    let cases: Vec<(str, str, str, u64, u64)> = [
+        ("the beacons (paper album) [disc 1] [2009 stereo remaster]", "the beacons", "a1", 0, 0),
+        ("the beacons (paper album) [disc 2] [2009 stereo remaster]", "the beacons", "a2", 0, 0),
+        ("the beacons (paper album) [disc 1] [2009 mono remaster]", "the beacons", "b1", 0, 1),
+        ("the beacons (paper album) [disc 2] [2009 mono remaster]", "the beacons", "b2", 0, 1),
+        ("paper album (disk 1) [mfsl]", "the beacons", "a1", 0, 2), ("paper album (disk 2) [mfsl]", "beacons", "a2", 0, 2),
+        ("1967: citrus weather 1/2", "the harbour boys", "a1", 3, 3), ("1967: citrus weather 2/2", "the harbour boys", "a2", 3, 3),
+        ("1967 - citrus weather", "harbour boys", "b1", 3, 3), ("citrus weather - disc 2", "the harbour boys", "x2", 3, 3),
+        ("evergale", "the pullovers", "a1", 4, 4), ("the pullovers - evergale (1994)", "pullovers", "un", 4, 5),
+        ("live 1/2", "the beacons", "a1", 6, 6), ("paper album (disk 1)", "perch", "a1", 7, 7),
+        ("volume 1 (1980-1982)", "eighties complete", "a1", 8, 10), ("volume 2 1982-1984", "eighties complete", "a2", 8, 10),
+        ("volume 5 more german artists", "eighties complete", "b1", 8, 10), ("volume 1", "salt & pine", "a1", 9, 9),
+        ("volume 2", "salt & pine", "a2", 11, 11), ("velvet parallax iv", "velvet parallax", "a1", 12, 12),
+        ("velvet parallax - the complete studio recordings -1971 velvet parallax iv", "velvet parallax", "z1", 12, 13),
+        ("velvet parallax iv (deluxe edition)", "velvet parallax", "dx", 12, 16),
+        ("the complete studio recordings - 1970 velvet parallax iii", "velvet parallax", "a2", 17, 17),
+        ("the tide returns at nine", "velvet parallax", "li", 14, 14), ("the very best of hana orlov [disc 1]", "hana orlov", "a1", 15, 15),
+        ("the very best of hana orlov [disc 2]", "hana orlov", "a2", 15, 15),
+    ]
+    let n = cases.len()
+    for turn in 0..n {
+        for editions in [false, true] {
+            let all: Vec<Album> = []
+            for i in 0..n {
+                let k = (i + turn) % n
+                let c = cases[k]
+                let a = album(c.0, c.1, "${i * 5 % n}", (k * 8).to_u8(), songs_of(c.2))
+                a.light = 0.1 * i.to_f64()
+                // others have other songs
+                for s in mut a.songs { s.seconds += 50.0 * c.3.to_f64() }
+                if c.4 is 2 | 10 {
+                    a.small = .None
+                    a.seen = false
+                }
+                all.push(move a)
+            }
+            let r = together(all, editions)
+            for i in 0..n {
+                for k in 0..i {
+                    let x = cases[(i + turn) % n]
+                    let y = cases[(k + turn) % n]
+                    assert (r[i] == r[k]) == (if editions { x.3 == y.3 } else { x.4 == y.4 })
+                }
+            }
+        }
+    }
+}
+
+test "pairs tagged the way real libraries are" {
+    // are they one album?
+    let cases: Vec<(bool, str, str, Vec<(str, f64, u32)>, str, str, Vec<(str, f64, u32)>)> = [
+        (true, "velvet parallax - the complete studio recordings -1971 velvet parallax iv", "velvet parallax", [
+            ("black kite", 297.0, 520), ("four lamp", 285.0, 525), ("going to kestrel bay", 211.0, 526),
+            ("misty lantrn walk", 278.0, 524), ("rope and tide", 220.0, 521), ("stairwell toharbour", 483.0, 523),
+            ("the ballad of undertow", 352.0, 522), ("when the gaets freeez", 427.0, 527),
+        ], "iv", "velvet parallax", [
+            ("black kite", 297.0, 1), ("four lamps", 284.0, 6), ("going to kestrel bay", 215.0, 7), ("misty lantern walk", 279.0, 5),
+            ("rope and tide", 221.0, 2), ("stairwell to harbour", 482.0, 4), ("the ballad of undertow", 351.0, 3),
+            ("when the gates freeze", 429.0, 8),
+        ]),
+        (true, "inkroom", "the quiet engines", [
+            ("copper (oak and lantern)", 247.0, 1419), ("dollars & dust (rho)", 224.0, 1422), ("hard frost (noa)", 157.0, 1421),
+            ("hollow drum (mo dale and jon reed)", 199.0, 1425), ("hope you're early (q-bit)", 131.0, 1426),
+            ("on the landing (mo dale)", 160.0, 1420), ("stay low (ravenna)", 154.0, 1424),
+            ("why can't i find it (nina orlov)", 258.0, 1423),
+        ], "inkroom vvr-725582j", "the quiet engines", [
+            ("mo dale jon reed hollow drum", 198.0, 1408), ("mo dale on the landing", 158.0, 1404),
+            ("nina orlov why can't i find it", 256.0, 1406), ("noa hard frost", 156.0, 1405), ("oak lantern copper", 247.0, 1403),
+            ("q-bit hope you're early", 129.0, 1409), ("ravenna stay low", 152.0, 1407),
+        ]),
+        (true, "orlov/aveline", "hana orlov & sol aveline", [
+            ("corvalho (quiet harbour)", 256.0, 5), ("desalinho (off centre)", 255.0, 4), ("doravante", 166.0, 2),
+            ("o grande mar", 327.0, 7), ("para naveghar meu veleiro", 305.0, 3), ("so danco lento", 225.0, 6),
+            ("the lamp from itapoa", 324.0, 1), ("vivo remando", 184.0, 8),
+        ], "orlov aveline [sacd rip]", "hana orlov", [
+            ("corvalho", 257.0, 16), ("desalinho", 248.0, 15), ("doravante", 167.0, 13), ("o grande mar", 327.0, 18),
+            ("p'ra navegar meu veleiro", 307.0, 14), ("so danco lento", 221.0, 17), ("the lamp from itapoa", 321.0, 12),
+            ("vivo remando", 179.0, 19),
+        ]),
+        (true, "partners in chalk", "finch, marlow", [
+            ("escapade", 276.0, 1), ("lunch bell", 276.0, 4), ("northbound", 170.0, 3), ("partners in chalk", 312.0, 2),
+        ], "partners in chalk", "marlow finch", [
+            ("escapade", 276.0, 1), ("lunch bell", 280.0, 4), ("northbound", 172.0, 3), ("partners in chalk", 316.0, 2),
+        ]),
+        (true, "mind the lanterns [mfsl]", "sol aveline", [
+            ("century clock", 224.0, 5), ("even the ladders", 240.0, 3), ("half a meridian", 267.0, 2), ("reservoir", 202.0, 1),
+        ], "mind the lanterns", "sol aveline and the harbourmasters", [
+            ("century clock", 224.0, 5), ("even the ladders", 239.0, 3), ("half a meridian", 266.0, 2), ("reservoir", 201.0, 1),
+        ]),
+        (true, "early lighting", "odalys verne", [
+            ("all through the harbour", 395.0, 9), ("early lighting", 428.0, 5), ("polka lines", 351.0, 3), ("rainy desk", 345.0, 4),
+            ("that old ferry", 349.0, 2), ("when odette waved me", 344.0, 1),
+        ], "early lighting - rca", "odalys verne", [
+            ("early lighting", 429.0, 371), ("polka lines", 352.0, 369), ("rainy desk", 343.0, 370), ("rude old clock", 342.0, 375),
+            ("that old ferry", 348.0, 368), ("when odette waves me", 348.0, 367),
+        ]),
+        (true, "undertow [1990 harbour bros. 4512-20871-2] germany", "paper comets", [
+            ("don't settle", 192.0, 698), ("drifts", 257.0, 696), ("never coming round again", 134.0, 697),
+            ("second hand maps", 166.0, 695),
+        ], "undertow", "paper comets", [
+            ("don't settle", 193.0, 4), ("drifts", 258.0, 2), ("go your slow way", 223.0, 5), ("never coming round again", 124.0, 3),
+            ("second hand maps", 168.0, 1), ("silver spoons", 273.0, 6), ("the chalk", 268.0, 7),
+        ]),
+        (true, "reflectors (10-year anniversary edition)", "tessellate kids", [
+            ("asteria", 161.0, 6), ("bound", 203.0, 1), ("carry us along", 190.0, 3), ("dusk", 255.0, 5), ("julian", 228.0, 2),
+            ("mystery crowd", 265.0, 4), ("reflectors", 168.0, 7),
+        ], "reflectors (delux edition)", "tessellate kids", [
+            ("01 bound", 203.0, 0), ("02 julian", 228.0, 0), ("03 carry us along", 190.0, 0), ("05 dusk", 254.0, 0),
+            ("06 asteria", 162.0, 0), ("07 reflectors", 168.0, 0),
+        ]),
+        (true, "the man who drew the map", "ivory meridian", [
+            ("all the mapmen", 341.0, 2), ("black coastal road", 216.0, 3), ("sailor machine", 269.0, 6),
+            ("she left me chalk", 256.0, 7), ("the surveyors", 224.0, 9), ("width of a canal", 489.0, 1),
+        ], "the man who drew the map (remastered)", "ivory meridian", [
+            ("after noon", 235.0, 4), ("all the mapmen", 340.0, 2), ("black coastal road", 216.0, 3), ("running gate", 195.0, 5),
+            ("she left me chalk", 256.0, 7), ("the width of a canal", 488.0, 1),
+        ]),
+        (true, "countdown to evening", "nine lantern street", [
+            ("countdown", 259.0, 7), ("forecast of a dune", 257.0, 4), ("sweeping buckets", 302.0, 5),
+            ("symphony of instruction", 242.0, 2), ("this was my lift", 225.0, 6),
+        ], "countdown to evening [mfsl]", "nine lantern street", [
+            ("crown of wires", 198.0, 1641), ("forecast of a dune", 263.0, 1636), ("psaltery (demo)", 322.0, 1643),
+            ("sweeping buckets", 327.0, 1637), ("symphony of instruction", 248.0, 1635), ("this was my lift", 223.0, 1638),
+        ]),
+        (true, "aveline comes alight! - disc 1 (mfsl)", "petra aveline", [
+            ("dovetail wah", 335.0, 1686), ("show me the map", 274.0, 1687), ("something's humming", 340.0, 1685),
+        ], "aveline comes alight cd2", "petra aveline", [
+            ("mortar", 337.0, 1680), ("penny for your thimble", 82.0, 1679), ("shiver on", 214.0, 1681),
+        ]),
+        (true, "gravel [bonus cd]", "juniper static", [
+            ("alder wine", 200.0, 1482), ("lost hallway", 264.0, 1481), ("parchment farm hymn", 378.0, 1484),
+        ], "gravel", "juniper static", [
+            ("last gondola", 275.0, 3), ("lilac lane", 272.0, 4), ("mosaic pin", 342.0, 1),
+        ]),
+        (true, "brackets (bonus cd - the attic sessions)", "the quiet engines", [
+            ("chop", 100.0, 1), ("keep", 200.0, 2), ("oslo", 300.0, 3),
+        ], "brackets", "the quiet engines", [
+            ("hollerin'", 251.0, 3), ("next gate", 198.0, 1), ("tighten down", 211.0, 2),
+        ]),
+        (true, "gold (side 4)", "hana orlov", [
+            ("folds", 241.0, 804), ("rosewater", 236.0, 803), ("sweet black maple", 155.0, 805),
+        ], "gold", "hana orlov", [
+            ("answering bird", 184.0, 3), ("firebrick", 171.0, 2), ("new yard", 227.0, 1),
+        ]),
+        (true, "kaleido (red album)", "kaleido", [
+            ("greatest map (variations)", 352.0, 2), ("it's early", 190.0, 11), ("the anchor and the oar", 406.0, 10),
+        ], "kaleido (the red album)", "kaleido", [
+            ("pins and beads", 189.0, 2102), ("the greatest map", 352.0, 2101), ("troubadour", 164.0, 2100),
+        ]),
+        (true, "kaleido (the red album)", "kaleido", [
+            ("daylight", 242.0, 2104), ("driftin'", 311.0, 2105), ("greatest map", 352.0, 2101), ("heath songs", 245.0, 2103),
+            ("thought i saw", 181.0, 2106), ("troubadour", 164.0, 2100),
+        ], "kaleido", "kaleido", [
+            ("daylight", 242.0, 5), ("driftin'", 311.0, 6), ("heath songs", 245.0, 4), ("miss swallow", 242.0, 11),
+            ("thought i saw", 181.0, 7), ("troubadour", 164.0, 1),
+        ]),
+        (true, "almanac live", "static mill", [
+            ("backdrift", 226.0, 2), ("contour", 350.0, 4), ("spyglass", 351.0, 11), ("the nib", 245.0, 1), ("typeface", 252.0, 8),
+        ], "almanac", "static mill", [
+            ("backdrift", 201.0, 2), ("clay", 245.0, 3), ("no reply", 241.0, 5), ("spyglass", 201.0, 4), ("the nib", 177.0, 1),
+        ]),
+        (true, "citrus hours (studio)", "copper fable", [
+            ("granite meadows", 446.0, 348), ("syllabus part one", 68.0, 344), ("syllabus part three", 109.0, 346),
+            ("syllabus part two", 210.0, 345),
+        ], "citrus hours - studio album", "copper fable", [
+            ("granite meadows", 447.0, 5), ("syllabus - part one", 69.0, 1), ("syllabus - part three", 109.0, 3),
+            ("syllabus - part two", 210.0, 2),
+        ]),
+        (true, "window for two (promo)", "copper fable", [
+            ("harbour lights off", 309.0, 3), ("shiver on (part one)", 820.0, 1), ("weather for two", 447.0, 2),
+            ("window for two", 333.0, 4),
+        ], "window for two", "copper fable", [
+            ("harbour lights off", 324.0, 3), ("shiver on (parts i-v)", 818.0, 1), ("weather for two", 449.0, 2),
+            ("window for two", 317.0, 4),
+        ]),
+        (false, "kaleido (rarities edition)", "kaleido", [
+            ("alpha", 200.0, 1), ("beta", 210.0, 2), ("gamma", 220.0, 3),
+        ], "kaleido", "kaleido", [
+            ("bell without a ferry", 161.0, 3), ("map for juno", 205.0, 1), ("nobody's ferry", 187.0, 2),
+        ]),
+        (false, "kaleido (the green album)", "kaleido", [
+            ("dust on the dial", 179.0, 1), ("hatch pipe", 186.0, 3), ("phonograph", 139.0, 2),
+        ], "kaleido (the blue album)", "kaleido", [
+            ("bell without a ferry", 161.0, 3), ("map for juno", 205.0, 1), ("nobody's ferry", 187.0, 2),
+        ]),
+        (false, "letters to a lighthouse", "the paper comets", [
+            ("on the road", 225.0, 2), ("speak to us", 80.0, 1), ("tide", 420.0, 3),
+        ], "letters to a lighthouse", "copper fable", [
+            ("on the road", 225.0, 2), ("speak to us", 68.0, 1), ("tide", 413.0, 3),
+        ]),
+        (false, "chance of rain 2", "ivo lind", [
+            ("one", 100.0, 1), ("three", 300.0, 3), ("two", 200.0, 2),
+        ], "chance of rain", "ivo lind", [
+            ("five", 250.0, 2), ("four", 150.0, 1), ("six", 350.0, 3),
+        ]),
+        (false, "lattice - greatest hits", "lattice", [
+            ("balsa", 184.0, 3), ("dozin' time", 252.0, 4), ("slow tram to verity", 174.0, 5), ("what i drew", 171.0, 1),
+            ("wrong wave", 137.0, 2),
+        ], "lattice", "lattice", [
+            ("garden gate", 261.0, 1), ("same in the east", 157.0, 4), ("what i drew", 171.0, 2), ("wrong wave", 137.0, 3),
+        ]),
+        (false, "live at the orchard theatre", "slow neon", [
+            ("first fire", 300.0, 1), ("four ferrymen", 330.0, 3), ("phantom lamp", 310.0, 2), ("whirligig", 280.0, 4),
+        ], "live at the harbour theatre", "slow neon", [
+            ("first fire", 320.0, 1), ("four ferrymen", 350.0, 3), ("phantom lamp", 290.0, 2), ("whirligig", 260.0, 4),
+        ]),
+        (false, "gravel around the world", "juniper static", [
+            ("eternal lift", 293.0, 9), ("mosaic pin", 726.0, 3), ("so rural", 323.0, 2),
+        ], "gravel", "juniper static", [
+            ("eternal lift", 292.0, 9), ("mosaic pin", 342.0, 1), ("so rural", 283.0, 5),
+        ]),
+    ]
+    for (one, a, by_a, songs_a, b, by_b, songs_b) in cases {
+        let r = together([album(a, by_a, "a", 20, songs(songs_a)), album(b, by_b, "b", 220, songs(songs_b))], true)
+        assert (r[0] == r[1]) == one
+    }
+}
+
+test "nothing, one, and where loose songs are" {
+    assert together([], true).is_empty() && together([album("", "", "", 0, [])], true) == [0]
+    assert is_loose("/m/Unsorted/a.flac") && is_loose("C:\\m\\Unsorted\\a.flac") && !is_loose("/m/Unsorted.flac")
+}

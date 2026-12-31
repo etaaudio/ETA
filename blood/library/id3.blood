@@ -1,0 +1,163 @@
+/// ID3v2, which MP3, DSF, WAV and AIFF files have, and some FLAC files in front.
+namespace library.tags
+
+/// The genres that old programs write as a number, from 0: 80 in ID3, and those Winamp added.
+const GENRES: [str; 192] = [
+    "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz", "Metal", "New Age", "Oldies", "Other",
+    "Pop", "R&B", "Rap", "Reggae", "Rock", "Techno", "Industrial", "Alternative", "Ska", "Death Metal", "Pranks", "Soundtrack",
+    "Euro-Techno", "Ambient", "Trip-Hop", "Vocal", "Jazz+Funk", "Fusion", "Trance", "Classical", "Instrumental", "Acid", "House", "Game",
+    "Sound Clip", "Gospel", "Noise", "Alternative Rock", "Bass", "Soul", "Punk", "Space", "Meditative", "Instrumental Pop",
+    "Instrumental Rock", "Ethnic", "Gothic", "Darkwave", "Techno-Industrial", "Electronic", "Pop-Folk", "Eurodance", "Dream",
+    "Southern Rock", "Comedy", "Cult", "Gangsta", "Top 40", "Christian Rap", "Pop/Funk", "Jungle", "Native US", "Cabaret", "New Wave",
+    "Psychedelic", "Rave", "Showtunes", "Trailer", "Lo-Fi", "Tribal", "Acid Punk", "Acid Jazz", "Polka", "Retro", "Musical",
+    "Rock & Roll", "Hard Rock", "Folk", "Folk-Rock", "National Folk", "Swing", "Fast Fusion", "Bebop", "Latin", "Revival", "Celtic",
+    "Bluegrass", "Avantgarde", "Gothic Rock", "Progressive Rock", "Psychedelic Rock", "Symphonic Rock", "Slow Rock", "Big Band", "Chorus",
+    "Easy Listening", "Acoustic", "Humour", "Speech", "Chanson", "Opera", "Chamber Music", "Sonata", "Symphony", "Booty Bass", "Primus",
+    "Porn Groove", "Satire", "Slow Jam", "Club", "Tango", "Samba", "Folklore", "Ballad", "Power Ballad", "Rhythmic Soul", "Freestyle",
+    "Duet", "Punk Rock", "Drum Solo", "A Cappella", "Euro-House", "Dance Hall", "Goa", "Drum & Bass", "Club-House", "Hardcore Techno",
+    "Terror", "Indie", "BritPop", "Afro-Punk", "Polsk Punk", "Beat", "Christian Gangsta Rap", "Heavy Metal", "Black Metal", "Crossover",
+    "Contemporary Christian", "Christian Rock", "Merengue", "Salsa", "Thrash Metal", "Anime", "JPop", "Synthpop", "Abstract", "Art Rock",
+    "Baroque", "Bhangra", "Big Beat", "Breakbeat", "Chillout", "Downtempo", "Dub", "EBM", "Eclectic", "Electro", "Electroclash", "Emo",
+    "Experimental", "Garage", "Global", "IDM", "Illbient", "Industro-Goth", "Jam Band", "Krautrock", "Leftfield", "Lounge", "Math Rock",
+    "New Romantic", "Nu-Breakz", "Post-Punk", "Post-Rock", "Psytrance", "Shoegaze", "Space Rock", "Trop Rock", "World Music",
+    "Neoclassical", "Audiobook", "Audio Theatre", "Neue Deutsche Welle", "Podcast", "Indie Rock", "G-Funk", "Dubstep", "Garage Rock",
+    "Psybient",
+]
+
+/// "(17)Rock", "(17)", "17" or "Rock".
+priv fn set_genre(mut t: Tags, s: [u8]) {
+    let open = !s.is_empty() && s[0] == '('
+    let from: u64 = if open { 1 } else { 0 }
+    let n = library.text.digits(s[from..])
+    let end = from + n
+    if n > 0 && n < 4 && (if open { end < s.len() && s[end] == ')' } else { end == s.len() }) {
+        if open && end + 1 < s.len() { set(mut t.genre, s[end + 1..]) } else { set_numbered(mut t, library.text.whole(s[from..end]).to_u64()) }
+    } else {
+        set(mut t.genre, s)
+    }
+}
+
+priv fn set_numbered(mut t: Tags, n: u64) { if n < GENRES.len() { set(mut t.genre, GENRES[n]) } }
+
+@derive(Copy, Eq)
+priv enum Letters {
+    Latin1
+    /// UTF-16 with a mark, or without one little-endian.
+    Marked
+    Big
+    Utf8
+    /// WMA's: its first letter is no mark, unless it is the right one.
+    Little
+}
+
+/// As UTF-8, up to the first zero: the first of several values. Half a surrogate pair stays wrong, for [[set]] to replace.
+priv fn text(b: [u8], how: Letters) -> Vec<u8> {
+    let units: Vec<u16> = []
+    if how == .Utf8 { return library.text.until_zero(b).to_vec() }
+    if how == .Latin1 {
+        for c in library.text.until_zero(b) { units.push(c.to_u16()) }
+        return std.utf16.utf16_to_wtf8(units)
+    }
+    let big = how == .Big || how == .Marked && b.len() >= 2 && b[0] == 0xFE
+    let marked = how == .Marked && b.starts_with(b"\xFE\xFF") || (how is .Marked | .Little) && b.starts_with(b"\xFF\xFE")
+    let i: u64 = if marked { 2 } else { 0 }
+    while i + 2 <= b.len() {
+        let u = if big { std.bytes.load_u16_be(b, i) } else { std.bytes.load_u16_le(b, i) }
+        if u == 0 { break }
+        units.push(u)
+        i += 2
+    }
+    std.utf16.utf16_to_wtf8(units)
+}
+
+/// `id`: 3 or 4 letters.
+priv fn frame(mut t: Tags, id: [u8], b: [u8], picture: bool) {
+    if b.len() < 2 || id.is_empty() { return }
+    // some programs write version 2's shorter names into later ones
+    let name = std.text.from_utf8_lossy(id)
+    if id[0] == 'T' {
+        let s = text(b[1..], match b[0] & 3 { 0 => Letters.Latin1, 1 => .Marked, 2 => .Big, _ => .Utf8 })
+        match name {
+            "TIT2" | "TT2" => set(mut t.title, s)
+            "TPE1" | "TP1" => set(mut t.artist, s)
+            "TALB" | "TAL" => set(mut t.album, s)
+            "TPE2" | "TP2" => set(mut t.album_artist, s)
+            "TCOM" | "TCM" => set(mut t.composer, s)
+            "TCON" | "TCO" => set_genre(mut t, s)
+            "TRCK" | "TRK" => set_track(mut t, s)
+            "TBPM" | "TBP" => set_tempo(mut t, s)
+            "TYER" | "TDRC" | "TYE" => set_date(mut t, s)
+            "TDOR" | "TORY" | "TOR" => set_original(mut t, s)
+            "TDRL" => set_other(mut t, RELEASE, date(s))
+            "TDAT" | "TDA" => {
+                // 1708: August 17
+                let (d, i) = two(s, 0, 31)
+                let m = two(s, i, 12).0
+                if d != 0 && m != 0 { set_other(mut t, DAY, m * 100 + d) }
+            }
+            _ => {}
+        }
+    } else if picture && (name is "APIC" | "PIC") {
+        // PIC: three letters for the type
+        let i = if id.len() == 4 { 1 + library.text.until_zero(b[1..]).len() + 1 } else { 4 }
+        if i + 2 >= b.len() { return }
+        let front = b[i] == 3
+        i += 1
+        let wide = b[0] is 1 | 2
+        while i < b.len() && (b[i] != 0 || wide && (i + 1 >= b.len() || b[i + 1] != 0)) { i += if wide { 2 } else { 1 } }
+        i += if wide { 2 } else { 1 }
+        if i < b.len() { set_picture(mut t, b[i..], front) }
+    }
+}
+
+/// 7 bits in each of 4 bytes.
+priv fn sevens(b: [u8]) -> u64 { (b[0] & 127).to_u64() << 21 | (b[1] & 127).to_u64() << 14 | (b[2] & 127).to_u64() << 7 | (b[3] & 127).to_u64() }
+
+/// The whole length of the tag at `at`; 0: there is none.
+priv fn id3_length(mut f: Source, at: u64) -> u64 needs { std.sys.Fs } {
+    let h: [u8; 10] = [0; 10]
+    if !get(mut f, at, mut h) || !h[..].starts_with("ID3") || h[3] < 2 || h[3] > 4 { 0 } else { sevens(h[6..]) + 10 }
+}
+
+/// Reads the tag at `at`, if there is one.
+priv fn id3(mut f: Source, at: u64, picture: bool, mut t: Tags) needs { std.sys.Fs } {
+    let n = id3_length(mut f, at)
+    let h: [u8; 10] = [0; 10]
+    if n == 0 || !get(mut f, at, mut h) { return }
+    let .Some(whole) = part(mut f, at + 10, n - 10) else { return }
+    let version = h[3]
+    let b = if h[5] & 0x80 != 0 && version < 4 { synchronised(whole) } else { move whole }
+    let head: u64 = if version == 2 { 6 } else { 10 }
+    let i: u64 = 0
+    // what is before the frames
+    if h[5] & 0x40 != 0 && version > 2 && b.len() >= 4 {
+        i = if version == 4 { sevens(b) } else { std.bytes.load_u32_be(b, 0).to_u64() + 4 }
+    }
+    while i < b.len() && b.len() - i > head && b[i] != 0 {
+        let x = b.view_of()[i..]
+        let id = library.text.until_zero(x[..(if version == 2 { 3 } else { 4 })])
+        let l = match version { 2 => std.bytes.load_u24_be(x, 3).to_u64(), 3 => std.bytes.load_u32_be(x, 4).to_u64(), _ => sevens(x[4..]) }
+        let flags = if version == 2 { 0u8 } else { x[9] }
+        if l == 0 || l > x.len() - head { break }
+        let body = x[head..head + l]
+        if version == 4 && flags & 1 != 0 && l > 4 {
+            // its length again before it
+            frame(mut t, id, body[4..], picture)
+        } else if flags & (if version == 4 { 0x0C } else { 0xC0 }) == 0 {
+            // not packed or locked
+            frame(mut t, id, body, picture)
+        }
+        i += head + l
+    }
+}
+
+/// FF 00 stands for FF.
+priv fn synchronised(b: [u8]) -> Vec<u8> {
+    let o = Vec.with_capacity<u8>(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        o.push(b[i])
+        i += if b[i] == 0xFF && i + 1 < b.len() && b[i + 1] == 0 { 2 } else { 1 }
+    }
+    o
+}

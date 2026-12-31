@@ -1,0 +1,204 @@
+/// What a cover looks like, and the glow around the one that plays.
+namespace library.look
+
+/// Which colour the first of a pixel's four bytes is.
+@derive(Copy, Eq)
+pub enum Pixels { RedFirst, BlueFirst }
+
+priv fn red(p: Pixels) -> u64 { if p == .RedFirst { 0 } else { 2 } }
+
+/// What a cover looks like.
+pub struct Seen {
+    /// 0 to 1. Below 0: black, white or grey.
+    pub hue: f64
+    pub light: f64
+    /// 12 x 12 spots of red, green and blue, to know it again.
+    pub small: [u8; 432]
+}
+
+priv fn largest(a: f64, b: f64, c: f64) -> f64 { std.f64.max(a, std.f64.max(b, c)) }
+priv fn smallest(a: f64, b: f64, c: f64) -> f64 { std.f64.min(a, std.f64.min(b, c)) }
+
+/// Of one that isn't below 0.
+priv fn fraction(x: f64) -> f64 { x - std.f64.floor(x) }
+
+/// The hue where most of `weight` is, of twelve that start half a step early, so that red isn't split at zero. `turned`: the hues in each, weighed.
+/// Below 0: none.
+priv fn strongest(weight: [f64; 12], turned: [f64; 12]) -> f64 {
+    let i: u64 = 0
+    for k in 1u64..12 { if weight[k] > weight[i] { i = k } }
+    if weight[i] > 0.0 { fraction(turned[i] / weight[i] - 1.0 / 24.0 + 1.0) } else { -1.0 }
+}
+
+/// The strongest hue of any pixels, without judging whether there is enough of it; below 0: none at all.
+pub fn hue(pixels: [u8], order: Pixels) -> f64 {
+    let weight: [f64; 12] = [0.0; 12]
+    let turned: [f64; 12] = [0.0; 12]
+    let first = red(order)
+    for k in 0..pixels.len() / 4 {
+        let r = pixels[4 * k + first].to_f64() / 255.0
+        let g = pixels[4 * k + 1].to_f64() / 255.0
+        let b = pixels[4 * k + 2 - first].to_f64() / 255.0
+        let top = largest(r, g, b)
+        let span = top - smallest(r, g, b)
+        if span <= 0.12 { continue }
+        let h = if top == r { (g - b) / span } else if top == g { 2.0 + (b - r) / span } else { 4.0 + (r - g) / span }
+        let early = fraction(h / 6.0 + 1.0 + 1.0 / 24.0)
+        // the vivid parts decide: a red car, not its brown seats
+        let vivid = span * span / top
+        let i = (early * 12.0).to_u64() % 12
+        weight[i] += vivid
+        turned[i] += early * vivid
+    }
+    strongest(weight, turned)
+}
+
+/// From 24 x 24 pixels of 4 bytes.
+pub fn look(pixels: [u8], order: Pixels) -> Seen requires pixels.len == 2304 {
+    let light: f64 = 0.0
+    let coloured: u64 = 0
+    let first = red(order)
+    for k in 0u64..576 {
+        let (r, g, b) = (pixels[4 * k + first], pixels[4 * k + 1], pixels[4 * k + 2 - first])
+        light += (0.3 * r.to_f64() + 0.59 * g.to_f64() + 0.11 * b.to_f64()) / 255.0
+        if std.num.max(r, std.num.max(g, b)) - std.num.min(r, std.num.min(g, b)) > 30 { coloured += 1 }
+    }
+    let small: [u8; 432] = [0; 432]
+    for i in 0u64..144 {
+        for c in 0u64..3 {
+            // the mean of 2 x 2
+            let at = i / 12 * 192 + i % 12 * 8 + (match c { 0 => first, 1 => 1, _ => 2 - first })
+            let sum = pixels[at].to_u32() + pixels[at + 4].to_u32() + pixels[at + 96].to_u32() + pixels[at + 100].to_u32()
+            small[3 * i + c] = (sum / 4).to_u8()
+        }
+    }
+    // a white cover with a little gold text stands with the white ones
+    Seen { hue: if coloured * 6 < 576 { -1.0 } else { hue(pixels, order) }, light: light / 576.0, small }
+}
+
+// ---- the glow ----
+
+/// The most frequent colour of a cover at least 60 degrees from its main hue; None: there is none. `pixels`: a square of `side`, `row` bytes a line,
+/// which is shrunk to 24 x 24 inside. `main`: the hue [[look]] found, below 0 without one; None: not known, then it is worked out as there. With the
+/// main hue.
+pub fn second(pixels: [u8], side: u64, row: u64, order: Pixels, main: Option<f64>) -> (f64, Option<[f32; 3]>) {
+    let wide: [f64; 36] = [0.0; 36]
+    let sums: [[f64; 3]; 36] = [[0.0; 3]; 36]
+    let vivid: [f64; 12] = [0.0; 12]
+    let turned: [f64; 12] = [0.0; 12]
+    let coloured: u64 = 0
+    let step = side.to_f64() / 24.0
+    for i in 0u64..576 {
+        let c = shrunk(pixels, side, row, red(order), (i / 24).to_f64() * step, (i % 24).to_f64() * step, step)
+        let top = largest(c[0], c[1], c[2])
+        let span = top - smallest(c[0], c[1], c[2])
+        if span > 30.5 / 255.0 { coloured += 1 }
+        if span <= 0.12 { continue }
+        let turn = if top == c[0] { (c[1] - c[2]) / span + 6.0 } else if top == c[1] { (c[2] - c[0]) / span + 2.0 } else { (c[0] - c[1]) / span + 4.0 }
+        let h = (if turn >= 6.0 { turn - 6.0 } else { turn }) / 6.0
+        let early = fraction(h + 1.0 / 24.0)
+        let k = (early * 12.0).to_u64() % 12
+        vivid[k] += span * span / top
+        turned[k] += early * span * span / top
+        // grey, or as good as that
+        if span < 0.2 { continue }
+        let k = (h * 36.0).to_u64() % 36
+        wide[k] += span
+        for i in 0u64..3 { sums[k][i] += span * c[i] }
+    }
+    // as [[look]] does
+    let own = main ?? (if coloured * 6 < 576 { -1.0 } else { strongest(vivid, turned) })
+    let best: f64 = 0.0
+    let at: u64 = 0
+    for k in 0u64..36 {
+        let far = std.f64.abs((k.to_f64() + 0.5) / 36.0 - own)
+        if own >= 0.0 && std.f64.min(far, 1.0 - far) < 1.0 / 6.0 { continue }
+        let all = wide[(k + 35) % 36] + wide[k] + wide[(k + 1) % 36]
+        if all > best {
+            best = all
+            at = k
+        }
+    }
+    // 1.5 % of the cover in a colour of 0.4
+    if best / 576.0 < 0.006 { return (own, .None) }
+    let m: [f64; 3] = [0.0; 3]
+    for k in [35u64, 0, 1] { for i in 0u64..3 { m[i] += sums[(at + k) % 36][i] } }
+    let top = largest(m[0], m[1], m[2])
+    let low = smallest(m[0], m[1], m[2])
+    let s = std.f64.max((top - low) / top, 0.65)
+    let v = std.f64.max(top / best, 0.8)
+    let out: [f32; 3] = [0.0; 3]
+    for i in 0u64..3 { out[i] = (v * (1.0 - s * (top - m[i]) / (top - low))).to_f32() }
+    (own, .Some(out))
+}
+
+/// One pixel of the small square: each pixel of the large one counts as far as it lies in this one.
+priv fn shrunk(pixels: [u8], side: u64, row: u64, first: u64, top: f64, left: f64, step: f64) -> [f64; 3] {
+    let c: [f64; 3] = [0.0; 3]
+    let j = top.to_u64()
+    while j < side && j.to_f64() < top + step - 1e-6 {
+        let i = left.to_u64()
+        while i < side && i.to_f64() < left + step - 1e-6 {
+            let high = std.f64.min((j + 1).to_f64(), top + step) - std.f64.max(j.to_f64(), top)
+            let wide = std.f64.min((i + 1).to_f64(), left + step) - std.f64.max(i.to_f64(), left)
+            let part = high * wide / (step * step)
+            let q = pixels[j * row + 4 * i..]
+            c[0] += part * q[first].to_f64()
+            c[1] += part * q[1].to_f64()
+            c[2] += part * q[2 - first].to_f64()
+            i += 1
+        }
+        j += 1
+    }
+    for x in mut c { x = std.f64.floor(x + 0.5) / 255.0 }
+    c
+}
+
+priv fn brightness(c: [f32; 3]) -> f32 { 0.2126 * std.f32.pow(c[0], 2.2) + 0.7152 * std.f32.pow(c[1], 2.2) + 0.0722 * std.f32.pow(c[2], 2.2) }
+
+priv fn mix(c: [f32; 3], to: [f32; 3], t: f32) -> [f32; 3] { [c[0] + (to[0] - c[0]) * t, c[1] + (to[1] - c[1]) * t, c[2] + (to[2] - c[2]) * t] }
+
+/// 0 to 1: how nearly it has the hue of what is behind it: from 60 degrees apart to 37. A background with hardly any colour has no hue.
+priv fn alike(c: [f32; 3], back: [f32; 3]) -> f32 {
+    let m = (c[0] + c[1] + c[2]) / 3.0
+    let n = (back[0] + back[1] + back[2]) / 3.0
+    let cc: f32 = 1e-9
+    let bb: f32 = 1e-9
+    let cb: f32 = 0.0
+    for i in 0u64..3 {
+        cc += (c[i] - m) * (c[i] - m)
+        bb += (back[i] - n) * (back[i] - n)
+        cb += (c[i] - m) * (back[i] - n)
+    }
+    std.f32.max(0.0, std.f32.min((cb / std.f32.sqrt(cc * bb) - 0.5) / 0.3, 1.0)) * std.f32.min(std.f32.sqrt(bb) / 0.1, 1.0)
+}
+
+/// The glow's colour: the second one, else the inverse of the main one, else white in dark and black in light mode, with a contrast of 3 to `back`,
+/// the colour the window goes to. Colours are 0 to 1.
+pub fn glow(main: f64, second: Option<[f32; 3]>, back: [f32; 3], dark: bool) -> [f32; 3] {
+    let end: [f32; 3] = if dark { [1.0; 3] } else { [0.0; 3] }
+    let c = end
+    if main >= 0.0 {
+        for i in 0u64..3 {
+            let k = 5.0 - 2.0 * i.to_f32() + 6.0 * main.to_f32()
+            if k >= 6.0 { k -= 6.0 }
+            c[i] = 0.15 + 0.595 * std.f32.max(0.0, std.f32.min(std.f32.min(k, 4.0 - k), 1.0))
+        }
+        c = mix(c, end, alike(c, back))
+    }
+    if second is .Some(s) { c = mix(s, c, alike(s, back)) }
+    let light = brightness(back) + 0.05
+    let least = if dark { light * 3.0 } else { light / 3.0 }
+    // the least that will do
+    let low: f32 = 0.0
+    let high: f32 = 1.0
+    for i in 0u64..16 {
+        let t = if i == 0 { 0.0 } else { (low + high) / 2.0 }
+        let there = brightness(mix(c, end, t)) + 0.05
+        if if dark { there >= least } else { there <= least } {
+            high = t
+            if i == 0 { break }
+        } else { low = t }
+    }
+    mix(c, end, high)
+}

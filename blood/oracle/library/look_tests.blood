@@ -1,0 +1,99 @@
+/// Colours of covers and the glow against 2.8.1's, on made-up pictures. As in hear_tests.blood, `b_` has Blood's power function.
+namespace oracle.library.look
+
+extern service C {
+    fn hue(pixels: [u8], red: i32) -> f64 = "c_hue"
+    fn look(pixels: [u8], red: i32, mut out: [f64], mut small: [u8]) -> () = "c_look"
+    fn second(pixels: [u8], side: i32, row: i32, red: i32, mut hue: [f64], mut out: [f32]) -> i32 = "c_second"
+    fn glow(hue: f64, second: i32, colours: [f32], dark: i32, mut out: [f32]) -> () = "c_glow"
+    fn glow_same(hue: f64, second: i32, colours: [f32], dark: i32, mut out: [f32]) -> () = "b_glow"
+}
+
+/// `side` lines of `row` bytes: grey, noise, or patches of a few colours.
+priv fn picture(mut r: std.rand.Rng, side: u64, row: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(side * row)
+    let kind = r.below(6)
+    let colours: Vec<[u8; 4]> = []
+    for _ in 0u64..4 {
+        let grey = r.below(256).to_u8()
+        colours.push(if r.below(3) == 0 { [grey, grey, grey, 255] } else { [r.next().to_u8(), r.next().to_u8(), r.next().to_u8(), r.next().to_u8()] })
+    }
+    let patch = 1 + r.below(side)
+    let few = r.below(40)
+    for i in 0..side * row {
+        let (x, y) = (i % row / 4, i / row)
+        let c = colours[match kind { 0 => r.below(4), 1 => (x / patch + y / patch) % 4, 2 => x * 4 / side % 4, 3 => if r.below(40) < few { 1 } else { 0 }, _ => (x * y / patch) % 4 }][i % 4]
+        out.push(if kind == 5 { r.next().to_u8() } else { c.saturating_add(r.below(4).to_u8()) })
+    }
+    out
+}
+
+test "colours of covers" {
+    provide { C } {
+        let r = std.rand.seeded(61)
+        let grey: u64 = 0
+        for i in 0u64..20_000 {
+            let order: library.look.Pixels = if i % 2 == 0 { .RedFirst } else { .BlueFirst }
+            let red: i32 = if i % 2 == 0 { 0 } else { 2 }
+            let p = picture(mut r, 24, 96)
+            let theirs: [f64; 2] = [0.0; 2]
+            let small: [u8; 432] = [0; 432]
+            C.look(p, red, mut theirs, mut small)
+            let ours = library.look.look(p, order)
+            assert ours.hue.to_bits() == theirs[0].to_bits() && ours.light.to_bits() == theirs[1].to_bits() && ours.small == small
+            if ours.hue < 0.0 { grey += 1 }
+            let some = p.view_of()[..r.below(577) * 4]
+            assert library.look.hue(some, order).to_bits() == C.hue(some, red).to_bits()
+        }
+        assert grey > 500 && grey < 19_000
+    }
+}
+
+test "the glow's second colour" {
+    provide { C } {
+        let r = std.rand.seeded(62)
+        let found: u64 = 0
+        for i in 0u64..6000 {
+            let order: library.look.Pixels = if i % 2 == 0 { .RedFirst } else { .BlueFirst }
+            let side = [24u64, 1, 2, 7, 23, 25, 48, 60, 64, 100][r.below(10)]
+            let row = side * 4 + [0u64, 4, 12][r.below(3)]
+            let p = picture(mut r, side, row)
+            // not known, none, or one
+            let main: Option<f64> = match i % 3 { 0 => .None, 1 => .Some(-1.0), _ => .Some(r.below(1000).to_f64() / 1000.0) }
+            let hue: [f64; 1] = [main ?? 2.0]
+            let theirs: [f32; 3] = [0.0; 3]
+            let there = C.second(p, side.to_i32(), row.to_i32(), if i % 2 == 0 { 0 } else { 2 }, mut hue, mut theirs) != 0
+            let (h, c) = library.look.second(p, side, row, order, main)
+            assert h.to_bits() == hue[0].to_bits()
+            assert c == (if there { .Some(theirs) } else { .None })
+            if there { found += 1 }
+        }
+        assert found > 1000 && found < 5500
+    }
+}
+
+test "the glow" {
+    provide { C } {
+        let r = std.rand.seeded(63)
+        let far: f32 = 0.0
+        for i in 0u64..200_000 {
+            let c: [f32; 6] = [0.0; 6]
+            for x in mut c { x = (match r.below(4) { 0 => 0.0f64, 1 => 1.0, _ => r.below(100_001).to_f64() / 100_000.0 }).to_f32() }
+            let main = if r.below(4) == 0 { -1.0 } else { r.below(1_000_001).to_f64() / 1_000_000.0 }
+            let second = i % 3 > 0
+            let dark = i % 2 == 0
+            let theirs: [f32; 3] = [0.0; 3]
+            let same: [f32; 3] = [0.0; 3]
+            C.glow(main, if second { 1 } else { 0 }, c, if dark { 1 } else { 0 }, mut theirs)
+            C.glow_same(main, if second { 1 } else { 0 }, c, if dark { 1 } else { 0 }, mut same)
+            let ours = library.look.glow(main, if second { .Some([c[0], c[1], c[2]]) } else { .None }, [c[3], c[4], c[5]], dark)
+            for k in 0u64..3 {
+                assert ours[k].to_bits() == same[k].to_bits()
+                far = std.f32.max(far, std.f32.abs(ours[k] - theirs[k]))
+            }
+        }
+        let _ = dbg("glow at most $far apart")
+        // a step of a screen's colours is 0.004
+        assert far < 1e-4
+    }
+}
