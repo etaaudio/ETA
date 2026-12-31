@@ -25,8 +25,8 @@ priv fn uuid(first: u64, second: u64) -> Uuid { .{ first: first.swap_bytes(), se
 const TYPE_ID: Uuid = uuid(0x443A_BAB8_E7B3_491A, 0xB985_BEB9_1870_30DB)
 const INTERFACE_ID: Uuid = uuid(0xEEA5_773D_CC43_49F1, 0x8E00_8F96_E7D2_3B17)
 const ANY_ID: Uuid = uuid(0, 0xC000_0000_0000_0046)
-/// COM's E_NOINTERFACE.
-const NO_INTERFACE: i32 = -2147467262
+/// E_NOINTERFACE as Apple's CFPlugInCOM.h has it, 0x8000_0004: not the number that Windows uses.
+const NO_INTERFACE: i32 = -2147483644
 
 pub extern service Table {
     @c_symbol("eta_driver_query")

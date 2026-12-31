@@ -126,8 +126,14 @@ pub fn Driver.set(d: Driver, c: Cell, v: u64) needs { etad.shm.Region } { etad.s
 pub fn Driver.add(d: Driver, c: Cell, v: u64) -> u64 needs { etad.shm.Region } { etad.shm.Region.add8(d.at.wrapping_add(c.place()), v, BOTH) }
 pub fn Driver.swap(d: Driver, c: Cell, v: u64) -> u64 needs { Raw } { Raw.swap(d.at.wrapping_add(c.place()), v, BOTH) }
 
+/// Beyond any address that a process has. etad.shm adds to the address of its memory in arithmetic that traps, and below this it can't.
+const NO_ADDRESS: u64 = 1 << 56
+
 /// The memory shared with etad. ponytail: looked at anew each time; if its head breaks later on, it counts as missing.
-pub fn Driver.shared(d: Driver) -> Option<etad.shm.Shm> needs { etad.shm.Region } { etad.shm.Shm.of(d.get(.Shared), etad.shm.SIZE) }
+pub fn Driver.shared(d: Driver) -> Option<etad.shm.Shm> needs { etad.shm.Region } {
+    let at = d.get(.Shared)
+    if at < NO_ADDRESS { etad.shm.Shm.of(at, etad.shm.SIZE) } else { .None }
+}
 
 pub fn Driver.level(d: Driver) -> f32 needs { etad.shm.Region } { std.f32.from_bits(d.small(.Level)) }
 
