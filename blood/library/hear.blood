@@ -21,6 +21,7 @@ priv fn angles(size: u64) -> Vec<f32> {
     tw
 }
 
+/// Blood's `audio` has one whose sines are only nearly right; what is heard has to be the same as in 2.8.1, to the last bit.
 priv fn fft(mut re: [f32], mut im: [f32], tw: [f32]) {
     let size = re.len()
     let j: u64 = 0
@@ -148,7 +149,7 @@ pub fn tempo(starts: [f32]) -> f64 {
         let sum: f64 = 0.0
         for k in 1u64..=4 {
             let l = fps * 60.0 / b * k.to_f64()
-            let d = l - std.f64.floor(l)
+            let d = std.f64.fract(l)
             sum += (same[l.to_u64()] * (1.0 - d) + same[l.to_u64() + 1] * d) / 4.0
         }
         // of a tempo, its half and its double: the one nearest to 120

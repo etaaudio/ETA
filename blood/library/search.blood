@@ -27,7 +27,7 @@ priv fn letters_of(word: [u8]) -> Option<[u64; 128]> {
     .Some(letters)
 }
 
-/// How far the text is from having the word of `m` letters in it. Myers' bit-parallel edit distance (1999): one column of the table in two words of
+/// How far the text is from having the word of `m` letters in it, which Blood's `fuzzy` doesn't say. Myers' bit-parallel edit distance (1999): one column of the table in two words of
 /// 64 bits, whose first row is all zeros so that a match starts anywhere. Stops as soon as it is as near as `enough`.
 priv fn nearest(text: [u8], letters: [u64; 128], m: u64, enough: u64) -> u64 {
     let up = std.u64.MAX
@@ -138,11 +138,10 @@ pub fn slash(path: [u8]) -> Option<u64> {
 pub fn is_disc(name: [u8]) -> Option<bool> {
     let n = name.len()
     if std.bytes.find_non_ascii(name, 0, n) < n { return .None }
-    let i: u64 = if library.text.begins(name, "cd") { 2 } else if library.text.begins(name, "disc") || library.text.begins(name, "disk") { 4 } else { return .Some(false) }
-    i += library.text.span(name[i..], " _-")
+    let i = library.titles.disc_word(name) ?? return .Some(false)
     let digits = library.text.digits(name[i..])
     i += digits
-    .Some(digits > 0 && (i == n || !library.text.is_letter(name[i]) && name[i] != '_'))
+    .Some(digits > 0 && (i == n || !std.text.is_ascii_alnum(name[i]) && name[i] != '_'))
 }
 
 // ---- what is typed ----
@@ -194,7 +193,7 @@ pub fn terms(query: str) -> Vec<Term> {
             }
         }
         // format:44.1 kHz
-        let hertz = w.view_of().eq("khz") && !out.is_empty() && out[out.len() - 1] is .Sound(s) && !s.is_empty() && library.text.is_digit(s.byte(0))
+        let hertz = w.view_of().eq("khz") && !out.is_empty() && out[out.len() - 1] is .Sound(s) && !s.is_empty() && std.text.is_ascii_digit(s.byte(0))
         if !w.is_empty() && !hertz && term(w) is .Some(t) { out.push(move t) }
     }
     out
@@ -205,10 +204,7 @@ priv const QUOTES: [str; 3] = ["\"", "\u{201C}", "\u{201D}"]
 priv const SPACES: [str; 8] = [" ", "\t", "\n", "\u{b}", "\u{c}", "\r", "\u{A0}", "\u{3000}"]
 
 /// How long the one is that it begins with; 0: none.
-priv fn mark(s: [u8], marks: [str]) -> u64 {
-    for m in marks { if s.starts_with(m) { return m.len() } }
-    0
-}
+priv fn mark(s: [u8], marks: [str]) -> u64 { if marks.find_index({ m => s.starts_with(m) }) is .Some(i) { marks[i].len() } else { 0 } }
 
 /// None: a field that isn't finished yet ("bpm:"), which finds everything.
 priv fn term(w: [u8]) -> Option<Term> {
@@ -218,7 +214,9 @@ priv fn term(w: [u8]) -> Option<Term> {
     let v = if known { w[colon + 1..] } else { w }
     if v.is_empty() { return .None }
     let word = cut(v)
-    if !known { return .Some(if is_colour(word) == .Whole { colour(word) } else { .Word(move word) }) }
+    let grey = word == "gray"
+    let whole = grey || COLOURS.any({ c => c == word })
+    if !known && !whole { return .Some(.Word(move word)) }
     match field {
         "artist" => .Some(.Artist(move word))
         "title" => .Some(.Title(move word))
@@ -230,7 +228,8 @@ priv fn term(w: [u8]) -> Option<Term> {
         // heard tempos are a little off
         "bpm" | "tempo" => range(v, 2.0).map({ move r => .Bpm(r.0, r.1) })
         "year" => range(v, 0.0).map({ move r => .Year(r.0, r.1) })
-        _ => .Some(colour(word))
+        // half typed, only covers: "bl" is in too many words
+        _ => .Some(.Colour(if grey { "grey" } else { word.clone() }, if !whole && COLOURS.any({ c => c.starts_with(word) }) { "" } else { word.clone() }))
     }
 }
 
@@ -272,18 +271,3 @@ priv fn after(a: f64) -> f64 { if a == std.f64.INFINITY { a } else { std.f64.fro
 priv fn before(a: f64) -> f64 { if a == 0.0 { -std.f64.from_bits(1) } else { std.f64.from_bits(a.to_bits() - 1) } }
 
 priv const COLOURS: [str; 11] = ["red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "white", "grey", "black"]
-
-@derive(Copy, Eq)
-priv enum Colour { None, Start, Whole }
-
-priv fn is_colour(w: str) -> Colour {
-    let found = Colour.None
-    for c in COLOURS {
-        if c == w || w == "gray" { return .Whole }
-        if c.starts_with(w) { found = .Start }
-    }
-    found
-}
-
-/// Half typed, only covers: "bl" is in too many words.
-priv fn colour(w: str) -> Term { .Colour(if w == "gray" { "grey" } else { w.clone() }, if is_colour(w) == .Start { "" } else { w.clone() }) }

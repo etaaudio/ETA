@@ -67,23 +67,19 @@ priv fn latin1(b: [u8]) -> str {
     s
 }
 
-priv fn find(b: [u8], from: u64, what: str) -> Option<u64> {
-    let at = std.bytes.find(b, from, b.len(), std.bytes.of_str(what))
+priv fn find(b: [u8], from: u64, what: [u8]) -> Option<u64> {
+    let at = std.bytes.find(b, from, b.len(), what)
     if at < b.len() { .Some(at) } else { .None }
 }
 
-/// How many bytes from `at` on are one of these.
-priv fn span(b: [u8], at: u64, of: str) -> u64 {
-    let n: u64 = 0
-    while at + n < b.len() && std.bytes.of_str(of).contains(b[at + n]) { n += 1 }
-    n
-}
+/// How many bytes of `of` it begins with.
+priv fn span(b: [u8], of: [u8]) -> u64 { b.find_index({ c => std.bytes.find_byte_opt(of, c).is_none() }) ?? b.len() }
 
 priv const LETTERS: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
 
-/// Where in a list such as text="Blue Shift" song_spot="M" length="00:03:34" the value for a key begins and ends. A value may have a " of its own, so it
-/// ends where the next word=" begins, or the list.
-priv fn value(list: [u8], key: str) -> Option<(u64, u64)> {
+/// Of a key in a list such as text="Blue Shift" song_spot="M" length="00:03:34": what stands before it, and its value. A value may have a " of its own,
+/// so it ends where the next word=" begins, or the list.
+priv fn value(list: [u8], key: str) -> Option<([u8], [u8])> from { list } {
     let at: u64 = 0
     while find(list, at, key) is .Some(v) {
         at = v + 1
@@ -92,9 +88,10 @@ priv fn value(list: [u8], key: str) -> Option<(u64, u64)> {
         let q = from
         while find(list, q, "\"") is .Some(end) {
             q = end + 1
-            let word = q + span(list, q, " ,\"")
-            let after = word + span(list, word, "${LETTERS}0123456789")
-            if word == list.len() || word > q && after > word && list[after..].starts_with("=\"") { return .Some((from, end)) }
+            let rest = list[q..]
+            let gap = span(rest, " ,\"")
+            let word = gap + span(rest[gap..], "${LETTERS}0123456789")
+            if gap == rest.len() || gap > 0 && word > gap && rest[word..].starts_with("=\"") { return .Some((list[..v], list[from..end])) }
         }
         return .None
     }
@@ -105,28 +102,22 @@ priv fn value(list: [u8], key: str) -> Option<(u64, u64)> {
 /// url="song_spot="F" ... song_spot is T for advertisements, talk and the names of the station's own files: then, and without an artist, there is no song
 /// to show.
 priv fn read_list(a: [u8]) -> Vec<u8> {
-    let artist = (0u64, 0u64)
-    let song = value(a, "text")
-    if song is .Some(s) {
-        // what stands before text="
-        artist.1 = s.0 - 6
-        while artist.1 > 0 && a[artist.1 - 1] is ' ' | '-' | '*' { artist.1 -= 1 }
-    } else if a.starts_with("title=\"") {
-        song = value(a, "title")
-        artist = value(a, "artist") ?? (0, 0)
-    }
-    let .Some(s) = song else {
+    let (by, song) = if value(a, "text") is .Some((before, text)) {
+        let n = before.len()
+        while n > 0 && before[n - 1] is ' ' | '-' | '*' { n -= 1 }
+        (before[..n], text)
+    } else if a.starts_with("title=\"") && value(a, "title") is .Some((_, title)) {
+        (if value(a, "artist") is .Some((_, artist)) { artist } else { [] }, title)
+    } else {
         // adContext="...": nothing for people
-        let w = span(a, 0, LETTERS)
-        return if w > 0 && a[w..].starts_with("=\"") { [] } else { a.to_vec() }
+        let word = span(a, LETTERS)
+        return if word > 0 && a[word..].starts_with("=\"") { [] } else { a.to_vec() }
     }
-    let by = a[artist.0..artist.1]
-    if s.0 == s.1 || by.is_empty() || by == b"null" || (value(a, "song_spot") is .Some(k) && a[k.0..k.1] == b"T") { return [] }
-    let out = std.bytes.Bytes.new()
-    out.push_bytes(by)
+    if song.is_empty() || by.is_empty() || by.eq("null") || value(a, "song_spot") is .Some((_, spot)) && spot.eq("T") { return [] }
+    let out = by.to_vec()
     out.push_str(" - ")
-    out.push_bytes(a[s.0..s.1])
-    out.into_vec()
+    out.append_copy(song.to_vec())
+    out
 }
 
 /// Milliseconds before a lost station is asked again, the tries-th time (from 0): 1 second, then twice as long each time up to 30, and a tenth more.

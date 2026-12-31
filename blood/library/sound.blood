@@ -40,6 +40,9 @@ pub fn Sound.quality(f: Sound) -> str {
 /// "44.1 kHz", also of MP3 and the like; "" for DSD, which has its own names, and for not known.
 pub fn Sound.rate_name(f: Sound) -> str { if f.bits == 1 || !f.is_known() { "" } else { khz(f.rate) } }
 
+/// Without loss, the best first.
+const KINDS: [str; 7] = ["DSF", "DFF", "FLAC", "ALAC", "WAV", "AIFF", "CAF"]
+
 /// Higher comes first: DSD, then lossless, then MP3 and the like; in each by sample rate, then type, bits last.
 pub fn Sound.worth(f: Sound) -> f64 {
     let rate = f.rate.to_f64()
@@ -50,8 +53,7 @@ pub fn Sound.worth(f: Sound) -> f64 {
         for i in 0u64..3 { n = n * 128.0 + (127 - (if i < f.kind.len() { f.kind.byte(i) & 127 } else { 0 })).to_f64() }
         return n * 4e6 + (if f.rate < 4_000_000 { rate } else { 0.0 })
     }
-    let kinds: [str; 7] = ["DSF", "DFF", "FLAC", "ALAC", "WAV", "AIFF", "CAF"]
-    let place = kinds.find_index({ k => k == f.kind }) ?? 7
+    let place = KINDS.find_index({ k => k == f.kind }) ?? 7
     (if f.bits == 1 { 2e13 } else { 1e13 }) + rate * 1e4 + ((7 - place) * 100).to_f64() + f.bits.to_f64()
 }
 
@@ -75,7 +77,7 @@ pub fn tint(section: str) -> Option<[f32; 3]> {
 // ---- what is typed after format: ----
 
 /// Only letters and digits, in small letters.
-priv fn bare(s: str) -> Vec<u8> { [std.text.ascii_lower(c) for c in std.bytes.of_str(s) if library.text.is_letter(c) || c >= 128] }
+priv fn bare(s: str) -> Vec<u8> { [std.text.ascii_lower(c) for c in std.bytes.of_str(s) if std.text.is_ascii_alnum(c) || c >= 128] }
 
 /// The number in "44.1", "44.1k", "44.1 kHz", or in "44." while it is typed. None: something else, such as "3gp".
 priv fn rate_in(typed: str) -> Option<view str> from { typed } {
@@ -106,11 +108,12 @@ pub fn suggests(name: str, typed: str) -> bool {
 /// Is a word without a field enough to suggest formats?
 pub fn is_enough(word: str) -> bool { word.len() >= 3 || (word is "cd" | "44" | "48" | "88" | "96") }
 
+const LISTED: [str; 7] = ["Hi-Res", "CD", "FLAC", "ALAC", "WAV", "AIFF", "CAF"]
+
 /// The order of what format: lists, the smallest first. None: not one of them.
 pub fn rank(name: str) -> Option<f64> {
     if library.text.digits(name) > 0 && name.contains(" kHz") { return .Some(2.0 - library.text.number(name).0 / 1e7) }
-    let names: [str; 7] = ["Hi-Res", "CD", "FLAC", "ALAC", "WAV", "AIFF", "CAF"]
-    if names.find_index({ n => n == name }) is .Some(i) { return .Some(i.to_f64()) }
+    if LISTED.find_index({ n => n == name }) is .Some(i) { return .Some(i.to_f64()) }
     if !name.starts_with("DSD") { return .None }
     let n = library.text.number(name[3..]).0
     .Some(if n > 0.0 { -n } else { -1.0 })
@@ -124,15 +127,18 @@ pub fn key_name(key: u32) -> str {
     "${p / 2 + 1}${if p % 2 == 1 { "B" } else { "A" }}"
 }
 
-pub fn key_tint(key: u32) -> [f32; 3] {
-    let minor: [[f32; 3]; 12] = [
+/// Of minor, then of major, from 1 to 12 on the wheel.
+const KEY_TINTS: [[[f32; 3]; 12]; 2] = [
+    [
         [0.71, 1.0, 0.88], [0.77, 1.0, 0.74], [0.82, 0.97, 0.66], [0.88, 0.89, 0.65], [0.96, 0.77, 0.67], [0.99, 0.69, 0.72], [0.96, 0.68, 0.80], [0.89, 0.68, 0.91],
         [0.82, 0.69, 0.98], [0.76, 0.77, 0.99], [0.71, 0.90, 0.99], [0.69, 0.99, 0.98],
-    ]
-    let major: [[f32; 3]; 12] = [
+    ], [
         [0.55, 1.0, 0.82], [0.63, 1.0, 0.61], [0.71, 0.96, 0.46], [0.82, 0.81, 0.45], [0.94, 0.63, 0.47], [0.99, 0.50, 0.55], [0.94, 0.49, 0.69], [0.82, 0.49, 0.86],
         [0.70, 0.50, 0.99], [0.63, 0.62, 1.0], [0.55, 0.83, 0.99], [0.50, 0.99, 0.97],
-    ]
+    ],
+]
+
+pub fn key_tint(key: u32) -> [f32; 3] {
     let p = library.order.key_place(key).to_u64()
-    if p % 2 == 1 { major[p / 2] } else { minor[p / 2] }
+    KEY_TINTS[p % 2][p / 2]
 }
