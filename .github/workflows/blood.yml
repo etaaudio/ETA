@@ -1,6 +1,6 @@
 name: 2.B (Blood)
 
-# Only ARM support is needed: `mac` (Apple Silicon) and `test (ubuntu-24.04-arm)` decide. The x86-64 job is a second opinion.
+# ARM decides: `mac` (Apple Silicon) and `test (ubuntu-24.04-arm)`. Intel is not required, so the old x86-64 copy of this job is gone.
 # The fork of 2.8.1 in Blood: its own tests, its code against 2.8.1's C on the same inputs, and its programs playing with 2.8.1's.
 on:
   pull_request:
@@ -16,10 +16,8 @@ concurrency:
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix: { runner: [ubuntu-24.04, ubuntu-24.04-arm] }
-    runs-on: ${{ matrix.runner }}
+    name: test (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     env: &version
       # blood/workspace.blood names the same version. The installer checks what it downloads; this checks the installer.
@@ -46,7 +44,7 @@ jobs:
         run: |
           make -C linux
           cd blood
-          # for any PC, as 2.8.1: Blood's own default needs AVX2, and won't start without it
+          # generic, as a program others run: Blood's default on x86 needs AVX2, and this receiver is what the loopback plays to
           BLOOD_CPU=generic blood build rx/main --release -o "$RUNNER_TEMP/eta-rx"
           cc -shared -fPIC -std=gnu11 -O2 -Wall -Wextra -DPRELOAD -Ioracle/c -o "$RUNNER_TEMP/cards.so" oracle/c/rx_pretend_alsa.c
       - name: Random conversations with both receivers
