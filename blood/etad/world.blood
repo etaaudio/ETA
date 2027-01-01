@@ -58,5 +58,10 @@ pub service World {
     fn remove(name: str) -> bool
 }
 
+pub service Wire {
+    /// 0, or an errno. The interface by its place in the list; [[NOWHERE]]: there is none.
+    fn send(on: u64, to: [u8; 6], b: [u8]) -> i32
+}
+
 /// All that the state machine touches.
 pub layer Mac = { World, etad.shm.Region, Wire }

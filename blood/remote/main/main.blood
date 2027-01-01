@@ -1,0 +1,25 @@
+/// Listens for the phone. Prints the pair code. Off unless `--on` is given, as 2.8.1 stays hidden until `iphoneRemote`.
+namespace remote.main
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let args = std.os.args()
+    if !args.any({ a => a == "--on" }) {
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("the remote is off until --on\n"))
+        return 0
+    }
+    provide { remote.Wire } {
+        let key: [u8; 32] = remote.link.new_key() catch { std.os.Errno { .. } => [0; 32] }
+        if remote.listen(key) < 0 { return 1 }
+        std.time.sleep(std.time.millis(200))
+        let port = remote.listening_port()
+        let line = "pair ${remote.link.code(key)} port $port\n"
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str(line))
+        // stay up
+        loop {
+            std.time.sleep(std.time.seconds(1))
+            if false { break }
+        }
+        remote.stop()
+        0
+    }
+}

@@ -1,0 +1,11 @@
+/// A program that listens for the iPhone remote.
+Package {
+    name: "remote.main"
+    version: "2.8.1"
+    entry: "remote.main.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
+    deps: [
+        Dep { name: "remote", caps: [.Fs, .Process, .Random], allow_ffi: true }
+    ]
+    ffi: Ffi {}
+}

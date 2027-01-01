@@ -1,0 +1,110 @@
+/// The Mac itself, for a running `etad`: its cards, its files, its log and the time.
+namespace etad.mac
+
+pub shareable extern service Clock {
+    fn ticks() -> u64 = "mach_absolute_time"
+    fn wait_until(t: u64) -> i32 = "mach_wait_until"
+    fn timebase(mut tb: Timebase) -> i32 = "mach_timebase_info"
+    fn hostname(@ptr mut name: [u8], n: u64) -> i32 = "gethostname"
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Timebase { pub numer: u32 = 0, pub denom: u32 = 0 }
+
+pub fn now_ticks() -> u64 needs { Clock } { Clock.ticks() }
+
+pub fn now_ns() -> u64 needs { Clock } {
+    let tb = Timebase {}
+    let _ = Clock.timebase(mut tb)
+    let d = std.num.max(tb.denom, 1).to_u64()
+    Clock.ticks().wrapping_mul(tb.numer.to_u64()) / d
+}
+
+pub fn ticks_of_ns(ns: u64) -> u64 needs { Clock } {
+    let tb = Timebase {}
+    let _ = Clock.timebase(mut tb)
+    let n = std.num.max(tb.numer, 1).to_u64()
+    ns.wrapping_mul(tb.denom.to_u64()) / n
+}
+
+/// What the control thread and the sender share of the Mac.
+pub struct Desk {
+    pub nics: Vec<Nic>
+    pub dir: str
+}
+
+pub fn Desk.open(dir: str, log: Log) -> Desk needs { Kernel, Names, Files } {
+    let nics: Vec<Nic> = []
+    for c in cards() {
+        if Nic.open(c, log) is .Some(n) {
+            let _ = try std.os.fcntl_nonblocking(n.raw, true)
+            nics.push(n)
+        }
+    }
+    Desk { nics, dir: dir.clone() }
+}
+
+pub fn ports_of(d: Desk) -> Vec<etad.Port> {
+    let out: Vec<etad.Port> = []
+    for i in 0..d.nics.len() {
+        out.push(.{ name: d.nics[i].name.clone(), label: d.nics[i].label.clone(), wifi: d.nics[i].wifi, mtu: d.nics[i].mtu, open: true })
+    }
+    out
+}
+
+pub layer Live(d: view Mutex<Desk>): etad.World needs { Clock, Files, Kernel, Names, std.os.Libc } {
+    fn say(line: str) {
+        let text = std.bytes.of_str("${stamp()} $line\n")
+        let to = std.os.from_raw(2)
+        let _ = (try std.sys.Fs.write_all(to, text)).is_ok()
+        let _ = std.os.into_raw(move to)
+    }
+    fn hear(on: u64, only: Option<[u8; 6]>) {
+        d.with { mut t =>
+            if on < t.nics.len() { let _ = t.nics[on].hear(only) }
+        }
+    }
+    fn link(name: str) -> etad.Link { link(name) }
+    fn cards() -> Vec<etad.Card> { cards() }
+    fn announced() -> Vec<etad.Announced> { [] }
+    fn computer() -> str {
+        let b: [u8; 64] = [0; 64]
+        if Clock.hostname(mut b, 64) != 0 { return "" }
+        etad.name_of(b, 64)
+    }
+    fn why(errno: i32) -> str { why(errno) }
+    fn load(name: str) -> Vec<u8> {
+        d.with { t => (try std.sys.Fs.read("${t.dir}/$name")).ok() ?? [] }
+    }
+    fn save(name: str, b: [u8]) -> bool {
+        d.with { t => (try eta.disk.save("${t.dir}/$name", b)).is_ok() }
+    }
+    fn remove(name: str) -> bool {
+        d.with { t => (try std.sys.Fs.remove("${t.dir}/$name")).is_ok() || true }
+    }
+}
+
+pub layer WireLive(d: view Mutex<Desk>): etad.Wire needs { Clock, Kernel, std.os.Libc } {
+    fn send(on: u64, to: [u8; 6], b: [u8]) -> i32 {
+        d.with { t =>
+            if on >= t.nics.len() { return 6 }
+            t.nics[on].send(to, b, now_ns())
+        }
+    }
+}
+
+/// Drain every card into the control state.
+pub fn Desk.drain(d: Desk, mut c: etad.Control, w: etad.Board, now: u64) needs { etad.Mac, Kernel, std.os.Libc } {
+    let packet: [u8; 2048] = [0; 2048]
+    for i in 0..d.nics.len() {
+        let inbox = Inbox.new()
+        loop {
+            match inbox.next(d.nics[i], mut packet) {
+                .Packet(n, from) => c.packet(w, i, packet[..n], from, now)
+                .Nothing => break
+                .Lost(_) => break
+            }
+        }
+    }
+}

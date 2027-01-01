@@ -1,7 +1,6 @@
 # PAUSED (the user paused all of 2.B)
 - Slices 1 to 7 are done. No mistake is planted anywhere, nothing of mine runs. The last full run of `oracle.etad`: 23 passed, 0 failed; `etad/play_tests.blood`: 12 passed.
-- Slice 8 is half-written: `etad/mac/net.blood` (BPF, UDP, interfaces: transport_bpf.c) and `etad/mac/log.blood` (etad_log.h). `blood check etad/mac` is ok; they have NO tests yet,
-  were never run, and nothing uses them. `etad/mac` is in workspace.blood. No C file: `@c_symbol` in an extern service gives the address of a `@c_fn` (tried: it compiles for the Mac).
+- Slice 8: `etad/mac` opens BPF, and `etad/main` is the program. On this Mac it started, opened en0 and en4, and ran Normal. DNS-SD, AudioToolbox, the status socket, dropping to `_eta`, and XPC attach from the driver are still missing.
 - Next: tests for those two (filter, frames, UDP addresses, cutting the log), then DNS-SD (DNSServiceRefSockFD and ProcessResult, so no blocks), the sender's thread (mach_wait_until,
   time-constraint policy), the status socket on a thread of its own, AudioToolbox (`Codec`), the layers World/Wire/Stage over one Shared state, the control loop
   (std.sys.Poll, tick after `Control.period()`), etad_main.c's start, `etad/main`; last XPC on `etad.xpc` (needs are below).

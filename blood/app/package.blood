@@ -4,8 +4,10 @@ Package {
     name: "app"
     version: "2.8.1"
     caps: [.Fs, .Process]
+    test_caps: [.Env]
     deps: [
         Dep { name: "player", caps: [.Fs, .Process] }
+        Dep { name: "library", caps: [.Fs] }
         Dep { name: "motion", source: .Blood }
         Dep { name: "time", source: .Blood, caps: [.Fs] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

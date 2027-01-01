@@ -8,10 +8,6 @@ pub const FADE_MS: u32 = 5
 /// Packets in a cycle.
 priv const PACKETS_MAX: u64 = 255
 
-pub service Wire {
-    /// 0, or an errno. The interface by its place in the list; [[NOWHERE]]: there is none.
-    fn send(on: u64, to: [u8; 6], b: [u8]) -> i32
-}
 
 pub struct Sender {
     /// The stream as last read, and which change that was.

@@ -1,0 +1,18 @@
+/// The Mac listens for the phone. Off until it is switched on. TLS is the Mac's, with the remote's pre-shared key.
+namespace remote
+
+@target(os: "macos")
+pub shareable extern service Wire {
+    fn start(@ptr key: [u8]) -> i32 = "eta_remote_listen"
+    fn port() -> i32 = "eta_remote_port"
+    fn stop() = "eta_remote_stop"
+}
+
+/// Starts the TLS listener. The descriptor that comes back is the read end of the phone's lines, each after a 4-byte length.
+pub fn listen(key: [u8; 32]) -> i32 needs { Wire } {
+    if std.os.target() is .MacOs { Wire.start(key) } else { -1 }
+}
+
+pub fn listening_port() -> i32 needs { Wire } { if std.os.target() is .MacOs { Wire.port() } else { 0 } }
+
+pub fn stop() needs { Wire } { if std.os.target() is .MacOs { Wire.stop() } }

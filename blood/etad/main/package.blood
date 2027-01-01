@@ -1,0 +1,19 @@
+/// The Mac's sender service.
+Package {
+    name: "etad.main"
+    version: "2.8.1"
+    entry: "etad.main.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "eta" }
+        Dep { name: "eta.disk", caps: [.Fs, .Random] }
+        Dep { name: "etad", caps: [.Fs, .Stdio, .Random, .Env, .Scheduler], allow_ffi: true }
+        Dep { name: "etad.shm", allow_ffi: true }
+        Dep { name: "etad.mac", caps: [.Fs, .Stdio, .Random, .Env, .Scheduler, .Clock, .Net, .Process], allow_ffi: true }
+        Dep { name: "etad.xpc", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["getuid", "geteuid", "setuid", "setgid", "getpwnam"]
+        links: [Link { target: "macos" }]
+    }
+}

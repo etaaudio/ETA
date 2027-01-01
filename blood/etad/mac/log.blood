@@ -18,6 +18,8 @@ pub struct Log {
 /// `path`: of the file behind `fd`; `.None`: that is a terminal or a pipe, and never cut.
 pub fn Log.new(fd: i32, path: Option<str>) -> Log { Log { fd, path: path.clone(), turn: Mutex.new(0) } }
 
+pub fn Log.end(move l: Log) { let Log { turn, .. } = move l; let _ = Mutex.into_inner(move turn) }
+
 /// One line, in one write. A full disk is no reason to stop.
 pub fn Log.say(l: Log, line: str) needs { Files } {
     l.turn.with { mut n =>

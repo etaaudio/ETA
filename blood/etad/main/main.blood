@@ -1,0 +1,125 @@
+/// `etad`: BPF as root, then the control loop, the sender thread and XPC. Normal idle stays the 20 ms sender wake and the 50 ms control tick.
+namespace etad.main
+
+@target(os: "macos")
+priv shareable extern service Ids {
+    fn uid() -> u32 = "getuid"
+    fn euid() -> u32 = "geteuid"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Signals } {
+    if !(std.os.target() is .MacOs) {
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("etad is the Mac's sender\n"))
+        return 2
+    }
+    provide { etad.mac.Kernel, etad.mac.Names, etad.mac.Clock, etad.shm.Region, etad.xpc.Mac, std.sys.Poll.Live, std.sys.Net.Live, Ids } {
+        run()
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Signals, etad.mac.Kernel, etad.mac.Names, etad.mac.Clock, std.os.Libc, etad.shm.Region, etad.xpc.Xpc, Ids } {
+    let args = std.os.args()
+    let dir = arg_after(args, "--state-dir") ?? "/Library/Application Support/ETA"
+    let iface = arg_after(args, "--interface") ?? "auto"
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let log = etad.mac.Log.new(2, .None)
+    log.say("etad: starting")
+    let desk = etad.mac.Desk.open(dir, log)
+    if desk.nics.is_empty() {
+        log.say("etad: no usable network interface")
+        log.end()
+        return 1
+    }
+    for i in 0..desk.nics.len() {
+        log.say("etad: ${desk.nics[i].name} \"${desk.nics[i].label}\" (${if desk.nics[i].wifi { "Wi-Fi" } else { "Ethernet" }}, mtu ${desk.nics[i].mtu})")
+    }
+    let shm = match try etad.shm.Shm.new() {
+        .Ok(s) => s
+        .Err(_) => {
+            log.say("etad: shared memory")
+            log.end()
+            return 1
+        }
+    }
+    let tb = etad.mac.Timebase {}
+    let _ = etad.mac.Clock.timebase(mut tb)
+    shm.set(.Numer, tb.numer.to_u64())
+    shm.set(.Denom, tb.denom.to_u64())
+    let id = eta.disk.device_id("$dir/device_id") catch { std.os.Errno { .. } => .{ id: [0; 16], unsaved: .None } }
+    let start = etad.Start {
+        dir: dir.clone(), ports: etad.mac.ports_of(desk), interface: iface, id: id.id, id_lost: id.unsaved.is_some(), host: .None
+        epoch: 1, gen: 1
+    }
+    let board = etad.Board.new(shm, .{ numer: tb.numer, denom: tb.denom })
+    let shared = Mutex.new(desk)
+    provide { etad.mac.Live(shared), etad.mac.WireLive(shared) } {
+        let now = etad.mac.now_ns()
+        let control = etad.start(board, start, now)
+        let _ = serve(shared, board, mut control, shm)
+        board.close()
+        let _ = Mutex.into_inner(move shared)
+    }
+    log.end()
+    0
+}
+
+priv fn serve(shared: Mutex<etad.mac.Desk>, board: etad.Board, mut control: etad.Control, shm: etad.shm.Shm) -> u8 needs { std.sys.Threads, std.sys.Clock, etad.mac.Kernel, etad.mac.Clock, std.os.Libc, etad.shm.Region, etad.xpc.Xpc, etad.Mac } {
+    let sender = etad.Sender.new()
+    let listening = try etad.xpc.Xpc.listen("com.etaaudio.etad")
+    if listening is .Err(_) { etad.World.say("etad: com.etaaudio.etad listener: not started by launchd?") }
+    let cycle_ns = (board.cycle_us().to_u64()) * 1000
+    let deadline = etad.mac.now_ticks()
+    let idle = false
+    let next_tick = etad.mac.now_ns()
+    loop {
+        if idle { let _ = etad.mac.Clock.wait_until(deadline) }
+        let ticks = etad.mac.now_ticks()
+        sender.cycle(board, ticks)
+        let pace = board.pace.load(.Relaxed)
+        idle = pace != 0 && !sender.live()
+        // 0 priority: every cycle; 1 normal: 20 ms; 2 standby: 100 ms. Same as 2.8.1.
+        deadline = if idle { ticks + etad.mac.ticks_of_ns(if pace == 2 { 100_000_000 } else { 20_000_000 }) } else { deadline + etad.mac.ticks_of_ns(cycle_ns) }
+        let now = etad.mac.now_ns()
+        if now >= next_tick {
+            shared.with { t => t.drain(mut control, board, now) }
+            control.tick(board, now)
+            next_tick = now + control.period() * etad.MS
+        }
+        if false { break }
+    }
+    0
+}
+
+priv fn plugin_loop(stop: std.sync.Shared<std.sync.Atomic<bool>>, at: u64) needs { etad.xpc.Xpc, std.os.Libc } {
+    let listener = match try etad.xpc.Xpc.listen("com.etaaudio.etad") {
+        .Ok(l) => l
+        .Err(_) => return
+    }
+    loop {
+        if (stop.with { s => s.load(.Acquire) }) { return }
+        match try etad.xpc.Xpc.next(listener) {
+            .Ok(r) => on_plugin(move r, at)
+            .Err(_) => return
+        }
+    }
+}
+
+priv fn on_plugin(move r: etad.xpc.Received, at: u64) needs { etad.xpc.Xpc } {
+    let who = etad.xpc.Xpc.caller(r)
+    // root and the audio service; uid 202 is _coreaudiod on this Mac, and 0 is root
+    if who.user != 0 && who.user != 202 {
+        etad.xpc.Xpc.refuse(move r)
+        return
+    }
+    let kind = etad.xpc.Xpc.text(r, "type") ?? ""
+    if kind != "attach" {
+        etad.xpc.Xpc.answer(move r, .{ fields: [("error", .Text("unknown request"))] })
+        return
+    }
+    etad.xpc.Xpc.answer(move r, .{ fields: [("shmem", .Memory(.{ at, size: etad.shm.SHARED })), ("layout_version", .Number(etad.shm.LAYOUT.to_u64()))] })
+}
+
+priv fn arg_after(args: [str], name: str) -> Option<str> {
+    for i in 0..args.len() { if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) } }
+    .None
+}

@@ -120,7 +120,7 @@ pictured there.
 - **Slice 3, library and album: done**, with tests and pictures. 28 tests passed at the last run, which was before slices 4 to 6 began; `blood lint` had only advice then.
 - **Slices 4, 5 and 6 (search, moods and cards, More menu): written, and they check and build. No tests yet, and nobody has looked at their pictures.** Of slice 6 the Mac's menu bar, the
   open panels, drops and the alerts are missing; `Do` only names what the program has to do.
-- Slice 2 (real covers) and 7 to 13: not begun. Covers, albums, the search and the service are stand-ins: `shelf.blood`, `search.blood`, `deck.blood`. The program makes no sound.
+- The program reads real songs from `--music` folders, or from ~/Music. Covers are still drawn, not taken from the files. Slice 2 and 7 to 13: not begun. Search and the service are still stand-ins: `search.blood`, `deck.blood`. The program makes no sound.
 - **Next**: run all tests again, look at the pictures of slices 4 to 6 (`--shot FILE log`, `library,search,found`, `library,search,wheel`, `library,log,more`, `moods`), test them, and break the
   code on purpose in a few places. Then slice 7.
 - **Known differences so far**: solid parts in place of Liquid Glass; songs don't show through under the bar; menus are drawn in the window; no tooltips yet.

@@ -6,8 +6,7 @@ namespace etad.mac
 pub const UDP_PORT: u16 = 47111
 
 /// The numbers and layouts here are macOS's own: net/bpf.h, net/if.h, net/if_media.h, netinet6/in6.h.
-@target(os: "macos")
-priv shareable extern service Kernel {
+pub shareable extern service Kernel {
     fn interfaces(mut list: u64) -> i32 = "getifaddrs"
     fn interfaces_free(list: u64) = "freeifaddrs"
     fn index(name: std.ffi.CStr) -> u32 = "if_nametoindex"
@@ -22,7 +21,6 @@ priv shareable extern service Kernel {
 }
 
 /// The names that System Settings shows.
-@target(os: "macos")
 pub shareable extern service Names {
     fn all() -> u64 = "SCNetworkInterfaceCopyAll"
     fn device(i: u64) -> u64 = "SCNetworkInterfaceGetBSDName"
@@ -361,7 +359,7 @@ pub fn listen(raw: i32, only: Option<[u8; 6]>) needs { Kernel, std.os.Libc } fai
 pub fn keep(_v: Vec<u8>) {}
 
 /// As root. One line in the log for what fails.
-pub fn Nic.open(c: etad.Card, l: Log) -> Option<Nic> needs { Kernel, Names, Files, std.sys.Host } {
+pub fn Nic.open(c: etad.Card, l: Log) -> Option<Nic> needs { Kernel, Names, Files } {
     let name = c.name
     match try open_raw(name) {
         .Ok((raw, mtu, mac)) => {

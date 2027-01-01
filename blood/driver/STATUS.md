@@ -35,7 +35,7 @@ The traps that are still in the real-time code are listed in reach.py with why t
 ## What comes next
 
 - Needs a Mac: real XPC from the loaded driver to a Blood `etad`, unloading, sound.
-- Bundle: `Info.plist` (minimum 15.0, Blood's default floor) and `bundle.sh`. The executable is still a dylib, not `-bundle`.
+- Bundle: `Info.plist` (minimum 15.0, Blood's default floor) and `bundle.sh`. The executable is Blood's dylib named ETA; Core Audio loads it. Sound through it still needs etad's XPC attach.
 - `etad.shm` could read the offer itself (`offered` in watch.blood) and add addresses with `wrapping_add`; then reach.py needs fewer exceptions.
 - `blood build` in the whole workspace fails, because the unfinished `oracle/etad` doesn't load; library.sh builds in a workspace of its own.
 - Run the planted mistakes again after the split. README.md doesn't mention the driver yet.

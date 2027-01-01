@@ -1,7 +1,7 @@
 /// `eta-player` shows the window. `eta-player --shot FILE [WORDS]` draws it once without a screen and writes it to FILE as a PNG. WORDS say
 /// what it shows, divided by commas: "light", "empty", "stopped", "noart", "small", "log", "more" ...
 ///
-/// Until `etad` and `library` are here it plays made-up songs without a sound ([[app.Deck]]).
+/// Songs come from the folders named after `--music`, or from ~/Music. Made-up songs stay for `--shot` without a folder, and when those folders are empty.
 namespace app.main
 
 priv struct Program {
@@ -49,8 +49,9 @@ pub fn picture(hue: Option<f64>, side: u64, seed: u64) -> Vec<u8> {
     out
 }
 
-pub fn Program.new(words: [str], at: f64) -> Program {
-    let shelf = if has(words, "empty") { app.Shelf.new([], []) } else { app.Shelf.new(app.made_up(60), ["/Music"]) }
+pub fn Program.new(words: [str], at: f64) -> Program { Program.with_shelf(words, at, if has(words, "empty") { app.Shelf.new([], []) } else { app.Shelf.new(app.made_up(60), ["/Music"]) }) }
+
+pub fn Program.with_shelf(words: [str], at: f64, move shelf: app.Shelf) -> Program {
     let p = player.Player.new({ _k => .None }, move std.rand.seeded(7))
     p.watched = true
     let w = app.Window.new(move p, move shelf, time.TimeZone.utc(), at, { _s => .None })
@@ -114,6 +115,23 @@ pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) n
 }
 
 pub fn has(words: [str], one: str) -> bool { words.any({ w => w == one }) }
+
+/// `--music DIR` as many times as given; else ~/Music if it is there.
+priv fn music_folders(args: [str]) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--music" && i + 1 < args.len() { out.push(args[i + 1].clone()); i += 1 }
+        i += 1
+    }
+    if out.is_empty() {
+        if std.sys.Env.var("HOME") is .Some(home) {
+            let music = std.path.join(home, "Music")
+            if (try std.sys.Fs.exists(music)).ok() ?? false { out.push(music) }
+        }
+    }
+    out
+}
 
 /// Makes the pictures that the row needs, at most so many of those that stay. True: there are new ones to show.
 pub fn Program.prepare(mut p: Program, mut sh: ui.Window, most: u64) -> bool needs { ui.WindowHost } {
@@ -180,11 +198,16 @@ pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs } {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs } {
     let args = std.os.args()
     let shot = args.len() >= 2 && args[0] == "--shot"
     let words = if shot && args.len() > 2 { args[2].split(",") } else { [] }
-    let p = Program.new(words, if shot { 1_800_000_000.0 } else { now() })
+    let at = if shot { 1_800_000_000.0 } else { now() }
+    let p = if has(words, "empty") { Program.new(words, at) } else {
+        let folders = music_folders(args)
+        let real = if folders.len() > 0 { app.Shelf.of_folders(folders) } else { app.Shelf.new([], []) }
+        if real.albums.len() > 0 { Program.with_shelf(words, at, move real) } else { Program.new(words, at) }
+    }
     provide { ui.WindowHost, std.sys.MemFs } {
         let r = if shot { ui.app.Runner.open_headless<ui.app.Main, app.Msg>() } else { ui.app.Runner.open<ui.app.Main, app.Msg>() }
         defer r.close()
