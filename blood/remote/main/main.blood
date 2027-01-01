@@ -1,6 +1,46 @@
 /// Listens for the phone. Prints the pair code. Off unless `--on` is given, as 2.8.1 stays hidden until `iphoneRemote`.
 namespace remote.main
 
+/// A stand-in player so a press moves the snapshot this process sends.
+priv struct Play {
+    playing: bool
+    title: str
+    artist: str
+    at: f64
+    of: f64
+    seen: f64
+}
+
+priv fn Play.new() -> Play { .{ playing: false, title: "ETA", artist: "", at: 0.0, of: 180.0, seen: 0.0 } }
+
+priv fn Play.tick(mut p: Play, now: f64) {
+    if p.playing && p.seen > 0.0 { p.at += now - p.seen }
+    if p.of > 0.0 && p.at > p.of { p.at = p.of; p.playing = false }
+    p.seen = now
+}
+
+priv fn Play.apply(mut p: Play, move act: remote.serve.Act, now: f64) {
+    p.tick(now)
+    match move act {
+        .Play(_) => p.playing = true
+        .Pause(_) => p.playing = false
+        .Stop => { p.playing = false; p.at = 0.0 }
+        .Next(_) => { p.at = 0.0; p.playing = true }
+        .Previous(_) => { p.at = 0.0 }
+        .Seek { at, .. } => p.at = at
+        _ => {}
+    }
+}
+
+priv fn fill(mut desk: remote.serve.Desk, p: Play) {
+    desk.now.files.playing = p.playing
+    desk.now.files.title = p.title.clone()
+    desk.now.files.artist = p.artist.clone()
+    desk.now.files.at = p.at
+    desk.now.files.of = p.of
+    desk.now.stop = .Some(p.playing || p.at > 0.0)
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Random, std.sys.Clock } {
     let args = std.os.args()
     if !args.any({ a => a == "--on" }) {
@@ -10,14 +50,21 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Random, std.sys.
     provide { remote.Wire, remote.shelf.Squeeze.Live } {
         let key: [u8; 32] = remote.link.new_key() catch { std.os.Errno { .. } => [0; 32] }
         if remote.listen(key) < 0 { return 1 }
+        let port = remote.wait_port()
+        if port <= 0 { remote.stop(); return 1 }
+        remote.bell(true, key)
         let desk = remote.serve.Desk.new(key, std.os.target() is .MacOs)
         desk.now.removes = .Some(false)
         desk.now.stop = .Some(false)
         desk.now.outputs = .Some([.{ id: "eta", name: "ETA output", on: true }])
-        let port = remote.listening_port()
+        let play = Play.new()
+        fill(mut desk, play)
         let line = "pair ${remote.link.code(key)} port $port\n"
         let _ = try std.sys.Stdio.write_out(std.bytes.of_str(line))
         loop {
+            let now = std.time.wall_ns().to_f64() / 1.0e9
+            play.tick(now)
+            fill(mut desk, play)
             let id = remote.fresh()
             if id != 0 {
                 desk.phone(id)
@@ -26,18 +73,18 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Random, std.sys.
             if remote.take_line() is .Some((who, got)) {
                 if got is .Some(bytes) {
                     desk.phone(who)
-                    let _ = desk.take(who, bytes)
-                    if desk.now.trouble is .Some(why) {
-                        let n = remote.News.new()
-                        n.said = .Some(why.clone())
-                        n.now = .Some(desk.now.clone())
-                        remote.tell(who, remote.News.line(n))
-                    }
+                    play.apply(desk.take(who, bytes), now)
+                    fill(mut desk, play)
+                    let n = remote.News.new()
+                    n.now = .Some(desk.now.clone())
+                    if desk.now.trouble is .Some(why) { n.said = .Some(why.clone()) }
+                    remote.tell(who, remote.News.line(n))
                 } else { desk.gone(who) }
             }
             std.time.sleep(std.time.millis(50))
             if false { break }
         }
+        remote.bell(false, key)
         remote.stop()
         0
     }

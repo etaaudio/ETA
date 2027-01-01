@@ -1,6 +1,8 @@
 /* TLS listener with the remote's pre-shared key, as 2.8.1's RemoteLink.swift. SPDX-License-Identifier: MIT
  * Network.framework is C here because Blood has no audited TLS 1.2 PSK. */
 #include <Network/Network.h>
+#include <CoreAudio/CoreAudio.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <compression.h>
 #include <dispatch/dispatch.h>
 #include <stdint.h>
@@ -192,7 +194,9 @@ int eta_remote_listen(const uint8_t *key, const char *name)
         nw_listener_set_advertise_descriptor(listener, ad);
     }
     nw_listener_start(listener);
-    return 0;
+    /* Network.framework assigns the port on its own queue. Wait so the caller can print it. */
+    for (int i = 0; i < 200 && bound_port == 0; i++) usleep(10000);
+    return bound_port ? 0 : -1;
 }
 
 int eta_remote_port(void)
@@ -309,4 +313,23 @@ int eta_remote_plain(int port, const char *line)
 {
     (void)port; (void)line;
     return -1;
+}
+
+void eta_remote_to_eta(void)
+{
+    AudioObjectPropertyAddress translate = {
+        kAudioHardwarePropertyTranslateUIDToDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    CFStringRef uid = CFSTR("com.etaaudio.device");
+    AudioObjectID device = 0;
+    UInt32 n = sizeof device;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &translate, sizeof uid, &uid, &n, &device) != noErr || device == 0) return;
+    AudioObjectPropertyAddress out = {
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    AudioObjectSetPropertyData(kAudioObjectSystemObject, &out, 0, NULL, sizeof device, &device);
 }

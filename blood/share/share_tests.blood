@@ -168,6 +168,15 @@ test "holder pick prefers a server; another subnet is absent" {
     assert on_lan("10.0.0.8", ["10.0.0.2"]) && !on_lan("10.0.1.8", ["10.0.0.2"]) && on_lan("127.0.0.1", [])
 }
 
+test "a local holder answers without a TCP round trip" {
+    provide { std.sys.MemFs } {
+        let c = Client.open("/home", "dev", 1, .None)
+        let h = Holder.open("/home", "dev", false, 1)
+        assert c.push_here(mut h)
+        assert !c.outage
+    }
+}
+
 test "older lines without a device still read" {
     let line = r#"{"key":"k","title":"t","artist":"A","album":"B","start":"2026-12-01T20:15:30Z","seconds":61}"#
     let l = player.log.parse(std.bytes.of_str(line), false, "", "dev")

@@ -102,7 +102,7 @@ pub fn Program.count(mut p: Program) {
 
 priv const LOG: str = "/tmp/eta-listening.jsonl"
 
-pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Random, etad.xpc.Xpc, remote.Wire, remote.shelf.Squeeze, std.sys.Net, std.sys.Unix, etad.mac.Sock, std.os.Libc } {
+pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, etad.xpc.Xpc, remote.Wire, remote.shelf.Squeeze, std.sys.Net, std.sys.Unix, etad.mac.Sock, std.os.Libc } {
     if m is .ForgetPhones { forget_phones(mut p) }
     app.on(mut p.w, move m, mut cmds)
     p.deck.serve(mut p.w)
@@ -257,7 +257,7 @@ pub fn Program.prepare(mut p: Program, mut sh: ui.Window, most: u64) -> bool nee
 }
 
 /// What the picture is to show, one step after the other.
-pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Random, etad.xpc.Xpc, remote.Wire, remote.shelf.Squeeze, std.sys.Net, std.sys.Unix, etad.mac.Sock, std.os.Libc } {
+pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, etad.xpc.Xpc, remote.Wire, remote.shelf.Squeeze, std.sys.Net, std.sys.Unix, etad.mac.Sock, std.os.Libc } {
     if has(words, "log") {
         let _ = try std.sys.Fs.write(LOG, std.bytes.of_str(made_up_log(p.w.shelf, p.w.now)))
         p.w.log = .Some(player.log.open(LOG, has(words, "nolog")))
@@ -300,7 +300,7 @@ pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs, std.sys.E
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.os.Libc } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Process, std.os.Libc } {
     let args = std.os.args()
     let shot = args.len() >= 2 && args[0] == "--shot"
     let words = if shot && args.len() > 2 { args[2].split(",") } else { [] }
@@ -334,11 +334,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Rand
         p.live = true
         p.open_session()
         start_share(mut p)
+        remote_follow(mut p)
         while r.next(mut p, shell, paint, { mut p, move m, mut c =>
             let t = std.sys.Clock.now()
             let m = if m is .Tick(_) { app.Msg.Tick(now()) } else if m is .Browse(.Frame(_)) { app.Msg.Browse(.Frame(if p.frame == 0 { 0.008 } else { (t - p.frame).to_f64() / 1.0e9 })) } else { move m }
             p.on(move m, mut c)
             p.serve_session()
+            remote_follow(mut p)
             p.frame = if !p.w.moves() { 0 } else { t }
         }) {
             let new = false
@@ -432,7 +434,13 @@ priv fn share_tick(mut p: Program) needs { std.sys.Fs, std.sys.Net, std.os.Libc 
             // session owner, or this player alone, holds the files
             c.holder = .Some(share.Seen { id: c.device.clone(), host: "127.0.0.1", port: share.PORT, server: false })
         }
-        if c.holder.is_some() { let _ = c.push() } else { c.away() }
+        if p.holder.is_some() {
+            let holder = std.mem.take(mut p.holder)
+            if move holder is .Some(h) {
+                let _ = c.push_here(mut h)
+                p.holder = .Some(h)
+            }
+        } else if c.holder.is_some() { let _ = c.push() } else { c.away() }
         p.w.outage = c.outage
         // rows on screen are replaced only by the merged list, never cleared first
         if !c.outage { p.w.player.list = c.list.clone() }
@@ -520,7 +528,7 @@ priv fn save_key(key: [u8; 32]) needs { std.sys.Env, std.sys.Fs } {
     let _ = try std.sys.write_text(path, std.enc.hex_str(key))
 }
 
-priv fn forget_phones(mut p: Program) needs { std.sys.Env, std.sys.Fs, std.sys.Random, remote.Wire, remote.shelf.Squeeze } {
+priv fn forget_phones(mut p: Program) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock, remote.Wire, remote.shelf.Squeeze } {
     remote.stop()
     remote.bell(false, p.remote_key)
     p.remote_up = false
@@ -530,7 +538,7 @@ priv fn forget_phones(mut p: Program) needs { std.sys.Env, std.sys.Fs, std.sys.R
     if p.w.remote { remote_follow(mut p) }
 }
 
-priv fn snapshot(mut p: Program) {
+priv fn snapshot(mut p: Program) needs { std.sys.Process } {
     let n = remote.Now.new()
     n.removes = .Some(false)
     n.stop = .Some(p.w.player.busy())
@@ -569,6 +577,7 @@ priv fn snapshot(mut p: Program) {
     n.outputs = .Some(outs)
     n.receivers = []
     if p.w.player.here is .Some(_) { n.volume = .Some(.{ at: 100.0, fixed: false }) }
+    if remote.music.allowed() { n.music = remote.music.read() }
     let songs: Vec<remote.Song> = []
     for r in p.w.player.list.rows {
         songs.push(.{ id: "${r.track.id}", title: r.track.title.clone(), artist: r.track.artist.clone(), format: r.track.format.clone(), seconds: r.track.seconds, playable: r.track.playable })
@@ -599,14 +608,14 @@ priv fn library_shelf(p: Program) -> remote.shelf.Shelf {
     .{ songs, looks: Map.new() }
 }
 
-priv fn apply(mut p: Program, move act: remote.serve.Act) {
+priv fn apply(mut p: Program, move act: remote.serve.Act) needs { std.sys.Process, remote.Wire } {
     match move act {
-        .Play(_) => p.w.player.play_pause()
-        .Pause(_) => p.w.player.run("play pause")
+        .Play(source) => if source == .Music { remote.music.press(.Play, .None) } else { p.w.player.play_pause() }
+        .Pause(source) => if source == .Music { remote.music.press(.Pause, .None) } else { p.w.player.run("play pause") }
         .Stop => p.w.player.stop()
-        .Next(_) => p.w.player.run("play next")
-        .Previous(_) => p.w.player.run("play prev")
-        .Seek { at, .. } => p.w.player.run("play seek $at")
+        .Next(source) => if source == .Music { remote.music.press(.Next, .None) } else { p.w.player.run("play next") }
+        .Previous(source) => if source == .Music { remote.music.press(.Previous, .None) } else { p.w.player.run("play prev") }
+        .Seek { source, at } => if source == .Music { remote.music.press(.Seek, .Some(at)) } else { p.w.player.run("play seek $at") }
         .Song(id) => {
             if p.w.player.list.rows.find_index({ r => "${r.track.id}" == id }) is .Some(i) { p.w.player.play(i) }
         }
@@ -658,6 +667,8 @@ priv fn apply(mut p: Program, move act: remote.serve.Act) {
             let line = remote.serve.said(p.desk.now)
             p.desk.refused = .Some(line)
         }
+        .Eta => remote.music.to_eta()
+        .Lists | .List(_) | .Pick { .. } | .Open { .. } => {}
         _ => {}
     }
     p.deck.serve(mut p.w)
@@ -668,10 +679,10 @@ priv fn send_all(p: Program, n: remote.News) needs { remote.Wire } {
     for phone in p.desk.phones.clone() { remote.tell(phone.id, line) }
 }
 
-priv fn remote_follow(mut p: Program) needs { std.sys.Random, std.sys.Env, std.sys.Fs, remote.Wire, remote.shelf.Squeeze } {
+priv fn remote_follow(mut p: Program) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, remote.Wire, remote.shelf.Squeeze } {
     if p.w.remote {
         if !p.remote_up {
-            if remote.listen(p.remote_key) == 0 {
+            if remote.listen(p.remote_key) == 0 && remote.wait_port() > 0 {
                 p.remote_up = true
                 p.w.remote_code = remote.link.code(p.remote_key)
                 remote.bell(true, p.remote_key)

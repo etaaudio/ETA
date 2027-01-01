@@ -15,6 +15,7 @@ pub shareable extern service Wire {
     fn unsqueeze(input: [u8], mut out: [u8]) -> i32 = "eta_remote_unlzfse"
     fn probe(port: i32, @ptr key: [u8], @ptr line: [u8], mut out: [u8]) -> i32 = "eta_remote_probe"
     fn plain(port: i32, @ptr line: [u8]) -> i32 = "eta_remote_plain"
+    fn to_eta() = "eta_remote_to_eta"
 }
 
 priv fn c_str(s: str) -> Vec<u8> {
@@ -31,6 +32,18 @@ pub fn listen(key: [u8; 32]) -> i32 needs { Wire } {
 }
 
 pub fn listening_port() -> i32 needs { Wire } { if (std.os.target() is .MacOs) || (std.os.target() is .Linux) { Wire.port() } else { 0 } }
+
+/// The bound port, or 0 if the listener never became ready.
+pub fn wait_port() -> i32 needs { Wire, std.sys.Clock } {
+    let i: u64 = 0
+    while i < 50 {
+        let p = listening_port()
+        if p > 0 { return p }
+        std.time.sleep(std.time.millis(20))
+        i += 1
+    }
+    listening_port()
+}
 
 pub fn stop() needs { Wire } { if (std.os.target() is .MacOs) || (std.os.target() is .Linux) { Wire.stop() } }
 

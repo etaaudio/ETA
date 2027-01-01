@@ -47,7 +47,7 @@ pub fn press(key: remote.Key, at: Option<f64>) needs { std.sys.Process } {
     }
 }
 
-pub fn to_eta() needs { std.sys.Process } {
+pub fn to_eta() needs { remote.Wire } {
     if !allowed() { return }
-    let _ = osa("do shell script \"echo ETA\"")
+    remote.Wire.to_eta()
 }

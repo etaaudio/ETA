@@ -12,7 +12,7 @@ Package {
                 target: "macos"
                 c_sources: ["listen.c", "bell.m"]
                 c_flags: ["-ObjC", "-fobjc-arc"]
-                frameworks: ["Network", "Security", "Foundation", "CoreBluetooth", "Compression"]
+                frameworks: ["Network", "Security", "Foundation", "CoreBluetooth", "Compression", "CoreAudio"]
             }
             Link {
                 target: "linux"
