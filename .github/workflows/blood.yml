@@ -23,9 +23,9 @@ jobs:
     timeout-minutes: 20
     env: &version
       # blood/workspace.blood names the same version. The installer checks what it downloads; this checks the installer.
-      BLOOD: 0.0.28
-      COMMIT: 78067505cf037a71ba0e5af5deb1f562a22bdca7
-      SUM: 29e42b571c5a519500dd65a94a285d20ade25f9a953f78c935f139309b526251
+      BLOOD: 0.0.30
+      COMMIT: c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
+      SUM: aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive }   # 2.8.1's programs, to play with

@@ -13,7 +13,7 @@ priv fn fatal(code: u8, why: str) -> u8 needs { send.os.Libc } {
 }
 
 /// The whole program; its exit code. In the package send.program is `main`: Blood lets no package that another one uses start as a program.
-pub fn run() -> u8 needs { send.os.Libc, send.os.Files, send.aloop.Alsa, std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Random } {
+pub fn run() -> u8 needs { send.os.Libc, std.os.Libc, send.os.Files, send.aloop.Alsa, std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Random } {
     let args: Vec<str> = []
     for a in std.os.args_bytes() { args.push(send.text.cut(a, a.len() + 1)) }
     let o = send.options.parse(args) catch {
@@ -99,7 +99,7 @@ priv layer Live(dir: str, host: Option<[u8; 16]>, saves: view std.sync.Sink<Save
 }
 
 priv fn with_threads(mut s: send.session.Sender, o: send.options.Options, dir: str, move cable: send.aloop.Cable, move saves: std.sync.Channel<Save>, sink: std.sync.Sink<Save>) -> u8
-    needs { send.session.World, send.aloop.Alsa, send.os.Libc, send.os.Files, std.sys.Threads, std.sys.Env, std.sys.Fs } {
+    needs { send.session.World, send.aloop.Alsa, send.os.Libc, std.os.Libc, send.os.Files, std.sys.Threads, std.sys.Env, std.sys.Fs } {
     s.wifi = send.session.World.is_wifi(s.cfg.iface)
     send.start.settings(dir, mut s, o.cycle_us)
     let stop = std.sync.Shared.new_atomic(false)

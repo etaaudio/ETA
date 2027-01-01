@@ -56,12 +56,8 @@ pub fn Stage.click(mut s: Stage, id: ui.Id) {
 }
 pub fn Stage.passes(mut s: Stage, seconds: f64) { s.tell(.Tick(s.w.now + seconds)) }
 
-/// As [[Stage.says]] has it: `ui` spells what isn't ASCII with question marks there.
-pub fn spoken(s: str) -> str {
-    let b = std.bytes.Bytes.new()
-    for x in std.bytes.of_str(s) { b.push_byte(if x < 0x80 { x } else { '?' }) }
-    b.to_str() ?? ""
-}
+/// As [[Stage.says]] has it: Blood 0.0.30 keeps the text, including what isn't ASCII.
+pub fn spoken(s: str) -> str { s.clone() }
 pub fn Stage.says(s: Stage, id: ui.Id) -> str { s.scene.a11y.speak(id) }
 pub fn Stage.there(s: Stage, id: ui.Id) -> bool { s.scene.rect_of(id).is_some() }
 /// What lies on top of something else or outside its box.

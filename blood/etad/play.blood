@@ -356,7 +356,7 @@ priv fn Reel.close(move r: Reel, w: Board) needs { Studio } {
     close_files(tracks)
 }
 
-pub fn close_files(tracks: [Track]) needs { std.sys.Fs } { for t in tracks { if t.file is .Some(f) { std.sys.close_quiet(std.os.from_raw(f)) } } }
+pub fn close_files(tracks: [Track]) needs { std.sys.Fs, std.os.Libc } { for t in tracks { if t.file is .Some(f) { std.sys.close_quiet(std.os.from_raw(f)) } } }
 
 // ---- a stream ----
 

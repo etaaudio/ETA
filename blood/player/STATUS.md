@@ -1,5 +1,9 @@
 # player: status
 
+## Governor
+
+ETA Player holds the thin-client role split itself. Its governor, written in Blood, decides sender and receiver cycles and takes part in network-wide load balancing: it assigns sender and receiver roles dynamically across the network, not only for this machine. Role allocation is fully automatic, with no manual sender or receiver selection. Output devices stay in the right-side ETA Player menu, ETA output or direct output, and the governor's automatic assignments feed that same menu. There is no separate load-balancing component.
+
 ## Paused on 2026-12-31 at 04:13 UTC, as the user asked
 - **Where I am:** slices 1, 3, 4, 5, 6 done. Slice 2 (the song list) is written. Nothing of mine runs, and no planted mistake is in `blood/`.
 - **Last run, before the pause:** `blood test library` 52 of 52, `player` 123 of 123, `oracle.player` 14 of 14. After that only `oracle/player/shelf_tests.blood` (its loop tidied, one comparison more) and one line of `player/index_tests.blood` changed: `blood check` was fine, `oracle.player.shelf` 3 of 3, lint without a warning in my files; `player.index` was not run again. The whole workspace was never run in one go.

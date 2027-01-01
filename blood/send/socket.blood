@@ -104,7 +104,7 @@ pub linear struct Serve {
 }
 
 /// The thread: one client after the other.
-pub fn serve(move a: Serve) needs { send.os.Libc, send.os.Files, std.sys.Fs } {
+pub fn serve(move a: Serve) needs { send.os.Libc, std.os.Libc, send.os.Files, std.sys.Fs } {
     let line = std.bytes.Bytes.with_capacity(65536)
     // for as long as the program runs
     while a.fd >= 0 {
@@ -132,7 +132,7 @@ pub fn Serve.end(move a: Serve) {
 }
 
 /// Every command, byte for byte as docs/status-socket.md has it.
-pub fn Serve.reply(a: Serve, cmd: str, who: Option<send.player.Who>) -> str needs { send.os.Libc, send.os.Files, std.sys.Fs } {
+pub fn Serve.reply(a: Serve, cmd: str, who: Option<send.player.Who>) -> str needs { send.os.Libc, std.os.Libc, send.os.Files, std.sys.Fs } {
     match cmd {
         "status" => return a.board.with_mutex { b => ready(b.status) }
         "peers" => return a.board.with_mutex { b => ready(b.peers) }
@@ -246,7 +246,7 @@ priv fn ask_receiver(mut r: send.session.Requests, cmd: str) -> Option<str> {
 priv fn after(cmd: str, word: str) -> Option<str> { if cmd.starts_with(word) { .Some(cmd[word.len()..].clone()) } else { .None } }
 
 /// `rx update <file>`, `rx update-check <file>` and `rx switch <system>`.
-priv fn Serve.upgrade(a: Serve, cmd: str, who: Option<send.player.Who>) -> str needs { send.os.Files, std.sys.Fs } {
+priv fn Serve.upgrade(a: Serve, cmd: str, who: Option<send.player.Who>) -> str needs { send.os.Files, std.sys.Fs, std.os.Libc } {
     let (busy, no, to, other, switching) = a.board.with_mutex { b =>
         (b.updating(), b.offer.no.clone(), b.offer.to.clone(), b.offer.other.clone(), b.offer.switching)
     }

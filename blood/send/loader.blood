@@ -24,7 +24,7 @@ priv struct Wish {
 }
 
 /// `path`, opened as `who`: the kernel checks it as theirs.
-priv fn open_as(path: str, who: Option<Who>) -> Result<std.os.Fd, str> needs { send.os.Files } {
+priv fn open_as(path: str, who: Option<Who>) -> Result<std.os.Fd, str> needs { send.os.Files, std.os.Libc } {
     let (known, uid, gid): (i32, u32, u32) = match who { .Some(w) => (1, w.uid, w.gid), .None => (0, 0, 0) }
     let r = provide { std.mem.Arena } {
         let .Ok(name) = try std.ffi.CStr.from_str(path) else { return .Err(NOT_FOUND) }
@@ -55,7 +55,7 @@ priv fn read_all(fd: std.os.Fd, most: u64, quit: () -> bool) -> Result<Vec<u8>, 
 }
 
 /// A file of the client's, for an update.
-pub fn read_file(path: str, who: Option<Who>, most: u64) -> Result<Vec<u8>, str> needs { send.os.Files, std.sys.Fs } {
+pub fn read_file(path: str, who: Option<Who>, most: u64) -> Result<Vec<u8>, str> needs { send.os.Files, std.sys.Fs, std.os.Libc } {
     match open_as(path, who) {
         .Err(why) => .Err(why)
         .Ok(fd) => {
@@ -66,7 +66,7 @@ pub fn read_file(path: str, who: Option<Who>, most: u64) -> Result<Vec<u8>, str>
     }
 }
 
-priv fn load(w: Wish, unwanted: () -> bool) -> Result<Opened, str> needs { send.os.Files, std.sys.Fs, std.sys.Threads } {
+priv fn load(w: Wish, unwanted: () -> bool) -> Result<Opened, str> needs { send.os.Files, std.sys.Fs, std.sys.Threads, std.os.Libc } {
     let fd = match open_as(w.path, w.who) { .Ok(fd) => fd, .Err(why) => return .Err(why) }
     if w.part {
         match move eta.decode.open_part(move fd, .{ room: eta.decode.room() }, unwanted) {
@@ -134,7 +134,7 @@ priv fn Player.loaded(mut p: Player, w: Wish, move r: Result<Opened, str>) {
 }
 
 /// The thread.
-pub fn run(move shared: std.sync.Shared<std.sync.Mutex<Player>>) needs { send.os.Libc, send.os.Files, std.sys.Fs, std.sys.Threads } {
+pub fn run(move shared: std.sync.Shared<std.sync.Mutex<Player>>) needs { send.os.Libc, std.os.Libc, send.os.Files, std.sys.Fs, std.sys.Threads } {
     // the loaders of long files; one can hang in a read from a NAS
     let loading: Vec<std.sys.Thread<()>> = Vec.new_linear<std.sys.Thread<()>>()
     while !shared.with_mutex({ p => p.quit }) {
@@ -146,7 +146,7 @@ pub fn run(move shared: std.sync.Shared<std.sync.Mutex<Player>>) needs { send.os
 }
 
 /// What the main loop is done with goes, and one file is loaded if one is due.
-pub fn round(shared: std.sync.Shared<std.sync.Mutex<Player>>, mut loading: Vec<std.sys.Thread<()>>) needs { send.os.Files, std.sys.Fs, std.sys.Threads } {
+pub fn round(shared: std.sync.Shared<std.sync.Mutex<Player>>, mut loading: Vec<std.sys.Thread<()>>) needs { send.os.Files, std.sys.Fs, std.sys.Threads, std.os.Libc } {
     loop {
         // freed without the lock
         let junk = shared.with_mutex { p => (try p.trash.pop_linear()).ok() }

@@ -1,4 +1,4 @@
 /// The program eta-send; all of it is in the package send.
 namespace send.program
 
-pub fn main() -> u8 needs { std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Random } { provide { send.os.Libc, send.os.Files, send.aloop.Alsa } { send.run() } }
+pub fn main() -> u8 needs { std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Random } { provide { send.os.Libc, std.os.Libc, send.os.Files, send.aloop.Alsa } { send.run() } }

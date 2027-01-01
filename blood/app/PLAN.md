@@ -9,6 +9,7 @@ Lines are estimates, without tests.
 - **One state, one `draw`, one `on`.** `app.Window` holds what the windows show. `on` changes it by a message, `draw` paints it. Neither touches the system.
 - **`player` decides about the music.** `on` calls it. What it leaves to do (`Player.todo`), the program does and answers with a message. Its tests
   already hold 2.8.1's promises about songs on their way, Pause, Next and Stop, so the windows don't repeat them.
+- **The governor is inside ETA Player.** The thin-client role split is not a separate component. The governor, written in Blood, decides sender and receiver cycles and is part of network-wide load balancing: it assigns sender and receiver roles dynamically across the network, including when more than one machine can be the server. Role allocation is fully automatic, with no manual sender or receiver selection. Output devices stay in the right-side menu, ETA output or direct output, and the governor's automatic assignments feed that same menu.
 - **Stand-ins** where a package isn't there yet: `app.Shelf` (albums, songs and a plain search) for `library`, `app.Stations` for `radio`, a made-up status for
   `etad`. The windows see only these small types, so the real packages are put in at one place each.
 - **Drawn by `ui`**: everything inside a window. **AppKit, called from Blood through `objc`**: what belongs to the system, in the package `app.mac`: menu bar,

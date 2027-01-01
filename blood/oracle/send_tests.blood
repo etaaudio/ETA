@@ -1093,7 +1093,7 @@ priv fn put_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoEr
 }
 
 /// Our reply to a line on the status socket. `update`: where the update file is.
-priv fn reply(serve: send.socket.Serve, cmd: str, ifs: [send.net.Interface], update: str) -> str needs { std.sys.Fs, send.os.Libc, send.os.Files } {
+priv fn reply(serve: send.socket.Serve, cmd: str, ifs: [send.net.Interface], update: str) -> str needs { std.sys.Fs, send.os.Libc, std.os.Libc, send.os.Files } {
     if cmd.starts_with("rx update") { return serve.reply(cmd.replace("/update", update), .None) }
     provide { std.sys.MemFs } {
         for i in ifs {
@@ -1158,7 +1158,7 @@ priv fn formats_known(b: [u8]) -> bool {
 /// Both run; what differed first. `me`: DEVICE_ID, epoch, first generation.
 priv fn live(mut r: std.rand.Rng, start: u64, turns: u64, args: [str], move song: Vec<u8>, files: [(str, str)], me: ([u8; 16], u16, u16), steady: bool, mut rx: Vec<Rx>
     , w: std.sync.Shared<std.sync.Mutex<World>>, serve: send.socket.Serve, update: str, mut tally: Tally) -> Option<str>
-    needs { C, send.session.World, send.session.Device, send.session.Player, send.session.Board, std.sys.Fs, send.os.Libc, send.os.Files } fails { eta.proto.Bad } {
+    needs { C, send.session.World, send.session.Device, send.session.Player, send.session.Board, std.sys.Fs, send.os.Libc, std.os.Libc, send.os.Files } fails { eta.proto.Bad } {
     let now = start
     let code: Option<u8> = .None
     let made: Option<send.session.Sender> = .None
@@ -1431,7 +1431,7 @@ priv fn odd_arguments(mut r: std.rand.Rng, rx: [Rx]) -> Vec<str> {
 }
 
 /// One world; what was different, if anything was. `odd`: who starts it types anything.
-priv fn world(seed: u64, turns: u64, odd: bool, update: str, mut tally: Tally) -> Option<str> needs { C, std.sys.Fs, send.os.Libc, send.os.Files } fails { eta.proto.Bad } {
+priv fn world(seed: u64, turns: u64, odd: bool, update: str, mut tally: Tally) -> Option<str> needs { C, std.sys.Fs, send.os.Libc, std.os.Libc, send.os.Files } fails { eta.proto.Bad } {
     let r = std.rand.seeded(seed)
     let now = 1_000_000_000 + (r.next() >> 20)
     let epoch = r.next().to_u16()
@@ -1518,7 +1518,7 @@ test "the whole sender: packets, log, files, status and time as 2.8.1's" {
         defer dir.close_quiet()
         let path = "${dir.path()}/update"
         std.sys.Fs.write(path, update_file("beta-os")?)?
-        provide { C, send.os.Libc, send.os.Files } {
+        provide { C, send.os.Libc, std.os.Libc, send.os.Files } {
             for seed in 0u64..WORLDS {
                 if world(seed, 8_000, false, path, mut t)? is .Some(why) {
                     std.sys.Stdio.eprintln(why)
@@ -1534,7 +1534,7 @@ test "the whole sender: packets, log, files, status and time as 2.8.1's" {
 @target(os: "linux")
 test "any command line: the same options, or the same words about it" {
     let t = Tally { turns: 0, audio: 0, opens: 0, groups: 0, ahead: 0, lines: Map.new(), ended: 0 }
-    provide { std.sys.Host, C, send.os.Libc, send.os.Files } {
+    provide { std.sys.Host, C, send.os.Libc, std.os.Libc, send.os.Files } {
         for seed in 0u64..5000 {
             if world(seed, 3, true, "", mut t)? is .Some(why) {
                 std.sys.Stdio.eprintln(why)
@@ -1705,7 +1705,7 @@ test "the player as player.c: what it plays, whatever is asked, live and ahead" 
     let ahead: u64 = 0
     let ups: u64 = 0
     let dsd: u64 = 0
-    provide { std.sys.Host, std.sys.Threads.Live, P, send.os.Libc, send.os.Files } {
+    provide { std.sys.Host, std.sys.Threads.Live, P, send.os.Libc, std.os.Libc, send.os.Files } {
         let dir = std.test.TempDir.with_prefix("play")?
         defer dir.close_quiet()
         let files = music(dir.path())?

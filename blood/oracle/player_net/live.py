@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory() as d:
     shutil.copytree(here.parent.parent / "web", work / "web")
     (work / "live").mkdir()
     shutil.copy(here / "live.blood", work / "live")
-    (work / "workspace.blood").write_text('Workspace { members: ["web", "live"], toolchain: "0.0.28" }\n')
+    (work / "workspace.blood").write_text('Workspace { members: ["web", "live"], toolchain: "0.0.30" }\n')
     (work / "live/package.blood").write_text('Package { name: "oracle.player_net", caps: [.Clock, .Env, .Process, .Stdio], deps: [Dep { name: "web", caps: [.Clock, .Process] }] }\n')
     subprocess.run(["blood", "build", "oracle.player_net.live.main", "-o", f"{d}/live"], cwd=work, check=True)
     env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}

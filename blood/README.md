@@ -7,6 +7,10 @@ release, its packages or its installers.
 
 **Not for listening yet.** Blood is pre-alpha, and its authors say not to use its cryptography in production.
 
+## Governor
+
+The thin-client role split is built into ETA Player itself. A governor inside ETA Player decides sender and receiver cycles. It is part of a network-wide load balancing system, not only a local thin-client decision: it assigns sender and receiver roles dynamically across the network, including when more than one machine can be the server. Role allocation is fully automatic. There is no manual sender or receiver selection. Output devices stay in the right-side ETA Player menu, ETA output or direct output, and the governor's automatic assignments feed that same menu. The governor is written in Blood. There is no separate load-balancing component.
+
 ## Layout
 
 Each unfinished part has a `STATUS.md` or `PLAN.md`: where it stands and what comes next.
@@ -36,7 +40,7 @@ One folder, without submodules or links:
 
 ## Testing
 
-Blood 0.0.28 and Clang 16 or newer, on Linux or a Mac:
+Blood 0.0.30 and Clang 16 or newer, on Linux or a Mac:
 
 ```sh
 cd blood

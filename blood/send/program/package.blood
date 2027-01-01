@@ -4,4 +4,5 @@ Package {
     entry: "send.program.main"
     caps: [.Scheduler, .Fs, .Env, .Stdio, .Random]
     deps: [Dep { name: "send", caps: [.Scheduler, .Fs, .Env, .Stdio, .Random], allow_ffi: true }]
+    ffi: Ffi {}
 }

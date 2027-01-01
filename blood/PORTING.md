@@ -11,10 +11,10 @@ Blood. **2.8.1 is the specification**: the same behaviour, not a redesign. This 
   them. `rx/` and `send/` show what a finished part looks like.
 - `etad/`, `player/`, `eta/wma/` and `app/`, with their folders in `oracle/`, may be snapshots of unfinished work. Those your task doesn't name are read only.
 
-## Blood 0.0.28
+## Blood 0.0.30
 
 `blood` is on PATH. Read its skill first (`~/.blood/default/share/skill/SKILL.md`, `references/language.md` and `references/traps.md`). `blood guide ffi|perf|testing|style|ui`
-and `blood map --sig 'std.x.*'` work offline. Its source: `git clone --depth 1 --branch v0.0.28 https://github.com/anomalyco/blood`.
+and `blood map --sig 'std.x.*'` work offline. Its source: `git clone --depth 1 --branch v0.0.30 https://github.com/anomalyco/blood`.
 The loop: `blood check`, `blood lint` (must exit 0: advice is fine, warnings aren't), `blood test [package] [-k TEXT]`. All three are clean at the end.
 
 - `let` is always mutable. Parameters are read borrows; write `mut b` at the call too. `x is .Some(v)`, `?`, `??`, `expr catch { E { .. } => { .. } }`.
