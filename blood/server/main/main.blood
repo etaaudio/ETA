@@ -1,0 +1,83 @@
+/// `eta-server` is the headless home server. `--music DIR` as many times as given; else ~/Music if it is there.
+/// `--seconds N` stops after N seconds, for a check. `--id HEX` names this server. `--lan-port` and `--session-port` are for a check.
+namespace server.main
+
+priv fn now() -> f64 needs { std.sys.Clock } { std.time.wall_ns().to_f64() / 1.0e9 }
+
+priv fn folder() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let local = std.sys.Env.var("LOCALAPPDATA") ?? home.clone()
+    let os = if std.os.target() is .MacOs { "macos" } else if std.os.target() is .Windows { "windows" } else { "linux" }
+    if os == "macos" { std.path.join(home, "Library/Application Support/ETA Player") }
+    else if os == "windows" { std.path.join(local, "ETA") }
+    else { std.path.join(home, ".local/share/ETA") }
+}
+
+priv fn music_folders(args: [str]) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--music" && i + 1 < args.len() { out.push(args[i + 1].clone()); i += 1 }
+        i += 1
+    }
+    if out.is_empty() {
+        if std.sys.Env.var("HOME") is .Some(home) {
+            let music = std.path.join(home, "Music")
+            if (try std.sys.Fs.exists(music)).ok() ?? false { out.push(music) }
+        }
+    }
+    out
+}
+
+priv fn flag(args: [str], name: str) -> Option<str> {
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+        i += 1
+    }
+    .None
+}
+
+priv fn device_name(given: Option<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    if given is .Some(id) && !id.is_empty() { return id.clone() }
+    let dir = folder()
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let id = eta.disk.device_id(std.path.join(dir, "server_id")) catch { std.os.Errno { .. } => .{ id: [0; 16], unsaved: .None } }
+    std.enc.hex_str(id.id)
+}
+
+priv fn parse_port(text: Option<str>, fallback: u16) -> u16 {
+    let .Some(s) = text else { return fallback }
+    if (try std.num.parse_u64(s)).ok() is .Some(n) && n > 0 && n <= 65535 { n.to_u16() } else { fallback }
+}
+
+priv fn parse_seconds(text: Option<str>) -> Option<f64> {
+    let .Some(s) = text else { return .None }
+    (try std.num.parse_f64(s)).ok()
+}
+
+pub fn main() -> u8 needs { std.os.Libc } fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let folders = music_folders(args)
+        let id = device_name(flag(args, "--id"))
+        let readable = server.can_read(folders)
+        let node = server.Node.server(id, readable, folders)
+        node.lan_port = parse_port(flag(args, "--lan-port"), node.lan_port)
+        node.session_port = parse_port(flag(args, "--session-port"), node.session_port)
+        node.open()
+        let started = now()
+        let stop_at = parse_seconds(flag(args, "--seconds"))
+        let said = false
+        loop {
+            let t = now()
+            node.tick(t)
+            if !said && node.role(t) is .Owner {
+                std.sys.Stdio.write_out(std.bytes.of_str("eta-server $id owner\n"))?
+                said = true
+            }
+            if stop_at is .Some(limit) && t - started >= limit { return 0 }
+            std.time.sleep(std.time.millis(100))
+        }
+    }
+}

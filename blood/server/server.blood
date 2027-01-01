@@ -1,0 +1,73 @@
+/// The Pi (or any machine without a window) runs this seat. It announces as a dedicated server. Players that hear it become thin clients.
+namespace server
+
+priv const ENDINGS: [str; 10] = [".flac", ".wav", ".aiff", ".aif", ".dsf", ".dff", ".mp3", ".m4a", ".aac", ".wma"]
+
+pub struct Node {
+    pub seat: governor.Seat
+    pub lan: governor.lan.Lan
+    pub live: session.net.Live
+    pub folders: Vec<str>
+    pub lan_port: u16 = governor.lan.PORT
+    pub session_port: u16 = session.net.PORT
+}
+
+pub fn Node.server(id: str, can_read: bool, folders: [str]) -> Node {
+    let me = governor.Peer.server(id, "", session.net.PORT)
+    me.can_read = can_read
+    .{ seat: governor.Seat.new(me), lan: governor.lan.Lan.new(), live: session.net.Live.client(id), folders: folders.to_vec() }
+}
+
+pub fn Node.open(mut n: Node) needs { std.os.Libc, std.sys.Net } {
+    n.lan.port = n.lan_port
+    n.lan.open_on(n.lan_port)
+    n.live.port = n.session_port
+    n.seat.me.port = n.session_port
+}
+
+priv fn music_name(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    ENDINGS.any({ e => n.ends_with(e) })
+}
+
+priv fn walk_music(dir: str, depth: u64) -> bool needs { std.sys.Fs } {
+    if depth > 32 { return false }
+    let .Ok(entries) = try std.sys.Fs.list(dir) else { return false }
+    for e in entries {
+        let name = e.name.clone()
+        if name.is_empty() || name == "." || name == ".." || e.hidden || name.starts_with(".") { continue }
+        let path = std.path.join(dir, name)
+        if e.kind is .Dir { if walk_music(path, depth + 1) { return true } }
+        else if music_name(name) { return true }
+    }
+    false
+}
+
+/// True when any named folder holds a music file the server can read.
+pub fn can_read(folders: [str]) -> bool needs { std.sys.Fs } {
+    for dir in folders { if walk_music(dir, 0) { return true } }
+    false
+}
+
+pub fn Node.refresh_read(mut n: Node) needs { std.sys.Fs } {
+    n.seat.me.can_read = can_read(n.folders)
+}
+
+/// One governor step: hear the LAN, assign the role, hold or follow, announce, then serve the session.
+pub fn Node.tick(mut n: Node, now: f64) needs { std.os.Libc, std.sys.Net } {
+    n.seat.me.seen = now
+    n.lan.hear(n.seat.me.id, now)
+    n.seat.peers = n.lan.peers.clone()
+    n.seat.playing = n.live.owner is .Some(o) && o.snap.transport == .Playing
+    let role = n.seat.role(now)
+    n.seat.note(role, now)
+    match role {
+        .Owner => n.live.hold(n.seat.me.id, now)
+        .Client { host, port, .. } => n.live.follow(host, port)
+        .Waiting => {}
+    }
+    n.lan.announce(n.seat.me, now)
+    n.live.tick(now, [])
+}
+
+pub fn Node.role(n: Node, now: f64) -> governor.Role { n.seat.role(now) }

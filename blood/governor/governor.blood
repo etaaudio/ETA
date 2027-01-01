@@ -1,4 +1,4 @@
-/// The governor inside ETA Player. It assigns sender and receiver roles automatically. Nobody picks a sender or a receiver.
+/// The governor inside ETA Player, and the same seat on a headless server. It assigns sender and receiver roles automatically. Nobody picks a sender or a receiver.
 namespace governor
 
 /// A brief miss does not start a new election. Longer than the receiver's 2 s idle, the same few seconds the session uses.

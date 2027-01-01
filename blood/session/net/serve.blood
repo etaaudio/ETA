@@ -14,6 +14,8 @@ pub struct Live {
     /// Last directory answer for a thin client, and whether that search missed.
     pub radio_found: Option<Vec<session.FoundStation>> = .None
     pub radio_miss: bool = false
+    /// TCP port this owner listens on. Tests may pick another port.
+    pub port: u16 = PORT
 }
 
 /// A thin client with no owner yet. The governor decides whether this process listens or attaches.
@@ -45,7 +47,7 @@ pub fn Live.hold(mut l: Live, id: str, now: f64) needs { std.os.Libc, std.sys.Ne
         l.owner = .Some(o)
     }
     if l.listener >= 0 { return }
-    match try listen(PORT) {
+    match try listen(l.port) {
         .Ok(fd) => {
             let _ = try std.sys.Net.set_nonblocking(fd, true)
             l.listener = std.os.into_raw(move fd)
@@ -78,13 +80,13 @@ pub fn Live.follow(mut l: Live, host: str, port: u16) needs { std.os.Libc, std.s
 
 /// Listen if the port is free; else connect as a client of whoever already owns it.
 pub fn Live.open(mut l: Live) needs { std.os.Libc, std.sys.Net } {
-    match try listen(PORT) {
+    match try listen(l.port) {
         .Ok(fd) => {
             let _ = try std.sys.Net.set_nonblocking(fd, true)
             l.listener = std.os.into_raw(move fd)
         }
         .Err(_) => {
-            match try connect_local(PORT) {
+            match try connect_local(l.port) {
                 .Ok(fd) => {
                     let _ = try std.sys.Net.set_nonblocking(fd, true)
                     l.owner = .None
@@ -184,15 +186,32 @@ priv fn Live.read_owner(mut l: Live, now: f64) needs { std.sys.Net, std.os.Libc 
     if l.link < 0 { return }
     let fd = wrap(l.link)
     let buf = std.bytes.Bytes.new()
-    let n = (try std.sys.Net.recv_upto(fd, mut buf, 8192)).ok() ?? 0
-    let _ = std.os.into_raw(move fd)
-    if n == 0 {
-        shut(l.link)
-        l.link = -1
-        l.view.miss(now)
-        return
+    match try std.sys.Net.recv_upto(fd, mut buf, 8192) {
+        .Ok(0) => {
+            let _ = std.os.into_raw(move fd)
+            shut(l.link)
+            l.link = -1
+            l.view.miss(now)
+            return
+        }
+        .Ok(n) => {
+            let _ = std.os.into_raw(move fd)
+            let .Some(got) = l.lines.take(buf.view_of()[..n]) else { return }
+            l.take_lines(got, now)
+            return
+        }
+        .Err(e) => {
+            let _ = std.os.into_raw(move fd)
+            if e.kind is .WouldBlock { return }
+            shut(l.link)
+            l.link = -1
+            l.view.miss(now)
+            return
+        }
     }
-    let .Some(got) = l.lines.take(buf.view_of()[..n]) else { return }
+}
+
+priv fn Live.take_lines(mut l: Live, got: [Vec<u8>], now: f64) {
     for line in got {
         if session.Line.parse(line) is .Some(msg) {
             if msg.snapshot is .Some(s) { let _ = l.view.take(s, now) }
@@ -204,3 +223,4 @@ priv fn Live.read_owner(mut l: Live, now: f64) needs { std.sys.Net, std.os.Libc 
         }
     }
 }
+
