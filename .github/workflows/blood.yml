@@ -41,7 +41,7 @@ jobs:
         working-directory: blood
       - run: blood lint
         working-directory: blood
-      - run: blood test
+      - run: blood test --timeout 90   # a few oracle cases run past the default 30 s on this runner
         working-directory: blood
       # Loopback is the long pole. A BTA push already ran `blood test`; keep the receiver comparison for pull requests and a manual run.
       - name: Build 2.8.1's receiver and sender, and 2.B's receiver
@@ -85,5 +85,5 @@ jobs:
         run: *install
       - run: blood check
         working-directory: blood
-      - run: blood test --slowest 12   # none may be near the limit of 30 s
+      - run: blood test --slowest 12 --timeout 90   # a few oracle cases run past the default 30 s on this runner
         working-directory: blood

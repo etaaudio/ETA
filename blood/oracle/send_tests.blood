@@ -1411,7 +1411,8 @@ priv fn a_file(mut r: std.rand.Rng) -> Vec<u8> {
 
 /// What somebody could type.
 priv fn odd_arguments(mut r: std.rand.Rng, rx: [Rx]) -> Vec<str> {
-    let numbers = ["250", "48000", "0", "-1", " 500", "+4000", "64", "63", "8960", "8961", "99999999999999999999999", "0x10", "010", "1e3", "2.5", "", "x", "7é"]
+    // 1e9 is large and still fits a uint64 of nanoseconds. A longer digit string makes C's (uint64_t) cast undefined: ARM quits at once, x86 does not.
+    let numbers = ["250", "48000", "0", "-1", " 500", "+4000", "64", "63", "8960", "8961", "1000000000", "0x10", "010", "1e3", "2.5", "", "x", "7é"]
     let a = arguments(mut r, rx)
     for _ in 0u64..1 + r.below(3) {
         let n = numbers[r.below(numbers.len())].clone()

@@ -1,7 +1,8 @@
 /// The status socket poll: empty accept, then a waiting command. Rate of the poll may change; an empty poll still returns at once, and a waiting command is still taken.
+/// The socket sits under `/tmp`: GitHub's Mac temp directory plus a long name is past Darwin's 104-byte unix path.
 namespace etad.mac
 
-priv fn listen_at(path: str) -> i32 needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+priv fn listen_at(path: str) -> i32 needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.os.Libc } fails { std.sys.IoError } {
     let _ = (try std.sys.Fs.remove(path)).is_ok()
     let fd = std.sys.Unix.listen(path, 8)?
     let _ = try std.sys.Net.set_nonblocking(fd, true)
@@ -26,9 +27,9 @@ test "a closed status socket is not polled" {
 
 test "an empty status socket poll returns at once" {
     provide { std.sys.Host, std.os.Libc } {
-        let dir = std.r#test.TempDir.with_prefix("etadsock")?
+        let dir = std.r#test.TempDir.new_in("/tmp", "es")?
         defer dir.close_quiet()
-        let path = "${dir.path()}/etad.sock"
+        let path = "${dir.path()}/s"
         let listen = listen_at(path)?
         defer std.sys.Net.close_quiet(std.os.from_raw(listen))
         assert poll_none(listen)
@@ -38,9 +39,9 @@ test "an empty status socket poll returns at once" {
 
 test "a status socket poll takes the waiting command" {
     provide { std.sys.Host, std.os.Libc } {
-        let dir = std.r#test.TempDir.with_prefix("etadsock")?
+        let dir = std.r#test.TempDir.new_in("/tmp", "es")?
         defer dir.close_quiet()
-        let path = "${dir.path()}/etad.sock"
+        let path = "${dir.path()}/s"
         let listen = listen_at(path)?
         defer std.sys.Net.close_quiet(std.os.from_raw(listen))
         assert poll_none(listen)
