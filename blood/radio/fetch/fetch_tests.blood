@@ -1,0 +1,16 @@
+namespace radio.fetch
+
+test "Radio Browser addresses name the words, the station, and https" {
+    assert agent("2.8.1") == "ETA-Player/2.8.1"
+    let u = search_url("all.api.radio-browser.info", "jazz 88")
+    assert u.starts_with("https://all.api.radio-browser.info/json/stations/search?") && u.contains("name=jazz%2088") && u.contains("is_https=true")
+    assert greet_url("de1.api.radio-browser.info") == "https://de1.api.radio-browser.info/json/stats"
+    assert played_url("nl1.api.radio-browser.info", "abc") == "https://nl1.api.radio-browser.info/json/url/abc"
+    assert servers()[0] == "all.api.radio-browser.info"
+}
+
+test "only https MP3, AAC and FLAC station answers are playable" {
+    assert playable_url("https://ksds-ice.streamguys1.com/ksds.mp3") && !playable_url("http://a.example/x")
+    assert playable_kind("audio/mpeg") && playable_kind("audio/aac") && playable_kind("audio/flac")
+    assert !playable_kind("application/ogg") && !playable_kind("audio/x-mpegurl")
+}

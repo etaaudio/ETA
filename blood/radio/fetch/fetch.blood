@@ -1,0 +1,71 @@
+/// HTTPS to Radio Browser and to a station. User-Agent is ETA-Player/<version>. Directory servers are tried in turn, as eta-radio does.
+namespace radio.fetch
+
+/// Who asks: the app and its version, nothing about the listener.
+pub fn agent(version: str) -> str { "ETA-Player/$version" }
+
+/// Directory servers, first the name that lists the rest.
+pub fn servers() -> [str; 4] { ["all.api.radio-browser.info", "de1.api.radio-browser.info", "nl1.api.radio-browser.info", "at1.api.radio-browser.info"] }
+
+pub fn search_url(host: str, words: str) -> str {
+    let q = ""
+    std.url.encode_component(mut q, words)
+    "https://$host/json/stations/search?name=$q&limit=100&order=clickcount&reverse=true&hidebroken=true&is_https=true"
+}
+
+pub fn greet_url(host: str) -> str { "https://$host/json/stats" }
+pub fn played_url(host: str, id: str) -> str { "https://$host/json/url/$id" }
+
+/// Streams stay HTTPS MP3, AAC and FLAC.
+pub fn playable_url(url: str) -> bool { url.starts_with("https://") }
+
+pub fn playable_kind(content_type: str) -> bool {
+    let k = std.text.ascii_lower_str(content_type)
+    k.contains("aac") || k.contains("flac") || k.contains("mpeg") && !k.contains("url") || k.contains("mp3")
+}
+
+/// Directory search. Nil: none of the servers answered.
+pub fn search(words: str) -> Option<Vec<radio.Station>> needs { web.Web, std.sys.Clock } {
+    let w = words.trim()
+    if w.len() < 2 { return .Some([]) }
+    for host in servers() {
+        if body(search_url(host, w), 1 << 20) is .Some(b) { return .Some(radio.read(b)) }
+    }
+    .None
+}
+
+pub fn greet() needs { web.Web, std.sys.Clock } {
+    for host in servers() { if body(greet_url(host), 64 << 10) is .Some(_) { return } }
+}
+
+pub fn played(id: str) needs { web.Web, std.sys.Clock } {
+    for host in servers() { if body(played_url(host, id), 64 << 10) is .Some(_) { return } }
+}
+
+/// A station picture, within the Pi 3 cap. None: it didn't come, or it was too large; the picture already showing stays.
+pub fn picture(url: str) -> Option<Vec<u8>> needs { web.Web, std.sys.Clock } {
+    if !url.starts_with("https://") { return .None }
+    let .Some(b) = body(url, radio.PICTURE_MAX) else { return .None }
+    if radio.picture_ok(url, b.len()) { .Some(b) } else { .None }
+}
+
+/// Open a station. The answer stays open for the owner to strip titles and decode.
+pub fn open_station(url: str) -> web.Answer needs { web.Web } fails { web.Broken } {
+    if !playable_url(url) { fail .NoAnswer }
+    web.open(url, .Stream)?
+}
+
+/// The next bytes of the open station. Empty: nothing yet, or the station ended.
+pub fn pull() -> Vec<u8> needs { web.Web } fails { web.Broken } { web.Web.pull()? }
+
+priv fn body(url: str, most: u64) -> Option<Vec<u8>> needs { web.Web, std.sys.Clock } {
+    let a = web.open(url, .All) catch { web.Broken.NoInternet | web.Broken.NoAnswer => { return .None } }
+    defer web.Web.close()
+    if a.head.code != 200 { return .None }
+    let out = std.bytes.Bytes.new()
+    web.read(a, .{ bytes: most, until: std.sys.Clock.now() + 15_000_000_000 }) { b => out.push_bytes(b) } catch {
+        web.Broken.NoInternet | web.Broken.NoAnswer => { return .None }
+        web.TooLarge {} => { return .None }
+    }
+    .Some(out.into_vec())
+}

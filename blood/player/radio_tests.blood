@@ -1,0 +1,72 @@
+namespace player
+
+test "a station's song is on the play bar, and a restart restores that song" {
+    let w = player.stage.new(Map.new(), 5)
+    let s = Station { id: "1", name: "Jazz 88.3 KSDS", url: "https://ksds.example/ksds.mp3", place: "San Diego, California", codec: "MP3", kbits: 128 }
+    w.p.on_station(s)
+    let gen = if w.p.snapshot is .Some(n) { n.generation } else { 0 }
+    w.p.heard_title(gen, "Odalys Verne - North Window")
+    let shown = w.p.shown() ?? Track { path: "-" }
+    assert shown.title == "Odalys Verne - North Window" && shown.artist == "Jazz 88.3 KSDS"
+    assert w.p.snapshot is .Some(n) && n.header_song() == "Odalys Verne - North Window"
+    w.take()
+    let q = player.stage.new(w.settings.clone(), 5)
+    assert q.p.shown() is .Some(t) && t.title == "Odalys Verne - North Window" && t.station is .Some(st) && st.name == "Jazz 88.3 KSDS"
+}
+
+test "a brief outage keeps the last radio picture, and a late title is dropped" {
+    let w = player.stage.new(Map.new(), 5)
+    let s = Station { id: "1", name: "A", url: "https://a.example/x", place: "Here", codec: "MP3", kbits: 128 }
+    w.p.on_station(s)
+    let gen = if w.p.snapshot is .Some(n) { n.generation } else { 0 }
+    w.p.heard_title(gen, "Song One")
+    w.p.heard_live()
+    w.p.owner_missing()
+    assert w.p.outage && w.p.shown() is .Some(t) && t.title == "Song One" && w.p.radio_note() == "A server outage is occurring."
+    w.p.heard_reconnect()
+    assert w.p.snapshot is .Some(n) && n.song == "Song One" && n.state == .Reconnecting
+    let newer = radio.Snapshot { id: "1", name: "A", place: "Here", url: "https://a.example/x", codec: "MP3", song: "Song Two", generation: gen, state: .Live, ..radio.Snapshot.none() }
+    w.p.owner_back(newer)
+    assert !w.p.outage && w.p.shown() is .Some(t) && t.title == "Song Two"
+    w.p.heard_title(gen - 1, "Old")
+    assert w.p.snapshot is .Some(n) && n.song == "Song Two"
+}
+
+test "thin clients search through the owner; a directory miss leaves starred stations" {
+    let w = player.stage.new(Map.new(), 5)
+    assert w.p.mine.len() == 1 && w.p.mine[0].name == "Jazz 88.3 KSDS"
+    w.p.owner = false
+    w.p.look_stations("jazz")
+    w.take()
+    assert w.did.contains("owner jazz")
+    w.p.owner = true
+    w.p.look_stations("kcrw")
+    w.take()
+    assert w.did.contains("directory kcrw")
+    w.p.directory_got([Station { id: "k", name: "KCRW", url: "https://k.example/x", codec: "MP3" }])
+    assert w.p.found.len() == 1
+    w.p.directory_failed()
+    assert w.p.found.len() == 1 && w.p.says.contains("didn't answer") && w.p.mine.len() == 1
+}
+
+test "star merge keeps every station; Apple Music stations stay off a non-Mac player" {
+    let w = player.stage.new(Map.new(), 5)
+    let a = Station { id: "a", name: "A", url: "https://a.example/x" }
+    w.p.merge_stars([a.clone()])
+    assert w.p.mine.any({ s => s.id == a.id }) && w.p.mine.any({ s => s.name == "Jazz 88.3 KSDS" })
+    let apple = Station { id: "m", name: "Mac FM", url: "https://m.example/x", source: "apple" }
+    w.p.star_station(apple)
+    w.p.mac = false
+    assert !w.p.listed_mine().any({ s => s.source == "apple" })
+    w.p.mac = true
+    assert w.p.listed_mine().any({ s => s.source == "apple" })
+}
+
+test "a failed picture fetch leaves the picture that was showing" {
+    let w = player.stage.new(Map.new(), 5)
+    w.p.on_station(Station { id: "1", name: "A", url: "https://a.example/x", favicon: "https://a.example/f.png" })
+    w.p.picture_got("https://a.example/f.png", Vec.filled(8, 1u8))
+    assert w.p.snapshot is .Some(s) && s.picture == "https://a.example/f.png"
+    w.p.picture_failed()
+    assert w.p.snapshot is .Some(s) && s.picture == "https://a.example/f.png"
+}

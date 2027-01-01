@@ -1,0 +1,137 @@
+/// The radio picture a session owner holds: station, song, format, picture, and state. Control clients show this record. It is not the live
+/// sample head, and it does not ride the receiver poll.
+namespace radio
+
+/// Connecting, live, reconnecting, or stopped. An outage is a client hold of the last snapshot, not a fifth station state.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum State { Connecting, Live, Reconnecting, Stopped }
+
+/// What the play bar, the radio page, Now Playing, and a remote all read.
+@derive(Eq, Show, std.Json)
+pub struct Snapshot {
+    pub id: str = ""
+    pub name: str = ""
+    pub place: str = ""
+    pub url: str = ""
+    pub codec: str = ""
+    pub kbits: i64 = 0
+    /// The song as the station named it. Empty: none.
+    pub song: str = ""
+    /// Split from `Artist - Song` when that split is clear.
+    pub artist: str = ""
+    pub title: str = ""
+    pub rate: u32 = 0
+    pub bits: u8 = 0
+    /// The bits are the station's own, as the live head says.
+    pub exact: bool = false
+    /// Identity of the kept picture, or empty.
+    pub picture: str = ""
+    pub state: State = .Stopped
+    /// A late title from an earlier station is dropped.
+    pub generation: u64 = 0
+    /// When this snapshot was taken, in the owner's clock.
+    pub at: u64 = 0
+    /// Apple Music stations stay on a Mac. Empty or "internet": internet radio.
+    @std.Json(omit_empty: true) pub source: str = ""
+}
+
+pub fn Snapshot.none() -> Snapshot { Snapshot {} }
+
+/// Play bar main line: the song when the station named one, else the station.
+pub fn Snapshot.main_line(s: Snapshot) -> str { if s.song.is_empty() { s.name.clone() } else { s.song.clone() } }
+
+/// Play bar second line: station name when a song is on the main line, else the place.
+pub fn Snapshot.second_line(s: Snapshot) -> str { if s.song.is_empty() { s.place.clone() } else { s.name.clone() } }
+
+/// Radio page header keeps the station's full song string, else the place.
+pub fn Snapshot.header_song(s: Snapshot) -> str { if s.song.is_empty() { s.place.clone() } else { s.song.clone() } }
+
+/// Now Playing: title is the song or the station, artist is the station or the place, album stays empty.
+pub fn Snapshot.now_title(s: Snapshot) -> str { s.main_line() }
+pub fn Snapshot.now_artist(s: Snapshot) -> str { if s.song.is_empty() { s.place.clone() } else { s.name.clone() } }
+
+/// Codec, bit depth and sample rate when the path is lossless stereo; otherwise codec and sample rate.
+pub fn Snapshot.quality(s: Snapshot) -> str {
+    if s.codec.is_empty() && s.rate == 0 { return "" }
+    let rate = rate_khz(s.rate)
+    if s.exact && s.bits > 0 && !rate.is_empty() { return "${s.codec} ${s.bits}/$rate" }
+    if !s.codec.is_empty() && !rate.is_empty() { return "${s.codec} $rate" }
+    if !s.codec.is_empty() && s.kbits > 0 { return "${s.codec} ${s.kbits} kbit/s" }
+    s.codec.clone()
+}
+
+priv fn rate_khz(rate: u32) -> str {
+    if rate == 0 { return "" }
+    if rate % 1000 == 0 { return "${rate / 1000}" }
+    let whole = rate / 1000
+    let frac = (rate % 1000) / 100
+    if frac == 0 { "$whole" } else { "$whole.$frac" }
+}
+
+/// Split `Artist - Song` when there is one separator and both sides have words. Else keep the whole title.
+pub fn split(title: str) -> (str, str) {
+    let t = title.trim()
+    if t.is_empty() { return ("", "") }
+    let sep = " - "
+    let first = t.find(sep) catch { NotFound => { return ("", t.clone()) } }
+    let rest = t[first + sep.len()..]
+    if rest.contains(sep) { return ("", t.clone()) }
+    let artist = t[..first].trim()
+    let song = rest.trim()
+    if artist.is_empty() || song.is_empty() { return ("", t.clone()) }
+    (artist.clone(), song.clone())
+}
+
+/// Apply a station title to a snapshot. Empty clears the song. A generation that is not current is left alone.
+pub fn Snapshot.heard(mut s: Snapshot, generation: u64, title: str) -> bool {
+    if s.generation != generation { return false }
+    s.song = title.trim()
+    let (artist, song) = split(s.song)
+    s.artist = artist
+    s.title = if song.is_empty() { s.song.clone() } else { song }
+    true
+}
+
+pub fn Snapshot.of_station(st: Station, generation: u64, at: u64) -> Snapshot {
+    Snapshot {
+        id: st.id.clone(), name: st.name.clone(), place: st.place.clone(), url: st.url.clone(), codec: st.codec.clone(), kbits: st.kbits
+        generation, at, state: .Connecting, source: st.source.clone()
+    }
+}
+
+/// StreamUrl='...' in the same ICY text as StreamTitle.
+pub fn stream_url(text: [u8]) -> str {
+    let said = text[..std.bytes.find_byte_opt(text, 0) ?? text.len()]
+    let at = find_bytes(said, "StreamUrl='") ?? return ""
+    let rest = said[at + 11..]
+    let end = find_bytes(rest, "'") ?? rest.len()
+    let raw = rest[..end]
+    std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => latin1_of(raw) }
+}
+
+/// Artwork URL inside an iHeart list, when the station sent one.
+pub fn list_art(title: str) -> str {
+    let key = "amgArtworkURL=\""
+    let at = title.find(key) catch { NotFound => { return "" } }
+    let rest = title[at + key.len()..]
+    let end = rest.find("\"") catch { NotFound => { return "" } }
+    let url = rest[..end].trim()
+    if url.is_empty() || url == "null" { "" } else { url.clone() }
+}
+
+priv fn find_bytes(b: [u8], what: [u8]) -> Option<u64> {
+    let at = std.bytes.find(b, 0, b.len(), what)
+    if at < b.len() { .Some(at) } else { .None }
+}
+
+priv fn latin1_of(b: [u8]) -> str {
+    let s = ""
+    for c in b { s.push_char(std.text.Char(c.to_u32())) }
+    s
+}
+
+/// Apple Music stations and their now-playing stay on a Mac.
+pub fn shown_here(source: str, mac: bool) -> bool { mac || source != "apple" }
+
+pub fn Snapshot.visible(s: Snapshot, mac: bool) -> bool { shown_here(s.source, mac) }

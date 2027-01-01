@@ -45,7 +45,9 @@ pub fn Net.new(move replies: Vec<Reply>) -> Net { .{ replies: move replies, aske
 pub layer Internet(n: view std.sync.Shared<std.sync.Mutex<Net>>): web.Web {
     fn ask(url: str, what: web.What) -> web.Head fails { web.Broken } { n.with_mutex { mut n => n.answer(url, what)? } }
     fn read() -> Vec<u8> fails { web.Broken } { n.with_mutex { mut n => n.piece()? } }
+    fn pull() -> Vec<u8> fails { web.Broken } { n.with_mutex { mut n => n.piece()? } }
     fn close() { n.with_mutex { mut n => n.open = .None } }
+    fn close_all() { n.with_mutex { mut n => n.open = .None } }
 }
 
 pub layer Time(move n: std.sync.Shared<std.sync.Mutex<Net>>): std.sys.Clock {

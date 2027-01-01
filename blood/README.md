@@ -29,12 +29,14 @@ One folder, without submodules or links:
 | `rx/main/` | its program, `eta-rx` |
 | `send/` | the sender for Linux, `eta-send`; its program is in `send/program/` |
 | `library/` | ETA Player's music library: tags and covers of eight kinds of files, search, order, albums that are one, tempo, key, colours |
-| `radio/` | internet radio: titles in the sound, and what the player gets |
+| `radio/` | internet radio: titles in the sound, the session snapshot, and the directory |
+| `radio/fetch/` | HTTPS to Radio Browser, to a station, and to a station picture |
+| `radio/decode/` | MP3, AAC and FLAC from a station's live bytes |
 | `etad/`, `etad/shm/`, `etad/mac/`, `etad/xpc/` | **unfinished**: the Mac's sender service |
 | `driver/`, `driver/device/` | **unfinished**: the Mac's sound driver. It has never run on a Mac |
 | `player/` | **unfinished**: ETA Player without its windows: Mix, playlists, the song list, the listening log, sound to the device |
 | `app/`, `app/main/` | **unfinished**: ETA Player's windows |
-| `web/`, `updates/`, `dates/` | what ETA Player asks the internet: updates and release dates. Nothing uses them yet |
+| `web/`, `updates/`, `dates/` | what ETA Player asks the internet: updates, release dates, and radio |
 | `remote/` | the session owner's side of the iPhone remote, and the phone's press rules |
 | `oracle/` | runs 2.8.1's own C and the Blood code on the same inputs. `oracle/c/` is a copy of that C; never change it |
 

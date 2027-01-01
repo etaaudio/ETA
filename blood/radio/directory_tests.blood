@@ -1,0 +1,59 @@
+namespace radio
+
+test "of the directory's stations, those ETA can play, each once" {
+    let answer = "[{\"stationuuid\":\"1\",\"name\":\" Jazz \\n 88 \",\"url\":\"http://a.example/x\",\"url_resolved\":\"https://a.example/x\",\"state\":\"California\",\"countrycode\":\"US\",\"codec\":\"MP3\",\"bitrate\":128,\"hls\":0,\"favicon\":\"https://a.example/f.png\"},
+         {\"stationuuid\":\"2\",\"name\":\"again\",\"url\":\"\",\"url_resolved\":\"https://a.example/x\",\"codec\":\"MP3\",\"hls\":0},
+         {\"stationuuid\":\"3\",\"name\":\"insecure\",\"url\":\"http://b.example/x\",\"url_resolved\":\"http://b.example/x\",\"codec\":\"MP3\",\"hls\":0},
+         {\"stationuuid\":\"4\",\"name\":\"HLS\",\"url_resolved\":\"https://c.example/x\",\"codec\":\"AAC\",\"hls\":1},
+         {\"stationuuid\":\"5\",\"name\":\"Ogg\",\"url_resolved\":\"https://d.example/x\",\"codec\":\"OGG\",\"hls\":0},
+         {\"stationuuid\":\"6\",\"name\":\"\",\"url\":\"https://e.example/x\",\"url_resolved\":null,\"codec\":\"AAC+\",\"bitrate\":0,\"hls\":0}]"
+    let got = read(std.bytes.of_str(answer))
+    assert got.map({ s => s.id.clone() }) == ["1", "6"]
+    assert got[0].name == "Jazz 88" && got[0].line() == "California, United States · MP3 128 kbit/s" && got[0].favicon == "https://a.example/f.png"
+    assert got[1].name == "e.example" && got[1].line() == "AAC+"
+    assert read(std.bytes.of_str("<html>")).is_empty()
+}
+
+priv fn entry(id: str, name: str, home: str, codec: str, k: i64, land: str = "US") -> str {
+    "{\"stationuuid\":\"$id\",\"name\":\"$name\",\"homepage\":\"$home\",\"url_resolved\":\"https://s.example/$id\",\"countrycode\":\"$land\",\"codec\":\"$codec\",\"bitrate\":$k,\"hls\":0}"
+}
+
+test "a station's streams are one row; another programme, country or no website is a row of its own" {
+    let json = "[${std.text.join([
+        entry("m", "KCRW ECLECTIC 24", "https://www.kcrw.com/", "MP3", 192),
+        entry("a", "KCRW Eclectic 24 (AAC)", "https://kcrw.com/music", "AAC", 256),
+        entry("m2", "KCRW Eclectic 24", "http://kcrw.com", "MP3", 192),
+        entry("n", "KCRW News 24", "https://www.kcrw.com/", "MP3", 192),
+        entry("u", "KCRW Eclectic 24", "", "MP3", 64),
+        entry("de", "KCRW Eclectic 24", "https://www.kcrw.com/", "MP3", 64, "DE"),
+        entry("h", "KCRW Eclectic 24 HD2", "https://www.kcrw.com/", "MP3", 64),
+        entry("z", "KCRW Eclectic 24 [128k MP3]", "https://www.kcrw.com/", "MP3", 0),
+        entry("f", "KCRW Eclectic 24 FLAC", "https://www.kcrw.com/", "FLAC", 900)
+    ], ",")}]"
+    let e24 = read(std.bytes.of_str(json))
+    assert e24.map({ s => s.id.clone() }) == ["f", "n", "u", "de", "h"]
+    assert e24[0].streams().map({ s => s.id.clone() }) == ["f", "a", "m", "z"] && e24[0].name == "KCRW ECLECTIC 24" && e24[1].others.is_none()
+    let mp3 = e24[0].with_stream("m")
+    assert mp3.id == "m" && mp3.name == "KCRW ECLECTIC 24" && mp3.same(.Some(e24[0].clone())) && !mp3.same(.Some(e24[1].clone())) && !mp3.same(.None)
+}
+
+test "a partial directory answer is read as far as it has come" {
+    let part = "[{\"stationuuid\":\"1\",\"name\":\"A\",\"url_resolved\":\"https://a.example/x\",\"codec\":\"MP3\",\"hls\":0}"
+    let got = read(std.bytes.of_str(part))
+    assert got.len() == 1 && got[0].id == "1"
+}
+
+test "Your Stations start with Jazz 88.3; next goes round; a merge keeps every station either list has" {
+    let mine = starred([])
+    assert mine.len() == 1 && mine[0].id == jazz88().id
+    let a = Station { id: "a", name: "A", url: "https://a.example/x" }
+    let b = Station { id: "b", name: "B", url: "https://b.example/x" }
+    let two = star(star(mine, a), b)
+    assert beside(two, jazz88(), 1) is .Some(s) && s.id == "a"
+    assert beside(two, b, 1) is .Some(s) && s.id == jazz88().id
+    let merged = merge([a.clone()], [a.clone(), b.clone()])
+    assert merged.map({ s => s.id.clone() }) == ["a", "b"]
+    let apple = Station { id: "m", name: "Mac", url: "https://m.example/x", source: "apple" }
+    assert listed([a.clone(), apple.clone()], false).map({ s => s.id.clone() }) == ["a"]
+    assert listed([a.clone(), apple.clone()], true).len() == 2
+}

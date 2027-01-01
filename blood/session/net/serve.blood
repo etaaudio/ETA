@@ -11,6 +11,9 @@ pub struct Live {
     pub clients: Vec<i32>
     pub lines: Lines
     pub incoming: Vec<Lines>
+    /// Last directory answer for a thin client, and whether that search missed.
+    pub radio_found: Option<Vec<session.FoundStation>> = .None
+    pub radio_miss: bool = false
 }
 
 pub fn Live.alone(id: str, now: f64) -> Live {
@@ -37,7 +40,7 @@ pub fn Live.open(mut l: Live) needs { std.os.Libc, std.sys.Net } {
                     l.owner = .None
                     let hello = session.Hello { client_id: l.view.client_id.clone() }
                     let _ = try send_line(fd, session.Line.of_hello(hello))
-                    let _ = try send_line(fd, session.Line { kind: "snapshot", hello: .None, welcome: .None, snapshot: .None, command: .None, result: .None })
+                    let _ = try send_line(fd, session.Line { kind: "snapshot", hello: .None, welcome: .None, snapshot: .None, command: .None, result: .None, found: .None })
                     l.link = std.os.into_raw(move fd)
                 }
                 .Err(_) => {}
@@ -117,6 +120,16 @@ priv fn Live.serve_clients(mut l: Live, now: f64) needs { std.sys.Net, std.os.Li
     l.owner = .Some(o)
 }
 
+/// Send a directory answer to every attached thin client.
+pub fn Live.tell_radio(mut l: Live, move found: Option<Vec<session.FoundStation>>) needs { std.sys.Net, std.os.Libc } {
+    let text = session.Line.of_radio(move found).encode()
+    for i in 0..l.clients.len() {
+        let fd = wrap(l.clients[i])
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str(text))
+        let _ = std.os.into_raw(move fd)
+    }
+}
+
 priv fn Live.read_owner(mut l: Live, now: f64) needs { std.sys.Net, std.os.Libc } {
     if l.link < 0 { return }
     let fd = wrap(l.link)
@@ -132,6 +145,10 @@ priv fn Live.read_owner(mut l: Live, now: f64) needs { std.sys.Net, std.os.Libc 
         if session.Line.parse(line) is .Some(msg) {
             if msg.snapshot is .Some(s) { let _ = l.view.take(s, now) }
             else if msg.result is .Some(r) { let _ = l.view.take(r.snapshot, now) }
+            else if msg.kind == "radio_found" {
+                l.radio_found = msg.found.clone()
+                l.radio_miss = msg.miss || msg.found.is_none()
+            }
         }
     }
 }

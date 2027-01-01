@@ -17,11 +17,16 @@ pub struct Head {
     /// X-RateLimit-Reset and Retry-After.
     pub reset: Option<str>
     pub after: Option<str>
+    /// icy-metaint, 0 if the station sends none.
+    pub metaint: u32 = 0
+    pub content_type: str = ""
+    /// icy-br, or the bitrate in icy-audio-info.
+    pub kbits: Option<i64> = .None
 }
 
-/// What is wanted of an answer: all of it, or only its head.
+/// What is wanted of an answer: all of it, only its head, or a station's sound with titles in it.
 @derive(Copy, Eq, Show)
-pub enum What { All, Head }
+pub enum What { All, Head, Stream }
 
 /// The way to the servers. It follows no `location` itself: [[open]] does.
 pub service Web {
@@ -29,7 +34,11 @@ pub service Web {
     fn ask(url: str, what: What) -> Head fails { Broken };
     /// The next bytes. Empty: that was all, and the answer was whole as far as the connection can tell.
     fn read() -> Vec<u8> fails { Broken };
+    /// A station's next bytes, waiting only a moment. Empty: nothing yet, or the station ended.
+    fn pull() -> Vec<u8> fails { Broken };
     fn close();
+    /// End every open answer, including a station stream.
+    fn close_all();
 }
 
 /// As many as macOS follows.

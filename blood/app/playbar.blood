@@ -23,7 +23,9 @@ priv fn player_bar(w: Window, k: Look, mut v: ui.View<Msg>) {
             symbol_button(mut v, "next", "forward.fill", "Next", 24.0, 40.0, 18.0, k.text(), .Next)
             if busy { symbol_button(mut v, "stop", "stop.fill", "Stop", 20.0, 40.0, 18.0, k.text(), .Stop) }
             if w.art {
-                v.row("cover", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) }) { mut v => cover(w, mut v, "picture", if t is .Some(x) { x.path } else { "" }, 40.0, k, ui.Style {}) }
+                v.row("cover", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) }) { mut v =>
+                    if t is .Some(x) && x.station.is_some() { radio_mark(w, mut v, "picture", 40.0, k) } else { cover(w, mut v, "picture", if t is .Some(x) { x.path } else { "" }, 40.0, k, ui.Style {}) }
+                }
                 if t.is_some() {
                     v.on_click(.Origin)
                     v.describe_label("Cover")
@@ -61,6 +63,9 @@ pub fn Window.quality(w: Window) -> str {
     if w.session is .Some(v) && v.outage { return "A server outage is occurring" }
     let p = w.player
     if p.status.player is .Some(x) && x.state == "pausing" { return "Pausing…" }
+    if p.outage { return "A server outage is occurring." }
+    let note = p.radio_note()
+    if !note.is_empty() { return note }
     if p.quality() is .Some(q) { return q }
     if !p.busy() && p.shown().is_some() { if p.away { "Disk not connected" } else { "Stopped" } } else { "" }
 }

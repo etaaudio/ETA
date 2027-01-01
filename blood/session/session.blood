@@ -86,6 +86,7 @@ pub enum Action {
     Group
     Mood
     Refresh
+    RadioSearch
 }
 
 /// A client asks. `generation` is the last snapshot that client saw.
@@ -102,10 +103,11 @@ pub struct Command {
     @std.Json(omit_empty: true) pub group: Option<Vec<str>>
     @std.Json(omit_empty: true) pub mood: Option<str>
     @std.Json(omit_empty: true) pub track_id: Option<str>
+    @std.Json(omit_empty: true) pub query: Option<str>
 }
 
 pub fn Command.new(client_id: str, request_id: u64, session_id: str, generation: u64, action: Action) -> Command {
-    .{ client_id: client_id.clone(), request_id, session_id: session_id.clone(), generation, action, at: .None, index: .None, output: .None, group: .None, mood: .None, track_id: .None }
+    .{ client_id: client_id.clone(), request_id, session_id: session_id.clone(), generation, action, at: .None, index: .None, output: .None, group: .None, mood: .None, track_id: .None, query: .None }
 }
 
 @derive(Eq, Show, std.Json)
@@ -131,6 +133,18 @@ pub struct Welcome {
 
 /// One JSON line. Unknown kinds from a newer peer are left alone.
 @derive(Eq, Show, std.Json)
+pub struct FoundStation {
+    pub id: str
+    pub name: str
+    pub url: str
+    pub place: str = ""
+    pub codec: str = ""
+    pub kbits: i64 = 0
+    pub favicon: str = ""
+    pub source: str = ""
+}
+
+@derive(Eq, Show, std.Json)
 pub struct Line {
     pub kind: str
     @std.Json(omit_empty: true) pub hello: Option<Hello>
@@ -138,20 +152,26 @@ pub struct Line {
     @std.Json(omit_empty: true) pub snapshot: Option<Snapshot>
     @std.Json(omit_empty: true) pub command: Option<Command>
     @std.Json(omit_empty: true) pub result: Option<Result>
+    @std.Json(omit_empty: true) pub found: Option<Vec<FoundStation>>
+    pub miss: bool = false
 }
 
-pub fn Line.of_hello(h: Hello) -> Line { .{ kind: "hello", hello: .Some(h.clone()), welcome: .None, snapshot: .None, command: .None, result: .None } }
-pub fn Line.of_welcome(w: Welcome) -> Line { .{ kind: "welcome", hello: .None, welcome: .Some(w.clone()), snapshot: .None, command: .None, result: .None } }
-pub fn Line.of_snapshot(s: Snapshot) -> Line { .{ kind: "snapshot", hello: .None, welcome: .None, snapshot: .Some(s.clone()), command: .None, result: .None } }
-pub fn Line.of_command(c: Command) -> Line { .{ kind: "command", hello: .None, welcome: .None, snapshot: .None, command: .Some(c.clone()), result: .None } }
-pub fn Line.of_result(r: Result) -> Line { .{ kind: "command_result", hello: .None, welcome: .None, snapshot: .None, command: .None, result: .Some(r.clone()) } }
+pub fn Line.of_hello(h: Hello) -> Line { .{ kind: "hello", hello: .Some(h.clone()), welcome: .None, snapshot: .None, command: .None, result: .None, found: .None } }
+pub fn Line.of_welcome(w: Welcome) -> Line { .{ kind: "welcome", hello: .None, welcome: .Some(w.clone()), snapshot: .None, command: .None, result: .None, found: .None } }
+pub fn Line.of_snapshot(s: Snapshot) -> Line { .{ kind: "snapshot", hello: .None, welcome: .None, snapshot: .Some(s.clone()), command: .None, result: .None, found: .None } }
+pub fn Line.of_command(c: Command) -> Line { .{ kind: "command", hello: .None, welcome: .None, snapshot: .None, command: .Some(c.clone()), result: .None, found: .None } }
+pub fn Line.of_result(r: Result) -> Line { .{ kind: "command_result", hello: .None, welcome: .None, snapshot: .None, command: .None, result: .Some(r.clone()), found: .None } }
+pub fn Line.of_radio(move found: Option<Vec<FoundStation>>) -> Line {
+    let miss = found.is_none()
+    .{ kind: "radio_found", hello: .None, welcome: .None, snapshot: .None, command: .None, result: .None, found, miss }
+}
 
 pub fn Line.encode(l: Line) -> str { "${std.json.encode(l)}\n" }
 pub fn Line.parse(text: [u8]) -> Option<Line> { (try std.json.decode_bytes<Line>(text)).ok() }
 
 /// True: pause, next, seek, and the other transport keys that are safe on the current session even when `generation` is stale.
 pub fn Action.safe(a: Action) -> bool {
-    match a { .Pause | .Resume | .Toggle | .Stop | .Next | .Previous | .Seek | .Output => true, .Play | .Group | .Mood | .Refresh => false }
+    match a { .Pause | .Resume | .Toggle | .Stop | .Next | .Previous | .Seek | .Output | .RadioSearch => true, .Play | .Group | .Mood | .Refresh => false }
 }
 
 /// The DAC's play position, in seconds of the current track. `played_pos` and `track_start` are frames on the stream timeline.

@@ -126,6 +126,10 @@ pub fn World.take(mut w: World) {
             .Station(s) => w.did.push("station ${s.name}")
             .Beside(s, by) => w.did.push("station ${s.name} $by")
             .Hush => w.did.push("hush")
+            .Directory(words) => w.did.push("directory $words")
+            .AskOwner(words) => w.did.push("owner $words")
+            .Picture(url) => w.did.push("picture $url")
+            .Played(id) => w.did.push("played $id")
         }
     }
 }

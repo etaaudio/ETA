@@ -10,8 +10,28 @@ pub struct Station {
     pub place: str = ""
     pub codec: str = ""
     pub kbits: i64 = 0
+    /// Radio Browser favicon, when it is https.
+    @std.Json(omit_empty: true) pub favicon: str = ""
+    /// Empty or "internet": internet radio. "apple": a Mac Music station.
+    @std.Json(omit_empty: true) pub source: str = ""
     /// The same programme in other formats; this one is the chosen.
-    @std.Json(omit_empty: true) pub others: Option<Vec<Station>>
+    @std.Json(omit_empty: true) pub others: Option<Vec<Station>> = .None
+}
+
+pub fn Station.to_radio(s: Station) -> radio.Station {
+    radio.Station {
+        id: s.id.clone(), name: s.name.clone(), url: s.url.clone(), place: s.place.clone(), codec: s.codec.clone(), kbits: s.kbits
+        favicon: s.favicon.clone(), source: s.source.clone()
+        others: if s.others is .Some(o) { .Some([x.to_radio() for x in o]) } else { .None }
+    }
+}
+
+pub fn Station.of_radio(s: radio.Station) -> Station {
+    Station {
+        id: s.id.clone(), name: s.name.clone(), url: s.url.clone(), place: s.place.clone(), codec: s.codec.clone(), kbits: s.kbits
+        favicon: s.favicon.clone(), source: s.source.clone()
+        others: if s.others is .Some(o) { .Some([Station.of_radio(x) for x in o]) } else { .None }
+    }
 }
 
 /// A song as the player shows it.

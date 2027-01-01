@@ -1,0 +1,62 @@
+/// Station pictures: a small cache and a size cap that a Pi 3 can keep. A later failed fetch leaves the picture that is already showing.
+namespace radio
+
+/// Bytes of one picture.
+pub const PICTURE_MAX: u64 = 256 << 10
+/// Pictures kept.
+pub const PICTURES: u64 = 8
+/// Bytes of all pictures together.
+pub const PICTURE_BYTES: u64 = 2 << 20
+
+@derive(Eq, Show)
+pub struct Picture {
+    pub id: str
+    pub bytes: Vec<u8>
+}
+
+pub struct Cache {
+    pub kept: Vec<Picture>
+    pub bytes: u64 = 0
+}
+
+pub fn Cache.new() -> Cache { .{ kept: [], bytes: 0 } }
+
+/// HTTPS pictures only, and only those that fit the cap.
+pub fn picture_ok(url: str, n: u64) -> bool { url.starts_with("https://") && n > 0 && n <= PICTURE_MAX }
+
+/// The picture to show: the new one if it was kept, else the one already showing.
+pub fn keep_showing(had: str, fetched: Option<str>) -> str { if fetched is .Some(id) && !id.is_empty() { id.clone() } else { had.clone() } }
+
+pub fn Cache.get(c: Cache, id: str) -> Option<Picture> {
+    if c.kept.find_index({ p => p.id == id }) is .Some(i) { .Some(c.kept[i].clone()) } else { .None }
+}
+
+/// Keep this picture. Too large: leave the cache as it is. Oldest go first when the cache is full.
+pub fn Cache.put(mut c: Cache, id: str, bytes: Vec<u8>) -> bool {
+    if id.is_empty() || bytes.is_empty() || bytes.len() > PICTURE_MAX { return false }
+    if c.kept.find_index({ p => p.id == id }) is .Some(i) {
+        c.bytes -= c.kept[i].bytes.len()
+        let _ = c.kept.remove(i) catch { NotFound => Picture { id: "", bytes: [] } }
+    }
+    while !c.kept.is_empty() && (c.kept.len() >= PICTURES || c.bytes + bytes.len() > PICTURE_BYTES) {
+        c.bytes -= c.kept[0].bytes.len()
+        let _ = c.kept.remove(0) catch { NotFound => Picture { id: "", bytes: [] } }
+    }
+    c.bytes += bytes.len()
+    c.kept.push(.{ id: id.clone(), bytes: bytes.clone() })
+    true
+}
+
+/// Where a picture may come from, in order: iHeart artwork, ICY StreamUrl when it looks like a picture, Radio Browser favicon.
+pub fn picture_url(art: str, stream_url: str, favicon: str) -> str {
+    if art.starts_with("https://") { return art.clone() }
+    if looks_like_picture(stream_url) { return stream_url.clone() }
+    if favicon.starts_with("https://") { return favicon.clone() }
+    ""
+}
+
+priv fn looks_like_picture(url: str) -> bool {
+    if !url.starts_with("https://") { return false }
+    let lower = std.text.ascii_lower_str(url)
+    lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".png") || lower.ends_with(".gif") || lower.ends_with(".webp") || lower.contains("artwork") || lower.contains("favicon")
+}

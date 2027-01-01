@@ -123,6 +123,12 @@ priv fn read_list(a: [u8]) -> Vec<u8> {
 /// Milliseconds before a lost station is asked again, the tries-th time (from 0): 1 second, then twice as long each time up to 30, and a tenth more.
 pub fn wait(tries: u32) -> u32 { if tries < 5 { 1100 << tries } else { 33000 } }
 
+/// The clock reading, in nanoseconds, when that wait is over.
+pub fn again_at(now_ns: u64, tries: u32) -> u64 { now_ns + wait(tries).to_u64() * 1_000_000 }
+
+/// Whether the wait has ended and the station may be opened again.
+pub fn due(now_ns: u64, again: u64) -> bool { now_ns >= again }
+
 /// What goes to ETA's player ahead of the samples: their rate and bits, and whether they are the station's own bits.
 pub fn head(rate: u32, bits: u8, exact: bool) -> [u8; 16] {
     let out: [u8; 16] = [0; 16]

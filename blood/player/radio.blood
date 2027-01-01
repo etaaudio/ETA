@@ -1,0 +1,180 @@
+/// Radio on the session: the snapshot, Your Stations, search, pictures, and the hold during a brief outage.
+namespace player
+
+pub fn Player.listed_mine(p: Player) -> Vec<Station> {
+    [s.clone() for s in p.mine if radio.shown_here(s.source, p.mac)]
+}
+
+pub fn Player.listed_found(p: Player) -> Vec<Station> {
+    [s.clone() for s in p.found if radio.shown_here(s.source, p.mac)]
+}
+
+/// Play this station: connecting, generation up, last song cleared for the new station.
+pub fn Player.on_station(mut p: Player, s: Station) {
+    if !radio.shown_here(s.source, p.mac) { return }
+    p.generation += 1
+    p.radio = true
+    p.outage = false
+    let snap = radio.Snapshot.of_station(s.to_radio(), p.generation, 0)
+    p.snapshot = .Some(snap)
+    p.lasts_radio()
+    if p.owner {
+        p.doing.push(.Played(s.id.clone()))
+        let pic = radio.picture_url("", "", s.favicon)
+        if !pic.is_empty() { p.doing.push(.Picture(pic)) }
+    }
+}
+
+pub fn Player.heard_title(mut p: Player, generation: u64, title: str) {
+    let .Some(s) = p.snapshot.clone() else { return }
+    if !s.visible(p.mac) { return }
+    if !s.heard(generation, title) { return }
+    p.snapshot = .Some(s.clone())
+    p.lasts_radio()
+}
+
+pub fn Player.heard_art(mut p: Player, art: str, stream_url: str) {
+    if !p.owner { return }
+    let fav = if p.snapshot is .Some(s) { if p.mine.find_index({ x => x.id == s.id }) is .Some(i) { p.mine[i].favicon.clone() } else { "" } } else { "" }
+    let url = radio.picture_url(art, stream_url, fav)
+    if !url.is_empty() { p.doing.push(.Picture(url)) }
+}
+
+pub fn Player.heard_format(mut p: Player, rate: u32, bits: u8, exact: bool, kbits: i64) {
+    let .Some(s) = p.snapshot.clone() else { return }
+    s.rate = rate
+    s.bits = bits
+    s.exact = exact
+    if kbits > 0 { s.kbits = kbits }
+    s.state = .Live
+    p.snapshot = .Some(s)
+    p.lasts_radio()
+}
+
+pub fn Player.heard_live(mut p: Player) {
+    let .Some(s) = p.snapshot.clone() else { return }
+    s.state = .Live
+    p.snapshot = .Some(s)
+}
+
+pub fn Player.heard_reconnect(mut p: Player) {
+    let .Some(s) = p.snapshot.clone() else { return }
+    // a reconnect does not clear the song
+    s.state = .Reconnecting
+    p.snapshot = .Some(s)
+}
+
+/// Stop keeps the last station on the bar, as the last song of a file does.
+pub fn Player.heard_stop(mut p: Player) {
+    p.radio = false
+    let .Some(s) = p.snapshot.clone() else { return }
+    s.state = .Stopped
+    p.snapshot = .Some(s)
+    p.lasts_radio()
+}
+
+/// Brief outage: keep the last snapshot. Nothing is removed from view.
+pub fn Player.owner_missing(mut p: Player) { p.outage = true }
+
+/// The owner answers again: replace the snapshot in place. Fields are updated; they are not blanked first.
+pub fn Player.owner_back(mut p: Player, snap: radio.Snapshot) {
+    p.outage = false
+    if !snap.visible(p.mac) { return }
+    p.snapshot = .Some(snap.clone())
+    p.lasts_radio()
+}
+
+/// Governor treats the server as absent: the last snapshot still stays until a newer one is published.
+pub fn Player.owner_absent(mut p: Player) {
+    p.outage = true
+}
+
+pub fn Player.picture_got(mut p: Player, id: str, bytes: Vec<u8>) {
+    if !p.pictures.put(id, bytes) { return }
+    let .Some(s) = p.snapshot.clone() else { return }
+    s.picture = radio.keep_showing(s.picture, .Some(id.clone()))
+    p.snapshot = .Some(s)
+}
+
+pub fn Player.picture_failed(mut p: Player) {
+    let .Some(s) = p.snapshot.clone() else { return }
+    s.picture = radio.keep_showing(s.picture, .None)
+    p.snapshot = .Some(s)
+}
+
+pub fn Player.star_station(mut p: Player, s: Station) {
+    let radio_mine = [x.to_radio() for x in p.mine]
+    p.mine = [Station.of_radio(x) for x in radio.star(radio_mine, s.to_radio())]
+    p.keep(.Stations)
+}
+
+pub fn Player.merge_stars(mut p: Player, other: [Station]) {
+    let a = [x.to_radio() for x in p.mine]
+    let b = [x.to_radio() for x in other]
+    p.mine = [Station.of_radio(x) for x in radio.merge(a, b)]
+    p.keep(.Stations)
+}
+
+pub fn Player.pick_stream(mut p: Player, s: Station, id: str) -> Station {
+    let n = Station.of_radio(s.to_radio().with_stream(id))
+    p.mine = [if x.to_radio().same(.Some(s.to_radio())) { n.clone() } else { x.clone() } for x in p.mine]
+    p.found = [if x.to_radio().same(.Some(s.to_radio())) { n.clone() } else { x.clone() } for x in p.found]
+    p.keep(.Stations)
+    n
+}
+
+/// Thin clients search through the session owner.
+pub fn Player.look_stations(mut p: Player, words: str) {
+    let w = words.trim()
+    p.says = ""
+    if w.len() < 2 {
+        p.found = []
+        p.looking = false
+        return
+    }
+    p.looking = true
+    p.found = [s.clone() for s in p.found if s.name.contains(w)]
+    if p.owner { p.doing.push(.Directory(w.clone())) } else { p.doing.push(.AskOwner(w.clone())) }
+}
+
+pub fn Player.directory_got(mut p: Player, stations: Vec<Station>) {
+    p.found = [s.clone() for s in stations if radio.shown_here(s.source, p.mac)]
+    p.looking = false
+    p.says = if p.found.is_empty() { "No station found" } else { "" }
+}
+
+pub fn Player.directory_failed(mut p: Player) {
+    // results already on screen stay
+    p.looking = false
+    p.says = "The station directory didn't answer. Check your internet connection, then try again."
+}
+
+pub fn Player.beside_station(p: Player, s: Station, by: i64) -> Option<Station> {
+    let mine = p.listed_mine()
+    let got = radio.beside([x.to_radio() for x in mine], s.to_radio(), by)
+    if got is .Some(x) { .Some(Station.of_radio(x)) } else { .None }
+}
+
+priv fn Player.lasts_radio(mut p: Player) {
+    let .Some(s) = p.snapshot.clone() else { return }
+    let st = Station { id: s.id.clone(), name: s.name.clone(), url: s.url.clone(), place: s.place.clone(), codec: s.codec.clone(), kbits: s.kbits, source: s.source.clone() }
+    let t = Track.of_station(st)
+    t.title = s.main_line()
+    t.artist = s.second_line()
+    if !s.quality().is_empty() { t.format = s.quality() }
+    p.last = .Some(t)
+    p.keep(.Last)
+}
+
+/// What the play bar may add while the last radio picture stays on screen.
+pub fn Player.radio_note(p: Player) -> str {
+    if p.outage { return "A server outage is occurring." }
+    if p.snapshot is .Some(s) {
+        match s.state {
+            .Connecting => "Connecting"
+            .Reconnecting => "Connecting"
+            .Live => ""
+            .Stopped => ""
+        }
+    } else { "" }
+}

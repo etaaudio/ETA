@@ -361,6 +361,12 @@ priv fn Flac.next(mut f: Flac, file: [u8]) -> bool {
 
 // ---- the file ----
 
+/// Where the next FLAC frame is. A live station keeps the bytes from here on.
+pub fn Flac.cursor(f: Flac) -> u64 { f.pos }
+
+/// The longest block, in samples.
+pub fn Flac.block(f: Flac) -> u64 { f.longest }
+
 /// `file` is the whole file. Every other call gets the same bytes.
 pub fn Flac.open(file: [u8]) -> Flac fails { eta.decode.Refused } {
     let i: u64 = 0

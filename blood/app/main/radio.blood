@@ -1,0 +1,160 @@
+/// Live radio on the session owner: fetch the station, strip titles, decode in Blood, and hand PCM to ETA's player.
+namespace app.main
+
+priv struct StationPlay {
+    open: bool
+    titles: radio.Titles
+    decoder: radio.decode.Live
+    content_type: str
+    head_sent: bool
+    write_fd: i32
+    tries: u32
+    url: str
+    waiting: bool
+    again_at: u64
+}
+
+pub fn StationPlay.new() -> StationPlay {
+    .{ open: false, titles: radio.titles(0), decoder: radio.decode.Live.new(), content_type: "", head_sent: false, write_fd: -1, tries: 0, url: "", waiting: false, again_at: 0 }
+}
+
+priv fn serve_radio(mut p: Program) needs { web.Web, std.sys.Clock, std.sys.Fs, std.sys.Process, etad.xpc.Xpc, std.os.Libc } {
+    let asks = std.mem.replace(mut p.deck.radio, move [])
+    for x in asks {
+        match x {
+            .Station(s) => start_station(mut p, s)
+            .Beside(s, by) => {
+                if p.w.player.beside_station(s, by) is .Some(n) { start_station(mut p, n) }
+            }
+            .Hush => hush_station(mut p)
+            .Directory(words) => {
+                if radio.fetch.search(words) is .Some(found) {
+                    p.w.player.directory_got([player.Station.of_radio(s) for s in found])
+                } else { p.w.player.directory_failed() }
+            }
+            .AskOwner(words) => {
+                if p.w.session is .Some(view) {
+                    let v = view.clone()
+                    if v.ask(.RadioSearch, p.w.now) is .Some(c0) {
+                        let c = c0
+                        c.query = .Some(words.clone())
+                        p.w.asks.push(c)
+                    }
+                    p.w.session = .Some(v)
+                } else { p.w.player.directory_failed() }
+            }
+            .Picture(url) => {
+                if radio.fetch.picture(url) is .Some(bytes) {
+                    p.w.player.picture_got(url, bytes)
+                } else { p.w.player.picture_failed() }
+            }
+            .Played(id) => radio.fetch.played(id)
+            _ => {}
+        }
+    }
+    if p.station.waiting && p.live && radio.due(std.sys.Clock.wall().ns.to_u64(), p.station.again_at) { reopen_station(mut p) }
+    if p.station.open && !p.station.waiting && p.live { pump_station(mut p) }
+}
+
+priv fn start_station(mut p: Program, s: player.Station) needs { web.Web, std.sys.Clock, std.sys.Fs, etad.xpc.Xpc, std.os.Libc } {
+    hush_station(mut p)
+    p.deck.at = .None
+    p.w.player.on_station(s)
+    if !p.w.player.owner { return }
+    p.station = StationPlay.new()
+    p.station.open = true
+    p.station.url = s.url.clone()
+    open_station(mut p)
+}
+
+priv fn reopen_station(mut p: Program) needs { web.Web, std.sys.Clock, std.sys.Fs, etad.xpc.Xpc, std.os.Libc } {
+    p.station.waiting = false
+    open_station(mut p)
+}
+
+priv fn open_station(mut p: Program) needs { web.Web, std.sys.Clock, std.sys.Fs, etad.xpc.Xpc, std.os.Libc } {
+    let answer = radio.fetch.open_station(p.station.url) catch {
+        web.Broken.NoInternet | web.Broken.NoAnswer => {
+            lost_station(mut p)
+            return
+        }
+    }
+    p.station.titles = radio.titles(answer.head.metaint)
+    p.station.content_type = answer.head.content_type.clone()
+    p.station.decoder = radio.decode.Live.new()
+    p.station.tries = 0
+    p.station.waiting = false
+    if p.station.write_fd < 0 { open_pipe(mut p) }
+    radio.fetch.greet()
+}
+
+priv fn lost_station(mut p: Program) needs { web.Web, std.sys.Clock } {
+    web.Web.close_all()
+    p.w.player.heard_reconnect()
+    p.station.open = true
+    p.station.waiting = true
+    p.station.again_at = radio.again_at(std.sys.Clock.wall().ns.to_u64(), p.station.tries)
+    p.station.tries += 1
+}
+
+priv fn hush_station(mut p: Program) needs { web.Web, std.sys.Fs, std.os.Libc } {
+    if p.station.open || p.station.waiting { web.Web.close_all() }
+    if p.station.write_fd >= 0 {
+        std.sys.close_quiet(std.os.from_raw(p.station.write_fd))
+        p.station.write_fd = -1
+    }
+    p.station.open = false
+    p.station.waiting = false
+    p.w.player.heard_stop()
+}
+
+priv fn open_pipe(mut p: Program) needs { etad.xpc.Xpc, std.os.Libc } {
+    let ends: std.sys.PipePair = .{ read: -1, write: -1 }
+    provide { std.sys.ProcSys } {
+        if (try std.sys.ProcSys.pipe(mut ends)).is_err() { return }
+    }
+    p.station.write_fd = ends.write
+    let wfd = std.os.from_raw(ends.write)
+    if (try std.os.set_nonblocking(wfd)).is_err() { p.station.write_fd = std.os.into_raw(move wfd); return }
+    p.station.write_fd = std.os.into_raw(move wfd)
+    let files: Vec<etad.xpc.Message> = [.{ fields: [("fd", .File(ends.read)), ("name", .Text("radio"))] }]
+    match try etad.xpc.Xpc.ask("com.etaaudio.etad.cli", .{ fields: [("type", .Text("play_start")), ("source", .Text("file")), ("files", .List(files)), ("start", .Number(0))] }) {
+        .Ok(r) => etad.xpc.Xpc.free(move r)
+        .Err(_) => {}
+    }
+}
+
+priv fn pump_station(mut p: Program) needs { web.Web, std.sys.Clock, std.sys.Fs, std.os.Libc } {
+    let piece = radio.fetch.pull() catch {
+        web.Broken.NoInternet | web.Broken.NoAnswer => {
+            lost_station(mut p)
+            return
+        }
+    }
+    if piece.is_empty() { return }
+    let bytes = piece
+    let (kept, news) = p.station.titles.take(mut bytes)
+    if news {
+        let gen = if p.w.player.snapshot is .Some(s) { s.generation } else { 0 }
+        p.w.player.heard_title(gen, p.station.titles.title.clone())
+    }
+    let sound = bytes[..kept]
+    let dec = std.mem.replace(mut p.station.decoder, radio.decode.Live.new())
+    let fed = dec.feed(sound, p.station.content_type)
+    let (next, pcm) = fed.take()
+    p.station.decoder = next
+    if pcm.is_empty() || p.station.write_fd < 0 { return }
+    let out = std.bytes.Bytes.new()
+    if !p.station.head_sent && p.station.decoder.rate != 0 {
+        let bits: u8 = if p.station.decoder.exact { p.station.decoder.flac.bits.to_u8() } else { 16 }
+        let head = radio.head(p.station.decoder.rate, if bits == 0 { 16 } else { bits }, p.station.decoder.exact)
+        out.push_bytes(head)
+        p.station.head_sent = true
+        p.w.player.heard_format(p.station.decoder.rate, if bits == 0 { 16 } else { bits }, p.station.decoder.exact, 0)
+    }
+    for s in pcm { out.push_u16_le(s.to_u16()) }
+    let fd = std.os.from_raw(p.station.write_fd)
+    if (try std.sys.Fs.write_all(fd, out.view_of())).is_err() { lost_station(mut p) }
+    // from_raw owns the fd; keep the number and forget the handle without closing
+    let _ = std.os.into_raw(move fd)
+}

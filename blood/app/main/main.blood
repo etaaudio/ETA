@@ -25,6 +25,7 @@ priv struct Program {
     remote_key: [u8; 32]
     remote_up: bool
     desk: remote.serve.Desk
+    station: StationPlay
 }
 
 pub const W: f32 = 1240.0
@@ -39,6 +40,7 @@ priv fn shell(p: Program, mut sh: ui.app.Shell<ui.app.Main, app.Msg>) {
     })
     sh.on_change { i => .Sized { w: i.w, h: i.h } }
     if p.live { sh.every("tick", std.time.millis(1000), .Tick(0.0)) }
+    if p.live { sh.every("radio", std.time.millis(40), .Tick(0.0)) }
     if p.live && p.w.moves() { sh.every("glide", std.time.millis(8), .Browse(.Frame(0.0))) }
 }
 pub fn paint(_id: ui.app.Main, p: Program, mut v: ui.View<app.Msg>) { app.draw(p.w, mut v) }
@@ -73,7 +75,8 @@ pub fn Program.with_shelf(words: [str], at: f64, move shelf: app.Shelf) -> Progr
     w.w = W
     w.h = if has(words, "small") { 560.0 } else { H }
     let key = load_key()
-    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0, asked_at: .None, asked_paused: true, live_session: .None, client: .None, holder: .None, listen_fd: -1, hear_fd: -1, remote_key: key, remote_up: false, desk: remote.serve.Desk.new(key, std.os.target() is .MacOs) }
+    w.player.mac = std.os.target() is .MacOs
+    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0, asked_at: .None, asked_paused: true, live_session: .None, client: .None, holder: .None, listen_fd: -1, hear_fd: -1, remote_key: key, remote_up: false, desk: remote.serve.Desk.new(key, std.os.target() is .MacOs), station: StationPlay.new() }
 }
 
 pub fn stamp(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(t).to_i64() * 1_000_000_000 }) }
@@ -102,10 +105,12 @@ pub fn Program.count(mut p: Program) {
 
 priv const LOG: str = "/tmp/eta-listening.jsonl"
 
-pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, etad.xpc.Xpc, remote.Wire, remote.shelf.Squeeze, std.sys.Net, std.sys.Unix, etad.mac.Sock, std.os.Libc } {
+pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, etad.xpc.Xpc, remote.Wire, remote.shelf.Squeeze, std.sys.Net, std.sys.Unix, etad.mac.Sock, std.os.Libc, web.Web } {
     if m is .ForgetPhones { forget_phones(mut p) }
+    p.w.player.owner = p.live_session.is_none() || p.live_session is .Some(s) && s.owner.is_some()
     app.on(mut p.w, move m, mut cmds)
     p.deck.serve(mut p.w)
+    serve_radio(mut p)
     if p.live { follow_play(mut p) }
     if p.live { share_tick(mut p) }
     if p.live { remote_follow(mut p) }
@@ -257,7 +262,7 @@ pub fn Program.prepare(mut p: Program, mut sh: ui.Window, most: u64) -> bool nee
 }
 
 /// What the picture is to show, one step after the other.
-pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, etad.xpc.Xpc, remote.Wire, remote.shelf.Squeeze, std.sys.Net, std.sys.Unix, etad.mac.Sock, std.os.Libc } {
+pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, etad.xpc.Xpc, remote.Wire, remote.shelf.Squeeze, std.sys.Net, std.sys.Unix, etad.mac.Sock, std.os.Libc, web.Web } {
     if has(words, "log") {
         let _ = try std.sys.Fs.write(LOG, std.bytes.of_str(made_up_log(p.w.shelf, p.w.now)))
         p.w.log = .Some(player.log.open(LOG, has(words, "nolog")))
@@ -311,7 +316,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Rand
         if real.albums.len() > 0 { Program.with_shelf(words, at, move real) } else { Program.new(words, at) }
     }
     for i in 0..p.w.shelf.albums.len() { p.covers.push(.{ w: 264, h: 264, rgba: cover_of(p.w.shelf.albums[i], i) }) }
-    provide { ui.WindowHost, etad.xpc.Mac, remote.Wire, remote.shelf.Squeeze.Live, std.sys.Net.Live, std.sys.Unix.Live, etad.mac.Sock } {
+    provide { ui.WindowHost, etad.xpc.Mac, remote.Wire, remote.shelf.Squeeze.Live, std.sys.Net.Live, std.sys.Unix.Live, etad.mac.Sock, web.Web.Curl("/usr/bin/curl", web.agent("2.8.1")) } {
         let r = if shot { ui.app.Runner.open_headless<ui.app.Main, app.Msg>() } else { ui.app.Runner.open<ui.app.Main, app.Msg>() }
         defer r.close()
         p.stage(words)
@@ -451,6 +456,7 @@ priv fn share_tick(mut p: Program) needs { std.sys.Fs, std.sys.Net, std.os.Libc 
 }
 
 priv fn follow_play(mut p: Program) needs { std.sys.Fs, etad.xpc.Xpc, std.sys.Net, std.sys.Unix } {
+    if p.station.open { return }
     if p.deck.paused {
         if !p.asked_paused && p.asked_at.is_some() { let _ = etad.mac.sock_ask("play pause") }
         p.asked_paused = true
@@ -496,12 +502,45 @@ priv fn Program.open_session(mut p: Program) needs { std.os.Libc, std.sys.Net, s
     p.live_session = .Some(live)
 }
 
-priv fn Program.serve_session(mut p: Program) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
+priv fn Program.serve_session(mut p: Program) needs { std.os.Libc, std.sys.Net, std.sys.Clock, web.Web } {
     let held = std.mem.replace(mut p.live_session, move .None)
     let .Some(live) = held else { return }
     let asks = std.mem.replace(mut p.w.asks, move [])
     live.tick(now(), asks)
-    if live.owner is .Some(o) { p.w.owner = .Some(o.clone()) } else { p.w.owner = .None }
+    if live.owner is .Some(held) {
+        let o = held.clone()
+        if o.radio_ask is .Some(words0) {
+            let words = words0.clone()
+            o.radio_ask = .None
+            if radio.fetch.search(words) is .Some(found) {
+                let rows: Vec<session.FoundStation> = []
+                for s in found {
+                    rows.push(.{ id: s.id.clone(), name: s.name.clone(), url: s.url.clone(), place: s.place.clone(), codec: s.codec.clone(), kbits: s.kbits, favicon: s.favicon.clone(), source: s.source.clone() })
+                }
+                p.w.player.directory_got([player.Station.of_radio(s) for s in found])
+                live.tell_radio(.Some(rows))
+            } else {
+                live.tell_radio(.None)
+            }
+        }
+        p.w.owner = .Some(o.clone())
+        live.owner = .Some(o)
+    } else {
+        p.w.owner = .None
+        if live.radio_miss {
+            live.radio_miss = false
+            live.radio_found = .None
+            p.w.player.directory_failed()
+        } else if live.radio_found is .Some(rows0) {
+            let rows = rows0.clone()
+            live.radio_found = .None
+            let stations: Vec<player.Station> = []
+            for s in rows {
+                stations.push(.{ id: s.id.clone(), name: s.name.clone(), url: s.url.clone(), place: s.place.clone(), codec: s.codec.clone(), kbits: s.kbits, favicon: s.favicon.clone(), source: s.source.clone() })
+            }
+            p.w.player.directory_got(stations)
+        }
+    }
     p.w.session = .Some(live.view.clone())
     if live.view.snap is .Some(s) { p.w.heard(s, now()) }
     p.live_session = .Some(live)
@@ -528,7 +567,7 @@ priv fn save_key(key: [u8; 32]) needs { std.sys.Env, std.sys.Fs } {
     let _ = try std.sys.write_text(path, std.enc.hex_str(key))
 }
 
-priv fn forget_phones(mut p: Program) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock, remote.Wire, remote.shelf.Squeeze } {
+priv fn forget_phones(mut p: Program) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock, remote.Wire, remote.shelf.Squeeze, etad.xpc.Xpc, std.os.Libc, web.Web } {
     remote.stop()
     remote.bell(false, p.remote_key)
     p.remote_up = false
@@ -608,7 +647,7 @@ priv fn library_shelf(p: Program) -> remote.shelf.Shelf {
     .{ songs, looks: Map.new() }
 }
 
-priv fn apply(mut p: Program, move act: remote.serve.Act) needs { std.sys.Process, remote.Wire } {
+priv fn apply(mut p: Program, move act: remote.serve.Act) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, remote.Wire, etad.xpc.Xpc, std.os.Libc, web.Web } {
     match move act {
         .Play(source) => if source == .Music { remote.music.press(.Play, .None) } else { p.w.player.play_pause() }
         .Pause(source) => if source == .Music { remote.music.press(.Pause, .None) } else { p.w.player.run("play pause") }
@@ -646,7 +685,10 @@ priv fn apply(mut p: Program, move act: remote.serve.Act) needs { std.sys.Proces
         }
         .AddAll(q) => apply(mut p, .Search(q.clone()))
         .Station(_) => {}
-        .RadioSearch(_) => {}
+        .RadioSearch(q) => {
+            p.w.station_words = q.clone()
+            p.w.player.look_stations(q)
+        }
         .Dsp { .. } => {}
         .Named { kind, name } => {
             if kind == "album" {
@@ -675,6 +717,7 @@ priv fn apply(mut p: Program, move act: remote.serve.Act) needs { std.sys.Proces
         _ => {}
     }
     p.deck.serve(mut p.w)
+    serve_radio(mut p)
 }
 
 priv fn send_all(p: Program, n: remote.News) needs { remote.Wire } {
@@ -682,7 +725,7 @@ priv fn send_all(p: Program, n: remote.News) needs { remote.Wire } {
     for phone in p.desk.phones.clone() { remote.tell(phone.id, line) }
 }
 
-priv fn remote_follow(mut p: Program) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, remote.Wire, remote.shelf.Squeeze } {
+priv fn remote_follow(mut p: Program) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, remote.Wire, remote.shelf.Squeeze, etad.xpc.Xpc, std.os.Libc, web.Web } {
     if p.w.remote {
         if !p.remote_up {
             if remote.listen(p.remote_key) == 0 && remote.wait_port() > 0 {

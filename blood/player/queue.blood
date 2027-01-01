@@ -45,12 +45,19 @@ pub enum Do {
     Station(Station)
     Beside(Station, i64)
     Hush
+    /// Session owner: search Radio Browser. Thin client: ask the owner.
+    Directory(str)
+    AskOwner(str)
+    /// Station picture, off the audio path.
+    Picture(str)
+    /// Tell Radio Browser that this station is played.
+    Played(str)
 }
 
 /// What is kept for the next start, by [[Player.saved]].
 @derive(Copy, Eq, Show)
-pub enum Setting { List, Last, Place, Mood }
-pub fn Setting.key(s: Setting) -> str { match s { .List => "etaList", .Last => "lastPlayed", .Place => "lastPlace", .Mood => "etaMood" } }
+pub enum Setting { List, Last, Place, Mood, Stations }
+pub fn Setting.key(s: Setting) -> str { match s { .List => "etaList", .Last => "lastPlayed", .Place => "lastPlace", .Mood => "etaMood", .Stations => "stations" } }
 
 /// Songs on their way to the player.
 pub struct Way {
@@ -138,6 +145,24 @@ pub struct Player {
     pub place: Option<Place>
     /// A station is on. The app sets it.
     pub radio: bool
+    /// The live radio picture. Control clients keep the last one they received.
+    pub snapshot: Option<radio.Snapshot>
+    /// Your Stations. Jazz 88.3 is there from the start.
+    pub mine: Vec<Station>
+    /// The last directory answer.
+    pub found: Vec<Station>
+    pub looking: bool
+    /// Why the directory has nothing to show.
+    pub says: str
+    /// The owner is missing for a short time: keep the last picture.
+    pub outage: bool
+    /// This machine fetches stations and the directory. A thin client asks the owner.
+    pub owner: bool
+    /// Apple Music stations show only on a Mac.
+    pub mac: bool
+    /// Pictures kept for the play bar.
+    pub pictures: radio.Cache
+    priv generation: u64
     priv kept: Option<Place>
     /// Songs asked for so far.
     priv asked: u64
@@ -200,6 +225,16 @@ pub fn Player.new(kept: Setting -> Option<str>, move rng: std.rand.Rng) -> Playe
         rests: false
         place: .None
         radio: false
+        snapshot: .None
+        mine: [Station.of_radio(radio.jazz88())]
+        found: []
+        looking: false
+        says: ""
+        outage: false
+        owner: true
+        mac: false
+        pictures: radio.Cache.new()
+        generation: 0
         kept: .None
         asked: 0
         told_held: .None
@@ -225,9 +260,23 @@ pub fn Player.new(kept: Setting -> Option<str>, move rng: std.rand.Rng) -> Playe
     p.kept = p.place.clone()
     if kept(.Last) is .Some(s) && (try std.json.decode<Last>(s)) is .Ok(l) {
         let x = l.clone()
-        // a station without the song it played then
-        p.last = .Some(if x.station is .Some(st) { Track.of_station(st) } else { .{ path: x.path, title: x.title, artist: x.artist, album: x.album, format: x.format, seconds: x.seconds } })
+        // a station, with the song it was showing when that was saved
+        p.last = .Some(if x.station is .Some(st) {
+            let t = Track.of_station(st)
+            if !x.title.is_empty() && x.title != st.name {
+                t.title = x.title.clone()
+                t.artist = if x.artist.is_empty() { st.name.clone() } else { x.artist.clone() }
+            }
+            t
+        } else { .{ path: x.path.clone(), title: x.title.clone(), artist: x.artist.clone(), album: x.album.clone(), format: x.format.clone(), seconds: x.seconds } })
+        if x.station is .Some(st) {
+            let snap = radio.Snapshot.of_station(st.to_radio(), 0, 0)
+            if !x.title.is_empty() && x.title != st.name { let _ = snap.heard(0, x.title) }
+            snap.state = .Stopped
+            p.snapshot = .Some(snap)
+        }
     }
+    if kept(.Stations) is .Some(s) && (try std.json.decode<Vec<Station>>(s)) is .Ok(m) && !m.is_empty() { p.mine = m.clone() }
     if p.last is .Some(l) && p.list.at() is .Some(i) {
         // the one before: it ended before the next song had begun
         for k in [i, i.saturating_sub(1)] {
@@ -252,6 +301,7 @@ pub fn Player.saved(p: Player, what: Setting) -> str {
             let .Some(t) = p.last.clone() else { return "" }
             std.json.encode(Last { path: t.path, title: t.title, artist: t.artist, album: t.album, format: t.format, seconds: t.seconds, station: t.station })
         }
+        .Stations => std.json.encode(p.mine)
     }
 }
 
@@ -283,7 +333,19 @@ pub fn Player.playing(p: Player) -> Option<Track> {
 /// What the player shows: the song that plays or is on its way, else the last one. None only if nothing was ever played, or if a file of
 /// another program plays.
 pub fn Player.shown(p: Player) -> Option<Track> {
-    if p.status.player.is_some() { p.playing() } else if p.starting.is_some() { p.starting.clone() } else { p.last.clone() }
+    let t = if p.status.player.is_some() { p.playing() } else if p.starting.is_some() { p.starting.clone() } else { p.last.clone() }
+    if t is .Some(x) && x.station.is_some() { .Some(p.radio_track(x)) } else { t }
+}
+
+/// Play bar lines for a station: the song when one is named, else the station; station name or place under that.
+pub fn Player.radio_track(p: Player, t: Track) -> Track {
+    let n = t.clone()
+    if p.snapshot is .Some(s) && t.station is .Some(st) && (s.id == st.id || st.to_radio().same(.Some(radio.Station { id: s.id.clone(), name: s.name.clone(), url: s.url.clone() }))) {
+        n.title = s.main_line()
+        n.artist = s.second_line()
+        n.album = ""
+    }
+    n
 }
 
 /// The songs that follow the one that plays, in the order they will.
@@ -308,6 +370,12 @@ pub fn Player.origin(p: Player, known: Track -> bool) -> Option<Page> {
 }
 
 pub fn Player.quality(p: Player) -> Option<str> {
+    if p.snapshot is .Some(s) && (p.radio || p.last is .Some(t) && t.station.is_some()) {
+        let q = s.quality()
+        if !q.is_empty() { return .Some(q) }
+        if s.kbits > 0 && !s.codec.is_empty() { return .Some("${s.codec} ${s.kbits} kbit/s") }
+        if !s.codec.is_empty() { return .Some(s.codec.clone()) }
+    }
     let .Some(x) = p.status.player else { return .None }
     x.quality(move p.playing().map({ move t => t.format }), p.here.is_some() || p.status.dither != "off")
 }
@@ -549,7 +617,10 @@ priv fn Player.tune(mut p: Player, cmd: str) -> bool {
     // paused: by `eta`, so the player still has it
     let held = p.starting.is_none() && (p.paused() || p.status.player.is_none())
     match cmd {
-        "play toggle" | "play resume" if held => p.doing.push(.Station(s))
+        "play toggle" | "play resume" if held => {
+            p.on_station(s)
+            p.doing.push(.Station(s.clone()))
+        }
         "play pause" if held => {}
         "play toggle" | "play pause" => p.stop(true)
         "play next" => p.doing.push(.Beside(s, 1))
@@ -580,7 +651,10 @@ pub fn Player.play_pause(mut p: Player) {
     // what the player shows
     let what = if p.stopped.is_some() { p.stopped.clone() } else { p.last.clone() }
     if what is .Some(t) {
-        if t.station is .Some(s) { p.doing.push(.Station(s.clone())) } else { p.again(t) }
+        if t.station is .Some(s) {
+            p.on_station(s)
+            p.doing.push(.Station(s.clone()))
+        } else { p.again(t) }
         return
     }
     if p.list.following() is .Some(r) { p.play(r) } else {
@@ -646,7 +720,7 @@ priv fn Player.stops_at(mut p: Player, t: Track) {
 /// The station is over, if one is on.
 priv fn Player.hush(mut p: Player) {
     if p.radio { p.doing.push(.Hush) }
-    p.radio = false
+    p.heard_stop()
 }
 
 // ---- a song on its way ----

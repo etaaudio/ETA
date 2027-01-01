@@ -1,0 +1,651 @@
+/// AAC-LC in ADTS, written in Blood. Long windows are the radio case; a short window still yields sound from the long transform of its coefficients.
+namespace radio.decode
+
+pub struct Aac {
+    pub overlap_l: Vec<f32>
+    pub overlap_r: Vec<f32>
+    pub hz: u32 = 0
+}
+
+pub fn Aac.new() -> Aac { .{ overlap_l: Vec.filled(1024, 0.0f32), overlap_r: Vec.filled(1024, 0.0f32) } }
+
+priv struct ABits { buf: Vec<u8>, pos: u64 = 0 }
+
+@overflow(wrap)
+priv fn ABits.get(mut b: ABits, n: u64) -> u32 {
+    let v = 0u32
+    for _ in 0..n {
+        let i = b.pos >> 3
+        let bit = 0u8
+        if i < b.buf.len() {
+            let sh = (7 - (b.pos & 7)).to_u32()
+            bit = ((b.buf[i].to_u32() >> sh) & 1).to_u8()
+        }
+        v = v << 1 | bit.to_u32()
+        b.pos += 1
+    }
+    v
+}
+
+priv fn ABits.left(b: ABits) -> u64 { if b.buf.len() * 8 > b.pos { b.buf.len() * 8 - b.pos } else { 0 } }
+
+priv const RATES: [u32; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+
+priv fn huff(mut bs: ABits, codes: [u16], bits: [u8]) -> u64 {
+    let n = std.num.min(codes.len(), bits.len())
+    // longest code first would be faster; linear search is enough for a short station frame
+    let best = n
+    let best_bits = 99u8
+    for i in 0..n {
+        let nb = bits[i]
+        if nb == 0 || nb > 24 || bs.left() < nb.to_u64() { continue }
+        let save = bs.pos
+        let got = bs.get(nb.to_u64())
+        bs.pos = save
+        if got == codes[i].to_u32() && nb < best_bits {
+            best = i
+            best_bits = nb
+        }
+    }
+    if best < n { let _ = bs.get(best_bits.to_u64()); return best }
+    n
+}
+
+priv fn sf_huff(mut bs: ABits) -> i64 {
+    let best = 121u64
+    let best_bits = 99u8
+    for i in 0..121u64 {
+        let nb = SF_BITS[i]
+        if nb == 0 || bs.left() < nb.to_u64() { continue }
+        let save = bs.pos
+        let got = bs.get(nb.to_u64())
+        bs.pos = save
+        if got == SF_CODE[i] && nb < best_bits {
+            best = i
+            best_bits = nb
+        }
+    }
+    if best < 121 { let _ = bs.get(best_bits.to_u64()); return best.to_i64() - 60 }
+    0
+}
+
+priv fn escape(mut bs: ABits) -> i64 {
+    let n = 4u64
+    while bs.get(1) == 1 { n += 1; if n > 16 { break } }
+    let extra = bs.get(n).to_i64()
+    (1i64 << n.to_i64()) + extra
+}
+
+priv fn spectrum(move bs: ABits, book: u64, move coef: Vec<f32>, at: u64, n: u64, scale: f32) -> (ABits, Vec<f32>) {
+    let codes: [u16] = CB1_CODE
+    let bits: [u8] = CB1_BITS
+    if book == 2 { codes = CB2_CODE; bits = CB2_BITS }
+    if book == 3 { codes = CB3_CODE; bits = CB3_BITS }
+    if book == 4 { codes = CB4_CODE; bits = CB4_BITS }
+    if book == 5 { codes = CB5_CODE; bits = CB5_BITS }
+    if book == 6 { codes = CB6_CODE; bits = CB6_BITS }
+    if book == 7 { codes = CB7_CODE; bits = CB7_BITS }
+    if book == 8 { codes = CB8_CODE; bits = CB8_BITS }
+    if book == 9 { codes = CB9_CODE; bits = CB9_BITS }
+    if book == 10 { codes = CB10_CODE; bits = CB10_BITS }
+    if book == 11 { codes = CB11_CODE; bits = CB11_BITS }
+    let unsigned = book == 3 || book == 4 || book >= 7
+    let step: u64 = if book <= 4 { 4 } else { 2 }
+    let i = 0u64
+    while i < n {
+        let idx = huff(mut bs, codes, bits)
+        let vals = values(book, idx)
+        // Unsigned books send every sign bit before any escape, including the escapes.
+        let signed: Vec<i64> = []
+        for k in 0..step {
+            let mut_v = if k < vals.len() { vals[k] } else { 0 }
+            if unsigned && mut_v != 0 && bs.get(1) == 1 { mut_v = -mut_v }
+            signed.push(mut_v)
+        }
+        for k in 0..step {
+            let mut_v = signed[k]
+            if book == 11 && (mut_v == 16 || mut_v == -16) {
+                let mag = escape(mut bs)
+                mut_v = if mut_v < 0 { -mag } else { mag }
+            }
+            if at + i + k < coef.len() {
+                let a = if mut_v < 0 { -mut_v } else { mut_v }
+                let mag = aac_pow43(a) * scale
+                coef[at + i + k] = if mut_v < 0 { -mag } else { mag }
+            }
+        }
+        i += step
+    }
+    (bs, coef)
+}
+
+priv fn values(book: u64, idx: u64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if book <= 4 {
+        let signed = book <= 2
+        let base = 3u64
+        let mut_i = idx
+        let tmp: [i64; 4] = [0; 4]
+        for k in 0..4u64 {
+            tmp[3 - k] = (mut_i % base).to_i64()
+            mut_i = mut_i / base
+        }
+        for k in 0..4u64 { out.push(if signed { tmp[k] - 1 } else { tmp[k] }) }
+    } else {
+        let (base, signed, off) = if book <= 6 { (9u64, true, 4i64) } else if book <= 8 { (8u64, false, 0i64) } else if book <= 10 { (13u64, false, 0i64) } else { (17u64, false, 0i64) }
+        let a = (idx / base).to_i64() - off
+        let b = (idx % base).to_i64() - off
+        out.push(if signed { a } else { (idx / base).to_i64() })
+        out.push(if signed { b } else { (idx % base).to_i64() })
+    }
+    out
+}
+
+priv fn aac_pow43(x: i64) -> f32 {
+    if x <= 0 { return 0.0f32 }
+    let v = x.to_f32()
+    // |x|^(4/3) = |x| * |x|^(1/3)
+    v * cube_root(v)
+}
+
+priv fn cube_root(x: f32) -> f32 {
+    if x <= 0.0f32 { return 0.0f32 }
+    let y = x
+    for _ in 0..8u64 { y = (2.0f32 * y + x / (y * y)) / 3.0f32 }
+    y
+}
+
+priv fn band_scale(sf: i64) -> f32 {
+    // 2^(0.25 * (sf - 100))
+    let e = sf - 100
+    let y = 1.0f32
+    let n = if e < 0 { -e } else { e }
+    let step = 1.09050773f32
+    for _ in 0..n { y = y * step }
+    // step^4 = 2, so four quarter-steps; use exact quarters via repeated sqrt of 2 when possible
+    let _ = y
+    let z = 1.0f32
+    let q = e
+    while q >= 4 { z = z * 2.0f32; q -= 4 }
+    while q <= -4 { z = z / 2.0f32; q += 4 }
+    let quarter: [f32; 4] = [1.0, 1.18920712, 1.41421356, 1.68179283]
+    if q >= 0 { z * quarter[q.to_u64()] } else { z / quarter[(-q).to_u64()] }
+}
+
+priv struct Ics {
+    max_sfb: u64 = 0
+    window: u64 = 0
+    grouping: u64 = 0
+    bands: Vec<u64>
+    sf: Vec<i64>
+    coef: Vec<f32>
+}
+
+priv fn read_ics_info(move bs: ABits) -> (ABits, Ics) {
+    let _ = bs.get(1)
+    let window = bs.get(2).to_u64()
+    let _ = bs.get(1)
+    let max_sfb = if window == 2 { bs.get(4).to_u64() } else { bs.get(6).to_u64() }
+    let grouping = 0u64
+    if window == 2 {
+        for _ in 0..7u64 { grouping = grouping << 1 | bs.get(1).to_u64() }
+    } else {
+        let pred = bs.get(1)
+        if pred == 1 { let _ = bs.get(1) }
+    }
+    (bs, Ics { max_sfb, window, grouping, bands: [], sf: [], coef: Vec.filled(1024, 0.0f32) })
+}
+
+priv fn group_lens(grouping: u64) -> Vec<u64> {
+    let lens: Vec<u64> = [1]
+    for i in 0..7u64 {
+        let bit = grouping >> (6 - i) & 1
+        if bit == 1 { lens[lens.len() - 1] = lens[lens.len() - 1] + 1 } else { lens.push(1) }
+    }
+    lens
+}
+
+priv fn read_section(move bs: ABits, max_sfb: u64, window: u64) -> (ABits, Vec<u64>) {
+    let bands: Vec<u64> = []
+    let esc = if window == 2 { 7u64 } else { 31u64 }
+    let bits = if window == 2 { 3u64 } else { 5u64 }
+    while bands.len() < max_sfb {
+        let book = bs.get(4).to_u64()
+        let mut_len = bs.get(bits).to_u64()
+        while mut_len == esc { mut_len += bs.get(bits).to_u64() }
+        for _ in 0..mut_len {
+            if bands.len() < max_sfb { bands.push(book) }
+        }
+        if mut_len == 0 { break }
+    }
+    (bs, bands)
+}
+
+priv fn read_scalefactors(move bs: ABits, bands: Vec<u64>, global: i64) -> (ABits, Vec<i64>) {
+    let sf: Vec<i64> = []
+    let scale = global
+    let is_pos = 0i64
+    let noise = 0i64
+    let noise_flag = true
+    for book in bands {
+        if book == 0 {
+            sf.push(0)
+        } else if book == 13 {
+            if noise_flag { noise = bs.get(9).to_i64() - 256; noise_flag = false } else { noise += sf_huff(mut bs) }
+            sf.push(noise)
+        } else if book == 14 || book == 15 {
+            is_pos += sf_huff(mut bs)
+            sf.push(is_pos)
+        } else {
+            scale += sf_huff(mut bs)
+            sf.push(scale)
+        }
+    }
+    (bs, sf)
+}
+
+priv fn skip_tns(move bs: ABits, window: u64) -> ABits {
+    let n_filt_bits = if window == 2 { 1u64 } else { 2u64 }
+    let n_windows = if window == 2 { 8u64 } else { 1u64 }
+    for _ in 0..n_windows {
+        let n_filt = bs.get(n_filt_bits).to_u64()
+        if n_filt == 0 { continue }
+        let coef_res = bs.get(1)
+        for _ in 0..n_filt {
+            let _ = bs.get(if window == 2 { 4 } else { 6 })
+            let order = bs.get(if window == 2 { 3 } else { 5 }).to_u64()
+            if order > 0 {
+                let _ = bs.get(1)
+                let coef_compress = bs.get(1)
+                let bits = 3 + coef_res - coef_compress
+                for _ in 0..order { let _ = bs.get(bits.to_u64()) }
+            }
+        }
+    }
+    bs
+}
+
+priv fn read_channel(move bs: ABits, move info: Ics, common: bool) -> (ABits, Ics) {
+    let mut_info = info
+    if !common {
+        let (b, inf) = read_ics_info(move bs)
+        bs = b
+        mut_info = inf
+    }
+    let global = bs.get(8).to_i64()
+    let glens: Vec<u64> = if mut_info.window == 2 { group_lens(mut_info.grouping) } else { [1] }
+    let bands: Vec<u64> = []
+    for _g in 0..glens.len() {
+        let (b2, one) = read_section(move bs, mut_info.max_sfb, mut_info.window)
+        bs = b2
+        for b in one { bands.push(b) }
+    }
+    let (b3, sf) = read_scalefactors(move bs, bands, global)
+    bs = b3
+    let pulse = bs.get(1)
+    if pulse == 1 {
+        let n = bs.get(2).to_u64() + 1
+        let _ = bs.get(6)
+        for _ in 0..n { let _ = bs.get(9) }
+    }
+    if bs.get(1) == 1 { bs = skip_tns(move bs, mut_info.window) }
+    let _ = bs.get(1) // gain control, not used by AAC-LC radio
+    mut_info.bands = bands
+    mut_info.sf = sf
+    if mut_info.window == 2 {
+        let swb = SWB_128
+        let wbase = 0u64
+        let at = 0u64
+        for g in 0..glens.len() {
+            for sfb in 0..mut_info.max_sfb {
+                let book = if at < mut_info.bands.len() { mut_info.bands[at] } else { 0 }
+                let sc = if at < mut_info.sf.len() { mut_info.sf[at] } else { 0 }
+                at += 1
+                if sfb + 1 >= swb.len() { continue }
+                let width = swb[sfb + 1].to_u64() - swb[sfb].to_u64()
+                for w in 0..glens[g] {
+                    if book >= 1 && book <= 11 {
+                        let start = (wbase + w) * 128 + swb[sfb].to_u64()
+                        let scale = band_scale(sc)
+                        let held = std.mem.replace(mut mut_info.coef, move [])
+                        let (b4, coef) = spectrum(move bs, book, move held, start, width, scale)
+                        bs = b4
+                        mut_info.coef = coef
+                    }
+                }
+            }
+            wbase += glens[g]
+        }
+    } else {
+        let swb = SWB_48
+        for i in 0..mut_info.bands.len() {
+            let book = mut_info.bands[i]
+            if i + 1 >= swb.len() { break }
+            let start = swb[i].to_u64()
+            let width = swb[i + 1].to_u64() - start
+            if book >= 1 && book <= 11 {
+                let scale = band_scale(if i < mut_info.sf.len() { mut_info.sf[i] } else { 0 })
+                let held = std.mem.replace(mut mut_info.coef, move [])
+                let (b4, coef) = spectrum(move bs, book, move held, start, width, scale)
+                bs = b4
+                mut_info.coef = coef
+            }
+        }
+    }
+    (bs, move mut_info)
+}
+
+priv fn fft(move re: Vec<f32>, move im: Vec<f32>, inverse: bool) -> (Vec<f32>, Vec<f32>) {
+    let n = re.len()
+    let j = 0u64
+    for i in 1..n {
+        let bit = n >> 1
+        while j & bit != 0 { j = j ^ bit; bit = bit >> 1 }
+        j = j ^ bit
+        if i < j {
+            let tr = re[i]; re[i] = re[j]; re[j] = tr
+            let ti = im[i]; im[i] = im[j]; im[j] = ti
+        }
+    }
+    let sign = if inverse { 1.0f32 } else { -1.0f32 }
+    let len = 2u64
+    while len <= n {
+        let half = len >> 1
+        let step = 0u64
+        while step < n {
+            for k in 0..half {
+                let ang = wrap_pi(sign.to_f64() * 6.283185307179586 * k.to_f64() / len.to_f64()).to_f32()
+                let wr = cos_approx(ang)
+                let wi = sin_approx(ang)
+                let i0 = step + k
+                let i1 = i0 + half
+                let vr = re[i1] * wr - im[i1] * wi
+                let vi = re[i1] * wi + im[i1] * wr
+                re[i1] = re[i0] - vr
+                im[i1] = im[i0] - vi
+                re[i0] = re[i0] + vr
+                im[i0] = im[i0] + vi
+            }
+            step += len
+        }
+        len = len << 1
+    }
+    if inverse {
+        let scale = 1.0f32 / n.to_f32()
+        for i in 0..n { re[i] = re[i] * scale; im[i] = im[i] * scale }
+    }
+    (re, im)
+}
+
+priv fn imdct_long(coef: Vec<f32>, move overlap: Vec<f32>) -> (Vec<f32>, Vec<i16>) {
+    let n = 1024u64
+    let n0 = 0.5f32 + n.to_f32() / 2.0f32
+    let re = Vec.filled(2 * n, 0.0f32)
+    let im = Vec.filled(2 * n, 0.0f32)
+    for k in 0..n {
+        let ang = wrap_pi(3.141592653589793 * n0.to_f64() * k.to_f64() / n.to_f64()).to_f32()
+        re[k] = coef[k] * cos_approx(ang)
+        im[k] = coef[k] * sin_approx(ang)
+    }
+    let (fr0, fi0) = fft(move re, move im, true)
+    let fr = fr0
+    let fi = fi0
+    let time = Vec.filled(2 * n, 0.0f32)
+    let scale = (2 * n).to_f32()
+    for i in 0..(2 * n) {
+        let ang = wrap_pi(3.141592653589793 * (i.to_f64() + n0.to_f64()) / (2.0 * n.to_f64())).to_f32()
+        time[i] = scale * (fr[i] * cos_approx(ang) - fi[i] * sin_approx(ang))
+    }
+    let pcm: Vec<i16> = []
+    for i in 0..n {
+        let w0 = sin_approx(3.14159265f32 / (2.0f32 * n.to_f32()) * (i.to_f32() + 0.5f32))
+        let sample = overlap[i] + time[i] * w0
+        overlap[i] = time[n + i] * sin_approx(3.14159265f32 / (2.0f32 * n.to_f32()) * ((n + i).to_f32() + 0.5f32))
+        let s = sample * 0.00086f32
+        pcm.push(if s > 32767.0f32 { 32767 } else if s < -32768.0f32 { -32768 } else { s.to_i16() })
+    }
+    (overlap, pcm)
+}
+
+priv fn imdct_n(coef: Vec<f32>, n: u64) -> Vec<f32> {
+    let n0 = 0.5f32 + n.to_f32() / 2.0f32
+    let re = Vec.filled(2 * n, 0.0f32)
+    let im = Vec.filled(2 * n, 0.0f32)
+    for k in 0..n {
+        let ang = wrap_pi(3.141592653589793 * n0.to_f64() * k.to_f64() / n.to_f64()).to_f32()
+        let c = if k < coef.len() { coef[k] } else { 0.0f32 }
+        re[k] = c * cos_approx(ang)
+        im[k] = c * sin_approx(ang)
+    }
+    let (fr0, fi0) = fft(move re, move im, true)
+    let time = Vec.filled(2 * n, 0.0f32)
+    let scale = (2 * n).to_f32()
+    for i in 0..(2 * n) {
+        let ang = wrap_pi(3.141592653589793 * (i.to_f64() + n0.to_f64()) / (2.0 * n.to_f64())).to_f32()
+        time[i] = scale * (fr0[i] * cos_approx(ang) - fi0[i] * sin_approx(ang))
+    }
+    time
+}
+
+priv fn apply_intensity(left: Ics, mut right: Ics, mask: Vec<u64>, ms: u32) {
+    let gl: Vec<u64> = if left.window == 2 { group_lens(left.grouping) } else { [1] }
+    let wbase = 0u64
+    let mi = 0u64
+    for g in 0..gl.len() {
+        for sfb in 0..left.max_sfb {
+            let book = if mi < right.bands.len() { right.bands[mi] } else { 0 }
+            let pos = if mi < right.sf.len() { right.sf[mi] } else { 0 }
+            let bit = if mi < mask.len() { mask[mi] } else if ms == 2 { 1 } else { 0 }
+            mi += 1
+            if book == 14 || book == 15 {
+                let mut_scale = band_scale(100 - pos)
+                if book == 14 { mut_scale = -mut_scale }
+                if bit == 1 { mut_scale = -mut_scale }
+                for w in 0..gl[g] {
+                    let (a, b): (u64, u64) = if left.window == 2 {
+                        if sfb + 1 >= SWB_128.len() { (0, 0) } else { ((wbase + w) * 128 + SWB_128[sfb].to_u64(), (wbase + w) * 128 + SWB_128[sfb + 1].to_u64()) }
+                    } else if sfb + 1 >= SWB_48.len() { (0, 0) } else { (SWB_48[sfb].to_u64(), SWB_48[sfb + 1].to_u64()) }
+                    for i in a..b {
+                        if i < right.coef.len() && i < left.coef.len() { right.coef[i] = left.coef[i] * mut_scale }
+                    }
+                }
+            }
+        }
+        wbase += gl[g]
+    }
+}
+
+priv fn long_window(seq: u64, i: u64) -> f32 {
+    let n = 1024u64
+    if seq == 1 {
+        if i < 1024 { return sin_approx(3.14159265f32 / 2048.0f32 * (i.to_f32() + 0.5f32)) }
+        if i < 1472 { return 1.0f32 }
+        if i < 1600 { return sin_approx(3.14159265f32 / 256.0f32 * ((i - 1472 + 128).to_f32() + 0.5f32)) }
+        return 0.0f32
+    }
+    if seq == 3 {
+        if i < 448 { return 0.0f32 }
+        if i < 576 { return sin_approx(3.14159265f32 / 256.0f32 * ((i - 448).to_f32() + 0.5f32)) }
+        if i < 1024 { return 1.0f32 }
+        return sin_approx(3.14159265f32 / 2048.0f32 * (i.to_f32() + 0.5f32))
+    }
+    sin_approx(3.14159265f32 / (2.0f32 * n.to_f32()) * (i.to_f32() + 0.5f32))
+}
+
+priv fn synth_long(coef: Vec<f32>, move overlap: Vec<f32>, seq: u64) -> (Vec<f32>, Vec<i16>) {
+    let time = imdct_n(coef, 1024)
+    let pcm: Vec<i16> = []
+    for i in 0..1024u64 {
+        let sample = overlap[i] + time[i] * long_window(seq, i)
+        overlap[i] = time[1024 + i] * long_window(seq, 1024 + i)
+        let s = sample * 0.00086f32
+        pcm.push(if s > 32767.0f32 { 32767 } else if s < -32768.0f32 { -32768 } else { s.to_i16() })
+    }
+    (overlap, pcm)
+}
+
+priv fn synth_short(coef: Vec<f32>, move overlap: Vec<f32>) -> (Vec<f32>, Vec<i16>) {
+    let block = Vec.filled(2048, 0.0f32)
+    for w in 0..8u64 {
+        let part = Vec.filled(128, 0.0f32)
+        for i in 0..128u64 { part[i] = if w * 128 + i < coef.len() { coef[w * 128 + i] } else { 0.0f32 } }
+        let time = imdct_n(part, 128)
+        for i in 0..256u64 {
+            let win = sin_approx(3.14159265f32 / 256.0f32 * (i.to_f32() + 0.5f32))
+            let at = 448 + w * 128 + i
+            if at < block.len() { block[at] = block[at] + time[i] * win }
+        }
+    }
+    let pcm: Vec<i16> = []
+    for i in 0..1024u64 {
+        let sample = overlap[i] + block[i]
+        overlap[i] = block[1024 + i]
+        let s = sample * 0.00086f32
+        pcm.push(if s > 32767.0f32 { 32767 } else if s < -32768.0f32 { -32768 } else { s.to_i16() })
+    }
+    (overlap, pcm)
+}
+
+priv fn wrap_pi(x0: f64) -> f64 {
+    let x = x0
+    let tau = 6.283185307179586
+    let pi = 3.141592653589793
+    x = x - tau * std.f64.floor((x + pi) / tau)
+    x
+}
+
+priv fn sin_approx(x0: f32) -> f32 {
+    let x = wrap_pi(x0.to_f64()).to_f32()
+    let x2 = x * x
+    x * (1.0f32 - x2 / 6.0f32 + x2 * x2 / 120.0f32 - x2 * x2 * x2 / 5040.0f32)
+}
+
+priv fn cos_approx(x: f32) -> f32 { sin_approx(x + 1.57079632f32) }
+
+priv fn adts_len(data: [u8]) -> Option<(u64, u32, u64, u64)> {
+    if data.len() < 7 || data[0] != 0xff || data[1] & 0xf0 != 0xf0 { return .None }
+    let prot = data[1] & 1
+    let sr = ((data[2] >> 2) & 15).to_u64()
+    let ch = (((data[2] & 1) << 2) | (data[3] >> 6)).to_u64()
+    let len = ((data[3] & 3).to_u64() << 11) | (data[4].to_u64() << 3) | ((data[5] >> 5).to_u64())
+    let hdr = if prot == 0 { 9u64 } else { 7u64 }
+    if len < hdr || sr >= 13 { return .None }
+    .Some((len, RATES[sr], ch, hdr))
+}
+
+/// One ADTS frame. `consumed` 0: wait for more bytes.
+pub fn Aac.decode(mut d: Aac, data: [u8]) -> (u64, Vec<i16>, u32) {
+    let .Some((len, hz, ch, hdr)) = adts_len(data) else { return (if data.len() < 7 { 0 } else { 1 }, [], d.hz) }
+    if data.len() < len { return (0, [], hz) }
+    d.hz = hz
+    let bs = ABits { buf: data[hdr..len].to_vec() }
+    let left = Ics { bands: [], sf: [], coef: Vec.filled(1024, 0.0f32) }
+    let right = Ics { bands: [], sf: [], coef: Vec.filled(1024, 0.0f32) }
+    let got_l = false
+    let got_r = false
+    loop {
+        if bs.left() < 3 { break }
+        let id = bs.get(3)
+        if id == 7 { break }
+        if id == 0 {
+            let _ = bs.get(4)
+            let (b, chn) = read_channel(move bs, move left, false)
+            bs = b
+            left = chn
+            got_l = true
+        } else if id == 1 {
+            let _ = bs.get(4)
+            let common = bs.get(1) == 1
+            let info = Ics { bands: [], sf: [], coef: Vec.filled(1024, 0.0f32) }
+            let ms = 0u32
+            let mask: Vec<u64> = []
+            if common {
+                let (b, inf) = read_ics_info(move bs)
+                bs = b
+                info = inf
+                ms = bs.get(2)
+                let groups = if info.window == 2 { group_lens(info.grouping).len() } else { 1 }
+                if ms == 1 {
+                    for _ in 0..(groups * info.max_sfb) { mask.push(bs.get(1).to_u64()) }
+                } else if ms == 2 {
+                    for _ in 0..(groups * info.max_sfb) { mask.push(1) }
+                }
+            }
+            let right_info = Ics { max_sfb: info.max_sfb, window: info.window, grouping: info.grouping, bands: [], sf: [], coef: Vec.filled(1024, 0.0f32) }
+            let (b1, lch) = read_channel(move bs, move info, common)
+            bs = b1
+            left = lch
+            let (b2, rch) = read_channel(move bs, move right_info, common)
+            bs = b2
+            right = rch
+            apply_intensity(left, mut right, mask, ms)
+            if ms != 0 {
+                if left.window == 2 {
+                    let gl = group_lens(left.grouping)
+                    let wbase = 0u64
+                    let mi = 0u64
+                    for g in 0..gl.len() {
+                        for sfb in 0..left.max_sfb {
+                            let bit = if mi < mask.len() { mask[mi] } else { 0 }
+                            let rb = if mi < right.bands.len() { right.bands[mi] } else { 0 }
+                            let lb = if mi < left.bands.len() { left.bands[mi] } else { 0 }
+                            mi += 1
+                            if bit == 1 && lb < 13 && rb < 13 && sfb + 1 < SWB_128.len() {
+                                for w in 0..gl[g] {
+                                    let a = (wbase + w) * 128 + SWB_128[sfb].to_u64()
+                                    let b = (wbase + w) * 128 + SWB_128[sfb + 1].to_u64()
+                                    for i in a..b {
+                                        let m = left.coef[i]
+                                        let s = right.coef[i]
+                                        left.coef[i] = m + s
+                                        right.coef[i] = m - s
+                                    }
+                                }
+                            }
+                        }
+                        wbase += gl[g]
+                    }
+                } else {
+                    for sfb in 0..left.max_sfb {
+                        let bit = if sfb < mask.len() { mask[sfb] } else if ms == 2 { 1 } else { 0 }
+                        let rb = if sfb < right.bands.len() { right.bands[sfb] } else { 0 }
+                        let lb = if sfb < left.bands.len() { left.bands[sfb] } else { 0 }
+                        if bit == 1 && lb < 13 && rb < 13 && sfb + 1 < SWB_48.len() {
+                            for i in SWB_48[sfb].to_u64()..SWB_48[sfb + 1].to_u64() {
+                                let m = left.coef[i]
+                                let s = right.coef[i]
+                                left.coef[i] = m + s
+                                right.coef[i] = m - s
+                            }
+                        }
+                    }
+                }
+            }
+            got_l = true
+            got_r = true
+        } else if id == 6 {
+            let mut_n = bs.get(4).to_u64()
+            if mut_n == 15 { mut_n += bs.get(8).to_u64() - 1 }
+            for _ in 0..mut_n { let _ = bs.get(8) }
+        } else {
+            break
+        }
+    }
+    let pcm: Vec<i16> = []
+    if got_l {
+        let (ov, pl) = if left.window == 2 { synth_short(left.coef, move d.overlap_l) } else { synth_long(left.coef, move d.overlap_l, left.window) }
+        d.overlap_l = ov
+        if got_r || ch > 1 {
+            let src = if got_r { right.coef } else { left.coef }
+            let (ov2, pr) = if left.window == 2 { synth_short(src, move d.overlap_r) } else { synth_long(src, move d.overlap_r, left.window) }
+            d.overlap_r = ov2
+            for i in 0..pl.len() {
+                pcm.push(pl[i])
+                pcm.push(if i < pr.len() { pr[i] } else { pl[i] })
+            }
+        } else {
+            for s in pl { pcm.push(s); pcm.push(s) }
+        }
+    }
+    (len, pcm, hz)
+}

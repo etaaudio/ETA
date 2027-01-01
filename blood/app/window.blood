@@ -92,6 +92,17 @@ pub enum Msg {
     Remote
     /// A new pair key: phones that scanned the old code are out.
     ForgetPhones
+    /// Radio page: search words, play, star, pick a stream.
+    Radio(Radio)
+}
+
+@derive(Eq, Show)
+pub enum Radio {
+    Words(str)
+    Play(str)
+    Stop
+    Star(str)
+    Stream { station: str, id: str }
 }
 
 /// What opens out of the bar: one at a time.
@@ -188,6 +199,10 @@ pub struct Window {
     /// The pair URL, while the remote is on.
     pub remote_code: str = ""
     pub remote_phones: u64 = 0
+    /// Station search on the radio page.
+    pub station_words: str = ""
+    /// Apple Music stations list only on a Mac.
+    pub mac: bool = false
     /// The window's colour: it eases over to that of another cover.
     pub ground: ui.Color
     priv from_ground: ui.Color
@@ -266,6 +281,7 @@ pub fn Window.new(move p: player.Player, move shelf: Shelf, zone: time.TimeZone,
     if kept(.Radio) == .Some("true") { w.page = .Radio }
     // as 2.8.1: with a song to go back to, the window opens with the covers
     if kept(.Library) == .Some("true") || w.player.shown().is_some() && !w.shelf.folders.is_empty() { w.page = .Library }
+    w.player.mac = w.mac
     w.by_key = w.order == .Key
     // the album that played last is in the middle
     if w.player.shown() is .Some(t) { w.picked = w.shelf.with(t.path) }
@@ -605,6 +621,7 @@ pub fn on(mut w: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .AddFolder => w.doing.push(.AddFolder)
         .Browse(b) => browse(mut w, move b, mut cmds)
+        .Radio(r) => w.radio(move r)
         // a click on empty space leads to the covers
         .Empty => if w.page != .Library { w.show(.Library) }
     }

@@ -1,0 +1,55 @@
+namespace radio
+
+test "Artist - Song splits for the play bar, and an unclear title stays whole" {
+    assert split("Odalys Verne - North Window") == ("Odalys Verne", "North Window")
+    assert split("It's Only a Paper Moonrise") == ("", "It's Only a Paper Moonrise")
+    assert split("A - B - C") == ("", "A - B - C")
+    assert split(" - Song") == ("", "- Song")
+    assert split("Artist - ") == ("", "Artist -")
+    assert split("") == ("", "")
+}
+
+test "the play bar, the header, and Now Playing read the same snapshot" {
+    let s = Snapshot.of_station(jazz88(), 1, 10)
+    assert s.main_line() == "Jazz 88.3 KSDS" && s.second_line() == "San Diego, California"
+    assert s.heard(1, "Odalys Verne - North Window")
+    assert s.main_line() == "Odalys Verne - North Window" && s.second_line() == "Jazz 88.3 KSDS"
+    assert s.header_song() == "Odalys Verne - North Window"
+    assert s.now_title() == "Odalys Verne - North Window" && s.now_artist() == "Jazz 88.3 KSDS"
+    assert s.artist == "Odalys Verne" && s.title == "North Window"
+    // a late title from an earlier station is dropped
+    assert !s.heard(0, "Other - Song") && s.song == "Odalys Verne - North Window"
+    assert s.heard(1, "") && s.song == "" && s.main_line() == "Jazz 88.3 KSDS"
+}
+
+test "quality names lossless stereo with bits, else codec and rate" {
+    let s = Snapshot { codec: "FLAC", rate: 44100, bits: 16, exact: true, ..Snapshot.none() }
+    assert s.quality() == "FLAC 16/44.1"
+    s.exact = false
+    s.codec = "MP3"
+    s.bits = 24
+    assert s.quality() == "MP3 44.1"
+}
+
+test "ICY StreamUrl and iHeart artwork are read for a picture" {
+    assert stream_url(std.bytes.of_str("StreamTitle='A';StreamUrl='https://pic.example/a.jpg';")) == "https://pic.example/a.jpg"
+    assert list_art("text=\"Blue Shift\" amgArtworkURL=\"https://i.example/a.jpg\"") == "https://i.example/a.jpg"
+    assert list_art("amgArtworkURL=\"null\"") == ""
+    assert picture_url("https://i.example/a.jpg", "https://station.example/", "https://dir.example/f.png") == "https://i.example/a.jpg"
+    assert picture_url("", "https://station.example/cover.png", "https://dir.example/f.png") == "https://station.example/cover.png"
+    assert picture_url("", "https://station.example/", "https://dir.example/f.png") == "https://dir.example/f.png"
+}
+
+test "a picture cache keeps a Pi 3 sized set, and a failed fetch leaves the last picture" {
+    let c = Cache.new()
+    assert c.put("a", Vec.filled(16, 1u8))
+    assert !c.put("big", Vec.filled(PICTURE_MAX + 1, 1u8))
+    assert c.get("a") is .Some(_)
+    assert keep_showing("a", .None) == "a" && keep_showing("a", .Some("b")) == "b"
+    for i in 0u64..PICTURES { assert c.put("p$i", Vec.filled(8, 2u8)) }
+    assert c.kept.len() == PICTURES && c.get("a").is_none()
+}
+
+test "Apple Music stations stay on a Mac" {
+    assert shown_here("internet", false) && shown_here("", false) && shown_here("apple", true) && !shown_here("apple", false)
+}

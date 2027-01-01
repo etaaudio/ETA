@@ -1,0 +1,12 @@
+/// Live radio decode: MP3, AAC and FLAC from the station's bytes, after the titles are taken out.
+Package {
+    name: "radio.decode"
+    version: "2.8.1"
+    caps: [.Fs, .Scheduler]
+    test_caps: [.Fs, .Process, .Env]
+    deps: [
+        Dep { name: "radio" }
+        Dep { name: "eta" }
+        Dep { name: "eta.decode", caps: [.Fs, .Scheduler] }
+    ]
+}

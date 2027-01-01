@@ -1,0 +1,11 @@
+/// HTTPS to Radio Browser, to a station, and to a station picture. Search from a thin client is a request to the session owner; this
+/// package is what that owner runs.
+Package {
+    name: "radio.fetch"
+    version: "2.8.1"
+    caps: [.Clock, .Process]
+    deps: [
+        Dep { name: "radio" }
+        Dep { name: "web", caps: [.Clock, .Process] }
+    ]
+}

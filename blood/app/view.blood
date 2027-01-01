@@ -7,7 +7,7 @@ pub fn draw(w: Window, mut v: ui.View<Msg>) {
         v.key(.Space, ui.Mods {}, .PlayPause)
         v.col("page", ui.Box { h: .Fill }) { mut v =>
             bar(w, k, mut v)
-            match w.page { .Mix => mix(w, k, mut v), .Library => library(w, k, mut v), .Radio => v.spacer("later", .Fill, .Fill) }
+            match w.page { .Mix => mix(w, k, mut v), .Library => library(w, k, mut v), .Radio => radio_page(w, k, mut v) }
         }
         v.col("foot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: SIDE, right: SIDE, top: 0.0, bottom: 16.0 } }) { mut v =>
             player_bar(w, k.floating(), mut v)

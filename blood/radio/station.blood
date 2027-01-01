@@ -1,0 +1,104 @@
+/// A station as the directory and Your Stations know it. One row may hold several streams of the same programme.
+namespace radio
+
+@derive(Eq, Show, std.Json)
+pub struct Station {
+    /// The directory's.
+    pub id: str
+    pub name: str
+    pub url: str
+    pub place: str = ""
+    pub codec: str = ""
+    pub kbits: i64 = 0
+    /// Radio Browser favicon, when it is https.
+    @std.Json(omit_empty: true) pub favicon: str = ""
+    /// Empty or "internet": internet radio. "apple": a Mac Music station.
+    @std.Json(omit_empty: true) pub source: str = ""
+    /// The same programme in other formats; this one is the chosen.
+    @std.Json(omit_empty: true) pub others: Option<Vec<Station>> = .None
+}
+
+/// Jazz 88.3 from San Diego, there from the start.
+pub fn jazz88() -> Station {
+    Station { id: "f8c680d4-bda9-46f7-831c-615c7a144bfa", name: "Jazz 88.3 KSDS", url: "https://ksds-ice.streamguys1.com/ksds.mp3", place: "San Diego, California", codec: "MP3", kbits: 128 }
+}
+
+/// Every stream of it, the best first. AAC at a rate counts as MP3 at 1.4 times that.
+pub fn Station.streams(s: Station) -> Vec<Station> {
+    let one = s.clone()
+    one.others = .None
+    let all = [one]
+    if s.others is .Some(o) { for x in o { all.push(x.clone()) } }
+    all.sort_by({ a, b =>
+        let wa = worth(a)
+        let wb = worth(b)
+        if wa > wb { .Less } else if wa < wb { .Greater } else if a.id > b.id { .Less } else if a.id < b.id { .Greater } else { .Equal }
+    })
+    all
+}
+
+priv fn worth(s: Station) -> f64 {
+    if s.codec == "FLAC" { 1.0e6 } else { s.kbits.to_f64() * (if s.codec.starts_with("AAC") { 1.4 } else { 1.0 }) }
+}
+
+/// The same station, whichever of its streams is chosen.
+pub fn Station.same(s: Station, o: Option<Station>) -> bool {
+    let .Some(t) = o else { return false }
+    for a in s.streams() { for b in t.streams() { if a.id == b.id { return true } } }
+    false
+}
+
+/// With another of its streams.
+pub fn Station.with_stream(s: Station, id: str) -> Station {
+    let all = s.streams()
+    let .Some(i) = all.find_index({ x => x.id == id }) else { return s.clone() }
+    let n = all[i].clone()
+    n.name = s.name.clone()
+    n.place = s.place.clone()
+    n.favicon = if n.favicon.is_empty() { s.favicon.clone() } else { n.favicon.clone() }
+    n.source = s.source.clone()
+    n.others = if all.len() > 1 { .Some([x.clone() for x in all if x.id != id]) } else { .None }
+    n
+}
+
+pub fn Station.sound(s: Station) -> str {
+    std.text.join([x.clone() for x in [s.codec.clone(), if s.kbits > 0 { "${s.kbits} kbit/s" } else { "" }] if !x.is_empty()], " ")
+}
+
+/// "San Diego, California · MP3 128 kbit/s"
+pub fn Station.line(s: Station) -> str {
+    std.text.join([x.clone() for x in [s.place.clone(), s.sound()] if !x.is_empty()], " · ")
+}
+
+/// Stations a player of this kind may list. Apple Music stays on a Mac.
+pub fn listed(all: [Station], mac: bool) -> Vec<Station> { [s.clone() for s in all if shown_here(s.source, mac)] }
+
+/// Keep every station either list has. The first list's order stays; stations only the second has follow.
+pub fn merge(a: [Station], b: [Station]) -> Vec<Station> {
+    let out = [s.clone() for s in a]
+    for s in b {
+        if !out.any({ x => x.same(.Some(s.clone())) }) { out.push(s.clone()) }
+    }
+    out
+}
+
+pub fn starred(mine: [Station]) -> Vec<Station> { if mine.is_empty() { [jazz88()] } else { [s.clone() for s in mine] } }
+
+pub fn has_star(mine: [Station], s: Station) -> bool { mine.any({ x => x.same(.Some(s.clone())) }) }
+
+pub fn star(mine: [Station], s: Station) -> Vec<Station> {
+    if has_star(mine, s) { [x.clone() for x in mine if !x.same(.Some(s.clone()))] } else {
+        let out = [x.clone() for x in mine]
+        out.push(s.clone())
+        out
+    }
+}
+
+/// The one after or before it in Your Stations, round and round.
+pub fn beside(mine: [Station], s: Station, by: i64) -> Option<Station> {
+    if mine.is_empty() { return .None }
+    let n = mine.len().to_i64()
+    let i = mine.find_index({ x => x.same(.Some(s.clone())) }) ?? return .Some(mine[0].clone())
+    let at = ((i.to_i64() + by) % n + n) % n
+    .Some(mine[at.to_u64()].clone())
+}

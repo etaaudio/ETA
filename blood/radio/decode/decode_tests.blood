@@ -1,0 +1,76 @@
+namespace radio.decode
+
+priv fn fixture(name: str) -> Vec<u8> needs { std.sys.Fs } {
+    (try std.sys.Fs.read("radio/decode/fixtures/$name")).ok() ?? []
+}
+
+priv fn aac_peak(raw: [u8]) -> (u32, u64, i64, u64) {
+    let d = Aac.new()
+    let at = 0u64
+    let samples = 0u64
+    let peak = 0i64
+    let hz = 0u32
+    let clip = 0u64
+    while at + 7 < raw.len() {
+        let (n, pcm, rate) = d.decode(raw[at..])
+        if n == 0 { break }
+        at += n
+        hz = rate
+        samples += pcm.len() / 2
+        for s in pcm {
+            let a = if s < 0 { -s.to_i64() } else { s.to_i64() }
+            if a > peak { peak = a }
+            if a >= 32767 { clip += 1 }
+        }
+    }
+    (hz, samples, peak, clip)
+}
+
+test "MP3 Layer III frames from a short fixture become stereo PCM" {
+    provide { std.sys.Host } {
+        let raw = fixture("t.mp3")
+        let d = Mp3.new()
+        let at = 0u64
+        let peak = 0i64
+        let nsam = 0u64
+        while at + 4 < raw.len() {
+            let (n, pcm, info) = d.decode(raw[at..])
+            if n == 0 { break }
+            at += n
+            assert info.hz == 44100
+            for s in pcm {
+                nsam += 1
+                let a = if s < 0 { -s.to_i64() } else { s.to_i64() }
+                if a > peak { peak = a }
+            }
+        }
+        assert nsam == 18432 && peak > 2000 && peak < 4000
+    }
+}
+
+test "FLAC live bytes decode after the header and frames arrive" {
+    provide { std.sys.Host } {
+        let raw = fixture("t.flac")
+        assert raw.len() > 42
+        let live = LiveFlac.new()
+        let mid = raw.len() / 2
+        live = live.push(raw[..mid])
+        live = live.push(raw[mid..])
+        let (live2, pcm) = live.take(4096)
+        live = live2
+        assert live.rate == 44100 && pcm.len() > 0
+    }
+}
+
+test "AAC-LC ADTS frames from a short fixture become stereo PCM" {
+    provide { std.sys.Host } {
+        let raw = fixture("t.aac")
+        assert raw.len() > 7
+        let (hz, samples, peak, clip) = aac_peak(raw)
+        assert hz == 44100 && samples >= 1024 && peak > 500 && peak < 8000 && clip == 0
+        let quiet = fixture("t-quiet.aac")
+        assert quiet.len() > 7
+        let (hz2, samples2, peak2, clip2) = aac_peak(quiet)
+        assert hz2 == 44100 && samples2 >= 1024 && peak2 > 500 && peak2 < 8000 && clip2 == 0
+    }
+}

@@ -1,0 +1,54 @@
+/// FLAC from a station: the header and frames arrive a piece at a time. The existing whole-file decoder reads them once a frame is complete.
+namespace radio.decode
+
+pub struct LiveFlac {
+    pub rate: u32 = 0
+    pub bits: u32 = 0
+    file: Vec<u8>
+    flac: Option<eta.decode.flac.Flac>
+    pending: Vec<i16>
+}
+
+pub fn LiveFlac.new() -> LiveFlac { .{ file: [], flac: .None, pending: [] } }
+
+pub fn LiveFlac.push(move f: LiveFlac, bytes: [u8]) -> LiveFlac {
+    for b in bytes { f.file.push(b) }
+    if f.flac is .None {
+        if (try eta.decode.flac.Flac.open(f.file)) is .Ok(opened) {
+            f.rate = opened.rate
+            f.bits = opened.bits
+            f.flac = .Some(opened)
+        }
+    }
+    f
+}
+
+/// Up to `most` stereo frames, interleaved 16-bit. Empty: wait for more bytes.
+pub fn LiveFlac.take(move f: LiveFlac, most: u64) -> (LiveFlac, Vec<i16>) {
+    let held = std.mem.replace(mut f.flac, move .None)
+    let .Some(dec) = held else { return (f, []) }
+    // a frame's length is not in its header: wait until another sync, or a generous block, is in the buffer
+    let need = dec.cursor() + std.num.max(dec.block() * 8, 4096)
+    if f.file.len() < need && !has_sync(f.file, dec.cursor() + 2) {
+        f.flac = .Some(dec)
+        return (f, [])
+    }
+    let raw = Vec.filled(most * 4, 0u8)
+    let got = dec.read(f.file, .S16, mut raw, most)
+    f.flac = .Some(dec)
+    let pcm: Vec<i16> = []
+    for i in 0..got {
+        pcm.push(std.bytes.load_u16_le(raw, i * 4).to_i16())
+        pcm.push(std.bytes.load_u16_le(raw, i * 4 + 2).to_i16())
+    }
+    (f, pcm)
+}
+
+priv fn has_sync(file: [u8], from: u64) -> bool {
+    let i = from
+    while i + 1 < file.len() {
+        if file[i] == 0xff && file[i + 1] & 0xfc == 0xf8 { return true }
+        i += 1
+    }
+    false
+}

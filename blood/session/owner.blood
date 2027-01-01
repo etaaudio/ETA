@@ -13,6 +13,8 @@ pub struct Owner {
     priv seen: Map<str, u64>
     /// Seek shows the target at once, then follows the DAC.
     priv seeking: Option<f64> = .None
+    /// Words a thin client asked the owner to search. The program reads and clears this.
+    pub radio_ask: Option<str> = .None
 }
 
 pub fn Owner.new(session_id: str, owner: str, now: f64) -> Owner {
@@ -168,6 +170,11 @@ priv fn Owner.act(mut o: Owner, c: Command, now: f64) -> Option<str> {
         .Mood | .Refresh => {
             o.snap.list_revision += 1
             o.bump()
+            .None
+        }
+        .RadioSearch => {
+            let .Some(q) = c.query.clone() else { return .Some("search needs words") }
+            o.radio_ask = .Some(q)
             .None
         }
     }

@@ -3,6 +3,8 @@
 namespace app
 
 pub struct Deck {
+    /// Radio asks the stand-in does not play: the program fetches and decodes them.
+    pub radio: Vec<player.Do>
     pub songs: Vec<player.Track>
     /// The song that plays; none: nothing does.
     pub at: Option<u64>
@@ -16,7 +18,7 @@ pub struct Deck {
     pub rng: std.rand.Rng
 }
 
-pub fn Deck.new(seed: u64) -> Deck { Deck { songs: [], at: .None, pos: 0.0, since: 0.0, paused: false, kept: Map.new(), asked: [], rng: std.rand.seeded(seed) } }
+pub fn Deck.new(seed: u64) -> Deck { Deck { radio: [], songs: [], at: .None, pos: 0.0, since: 0.0, paused: false, kept: Map.new(), asked: [], rng: std.rand.seeded(seed) } }
 
 pub fn Deck.place(d: Deck, now: f64) -> f64 { if d.paused { d.pos } else { d.pos + now - d.since } }
 pub fn Deck.start(mut d: Deck, i: u64, now: f64) {
@@ -109,6 +111,7 @@ priv fn Deck.does(mut d: Deck, mut w: Window, x: player.Do) {
             w.player.found(s, rows)
         }
         .Keep(s) => d.kept.insert(s.key(), w.player.saved(s))
+        .Station(_) | .Beside(_, _) | .Hush | .Directory(_) | .AskOwner(_) | .Picture(_) | .Played(_) => d.radio.push(x.clone())
         _ => {}
     }
 }

@@ -1,0 +1,31 @@
+namespace app.tests
+
+test "the radio page shows Your Stations, the directory notice, and a double-click on Mix still opens it" {
+    let s = app.stage.new(30)
+    let pages = app.stage.bar().child("pages")
+    s.click(pages.index(1))
+    s.click(pages.index(0))
+    s.click(pages.index(0))
+    assert s.w.page == .Radio
+    assert s.there(app.stage.page().child("radio").child("yours"))
+    assert s.says(app.stage.page().child("radio").child("notice")).contains("Radio Browser")
+    assert s.says(app.stage.page().child("radio").child("notice")).contains("ETA Player")
+    assert s.w.player.mine[0].name == "Jazz 88.3 KSDS"
+}
+
+test "a station song is the play bar's main line, Live is the time, and an outage keeps that picture" {
+    let s = app.stage.new(30)
+    let st = player.Station { id: "1", name: "Jazz 88.3 KSDS", url: "https://ksds.example/x", place: "San Diego, California", codec: "MP3", kbits: 128 }
+    s.w.player.on_station(st)
+    let gen = if s.w.player.snapshot is .Some(n) { n.generation } else { 0 }
+    s.w.player.heard_title(gen, "Odalys Verne - North Window")
+    s.w.player.heard_live()
+    s.show()
+    let foot = app.stage.foot()
+    assert s.says(foot.child("what").child("words").child("names").child("title")).contains("Odalys Verne - North Window")
+    assert s.says(foot.child("what").child("words").child("place").child("time")).contains("Live")
+    s.w.player.owner_missing()
+    s.show()
+    assert s.says(foot.child("what").child("words").child("names").child("title")).contains("Odalys Verne - North Window")
+    assert s.w.quality() == "A server outage is occurring."
+}

@@ -89,4 +89,9 @@ test "a station without titles is all sound" {
 
 test "a lost station is asked less and less often" { assert [wait(n) for n in [0u32, 1, 4, 5, 4_000_000_000]] == [1100, 2200, 17600, 33000, 33000] }
 
+test "a lost station is opened again when its wait ends" {
+    assert again_at(0, 0) == 1_100_000_000 && again_at(40, 1) == 2_200_000_040
+    assert !due(1_099_999_999, again_at(0, 0)) && due(1_100_000_000, again_at(0, 0))
+}
+
 test "the head for the player" { assert head(44100, 24, false)[..] == b"ETALIVE1\x44\xac\0\0\x18\0\0\0"[..] && head(192000, 16, true)[8..] == [0u8, 0xEE, 2, 0, 16, 1, 0, 0][..] }

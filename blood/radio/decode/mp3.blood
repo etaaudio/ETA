@@ -1,0 +1,1126 @@
+/// MPEG Layer III, written in Blood from the public-domain minimp3 tables and the same decode steps. Layer I and II frames are skipped.
+namespace radio.decode
+
+priv fn f32(x: f64) -> f32 { x.to_f32() }
+
+@derive(Copy)
+pub struct Info {
+    pub frame_bytes: u64 = 0
+    pub channels: u64 = 0
+    pub hz: u32 = 0
+    pub bitrate_kbps: u32 = 0
+    pub samples: u64 = 0
+}
+
+pub struct Mp3 {
+    pub overlap: Vec<f32>
+    pub qmf: Vec<f32>
+    pub reserv: u64 = 0
+    pub free_format: u64 = 0
+    pub header: [u8; 4] = [0; 4]
+    pub reserv_buf: Vec<u8>
+}
+
+pub fn Mp3.new() -> Mp3 {
+    .{ overlap: Vec.filled(2 * 9 * 32, 0.0f32), qmf: Vec.filled(15 * 2 * 32, 0.0f32), reserv_buf: Vec.filled(511, 0u8) }
+}
+
+priv struct Bits {
+    buf: Vec<u8>
+    pos: u64 = 0
+    limit: u64 = 0
+}
+
+@derive(Copy)
+priv struct Granule {
+    sfb: u64 = 0
+    part_23_length: u64 = 0
+    big_values: u64 = 0
+    scalefac_compress: u64 = 0
+    global_gain: u64 = 0
+    block_type: u64 = 0
+    mixed_block_flag: u64 = 0
+    n_long_sfb: u64 = 22
+    n_short_sfb: u64 = 0
+    table_select: [u64; 3] = [0; 3]
+    region_count: [u64; 3] = [0; 3]
+    subblock_gain: [u64; 3] = [0; 3]
+    preflag: u64 = 0
+    scalefac_scale: u64 = 0
+    count1_table: u64 = 0
+    scfsi: u64 = 0
+}
+
+priv fn bits_of(data: [u8]) -> Bits { .{ buf: data.to_vec(), limit: data.len() * 8 } }
+
+@overflow(wrap)
+priv fn Bits.get(mut b: Bits, n: u64) -> u32 {
+    if n == 0 { return 0 }
+    let s = b.pos & 7
+    let shl = n + s
+    let i = b.pos >> 3
+    b.pos += n
+    if b.pos > b.limit { return 0 }
+    let next = (if i < b.buf.len() { b.buf[i] } else { 0 }) & (255 >> s).to_u8()
+    let cache = 0u32
+    let p = i + 1
+    let left = shl.to_i64() - 8
+    while left > 0 {
+        cache = cache | next.to_u32() << left.to_u32()
+        next = if p < b.buf.len() { b.buf[p] } else { 0 }
+        p += 1
+        left -= 8
+    }
+    cache | next.to_u32() >> (-left).to_u32()
+}
+
+priv fn hdr_valid(h: [u8]) -> bool {
+    h.len() >= 4 && h[0] == 0xff && ((h[1] & 0xF0) == 0xf0 || (h[1] & 0xFE) == 0xe2) && ((h[1] >> 1) & 3) != 0 && (h[2] >> 4) != 15 && ((h[2] >> 2) & 3) != 3
+}
+
+priv fn hdr_mpeg1(h: [u8]) -> bool { h[1] & 0x8 != 0 }
+priv fn hdr_not25(h: [u8]) -> bool { h[1] & 0x10 != 0 }
+priv fn hdr_layer(h: [u8]) -> u64 { ((h[1] >> 1) & 3).to_u64() }
+priv fn hdr_mono(h: [u8]) -> bool { h[3] & 0xC0 == 0xC0 }
+priv fn hdr_ms(h: [u8]) -> bool { h[3] & 0xE0 == 0x60 }
+priv fn hdr_i(h: [u8]) -> bool { h[3] & 0xD0 == 0x50 }
+priv fn hdr_576(h: [u8]) -> bool { h[1] & 14 == 2 }
+priv fn hdr_crc(h: [u8]) -> bool { h[1] & 1 == 0 }
+priv fn hdr_pad(h: [u8]) -> u64 { if h[2] & 2 != 0 { if h[1] & 6 == 6 { 4 } else { 1 } } else { 0 } }
+
+priv fn hdr_compare(a: [u8], b: [u8]) -> bool {
+    hdr_valid(b) && ((a[1] ^ b[1]) & 0xFE) == 0 && ((a[2] ^ b[2]) & 0x0C) == 0 && ((a[2] & 0xF0 == 0) == (b[2] & 0xF0 == 0))
+}
+
+priv fn hdr_kbps(h: [u8]) -> u32 {
+    let halfrate: [[[u8; 15]; 3]; 2] = [
+        [[0, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 72, 80], [0, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 72, 80], [0, 16, 24, 28, 32, 40, 48, 56, 64, 72, 80, 88, 96, 112, 128]],
+        [[0, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160], [0, 16, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192], [0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224]]
+    ]
+    let mpeg = if hdr_mpeg1(h) { 1 } else { 0 }
+    let layer = hdr_layer(h)
+    if layer == 0 { return 0 }
+    2 * halfrate[mpeg][layer - 1][(h[2] >> 4).to_u64()].to_u32()
+}
+
+priv fn hdr_hz(h: [u8]) -> u32 {
+    let g: [u32; 3] = [44100, 48000, 32000]
+    let hz = g[((h[2] >> 2) & 3).to_u64()]
+    let a = if hdr_mpeg1(h) { hz } else { hz / 2 }
+    if hdr_not25(h) { a } else { a / 2 }
+}
+
+priv fn hdr_samples(h: [u8]) -> u64 { if h[1] & 6 == 6 { 384 } else { 1152 >> (if hdr_576(h) { 1 } else { 0 }) } }
+
+priv fn hdr_bytes(h: [u8], free_format: u64) -> u64 {
+    let hz = hdr_hz(h)
+    if hz == 0 { return free_format }
+    let n = hdr_samples(h) * hdr_kbps(h).to_u64() * 125 / hz.to_u64()
+    let aligned = if h[1] & 6 == 6 { n & ~3 } else { n }
+    if aligned != 0 { aligned } else { free_format }
+}
+
+priv fn sr_idx(h: [u8]) -> u64 {
+    let i = ((h[2] >> 2) & 3).to_u64() + (((h[1] >> 3) & 1) + ((h[1] >> 4) & 1)).to_u64() * 3
+    if i != 0 { i - 1 } else { 0 }
+}
+
+priv const SCF_LONG: [[u8; 23]; 8] = [
+    [6, 6, 6, 6, 6, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 38, 46, 52, 60, 68, 58, 54, 0],
+    [12, 12, 12, 12, 12, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 76, 90, 2, 2, 2, 2, 2, 0],
+    [6, 6, 6, 6, 6, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 38, 46, 52, 60, 68, 58, 54, 0],
+    [6, 6, 6, 6, 6, 6, 8, 10, 12, 14, 16, 18, 22, 26, 32, 38, 46, 54, 62, 70, 76, 36, 0],
+    [6, 6, 6, 6, 6, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 38, 46, 52, 60, 68, 58, 54, 0],
+    [4, 4, 4, 4, 4, 4, 6, 6, 8, 8, 10, 12, 16, 20, 24, 28, 34, 42, 50, 54, 76, 158, 0],
+    [4, 4, 4, 4, 4, 4, 6, 6, 6, 8, 10, 12, 16, 18, 22, 28, 34, 40, 46, 54, 54, 192, 0],
+    [4, 4, 4, 4, 4, 4, 6, 6, 8, 10, 12, 16, 20, 24, 30, 38, 46, 56, 68, 84, 102, 26, 0]
+]
+priv const SCF_SHORT: [[u8; 40]; 8] = [
+    [4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 24, 24, 24, 30, 30, 30, 40, 40, 40, 18, 18, 18, 0],
+    [8, 8, 8, 8, 8, 8, 8, 8, 8, 12, 12, 12, 16, 16, 16, 20, 20, 20, 24, 24, 24, 28, 28, 28, 36, 36, 36, 2, 2, 2, 2, 2, 2, 2, 2, 2, 26, 26, 26, 0],
+    [4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6, 6, 6, 6, 8, 8, 8, 10, 10, 10, 14, 14, 14, 18, 18, 18, 26, 26, 26, 32, 32, 32, 42, 42, 42, 18, 18, 18, 0],
+    [4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 24, 24, 24, 32, 32, 32, 44, 44, 44, 12, 12, 12, 0],
+    [4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 24, 24, 24, 30, 30, 30, 40, 40, 40, 18, 18, 18, 0],
+    [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 22, 22, 22, 30, 30, 30, 56, 56, 56, 0],
+    [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6, 6, 6, 6, 10, 10, 10, 12, 12, 12, 14, 14, 14, 16, 16, 16, 20, 20, 20, 26, 26, 26, 66, 66, 66, 0],
+    [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6, 8, 8, 8, 12, 12, 12, 16, 16, 16, 20, 20, 20, 26, 26, 26, 34, 34, 34, 42, 42, 42, 12, 12, 12, 0]
+]
+priv const SCF_MIXED: [[u8; 40]; 8] = [
+    [6, 6, 6, 6, 6, 6, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 24, 24, 24, 30, 30, 30, 40, 40, 40, 18, 18, 18, 0, 0, 0, 0],
+    [12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 20, 20, 20, 24, 24, 24, 28, 28, 28, 36, 36, 36, 2, 2, 2, 2, 2, 2, 2, 2, 2, 26, 26, 26, 0, 0, 0, 0],
+    [6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 8, 8, 8, 10, 10, 10, 14, 14, 14, 18, 18, 18, 26, 26, 26, 32, 32, 32, 42, 42, 42, 18, 18, 18, 0, 0, 0, 0],
+    [6, 6, 6, 6, 6, 6, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 24, 24, 24, 32, 32, 32, 44, 44, 44, 12, 12, 12, 0, 0, 0, 0],
+    [6, 6, 6, 6, 6, 6, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 24, 24, 24, 30, 30, 30, 40, 40, 40, 18, 18, 18, 0, 0, 0, 0],
+    [4, 4, 4, 4, 4, 4, 6, 6, 4, 4, 4, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 22, 22, 22, 30, 30, 30, 56, 56, 56, 0, 0],
+    [4, 4, 4, 4, 4, 4, 6, 6, 4, 4, 4, 6, 6, 6, 6, 6, 6, 10, 10, 10, 12, 12, 12, 14, 14, 14, 16, 16, 16, 20, 20, 20, 26, 26, 26, 66, 66, 66, 0, 0],
+    [4, 4, 4, 4, 4, 4, 6, 6, 4, 4, 4, 6, 6, 6, 8, 8, 8, 12, 12, 12, 16, 16, 16, 20, 20, 20, 26, 26, 26, 34, 34, 34, 42, 42, 42, 12, 12, 12, 0, 0]
+]
+
+priv fn sfb_at(kind: u64, sr: u64, i: u64) -> u8 {
+    if kind == 1 { SCF_SHORT[sr][i] } else if kind == 2 { SCF_MIXED[sr][i] } else { if i < 23 { SCF_LONG[sr][i] } else { 0 } }
+}
+
+priv fn read_side(mut bs: Bits, hdr: [u8]) -> (i64, Vec<Granule>) {
+    let grs: Vec<Granule> = []
+    let gr_count = if hdr_mono(hdr) { 1 } else { 2 }
+    let scfsi = 0u32
+    let main_data_begin = 0i64
+    if hdr_mpeg1(hdr) {
+        main_data_begin = bs.get(9).to_i64()
+        scfsi = bs.get(7 + gr_count * 2)
+    } else {
+        main_data_begin = (bs.get(8 + gr_count) >> gr_count.to_u32()).to_i64()
+    }
+    let n = if hdr_mpeg1(hdr) { gr_count * 2 } else { gr_count }
+    let left = scfsi
+    let part_23_sum = 0u64
+    for _ in 0..n {
+        if hdr_mono(hdr) && hdr_mpeg1(hdr) { left = left << 4 }
+        let g = Granule {}
+        g.part_23_length = bs.get(12).to_u64()
+        g.big_values = bs.get(9).to_u64()
+        if g.big_values > 288 { return (-1, []) }
+        g.global_gain = bs.get(8).to_u64()
+        g.scalefac_compress = bs.get(if hdr_mpeg1(hdr) { 4 } else { 9 }).to_u64()
+        g.sfb = 0
+        g.n_long_sfb = 22
+        g.n_short_sfb = 0
+        if bs.get(1) != 0 {
+            g.block_type = bs.get(2).to_u64()
+            if g.block_type == 0 { return (-1, []) }
+            g.mixed_block_flag = bs.get(1).to_u64()
+            g.region_count[0] = 7
+            g.region_count[1] = 255
+            if g.block_type == 2 {
+                left = left & 0x0F0F
+                if g.mixed_block_flag == 0 {
+                    g.region_count[0] = 8
+                    g.sfb = 1
+                    g.n_long_sfb = 0
+                    g.n_short_sfb = 39
+                } else {
+                    g.sfb = 2
+                    g.n_long_sfb = if hdr_mpeg1(hdr) { 8 } else { 6 }
+                    g.n_short_sfb = 30
+                }
+            }
+            let tables = bs.get(10).to_u64() << 5
+            g.subblock_gain[0] = bs.get(3).to_u64()
+            g.subblock_gain[1] = bs.get(3).to_u64()
+            g.subblock_gain[2] = bs.get(3).to_u64()
+            g.table_select[0] = tables >> 10
+            g.table_select[1] = tables >> 5 & 31
+            g.table_select[2] = tables & 31
+        } else {
+            g.block_type = 0
+            g.mixed_block_flag = 0
+            let tables = bs.get(15).to_u64()
+            g.region_count[0] = bs.get(4).to_u64()
+            g.region_count[1] = bs.get(3).to_u64()
+            g.region_count[2] = 255
+            g.table_select[0] = tables >> 10
+            g.table_select[1] = tables >> 5 & 31
+            g.table_select[2] = tables & 31
+        }
+        g.preflag = if hdr_mpeg1(hdr) { bs.get(1).to_u64() } else if g.scalefac_compress >= 500 { 1 } else { 0 }
+        g.scalefac_scale = bs.get(1).to_u64()
+        g.count1_table = bs.get(1).to_u64()
+        g.scfsi = (left >> 12 & 15).to_u64()
+        left = left << 4
+        part_23_sum += g.part_23_length
+        grs.push(g)
+    }
+    if part_23_sum + bs.pos > bs.limit + (main_data_begin * 8).to_u64() { return (-1, []) }
+    (main_data_begin, grs)
+}
+
+priv fn ldexp_q2(y0: f32, exp0: i64) -> f32 {
+    let frac: [f32; 4] = [9.31322575e-10f32, 7.83145814e-10f32, 6.58544508e-10f32, 5.53767716e-10f32]
+    let y = y0
+    let exp = exp0
+    loop {
+        let e = std.num.min(120, exp)
+        y = y * frac[(e & 3).to_u64()] * ((1u32 << 30) >> (e >> 2).to_u32()).to_f32()
+        exp -= e
+        if exp <= 0 { break }
+    }
+    y
+}
+
+priv fn pow43(x: i64) -> f32 {
+    if x < 129 { return POW43[(16 + x).to_u64()] }
+    let v = x
+    let mult = 256.0f32
+    if v < 1024 { mult = 16.0f32; v = v << 3 }
+    let sign = 2 * v & 64
+    let frac = ((v & 63) - sign).to_f32() / ((v & ~63) + sign).to_f32()
+    POW43[(16 + ((v + sign) >> 6)).to_u64()] * (1.0f32 + frac * (4.0f32 / 3.0f32 + frac * (2.0f32 / 9.0f32))) * mult
+}
+
+priv fn decode_scf(hdr: [u8], mut ist_pos: [u8], mut bs: Bits, g: Granule, mut scf: [f32], ch: u64) {
+    let parts: [[u8; 28]; 3] = [
+        [6, 5, 5, 5, 6, 5, 5, 5, 6, 5, 7, 3, 11, 10, 0, 0, 7, 7, 7, 0, 6, 6, 6, 3, 8, 8, 5, 0],
+        [8, 9, 6, 12, 6, 9, 9, 9, 6, 9, 12, 6, 15, 18, 0, 0, 6, 15, 12, 0, 6, 12, 9, 6, 6, 18, 9, 0],
+        [9, 9, 6, 12, 9, 9, 9, 9, 9, 9, 12, 6, 18, 18, 0, 0, 12, 12, 12, 0, 12, 9, 9, 6, 15, 12, 9, 0]
+    ]
+    let part_i = (if g.n_short_sfb != 0 { 1 } else { 0 }) + (if g.n_long_sfb == 0 { 1 } else { 0 })
+    let scf_size: [u64; 4] = [0; 4]
+    let scfsi = g.scfsi.to_i64()
+    let part_off = 0u64
+    if hdr_mpeg1(hdr) {
+        let dec: [u8; 16] = [0, 1, 2, 3, 12, 5, 6, 7, 9, 10, 11, 13, 14, 15, 18, 19]
+        let part = dec[g.scalefac_compress].to_u64()
+        scf_size[1] = part >> 2
+        scf_size[0] = part >> 2
+        scf_size[3] = part & 3
+        scf_size[2] = part & 3
+    } else {
+        let gmod: [u8; 24] = [5, 5, 4, 4, 5, 5, 4, 1, 4, 3, 1, 1, 5, 6, 6, 1, 4, 4, 4, 1, 4, 3, 1, 1]
+        let ist = if hdr_i(hdr) && ch != 0 { 1 } else { 0 }
+        let sfc = (g.scalefac_compress >> ist).to_i64()
+        let k = ist * 12
+        loop {
+            let modprod = 1i64
+            for i in 0..4u64 {
+                scf_size[3 - i] = (sfc / modprod % gmod[k + 3 - i].to_i64()).to_u64()
+                modprod *= gmod[k + 3 - i].to_i64()
+            }
+            sfc -= modprod
+            if sfc < 0 { break }
+            k += 4
+        }
+        part_off = k
+        scfsi = -16
+    }
+    let iscf = Vec.filled(40, 0u8)
+    let at = 0u64
+    for i in 0..4u64 {
+        let cnt = parts[part_i][part_off + i].to_u64()
+        if cnt == 0 { break }
+        if scfsi & 8 != 0 {
+            for k in 0..cnt { iscf[at + k] = ist_pos[at + k] }
+        } else if scf_size[i] == 0 {
+            for k in 0..cnt { iscf[at + k] = 0; ist_pos[at + k] = 0 }
+        } else {
+            let bits = scf_size[i]
+            let max_scf: i64 = if scfsi < 0 { ((1u64 << bits) - 1).to_i64() } else { -1 }
+            for k in 0..cnt {
+                let s = bs.get(bits).to_i64()
+                ist_pos[at + k] = if s == max_scf { 255 } else { s.to_u8() }
+                iscf[at + k] = s.to_u8()
+            }
+        }
+        at += cnt
+        scfsi = scfsi * 2
+    }
+    iscf[0] = 0
+    iscf[1] = 0
+    iscf[2] = 0
+    let shift = g.scalefac_scale + 1
+    if g.n_short_sfb != 0 {
+        let sh = 3 - shift
+        let i = 0u64
+        while i < g.n_short_sfb {
+            iscf[g.n_long_sfb + i] = iscf[g.n_long_sfb + i] + (g.subblock_gain[0] << sh).to_u8()
+            iscf[g.n_long_sfb + i + 1] = iscf[g.n_long_sfb + i + 1] + (g.subblock_gain[1] << sh).to_u8()
+            iscf[g.n_long_sfb + i + 2] = iscf[g.n_long_sfb + i + 2] + (g.subblock_gain[2] << sh).to_u8()
+            i += 3
+        }
+    } else if g.preflag != 0 {
+        let pre: [u8; 10] = [1, 1, 1, 1, 2, 2, 3, 3, 3, 2]
+        for i in 0..10u64 { iscf[11 + i] = iscf[11 + i] + pre[i] }
+    }
+    let gain_exp = g.global_gain.to_i64() + (-1) * 4 - 210 - (if hdr_ms(hdr) { 2 } else { 0 })
+    let gain = ldexp_q2((1u32 << 12).to_f32(), 48 - gain_exp)
+    for i in 0..(g.n_long_sfb + g.n_short_sfb) { scf[i] = ldexp_q2(gain, iscf[i].to_i64() << shift.to_i64()) }
+}
+
+priv struct Peek {
+    buf: Vec<u8>
+    cache: u32 = 0
+    sh: i64 = 0
+    next: u64 = 0
+    end: u64 = 0
+    start_pos: u64 = 0
+}
+
+@overflow(wrap)
+priv fn Peek.fill(mut p: Peek) {
+    while p.sh >= 0 && p.next < p.end {
+        p.cache = p.cache | p.buf[p.next].to_u32() << p.sh.to_u32()
+        p.next += 1
+        p.sh -= 8
+    }
+}
+
+@overflow(wrap)
+priv fn Peek.peek(p: Peek, n: u64) -> u32 { p.cache >> (32u32 - n.to_u32()) }
+
+@overflow(wrap)
+priv fn Peek.flush(mut p: Peek, n: u64) {
+    p.cache = p.cache << n.to_u32()
+    p.sh += n.to_i64()
+}
+
+priv fn Peek.at(p: Peek) -> i64 { p.next.to_i64() * 8 - 24 + p.sh }
+
+priv fn huffman(mut dst: [f32], move bs: Bits, g: Granule, scf: [f32], limit: i64, sr: u64) -> Bits {
+    let peek = Peek { buf: bs.buf.clone(), next: bs.pos / 8, end: bs.limit / 8, sh: (bs.pos & 7).to_i64() - 8 }
+    for i in 0..4u64 { peek.cache = peek.cache << 8u32 | (if peek.next + i < peek.end { peek.buf[peek.next + i] } else { 0 }).to_u32() }
+    peek.cache = peek.cache << (bs.pos & 7).to_u32()
+    peek.next += 4
+    let dst_i = 0u64
+    let ireg = 0u64
+    let big = g.big_values
+    let sfb_i = 0u64
+    let scf_i = 0u64
+    let tab32: [u8; 28] = [130, 162, 193, 209, 44, 28, 76, 140, 9, 9, 9, 9, 9, 9, 9, 9, 190, 254, 222, 238, 126, 94, 157, 157, 109, 61, 173, 205]
+    let tab33: [u8; 16] = [252, 236, 220, 204, 188, 172, 156, 140, 124, 108, 92, 76, 60, 44, 28, 12]
+    let tabindex: [i16; 32] = [0, 32, 64, 98, 0, 132, 180, 218, 292, 364, 426, 538, 648, 746, 0, 1126, 1460, 1460, 1460, 1460, 1460, 1460, 1460, 1460, 1842, 1842, 1842, 1842, 1842, 1842, 1842, 1842]
+    let linbits: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 6, 8, 10, 13, 4, 5, 6, 7, 8, 9, 11, 13]
+    while big > 0 && peek.at() <= limit && ireg < 3 {
+        let tab_num = g.table_select[ireg]
+        let sfb_cnt = g.region_count[ireg]
+        ireg += 1
+        let book = tabindex[std.num.min(tab_num, 31)].to_u64()
+        let lb = linbits[std.num.min(tab_num, 31)].to_u64()
+        loop {
+            let np = sfb_at(g.sfb, sr, sfb_i).to_u64() / 2
+            sfb_i += 1
+            if np == 0 { break }
+            let pairs = std.num.min(big, np)
+            let one = if scf_i < scf.len() { scf[scf_i] } else { 0.0f32 }
+            scf_i += 1
+            let left_pairs = pairs
+            while left_pairs > 0 {
+                if peek.at() > limit { break }
+                let w = 5u64
+                let leaf = TABS[book + peek.peek(w).to_u64()]
+                while leaf < 0 {
+                    peek.flush(w)
+                    w = (leaf & 7).to_u64()
+                    let idx = book.to_i64() + peek.peek(w).to_i64() - (leaf.to_i64() >> 3)
+                    leaf = if idx >= 0 && idx.to_u64() < TABS.len() { TABS[idx.to_u64()] } else { 0 }
+                }
+                peek.flush((leaf.to_u64() >> 8) & 255)
+                let held = leaf
+                for _ in 0..2u64 {
+                    let lsb = held.to_u64() & 15
+                    held = held >> 4
+                    if lb != 0 && lsb == 15 {
+                        let extra = peek.peek(lb).to_i64()
+                        peek.flush(lb)
+                        peek.fill()
+                        if dst_i < dst.len() { dst[dst_i] = one * pow43(15 + extra) * (if peek.cache & 0x8000_0000 != 0 { -1.0f32 } else { 1.0f32 }) }
+                    } else if dst_i < dst.len() {
+                        dst[dst_i] = POW43[(16 + lsb.to_i64() - 16 * (if peek.cache & 0x8000_0000 != 0 { 1 } else { 0 })).to_u64()] * one
+                    }
+                    if lsb != 0 { peek.flush(1) }
+                    if dst_i == 7 { dst[7] = dst[7] }
+                    dst_i += 1
+                }
+                peek.fill()
+                left_pairs -= 1
+            }
+            if big <= np { big = 0; break }
+            big -= np
+            if sfb_cnt == 0 { break }
+            sfb_cnt -= 1
+        }
+    }
+    let np = 1u64
+    let one = 0.0f32
+    loop {
+        let book: [u8] = if g.count1_table != 0 { tab33 } else { tab32 }
+        let peek4 = peek.peek(4).to_u64()
+        let leaf0 = if peek4 < book.len() { book[peek4] } else { 0 }
+        let leaf = leaf0
+        if leaf & 8 == 0 {
+            let more = (leaf >> 3).to_u64() + ((peek.cache << 4u32) >> (32u32 - (leaf & 3).to_u32())).to_u64()
+            if more < book.len() { leaf = book[more] }
+        }
+        peek.flush((leaf & 7).to_u64())
+        if peek.at() > limit { break }
+        // RELOAD_SCALEFACTOR, twice: four samples in two scalefactor pairs.
+        np -= 1
+        if np == 0 {
+            np = sfb_at(g.sfb, sr, sfb_i).to_u64() / 2
+            sfb_i += 1
+            if np == 0 { break }
+            one = if scf_i < scf.len() { scf[scf_i] } else { 0.0f32 }
+            scf_i += 1
+        }
+        if leaf & 128 != 0 {
+            if dst_i < dst.len() { dst[dst_i] = if peek.cache & 0x8000_0000 != 0 { -one } else { one } }
+            peek.flush(1)
+        }
+        if leaf & 64 != 0 {
+            if dst_i + 1 < dst.len() { dst[dst_i + 1] = if peek.cache & 0x8000_0000 != 0 { -one } else { one } }
+            peek.flush(1)
+        }
+        np -= 1
+        if np == 0 {
+            np = sfb_at(g.sfb, sr, sfb_i).to_u64() / 2
+            sfb_i += 1
+            if np == 0 { break }
+            one = if scf_i < scf.len() { scf[scf_i] } else { 0.0f32 }
+            scf_i += 1
+        }
+        if leaf & 32 != 0 {
+            if dst_i + 2 < dst.len() { dst[dst_i + 2] = if peek.cache & 0x8000_0000 != 0 { -one } else { one } }
+            peek.flush(1)
+        }
+        if leaf & 16 != 0 {
+            if dst_i + 3 < dst.len() { dst[dst_i + 3] = if peek.cache & 0x8000_0000 != 0 { -one } else { one } }
+            peek.flush(1)
+        }
+        dst_i += 4
+        peek.fill()
+        if dst_i >= 576 { break }
+    }
+    let out = bs
+    out.pos = limit.to_u64()
+    out
+}
+
+priv fn scale_pcm(sample: f32) -> i16 {
+    if sample >= 32766.5f32 { return 32767 }
+    if sample <= -32767.5f32 { return -32768 }
+    let s = (sample + 0.5f32).to_i16()
+    if s < 0 { s - 1 } else { s }
+}
+
+priv const MDCT_WIN: [[f32; 18]; 2] = [
+    [0.99904822, 0.99144486, 0.97629601, 0.95371695, 0.92387953, 0.88701083, 0.84339145, 0.79335334, 0.73727734, 0.04361938, 0.13052619, 0.21643961, 0.30070580, 0.38268343, 0.46174861, 0.53729961, 0.60876143, 0.67559021],
+    [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.99144486, 0.92387953, 0.79335334, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.13052619, 0.38268343, 0.60876143]
+]
+priv const TWID9: [f32; 18] = [0.73727734, 0.79335334, 0.84339145, 0.88701083, 0.92387953, 0.95371695, 0.97629601, 0.99144486, 0.99904822, 0.67559021, 0.60876143, 0.53729961, 0.46174861, 0.38268343, 0.30070580, 0.21643961, 0.13052619, 0.04361938]
+priv const TWID3: [f32; 6] = [0.79335334, 0.92387953, 0.99144486, 0.60876143, 0.38268343, 0.13052619]
+priv const AA: [[f32; 8]; 2] = [
+    [0.85749293, 0.88174200, 0.94962865, 0.98331459, 0.99551782, 0.99916056, 0.99989920, 0.99999316],
+    [0.51449576, 0.47173197, 0.31337745, 0.18191320, 0.09457419, 0.04096558, 0.01419856, 0.00369997]
+]
+priv const PAN: [f32; 14] = [0.0, 1.0, 0.21132487, 0.78867513, 0.36602540, 0.63397460, 0.5, 0.5, 0.63397460, 0.36602540, 0.78867513, 0.21132487, 1.0, 0.0]
+
+priv fn midside(move left: Vec<f32>, base: u64, n: u64) -> Vec<f32> {
+    for i in 0..n {
+        let a = left[base + i]
+        let b = left[base + 576 + i]
+        left[base + i] = a + b
+        left[base + 576 + i] = a - b
+    }
+    left
+}
+
+priv fn intensity_band(move left: Vec<f32>, base: u64, n: u64, kl: f32, kr: f32) -> Vec<f32> {
+    for i in 0..n {
+        left[base + 576 + i] = left[base + i] * kr
+        left[base + i] = left[base + i] * kl
+    }
+    left
+}
+
+priv fn stereo_top(right: Vec<f32>, g: Granule, sr: u64) -> [i64; 3] {
+    let max_band: [i64; 3] = [-1; 3]
+    let n_sfb = g.n_long_sfb + g.n_short_sfb
+    let at = 576u64
+    for i in 0..n_sfb {
+        let w = sfb_at(g.sfb, sr, i).to_u64()
+        let k = 0u64
+        while k < w {
+            if right[at + k] != 0.0f32 || (k + 1 < w && right[at + k + 1] != 0.0f32) {
+                max_band[i % 3] = i.to_i64()
+                break
+            }
+            k += 2
+        }
+        at += w
+    }
+    max_band
+}
+
+priv fn stereo_process(move left: Vec<f32>, ist_pos: [u8], g: Granule, hdr: [u8], max_band: [i64; 3], mpeg2_sh: u64, sr: u64) -> Vec<f32> {
+    let mpeg1 = hdr_mpeg1(hdr)
+    let max_pos = if mpeg1 { 7 } else { 64 }
+    let at = 0u64
+    let i = 0u64
+    loop {
+        let w = sfb_at(g.sfb, sr, i).to_u64()
+        if w == 0 { break }
+        let ipos = if i < ist_pos.len() { ist_pos[i].to_u64() } else { 0 }
+        if i.to_i64() > max_band[i % 3] && ipos < max_pos {
+            let s = if hdr_ms(hdr) { 1.41421356f32 } else { 1.0f32 }
+            let kl = 1.0f32
+            let kr = 1.0f32
+            if mpeg1 {
+                kl = PAN[2 * ipos]
+                kr = PAN[2 * ipos + 1]
+            } else {
+                kr = ldexp_q2(1.0f32, ((ipos + 1) >> 1 << mpeg2_sh).to_i64())
+                if ipos & 1 != 0 { kl = kr; kr = 1.0f32 }
+            }
+            left = intensity_band(move left, at, w, kl * s, kr * s)
+        } else if hdr_ms(hdr) {
+            left = midside(move left, at, w)
+        }
+        at += w
+        i += 1
+    }
+    left
+}
+
+priv fn intensity_stereo(move left: Vec<f32>, mut ist_pos: [u8], g: Granule, hdr: [u8], scf1: u64, sr: u64) -> (Vec<f32>, [u8; 40]) {
+    let mut_ist: [u8; 40] = [0; 40]
+    for i in 0..ist_pos.len() { if i < 40 { mut_ist[i] = ist_pos[i] } }
+    let mut_band: [i64; 3] = stereo_top(left.clone(), g, sr)
+    let n_sfb = g.n_long_sfb + g.n_short_sfb
+    if g.n_long_sfb != 0 {
+        let m = std.num.max(std.num.max(mut_band[0], mut_band[1]), mut_band[2])
+        mut_band[0] = m
+        mut_band[1] = m
+        mut_band[2] = m
+    }
+    let max_blocks: u64 = if g.n_short_sfb != 0 { 3 } else { 1 }
+    for i in 0..max_blocks {
+        let default_pos: u8 = if hdr_mpeg1(hdr) { 3 } else { 0 }
+        let itop = n_sfb - max_blocks + i
+        let prev = if itop >= max_blocks { itop - max_blocks } else { 0 }
+        mut_ist[itop] = if mut_band[i] >= prev.to_i64() { default_pos } else { mut_ist[prev] }
+    }
+    left = stereo_process(move left, mut_ist, g, hdr, mut_band, scf1 & 1, sr)
+    (left, mut_ist)
+}
+
+priv fn reorder(move grbuf: Vec<f32>, base: u64, g: Granule, sr: u64) -> Vec<f32> {
+    let scratch = Vec.filled(576, 0.0f32)
+    let src = 0u64
+    let dst = 0u64
+    let sfb_i = g.n_long_sfb
+    loop {
+        let len = sfb_at(g.sfb, sr, sfb_i).to_u64()
+        if len == 0 { break }
+        for i in 0..len {
+            scratch[dst] = grbuf[base + src]
+            scratch[dst + 1] = grbuf[base + src + len]
+            scratch[dst + 2] = grbuf[base + src + 2 * len]
+            dst += 3
+            src += 1
+        }
+        src += 2 * len
+        sfb_i += 3
+    }
+    for i in 0..dst { grbuf[base + i] = scratch[i] }
+    grbuf
+}
+
+priv fn antialias(move grbuf: Vec<f32>, base: u64, nbands0: u64) -> Vec<f32> {
+    let nbands = nbands0
+    let at = base
+    while nbands > 0 {
+        for i in 0..8u64 {
+            let u = grbuf[at + 18 + i]
+            let d = grbuf[at + 17 - i]
+            grbuf[at + 18 + i] = u * AA[0][i] - d * AA[1][i]
+            grbuf[at + 17 - i] = u * AA[1][i] + d * AA[0][i]
+        }
+        nbands -= 1
+        at += 18
+    }
+    grbuf
+}
+
+priv fn dct3_9(mut y: [f32; 9]) -> [f32; 9] {
+    let s0 = y[0]
+    let s2 = y[2]
+    let s4 = y[4]
+    let s6 = y[6]
+    let s8 = y[8]
+    let t0 = s0 + s6 * 0.5f32
+    s0 -= s6
+    let t4 = (s4 + s2) * 0.93969262f32
+    let t2 = (s8 + s2) * 0.76604444f32
+    s6 = (s4 - s8) * 0.17364818f32
+    s4 += s8 - s2
+    s2 = s0 - s4 * 0.5f32
+    y[4] = s4 + s0
+    s8 = t0 - t2 + s6
+    s0 = t0 - t4 + t2
+    s4 = t0 + t4 - s6
+    let s1 = y[1]
+    let s3 = y[3] * 0.86602540f32
+    let s5 = y[5]
+    let s7 = y[7]
+    t0 = (s5 + s1) * 0.98480775f32
+    t4 = (s5 - s7) * 0.34202014f32
+    t2 = (s1 + s7) * 0.64278761f32
+    s1 = (s1 - s5 - s7) * 0.86602540f32
+    s5 = t0 - s3 - t2
+    s7 = t4 - s3 - t0
+    s3 = t4 + s3 - t2
+    y[0] = s4 - s7
+    y[1] = s2 + s1
+    y[2] = s0 - s3
+    y[3] = s8 + s5
+    y[5] = s8 - s5
+    y[6] = s0 + s3
+    y[7] = s2 - s1
+    y[8] = s4 + s7
+    y
+}
+
+priv fn imdct36(move grbuf: Vec<f32>, gbase0: u64, move overlap: Vec<f32>, obase0: u64, window: [f32], nbands: u64) -> (Vec<f32>, Vec<f32>) {
+    let gbase = gbase0
+    let obase = obase0
+    for _ in 0..nbands {
+        let co: [f32; 9] = [0.0f32; 9]
+        let si: [f32; 9] = [0.0f32; 9]
+        co[0] = -grbuf[gbase]
+        si[0] = grbuf[gbase + 17]
+        for i in 0..4u64 {
+            si[8 - 2 * i] = grbuf[gbase + 4 * i + 1] - grbuf[gbase + 4 * i + 2]
+            co[1 + 2 * i] = grbuf[gbase + 4 * i + 1] + grbuf[gbase + 4 * i + 2]
+            si[7 - 2 * i] = grbuf[gbase + 4 * i + 4] - grbuf[gbase + 4 * i + 3]
+            co[2 + 2 * i] = -(grbuf[gbase + 4 * i + 3] + grbuf[gbase + 4 * i + 4])
+        }
+        co = dct3_9(mut co)
+        si = dct3_9(mut si)
+        si[1] = -si[1]
+        si[3] = -si[3]
+        si[5] = -si[5]
+        si[7] = -si[7]
+        for i in 0..9u64 {
+            let ovl = overlap[obase + i]
+            let sum = co[i] * TWID9[9 + i] + si[i] * TWID9[i]
+            overlap[obase + i] = co[i] * TWID9[i] - si[i] * TWID9[9 + i]
+            grbuf[gbase + i] = ovl * window[i] - sum * window[9 + i]
+            grbuf[gbase + 17 - i] = ovl * window[9 + i] + sum * window[i]
+        }
+        gbase += 18
+        obase += 9
+    }
+    (grbuf, overlap)
+}
+
+priv fn idct3(x0: f32, x1: f32, x2: f32) -> [f32; 3] {
+    let m1 = x1 * 0.86602540f32
+    let a1 = x0 - x2 * 0.5f32
+    [a1 + m1, x0 + x2, a1 - m1]
+}
+
+priv fn imdct12(x: Vec<f32>, xbase: u64, move dst: Vec<f32>, dbase: u64, move overlap: Vec<f32>, obase: u64) -> (Vec<f32>, Vec<f32>) {
+    let co = idct3(-x[xbase], x[xbase + 6] + x[xbase + 3], x[xbase + 12] + x[xbase + 9])
+    let mut_si = idct3(x[xbase + 15], x[xbase + 12] - x[xbase + 9], x[xbase + 6] - x[xbase + 3])
+    mut_si[1] = -mut_si[1]
+    for i in 0..3u64 {
+        let ovl = overlap[obase + i]
+        let sum = co[i] * TWID3[3 + i] + mut_si[i] * TWID3[i]
+        overlap[obase + i] = co[i] * TWID3[i] - mut_si[i] * TWID3[3 + i]
+        dst[dbase + i] = ovl * TWID3[2 - i] - sum * TWID3[5 - i]
+        dst[dbase + 5 - i] = ovl * TWID3[5 - i] + sum * TWID3[2 - i]
+    }
+    (dst, overlap)
+}
+
+priv fn imdct_short(move grbuf: Vec<f32>, gbase0: u64, move overlap: Vec<f32>, obase0: u64, nbands0: u64) -> (Vec<f32>, Vec<f32>) {
+    let nbands = nbands0
+    let gbase = gbase0
+    let obase = obase0
+    while nbands > 0 {
+        let tmp = Vec.filled(18, 0.0f32)
+        for i in 0..18u64 { tmp[i] = grbuf[gbase + i] }
+        for i in 0..6u64 { grbuf[gbase + i] = overlap[obase + i] }
+        let (g1, o1) = imdct12(tmp, 0, move grbuf, gbase + 6, move overlap, obase + 6)
+        grbuf = g1
+        overlap = o1
+        let (g2, o2) = imdct12(tmp, 1, move grbuf, gbase + 12, move overlap, obase + 6)
+        grbuf = g2
+        overlap = o2
+        let held = Vec.filled(9, 0.0f32)
+        for i in 0..9u64 { held[i] = overlap[obase + i] }
+        let (held2, o3) = imdct12(tmp, 2, move held, 0, move overlap, obase + 6)
+        overlap = o3
+        for i in 0..6u64 { overlap[obase + i] = held2[i] }
+        nbands -= 1
+        gbase += 18
+        obase += 9
+    }
+    (grbuf, overlap)
+}
+
+priv fn change_sign(move grbuf: Vec<f32>, base: u64) -> Vec<f32> {
+    for b in 0..32u64 {
+        if b % 2 == 1 {
+            for i in 0..18u64 {
+                if i % 2 == 1 { grbuf[base + b * 18 + i] = -grbuf[base + b * 18 + i] }
+            }
+        }
+    }
+    grbuf
+}
+
+priv fn imdct_gr(move grbuf: Vec<f32>, gbase: u64, move overlap: Vec<f32>, obase: u64, block_type: u64, n_long_bands: u64) -> (Vec<f32>, Vec<f32>) {
+    if n_long_bands != 0 {
+        let (g, o) = imdct36(move grbuf, gbase, move overlap, obase, MDCT_WIN[0], n_long_bands)
+        grbuf = g
+        overlap = o
+    }
+    if block_type == 2 {
+        imdct_short(move grbuf, gbase + 18 * n_long_bands, move overlap, obase + 9 * n_long_bands, 32 - n_long_bands)
+    } else {
+        imdct36(move grbuf, gbase + 18 * n_long_bands, move overlap, obase + 9 * n_long_bands, MDCT_WIN[if block_type == 3 { 1 } else { 0 }], 32 - n_long_bands)
+    }
+}
+
+priv fn dct_ii(move grbuf: Vec<f32>, base: u64, n: u64) -> Vec<f32> {
+    for k in 0..n {
+        let t: [[f32; 8]; 4] = [[0.0f32; 8]; 4]
+        for i in 0..8u64 {
+            let x0 = grbuf[base + k + i * 18]
+            let x1 = grbuf[base + k + (15 - i) * 18]
+            let x2 = grbuf[base + k + (16 + i) * 18]
+            let x3 = grbuf[base + k + (31 - i) * 18]
+            let t0 = x0 + x3
+            let t1 = x1 + x2
+            let t2 = (x1 - x2) * SEC[3 * i]
+            let t3 = (x0 - x3) * SEC[3 * i + 1]
+            t[0][i] = t0 + t1
+            t[1][i] = (t0 - t1) * SEC[3 * i + 2]
+            t[2][i] = t3 + t2
+            t[3][i] = (t3 - t2) * SEC[3 * i + 2]
+        }
+        for i in 0..4u64 {
+            let x0 = t[i][0]
+            let x1 = t[i][1]
+            let x2 = t[i][2]
+            let x3 = t[i][3]
+            let x4 = t[i][4]
+            let x5 = t[i][5]
+            let x6 = t[i][6]
+            let x7 = t[i][7]
+            let xt = x0 - x7
+            x0 += x7
+            x7 = x1 - x6
+            x1 += x6
+            x6 = x2 - x5
+            x2 += x5
+            x5 = x3 - x4
+            x3 += x4
+            x4 = x0 - x3
+            x0 += x3
+            x3 = x1 - x2
+            x1 += x2
+            t[i][0] = x0 + x1
+            t[i][4] = (x0 - x1) * 0.70710677f32
+            x5 = x5 + x6
+            x6 = (x6 + x7) * 0.70710677f32
+            x7 = x7 + xt
+            x3 = (x3 + x4) * 0.70710677f32
+            x5 -= x7 * 0.198912367f32
+            x7 += x5 * 0.382683432f32
+            x5 -= x7 * 0.198912367f32
+            x0 = xt - x6
+            xt += x6
+            t[i][1] = (xt + x7) * 0.50979561f32
+            t[i][2] = (x4 + x3) * 0.54119611f32
+            t[i][3] = (x0 - x5) * 0.60134488f32
+            t[i][5] = (x0 + x5) * 0.89997619f32
+            t[i][6] = (x4 - x3) * 1.30656302f32
+            t[i][7] = (xt - x7) * 2.56291556f32
+        }
+        let y = base + k
+        for i in 0..7u64 {
+            grbuf[y + i * 4 * 18] = t[0][i]
+            grbuf[y + (1 + i * 4) * 18] = t[2][i] + t[3][i] + t[3][i + 1]
+            grbuf[y + (2 + i * 4) * 18] = t[1][i] + t[1][i + 1]
+            grbuf[y + (3 + i * 4) * 18] = t[2][i + 1] + t[3][i] + t[3][i + 1]
+        }
+        grbuf[y + 28 * 18] = t[0][7]
+        grbuf[y + 29 * 18] = t[2][7] + t[3][7]
+        grbuf[y + 30 * 18] = t[1][7]
+        grbuf[y + 31 * 18] = t[3][7]
+    }
+    grbuf
+}
+
+priv fn synth_pair(move pcm: Vec<i16>, at: u64, nch: u64, z: Vec<f32>, zbase: u64) -> Vec<i16> {
+    let mut_a = (z[zbase + 14 * 64] - z[zbase]) * 29.0f32
+    mut_a += (z[zbase + 64] + z[zbase + 13 * 64]) * 213.0f32
+    mut_a += (z[zbase + 12 * 64] - z[zbase + 2 * 64]) * 459.0f32
+    mut_a += (z[zbase + 3 * 64] + z[zbase + 11 * 64]) * 2037.0f32
+    mut_a += (z[zbase + 10 * 64] - z[zbase + 4 * 64]) * 5153.0f32
+    mut_a += (z[zbase + 5 * 64] + z[zbase + 9 * 64]) * 6574.0f32
+    mut_a += (z[zbase + 8 * 64] - z[zbase + 6 * 64]) * 37489.0f32
+    mut_a += z[zbase + 7 * 64] * 75038.0f32
+    if at < pcm.len() { pcm[at] = scale_pcm(mut_a) }
+    let zb = zbase + 2
+    mut_a = z[zb + 14 * 64] * 104.0f32
+    mut_a += z[zb + 12 * 64] * 1567.0f32
+    mut_a += z[zb + 10 * 64] * 9727.0f32
+    mut_a += z[zb + 8 * 64] * 64019.0f32
+    mut_a += z[zb + 6 * 64] * -9975.0f32
+    mut_a += z[zb + 4 * 64] * -45.0f32
+    mut_a += z[zb + 2 * 64] * 146.0f32
+    mut_a += z[zb] * -5.0f32
+    let at2 = at + 16 * nch
+    if at2 < pcm.len() { pcm[at2] = scale_pcm(mut_a) }
+    pcm
+}
+
+priv fn synth(xl: Vec<f32>, xlbase: u64, nch: u64, move dst: Vec<i16>, dstbase: u64, move lins: Vec<f32>, lbase: u64) -> (Vec<i16>, Vec<f32>) {
+    let xr = xlbase + 576 * (nch - 1)
+    let dstr = dstbase + (nch - 1)
+    let zlin = lbase + 15 * 64
+    lins[zlin + 4 * 15] = xl[xlbase + 18 * 16]
+    lins[zlin + 4 * 15 + 1] = xl[xr + 18 * 16]
+    lins[zlin + 4 * 15 + 2] = xl[xlbase]
+    lins[zlin + 4 * 15 + 3] = xl[xr]
+    lins[zlin + 4 * 31] = xl[xlbase + 1 + 18 * 16]
+    lins[zlin + 4 * 31 + 1] = xl[xr + 1 + 18 * 16]
+    lins[zlin + 4 * 31 + 2] = xl[xlbase + 1]
+    lins[zlin + 4 * 31 + 3] = xl[xr + 1]
+    dst = synth_pair(move dst, dstr, nch, lins, lbase + 4 * 15 + 1)
+    dst = synth_pair(move dst, dstr + 32 * nch, nch, lins, lbase + 4 * 15 + 64 + 1)
+    dst = synth_pair(move dst, dstbase, nch, lins, lbase + 4 * 15)
+    dst = synth_pair(move dst, dstbase + 32 * nch, nch, lins, lbase + 4 * 15 + 64)
+    let w = 0u64
+    let i = 14i64
+    while i >= 0 {
+        let ii = i.to_u64()
+        lins[zlin + 4 * ii] = xl[xlbase + 18 * (31 - ii)]
+        lins[zlin + 4 * ii + 1] = xl[xr + 18 * (31 - ii)]
+        lins[zlin + 4 * ii + 2] = xl[xlbase + 1 + 18 * (31 - ii)]
+        lins[zlin + 4 * ii + 3] = xl[xr + 1 + 18 * (31 - ii)]
+        lins[zlin + 4 * (ii + 16)] = xl[xlbase + 1 + 18 * (1 + ii)]
+        lins[zlin + 4 * (ii + 16) + 1] = xl[xr + 1 + 18 * (1 + ii)]
+        lins[zlin + 4 * ii - 64 + 2] = xl[xlbase + 18 * (1 + ii)]
+        lins[zlin + 4 * ii - 64 + 3] = xl[xr + 18 * (1 + ii)]
+        let a: [f32; 4] = [0.0f32; 4]
+        let b: [f32; 4] = [0.0f32; 4]
+        // S0(0) S2(1) S1(2) S2(3) S1(4) S2(5) S1(6) S2(7)
+        for step in 0..8u64 {
+            let w0 = WIN[w]
+            let w1 = WIN[w + 1]
+            w += 2
+            let vz = (zlin.to_i64() + 4 * i - (step * 64).to_i64()).to_u64()
+            let vy = (zlin.to_i64() + 4 * i - ((15 - step) * 64).to_i64()).to_u64()
+            for j in 0..4u64 {
+                if step == 0 {
+                    b[j] = lins[vz + j] * w1 + lins[vy + j] * w0
+                    a[j] = lins[vz + j] * w0 - lins[vy + j] * w1
+                } else if step % 2 == 1 {
+                    b[j] += lins[vz + j] * w1 + lins[vy + j] * w0
+                    a[j] += lins[vy + j] * w1 - lins[vz + j] * w0
+                } else {
+                    b[j] += lins[vz + j] * w1 + lins[vy + j] * w0
+                    a[j] += lins[vz + j] * w0 - lins[vy + j] * w1
+                }
+            }
+        }
+        let ui = ii
+        dst[dstr + (15 - ui) * nch] = scale_pcm(a[1])
+        dst[dstr + (17 + ui) * nch] = scale_pcm(b[1])
+        dst[dstbase + (15 - ui) * nch] = scale_pcm(a[0])
+        dst[dstbase + (17 + ui) * nch] = scale_pcm(b[0])
+        dst[dstr + (47 - ui) * nch] = scale_pcm(a[3])
+        dst[dstr + (49 + ui) * nch] = scale_pcm(b[3])
+        dst[dstbase + (47 - ui) * nch] = scale_pcm(a[2])
+        dst[dstbase + (49 + ui) * nch] = scale_pcm(b[2])
+        i -= 1
+    }
+    (dst, lins)
+}
+
+priv fn synth_granule(move d: Mp3, mut grbuf: Vec<f32>, nbands: u64, nch: u64, move pcm: Vec<i16>) -> (Mp3, Vec<i16>) {
+    for i in 0..nch { grbuf = dct_ii(move grbuf, 576 * i, nbands) }
+    let lins = Vec.filled(33 * 64, 0.0f32)
+    for i in 0..(15 * 64) { lins[i] = d.qmf[i] }
+    let band = 0u64
+    while band < nbands {
+        let (p, l) = synth(grbuf, band, nch, move pcm, 32 * nch * band, move lins, band * 64)
+        pcm = p
+        lins = l
+        band += 2
+    }
+    if nch == 1 {
+        let i = 0u64
+        while i < 15 * 64 {
+            d.qmf[i] = lins[nbands * 64 + i]
+            i += 2
+        }
+    } else {
+        for i in 0..(15 * 64) { d.qmf[i] = lins[nbands * 64 + i] }
+    }
+    (d, pcm)
+}
+
+priv fn restore_reservoir(d: Mp3, frame: [u8], payload_at: u64, payload_n: u64, main_data_begin: i64) -> (Vec<u8>, bool) {
+    let have = std.num.min(d.reserv, if main_data_begin > 0 { main_data_begin.to_u64() } else { 0 })
+    let main = Vec.with_capacity(have + payload_n)
+    let skip = if d.reserv > main_data_begin.to_u64() { d.reserv - main_data_begin.to_u64() } else { 0 }
+    for i in 0..have { main.push(d.reserv_buf[skip + i]) }
+    for i in 0..payload_n { if payload_at + i < frame.len() { main.push(frame[payload_at + i]) } }
+    (main, d.reserv >= main_data_begin.to_u64())
+}
+
+priv fn save_reservoir(move d: Mp3, main: Vec<u8>, pos_bits: u64, limit_bits: u64) -> Mp3 {
+    let pos = (pos_bits + 7) / 8
+    let mut_rem = if limit_bits / 8 > pos { limit_bits / 8 - pos } else { 0 }
+    let mut_pos = pos
+    if mut_rem > 511 {
+        mut_pos += mut_rem - 511
+        mut_rem = 511
+    }
+    if mut_rem > 0 {
+        for i in 0..mut_rem { if mut_pos + i < main.len() { d.reserv_buf[i] = main[mut_pos + i] } }
+    }
+    d.reserv = mut_rem
+    d
+}
+
+priv fn skip_id3(data: [u8]) -> u64 {
+    if data.len() >= 10 && data[0] == 'I' && data[1] == 'D' && data[2] == '3' {
+        let n = 10 + ((data[6] & 0x7f).to_u64() << 21) + ((data[7] & 0x7f).to_u64() << 14) + ((data[8] & 0x7f).to_u64() << 7) + (data[9] & 0x7f).to_u64()
+        if data[5] & 0x10 != 0 { n + 10 } else { n }
+    } else { 0 }
+}
+
+priv fn find_frame(data: [u8], mut free_format: u64) -> (u64, u64, u64) {
+    let i = skip_id3(data)
+    while i + 4 <= data.len() {
+        let h = data[i..i + 4]
+        if hdr_valid(h) {
+            let mut_ff = free_format
+            let mut_fb = hdr_bytes(h, mut_ff)
+            let mut_pad = hdr_pad(h)
+            if mut_fb == 0 {
+                let k = 4u64
+                while k < 2304 && i + 2 * k + 4 <= data.len() {
+                    if hdr_compare(h, data[i + k..]) {
+                        let fb = k - mut_pad
+                        let nextfb = fb + hdr_pad(data[i + k..])
+                        if i + k + nextfb + 4 <= data.len() && hdr_compare(h, data[i + k + nextfb..]) {
+                            mut_fb = fb
+                            mut_ff = fb
+                            break
+                        }
+                    }
+                    k += 1
+                }
+            }
+            let frame_and_padding = mut_fb + mut_pad
+            if mut_fb != 0 && i + frame_and_padding <= data.len() {
+                let ok = true
+                if i + frame_and_padding + 4 <= data.len() && hdr_valid(data[i + frame_and_padding..]) {
+                    ok = hdr_compare(h, data[i + frame_and_padding..])
+                }
+                if ok { return (i, frame_and_padding, mut_ff) }
+            }
+            if i == 0 && frame_and_padding == data.len() && mut_fb != 0 { return (i, frame_and_padding, mut_ff) }
+            free_format = 0
+        }
+        i += 1
+    }
+    (data.len(), 0, free_format)
+}
+
+/// One MPEG Layer III frame from `data`. `consumed` is how many bytes were used or skipped. Empty PCM: wait for more, or a skipped frame.
+pub fn Mp3.decode(mut d: Mp3, data: [u8]) -> (u64, Vec<i16>, Info) {
+    let none = Info {}
+    if data.len() < 4 { return (0, [], none) }
+    let frame_size = 0u64
+    let off = 0u64
+    if d.header[0] == 0xff && data.len() > 4 && hdr_compare(d.header, data[..4]) {
+        frame_size = hdr_bytes(data, d.free_format) + hdr_pad(data)
+        if frame_size != data.len() && (frame_size + 4 > data.len() || !hdr_compare(data[..4], data[frame_size..])) { frame_size = 0 }
+    }
+    if frame_size == 0 {
+        d = Mp3.new()
+        let (i, fs, ff) = find_frame(data, mut d.free_format)
+        d.free_format = ff
+        off = i
+        frame_size = fs
+        if frame_size == 0 || off + frame_size > data.len() {
+            none.frame_bytes = off
+            return (off, [], none)
+        }
+    }
+    let hdr = data[off..off + 4]
+    d.header = [hdr[0], hdr[1], hdr[2], hdr[3]]
+    let info = Info { frame_bytes: off + frame_size, channels: if hdr_mono(hdr) { 1 } else { 2 }, hz: hdr_hz(hdr), bitrate_kbps: hdr_kbps(hdr), samples: hdr_samples(hdr) }
+    if hdr_layer(hdr) != 1 {
+        return (info.frame_bytes, [], info)
+    }
+    let payload_at = off + 4
+    let mut_payload_n = frame_size - 4
+    let mut_bs = bits_of(data[payload_at..payload_at + mut_payload_n])
+    if hdr_crc(hdr) { let _ = mut_bs.get(16) }
+    let (main_data_begin, grs) = read_side(mut mut_bs, hdr)
+    if main_data_begin < 0 || mut_bs.pos > mut_bs.limit {
+        d = Mp3.new()
+        return (info.frame_bytes, [], info)
+    }
+    let payload_body = payload_at + mut_bs.pos / 8
+    let payload_left = if frame_size > 4 + mut_bs.pos / 8 { frame_size - 4 - mut_bs.pos / 8 } else { 0 }
+    let (main, success) = restore_reservoir(d, data, payload_body, payload_left, main_data_begin)
+    let pcm = Vec.filled(info.samples * info.channels, 0i16)
+    let used_bits = 0u64
+    if success {
+        let bs = bits_of(main)
+        let ist: [[u8; 40]; 2] = [[0; 40]; 2]
+        let chs = info.channels
+        let granules: u64 = if hdr_mpeg1(hdr) { 2 } else { 1 }
+        let pcm_at = 0u64
+        for igr in 0..granules {
+            let grbuf = Vec.filled(2 * 576, 0.0f32)
+            for ch in 0..chs {
+                let gi = igr * chs + ch
+                if gi >= grs.len() { break }
+                let g = grs[gi]
+                let limit = (bs.pos + g.part_23_length).to_i64()
+                let scf = Vec.filled(40, 0.0f32)
+                let mut_ist = ist[ch]
+                decode_scf(hdr, mut mut_ist, mut bs, g, mut scf, ch)
+                ist[ch] = mut_ist
+                let dst = Vec.filled(576, 0.0f32)
+                bs = huffman(mut dst, bs, g, scf, limit, sr_idx(hdr))
+                for i in 0..576u64 { grbuf[ch * 576 + i] = dst[i] }
+            }
+            if hdr_i(hdr) && chs == 2 {
+                let g0 = grs[igr * chs]
+                let scf1 = if igr * chs + 1 < grs.len() { grs[igr * chs + 1].scalefac_compress } else { 0 }
+                let (nb, _) = intensity_stereo(move grbuf, mut ist[1], g0, hdr, scf1, sr_idx(hdr))
+                grbuf = nb
+            } else             if hdr_ms(hdr) {
+                grbuf = midside(move grbuf, 0, 576)
+            }
+            for ch in 0..chs {
+                let gi = igr * chs + ch
+                if gi >= grs.len() { break }
+                let g = grs[gi]
+                let sr = sr_idx(hdr)
+                let n_long_bands: u64 = (if g.mixed_block_flag != 0 { 2 } else { 0 }) << (if (sr + 1) == 2 { 1 } else { 0 })
+                let aa_bands = 31u64
+                if g.n_short_sfb != 0 {
+                    aa_bands = if n_long_bands > 0 { n_long_bands - 1 } else { 0 }
+                    grbuf = reorder(move grbuf, ch * 576 + n_long_bands * 18, g, sr)
+                }
+                grbuf = antialias(move grbuf, ch * 576, aa_bands)
+                let ov = ch * 9 * 32
+                let (gb, ovl) = imdct_gr(move grbuf, ch * 576, move d.overlap, ov, g.block_type, n_long_bands)
+                grbuf = gb
+                d.overlap = ovl
+                grbuf = change_sign(move grbuf, ch * 576)
+            }
+            let piece = Vec.filled(576 * chs, 0i16)
+            let (nd, np) = synth_granule(move d, mut grbuf, 18, chs, move piece)
+            d = nd
+            for i in 0..np.len() { if pcm_at + i < pcm.len() { pcm[pcm_at + i] = np[i] } }
+            pcm_at += 576 * chs
+            used_bits = bs.pos
+        }
+    }
+    d = save_reservoir(move d, main, used_bits, main.len() * 8)
+    (info.frame_bytes, if success { pcm } else { [] }, info)
+}
+
+pub fn Mp3.reset(mut d: Mp3) -> Mp3 { Mp3.new() }

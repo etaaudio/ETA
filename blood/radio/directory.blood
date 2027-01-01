@@ -1,0 +1,193 @@
+/// Radio Browser answers: stations ETA can play, one row per programme. HTTPS MP3, AAC and FLAC only.
+namespace radio
+
+@derive(std.Json)
+priv struct Entry {
+    pub stationuuid: str = ""
+    pub name: str = ""
+    pub homepage: Option<str>
+    pub url_resolved: Option<str>
+    pub url: Option<str>
+    pub state: Option<str>
+    pub countrycode: Option<str>
+    pub codec: Option<str>
+    pub bitrate: Option<i64>
+    pub hls: Option<i64>
+    pub favicon: Option<str>
+}
+
+/// What ETA can play from a directory answer. An answer that isn't one gives none.
+pub fn read(json: [u8]) -> Vec<Station> {
+    let text = closed(json)
+    let .Ok(v) = try std.json.Value.parse_bytes(text) else { return [] }
+    if !v.is_array() { return [] }
+    let seen: Set<str> = Set.new()
+    let all: Vec<Station> = []
+    let at: Map<str, u64> = Map.new()
+    for i in 0..v.len() {
+        let .Some(row) = v.at_view(i) else { continue }
+        let .Some(s) = station_of(row) else { continue }
+        if !seen.insert(s.url.clone()) { continue }
+        let home = str_of(row, "homepage")
+        let land = str_of(row, "countrycode")
+        let key = programme(s.name, home, land)
+        if key is .None {
+            all.push(s)
+            continue
+        }
+        let k = key ?? ""
+        if at.lookup(k.clone()) is .Some(n) {
+            if all[n].streams().any({ x => x.sound() == s.sound() }) { continue }
+            let cur = all[n].clone()
+            let others = if cur.others is .Some(o) { o.clone() } else { [] }
+            others.push(s.clone())
+            cur.others = .Some(others)
+            if s.name.len() < cur.name.len() { cur.name = s.name.clone() }
+            all[n] = cur
+        } else {
+            at.insert(k, all.len())
+            all.push(s)
+        }
+    }
+    [s.with_stream(s.streams()[0].id) for s in all]
+}
+
+/// A list as far as it has come: cut after the last whole entry, then closed.
+priv fn closed(json: [u8]) -> Vec<u8> {
+    let .Ok(_) = try std.json.Value.parse_bytes(json) else {
+        let last = rfind_byte(json, '}')
+        if last is .None { return std.bytes.of_str("[]") }
+        let n = (last ?? 0) + 1
+        let out = json[..n].to_vec()
+        out.push(']')
+        return out
+    }
+    json.to_vec()
+}
+
+priv fn rfind_byte(b: [u8], c: u8) -> Option<u64> {
+    let i = b.len()
+    while i > 0 {
+        i -= 1
+        if b[i] == c { return .Some(i) }
+    }
+    .None
+}
+
+priv fn station_of(row: view std.json.Value) -> Option<Station> {
+    if !row.is_object() { return .None }
+    if int_of(row, "hls") == .Some(1) { return .None }
+    let codec = ascii_upper(str_of(row, "codec"))
+    if !(codec == "MP3" || codec == "AAC" || codec == "AAC+" || codec == "FLAC") { return .None }
+    let resolved = str_of(row, "url_resolved")
+    let raw = str_of(row, "url")
+    let url = if resolved.starts_with("https://") { resolved } else if raw.starts_with("https://") { raw } else { return .None }
+    let id = str_of(row, "stationuuid")
+    if id.is_empty() { return .None }
+    let name = squeeze(str_of(row, "name"))
+    let land = country(str_of(row, "countrycode"))
+    let state = str_of(row, "state")
+    let place = std.text.join([x.clone() for x in [state, land] if !x.is_empty()], ", ")
+    let fav = str_of(row, "favicon")
+    .Some(Station {
+        id, name: if name.is_empty() { host_of(url) ?? "Station" } else { name }, url, place, codec, kbits: int_of(row, "bitrate") ?? 0
+        favicon: if fav.starts_with("https://") { fav } else { "" }
+    })
+}
+
+priv fn str_of(row: view std.json.Value, key: str) -> str {
+    if row.get_view(key) is .Some(v) && v.as_str() is .Some(s) { s.clone() } else { "" }
+}
+
+priv fn int_of(row: view std.json.Value, key: str) -> Option<i64> {
+    let .Some(v) = row.get_view(key) else { return .None }
+    if v.as_i64() is .Some(n) { return .Some(n) }
+    if v.as_u64() is .Some(n) { return .Some(n.to_i64()) }
+    if v.as_f64() is .Some(n) { return .Some(n.to_i64()) }
+    .None
+}
+
+priv fn ascii_upper(s: str) -> str {
+    let out = ""
+    for c in std.bytes.of_str(s) { out.push_char(std.text.Char(if c >= 'a' && c <= 'z' { (c - 32).to_u32() } else { c.to_u32() })) }
+    out
+}
+
+priv fn squeeze(s: str) -> str {
+    let parts: Vec<str> = []
+    let cur = ""
+    for c in s.chars() {
+        if std.text.is_whitespace(c) {
+            if !cur.is_empty() { parts.push(cur.clone()); cur = "" }
+        } else { cur.push_char(c) }
+    }
+    if !cur.is_empty() { parts.push(cur) }
+    std.text.join(parts, " ")
+}
+
+/// Host of an https address, without a leading www.
+pub fn host_of(url: str) -> Option<str> {
+    let rest = if url.starts_with("https://") { url[8..] } else if url.starts_with("http://") { url[7..] } else { return .None }
+    let cut = rest.find("/") catch { NotFound => rest.len() }
+    let hostport = rest[..cut].clone()
+    let host = hostport.split(":")[0].clone()
+    if host.is_empty() { return .None }
+    let lower = std.text.ascii_lower_str(host)
+    .Some(if lower.starts_with("www.") { lower[4..].clone() } else { lower })
+}
+
+/// The directory doesn't say which entries are one station. They are if the website, the country and the name are the same, but for words
+/// such as "(AAC)" and "128k". None: can't be told.
+pub fn programme(name: str, home: str, land: str) -> Option<str> {
+    let host = host_of(home.trim()) ?? return .None
+    let n = programme_name(name)
+    if n.is_empty() { return .None }
+    .Some("$host|$land|$n")
+}
+
+priv fn programme_name(name: str) -> str {
+    let folded = fold(name)
+    let words = folded.split(" ")
+    let kept: Vec<str> = []
+    for w in words {
+        let t = strip_marks(w)
+        if t.is_empty() || codec_word(t) || bitrate_word(t) { continue }
+        kept.push(letters(t))
+    }
+    std.text.join(kept, "")
+}
+
+priv fn fold(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        let f = std.text.lower_char(std.text.fold_char(c))
+        out.push_char(f)
+    }
+    std.text.ascii_lower_str(out)
+}
+
+priv fn strip_marks(w: str) -> str {
+    let s = w.clone()
+    while s.starts_with("(") || s.starts_with("[") { s = s[1..].clone() }
+    while s.ends_with(")") || s.ends_with("]") || s.ends_with(",") { s = s[..s.len() - 1].clone() }
+    s
+}
+
+priv fn codec_word(w: str) -> bool {
+    w == "mp3" || w == "aac" || w == "aac+" || w == "aacp" || w == "flac" || w == "he-aac" || w == "heaac" || w == "he-aacv2" || w == "heaacv2" || w == "he-aac+" || w == "heaac+"
+}
+
+priv fn bitrate_word(w: str) -> bool {
+    let s = w.clone()
+    for tail in ["kbit/s", "kb/s", "kbps", "kbit", "kb", "k"] {
+        if s.ends_with(tail) { s = s[..s.len() - tail.len()].clone(); break }
+    }
+    if s.is_empty() || s.len() < 2 || s.len() > 4 { return false }
+    std.bytes.of_str(s).all({ c => c >= '0' && c <= '9' })
+}
+
+priv fn letters(w: str) -> str {
+    let out = ""
+    for c in w.chars() { if std.text.is_alphanumeric(c) { out.push_char(c) } }
+    out
+}

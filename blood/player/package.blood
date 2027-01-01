@@ -3,5 +3,5 @@ Package {
     version: "2.8.1"
     caps: [.Fs, .Process]
     test_caps: [.Env, .Clock]
-    deps: [Dep { name: "eta" }, Dep { name: "library", caps: [.Fs] }, Dep { name: "time", source: .Blood, caps: [.Fs] }]
+    deps: [Dep { name: "eta" }, Dep { name: "library", caps: [.Fs] }, Dep { name: "radio" }, Dep { name: "time", source: .Blood, caps: [.Fs] }]
 }

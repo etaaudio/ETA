@@ -1,0 +1,16 @@
+namespace radio.decode
+
+test "a station's MP3 bytes become PCM after the titles are taken out" {
+    provide { std.sys.Host } {
+        let raw = (try std.sys.Fs.read("radio/decode/fixtures/t.mp3")).ok() ?? []
+        let live = Live.new()
+        live = live.feed(raw, "audio/mpeg")
+        let (_, pcm) = live.take()
+        let peak = 0i64
+        for s in pcm {
+            let a = if s < 0 { -s.to_i64() } else { s.to_i64() }
+            if a > peak { peak = a }
+        }
+        assert pcm.len() == 18432 && peak > 2000 && peak < 4000
+    }
+}

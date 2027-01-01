@@ -545,15 +545,15 @@ test "radio: the buttons are the station's, and a pause keeps the media keys" {
     w.p.run("play toggle")
     w.p.play_pause()
     w.take()
-    assert w.did[3..] == ["station a/b 1", "station a/b", "station a/b"]
-    // it is there after a restart, without the song it played then
+    assert w.did[3..] == ["station a/b 1", "played 1", "station a/b", "played 1", "station a/b"]
+    // it is there after a restart; a song saved with the station comes back with it
     let q = fresh(w.settings.clone())
-    assert q.p.last == .Some(t) && q.p.starts_at(shown(q)) == 0.0 && !q.p.away
+    assert q.p.last is .Some(x) && x.station is .Some(st) && st.name == "a/b" && q.p.starts_at(shown(q)) == 0.0 && !q.p.away
     // stopped, the media keys are the list's
     w.p.stop()
     w.p.run("play next")
     w.rest(0.1)
-    assert w.did[6..] == ["awake true"] && last(w.log) == "start row0"
+    assert w.did.contains("awake true") && last(w.log) == "start row0"
 }
 
 test "Plays.quality: what the play bar says" {

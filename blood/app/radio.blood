@@ -1,0 +1,124 @@
+/// The radio page: the station that is on, Your Stations, and search in Radio Browser.
+namespace app
+
+pub fn radio_page(w: Window, k: Look, mut v: ui.View<Msg>) {
+    v.col("radio", ui.Box { h: .Fill, pad: ui.Insets { left: SIDE, right: SIDE, top: 8.0, bottom: FOOT }, gap: 8.0 }) { mut v =>
+        if w.player.outage { words(mut v, "outage", "A server outage is occurring.", .Fill, 12.0, ui.FACE_REGULAR, k.second()) }
+        let now = showing(w)
+        if now is .Some(s) { radio_header(w, s, k, mut v) }
+        radio_field(w, k, mut v)
+        let looking = !w.station_words.trim().is_empty()
+        if looking {
+            words(mut v, "found", "Found", .Fill, 13.0, ui.FACE_SEMIBOLD, k.text())
+            for s in w.player.listed_found() { row(w, s, k, mut v) }
+            if !w.player.says.is_empty() { words(mut v, "says", w.player.says.clone(), .Fill, 12.0, ui.FACE_REGULAR, k.second()) }
+        } else {
+            words(mut v, "yours", "Your Stations", .Fill, 13.0, ui.FACE_SEMIBOLD, k.text())
+            for s in w.player.listed_mine() { row(w, s, k, mut v) }
+            if w.player.listed_mine().is_empty() { words(mut v, "empty", "Find a station, then click its star to keep it here.", .Fill, 12.0, ui.FACE_REGULAR, k.second()) }
+        }
+        words(mut v, "notice", "The search asks Radio Browser (radio-browser.info), a free directory made by its users. It gets the words you type, and which station you play. Those requests name ETA Player and its version.", .Fill, 11.0, ui.FACE_REGULAR, k.second())
+    }
+}
+
+priv fn showing(w: Window) -> Option<player.Station> {
+    if w.player.snapshot is .Some(s) && !s.id.is_empty() {
+        return .Some(player.Station { id: s.id.clone(), name: s.name.clone(), url: s.url.clone(), place: s.place.clone(), codec: s.codec.clone(), kbits: s.kbits, source: s.source.clone() })
+    }
+    let mine = w.player.listed_mine()
+    if mine.is_empty() { .None } else { .Some(mine[0].clone()) }
+}
+
+priv fn radio_header(w: Window, s: player.Station, k: Look, mut v: ui.View<Msg>) {
+    let on = w.player.snapshot is .Some(n) && n.id == s.id && n.state != .Stopped
+    v.row("head", ui.Box { gap: 32.0, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 8.0, bottom: 8.0 } }) { mut v =>
+        radio_mark(w, mut v, "mark", 120.0, k)
+        v.col("who", ui.Box { gap: 4.0 }) { mut v =>
+            words(mut v, "name", s.name.clone(), .Fill, 28.0, ui.FACE_SEMIBOLD, k.text())
+            let song = if on && w.player.snapshot is .Some(n) { n.header_song() } else { s.place.clone() }
+            words(mut v, "song", song, .Fill, 22.0, ui.FACE_REGULAR, k.text())
+            let line = if on && w.player.snapshot is .Some(n) && !n.song.is_empty() { s.to_radio().line() } else { s.to_radio().sound() }
+            words(mut v, "line", line, .Fill, 12.0, ui.FACE_SEMIBOLD, k.second())
+            v.row("do", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 16.0, bottom: 0.0 } }) { mut v =>
+                v.row("play", ui.Box { w: .Fixed(130.0), h: .Fixed(36.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Capsule, bg: .Some(k.ink) }) }) { mut v =>
+                    words(mut v, "label", if on { "Stop" } else { "Play" }, .Hug, 15.0, ui.FACE_SEMIBOLD, k.ground)
+                }
+                v.on_click(if on { .Radio(.Stop) } else { .Radio(.Play(s.id.clone())) })
+                v.describe_label(if on { "Stop" } else { "Play" })
+                star_button(w, s, k, mut v)
+                if on && w.player.snapshot is .Some(n) && (n.state == .Connecting || n.state == .Reconnecting) {
+                    ui.kit.spinner(mut v, "busy", 14.0, k.second())
+                    words(mut v, "connecting", "Connecting…", .Hug, 12.0, ui.FACE_REGULAR, k.second())
+                }
+            }
+        }
+    }
+}
+
+priv fn radio_field(w: Window, k: Look, mut v: ui.View<Msg>) {
+    v.row("find", ui.Box { w: .Fixed(420.0), h: .Fixed(36.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, right: 14.0, top: 0.0, bottom: 0.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(k.on(0.09)) }) }) { mut v =>
+        symbol(mut v, "glass", "magnifyingglass", 16.0, 13.0, k.second())
+        v.field("words", "Find a station by its name", w.station_words.clone(), ui.FieldSpec { h: .Fixed(28.0), style: v.style(ui.Style { color: .Some(k.text()), bg: .Some(k.on(0.0)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }) }) { move s => .Radio(.Words(move s)) }
+        if w.player.looking { ui.kit.spinner(mut v, "looking", 12.0, k.second()) }
+    }
+}
+
+priv fn row(w: Window, s: player.Station, k: Look, mut v: ui.View<Msg>) {
+    let on = w.player.snapshot is .Some(n) && n.id == s.id && n.state != .Stopped
+    v.row("st-${s.id}", ui.Box { h: .Fixed(52.0), gap: 14.0, align: .Center }) { mut v =>
+        symbol(mut v, "icon", if on { "speaker.wave.2.fill" } else { "radio" }, 22.0, 14.0, if on { k.text() } else { k.second() })
+        v.col("names", ui.Box { gap: 1.0 }) { mut v =>
+            words(mut v, "name", s.name.clone(), .Fill, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, k.text())
+            if !s.place.is_empty() { words(mut v, "place", s.place.clone(), .Fill, 12.0, ui.FACE_REGULAR, k.second()) }
+        }
+        words(mut v, "sound", std.text.join([x.clone() for x in [s.codec.clone(), if s.kbits > 0 { "${s.kbits}" } else { "" }] if !x.is_empty()], " "), .Fixed(104.0), 12.0, ui.FACE_REGULAR, k.second())
+        star_button(w, s, k, mut v)
+    }
+    v.on_click(.Radio(.Play(s.id.clone())))
+    v.describe_label(if on { "Playing, ${s.name}" } else { s.name.clone() })
+}
+
+priv fn star_button(w: Window, s: player.Station, k: Look, mut v: ui.View<Msg>) {
+    let has = w.player.mine.any({ x => x.to_radio().same(.Some(s.to_radio())) })
+    symbol_button(mut v, "star-${s.id}", if has { "star.fill" } else { "star" }, if has { "Remove from Your Stations" } else { "Add to Your Stations" }, 28.0, 28.0, 14.0, k.text(), .Radio(.Star(s.id.clone())))
+}
+
+/// Station picture when one has been kept; until then, the radio mark.
+pub fn radio_mark(w: Window, mut v: ui.View<Msg>, key: str, side: f32, k: Look) {
+    if w.player.snapshot is .Some(s) && !s.picture.is_empty() && w.pictures.lookup(s.picture.clone()) is .Some(id) && !id.is_none() {
+        v.image_styled(key, ui.Size { w: side, h: side }, id, v.style(ui.Style {}))
+        v.decorative()
+        return
+    }
+    v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(k.on(0.12)) }) }) { mut v =>
+        symbol(mut v, "radio", "dot.radiowaves.left.and.right", side, side * 0.42, k.second())
+    }
+}
+
+pub fn Window.radio(mut w: Window, move r: Radio) {
+    match move r {
+        .Words(words) => {
+            w.station_words = words.clone()
+            w.player.look_stations(words)
+        }
+        .Play(id) => if station_named(w, id) is .Some(s) {
+            w.player.on_station(s)
+            w.player.doing.push(.Station(s.clone()))
+        }
+        .Stop => w.player.stop()
+        .Star(id) => if station_named(w, id) is .Some(s) { w.player.star_station(s) }
+        .Stream { station, id } => if station_named(w, station) is .Some(s) {
+            let n = w.player.pick_stream(s, id)
+            if w.player.snapshot is .Some(p) && p.id == s.id { w.player.on_station(n); w.player.doing.push(.Station(n.clone())) }
+        }
+    }
+}
+
+priv fn station_named(w: Window, id: str) -> Option<player.Station> {
+    for s in w.player.listed_mine() { if s.id == id || s.to_radio().streams().any({ x => x.id == id }) { return .Some(s.clone()) } }
+    for s in w.player.listed_found() { if s.id == id || s.to_radio().streams().any({ x => x.id == id }) { return .Some(s.clone()) } }
+    if w.player.snapshot is .Some(n) && n.id == id {
+        return .Some(player.Station { id: n.id.clone(), name: n.name.clone(), url: n.url.clone(), place: n.place.clone(), codec: n.codec.clone(), kbits: n.kbits, source: n.source.clone() })
+    }
+    .None
+}

@@ -14,6 +14,7 @@ pub linear struct Asked {
     pub child: std.sys.IoChild
     /// What came and wasn't given on yet.
     pub came: std.bytes.Bytes
+    pub stream: bool
 }
 
 priv fn Asked.end(move a: Asked) needs { std.sys.Process } {
@@ -28,21 +29,53 @@ priv fn hang_up(move s: std.sync.Shared<std.sync.Mutex<Vec<Asked>>>) needs { std
 pub layer Web.Curl(move curl: str, move agent: str): Web needs { std.sys.Process } {
     // none or one
     let line: std.sync.Shared<std.sync.Mutex<Vec<Asked>>> = std.sync.Shared.new_mutex(Vec.new_linear<Asked>())
+    let side: std.sync.Shared<std.sync.Mutex<Vec<Asked>>> = std.sync.Shared.new_mutex(Vec.new_linear<Asked>())
     defer hang_up(move line)
+    defer hang_up(move side)
     fn ask(url: str, what: What) -> Head fails { Broken } {
+        let streaming = line.with_mutex { l => !l.is_empty_linear() && l[0].stream }
+        if what != .Stream && streaming {
+            side.with_mutex { mut l => clear(mut l) }
+            let a = start(curl, agent, url, what)?
+            side.with_mutex { mut l => l.push_linear(move a) }
+            return side.with_mutex { mut l => read_head(mut l[0])? }
+        }
         line.with_mutex { mut l => clear(mut l) }
         let a = start(curl, agent, url, what)?
         line.with_mutex { mut l => l.push_linear(move a) }
         line.with_mutex { mut l => read_head(mut l[0])? }
     }
     fn read() -> Vec<u8> fails { Broken } {
+        let sided = side.with_mutex { l => !l.is_empty_linear() }
+        if sided {
+            return side.with_mutex { mut l =>
+                if l[0].came.is_empty() && !more(mut l[0])? { [] } else {
+                    std.mem.replace(mut l[0].came, std.bytes.Bytes.new()).into_vec()
+                }
+            }
+        }
         line.with_mutex { mut l =>
             if l.is_empty_linear() || l[0].came.is_empty() && !more(mut l[0])? { [] } else {
                 std.mem.replace(mut l[0].came, std.bytes.Bytes.new()).into_vec()
             }
         }
     }
-    fn close() { line.with_mutex { mut l => clear(mut l) } }
+    fn pull() -> Vec<u8> fails { Broken } {
+        line.with_mutex { mut l =>
+            if l.is_empty_linear() { [] } else {
+                if l[0].came.is_empty() { let _ = soon(mut l[0])? }
+                std.mem.replace(mut l[0].came, std.bytes.Bytes.new()).into_vec()
+            }
+        }
+    }
+    fn close() {
+        let sided = side.with_mutex { l => !l.is_empty_linear() }
+        if sided { side.with_mutex { mut l => clear(mut l) } } else { line.with_mutex { mut l => clear(mut l) } }
+    }
+    fn close_all() {
+        side.with_mutex { mut l => clear(mut l) }
+        line.with_mutex { mut l => clear(mut l) }
+    }
 }
 
 priv fn start(curl: str, agent: str, url: str, what: What) -> Asked from {} needs { std.sys.Process } fails { Broken } {
@@ -51,11 +84,15 @@ priv fn start(curl: str, agent: str, url: str, what: What) -> Asked from {} need
     c.args = ["-q", "--silent", "--include", "--suppress-connect-headers", "--proto", "=https", "--connect-timeout", "15", "--user-agent", agent.clone(),
         "--header", "Accept-Language: en"]
     if what == .Head { c.args.push("--head") }
+    if what == .Stream {
+        c.args.push("--header")
+        c.args.push("Icy-MetaData: 1")
+    }
     c.args.push("--url")
     c.args.push(url.clone())
     let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(c, how) catch { std.sys.IoError { .. } => { fail .NoAnswer } }
-    Asked { child: move child, came: std.bytes.Bytes.new() }
+    Asked { child: move child, came: std.bytes.Bytes.new(), stream: what == .Stream }
 }
 
 /// What curl's end says about the answer: 0 is a whole one.
@@ -66,6 +103,15 @@ priv fn ended(end: std.sys.Exit) fails { Broken } {
         .Code(6 | 18 | 52 | 55 | 56) => { fail .NoInternet }
         _ => { fail .NoAnswer }
     }
+}
+
+/// A station: a short wait, and empty is fine while the sound is still coming.
+priv fn soon(mut a: Asked) -> bool fails { Broken } {
+    let n = a.child.read_stdout_within(mut a.came, 25_000_000) catch { std.sys.IoError { .. } => { fail .NoAnswer } }
+    if n > 0 { return true }
+    let end = a.child.wait_within(1_000_000) catch { std.sys.IoError { .. } => { return true } }
+    if end is .Some(e) { ended(e)?; return false }
+    true
 }
 
 /// Waits 15 seconds for more of the answer. `false`: that was all.
@@ -106,8 +152,35 @@ priv fn Head.parse(text: str) -> Head fails { Broken } {
             "location" => h.location = .Some(v)
             "x-ratelimit-reset" => h.reset = .Some(v)
             "retry-after" => h.after = .Some(v)
+            "content-type" => h.content_type = v.clone()
+            "icy-metaint" => {
+                let n: Option<u64> = try std.num.parse_u64(v)
+                h.metaint = if n is .Some(x) { x.to_u32() } else { 0 }
+            }
+            "icy-br" => h.kbits = bitrate(v)
+            "icy-audio-info" | "ice-audio-info" => if h.kbits.is_none() { h.kbits = info_bitrate(v) }
             _ => {}
         }
     }
     h
+}
+
+priv fn bitrate(s: str) -> Option<i64> {
+    let first = s.split(",")[0].trim()
+    let n: Option<i64> = try std.num.parse_i64(first)
+    let .Some(n) = n else { return .None }
+    if n >= 8 && n <= 9999 { .Some(n) } else { .None }
+}
+
+/// "bitrate=48;samplerate=48000;channels=2"
+priv fn info_bitrate(s: str) -> Option<i64> {
+    for part in s.split(";") {
+        let p = part.trim()
+        let lower = std.text.ascii_lower_str(p)
+        if lower.starts_with("bitrate=") || lower.starts_with("ice-bitrate=") {
+            let v = p.split("=")
+            if v.len() > 1 { return bitrate(v[1]) }
+        }
+    }
+    .None
 }

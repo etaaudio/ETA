@@ -1,0 +1,69 @@
+/// One station's bytes, after the titles are taken out: MP3, AAC or FLAC in, interleaved 16-bit PCM out.
+namespace radio.decode
+
+@derive(Copy, Eq)
+pub enum Kind { Unknown, Mp3, Aac, Flac }
+
+pub struct Live {
+    pub kind: Kind = .Unknown
+    pub rate: u32 = 0
+    pub channels: u64 = 2
+    pub exact: bool = false
+    mp3: Mp3
+    aac: Aac
+    flac: LiveFlac
+    buf: Vec<u8>
+}
+
+pub fn Live.new() -> Live {
+    .{ mp3: Mp3.new(), aac: Aac.new(), flac: LiveFlac.new(), buf: [] }
+}
+
+pub fn Live.feed(move live: Live, bytes: [u8], content_type: str) -> Live {
+    for b in bytes { live.buf.push(b) }
+    if live.kind == .Unknown { live.kind = sniff(live.buf, content_type) }
+    live
+}
+
+priv fn sniff(buf: [u8], content_type: str) -> Kind {
+    let k = std.text.ascii_lower_str(content_type)
+    if buf.len() >= 4 && buf.starts_with("fLaC") || k.contains("flac") { return .Flac }
+    if buf.len() >= 2 && buf[0] == 0xff && buf[1] & 0xf6 == 0xf0 || k.contains("aac") { return .Aac }
+    if buf.len() >= 2 && buf[0] == 0xff && buf[1] & 0xe0 == 0xe0 || k.contains("mpeg") || k.contains("mp3") { return .Mp3 }
+    .Unknown
+}
+
+/// Decode what is buffered. Empty PCM: wait for more bytes.
+pub fn Live.take(move live: Live) -> (Live, Vec<i16>) {
+    let pcm: Vec<i16> = []
+    if live.kind == .Flac {
+        let held = std.mem.replace(mut live.flac, LiveFlac.new())
+        live.flac = held.push(live.buf)
+        live.buf = []
+        let again = std.mem.replace(mut live.flac, LiveFlac.new())
+        let (f, got) = again.take(4096)
+        live.flac = f
+        if live.flac.rate != 0 { live.rate = live.flac.rate; live.exact = true }
+        return (live, got)
+    }
+    let guard = 0u64
+    while guard < 32 {
+        guard += 1
+        if live.kind == .Mp3 {
+            let (n, got, info) = live.mp3.decode(live.buf)
+            if n == 0 { break }
+            live.buf = live.buf[n..].to_vec()
+            if info.hz != 0 { live.rate = info.hz; live.channels = info.channels }
+            for s in got { pcm.push(s) }
+            if got.is_empty() && n > 0 { continue }
+        } else if live.kind == .Aac {
+            let (n, got, hz) = live.aac.decode(live.buf)
+            if n == 0 { break }
+            live.buf = live.buf[n..].to_vec()
+            if hz != 0 { live.rate = hz }
+            for s in got { pcm.push(s) }
+        } else { break }
+        if live.buf.len() < 8 { break }
+    }
+    (live, pcm)
+}

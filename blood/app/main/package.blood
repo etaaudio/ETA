@@ -8,6 +8,10 @@ Package {
         Dep { name: "app", caps: [.Fs, .Process] }
         Dep { name: "library", caps: [.Fs] }
         Dep { name: "player", caps: [.Fs, .Process] }
+        Dep { name: "radio" }
+        Dep { name: "radio.fetch", caps: [.Clock, .Process] }
+        Dep { name: "radio.decode", caps: [.Fs, .Scheduler] }
+        Dep { name: "web", caps: [.Clock, .Process] }
         Dep { name: "session" }
         Dep { name: "session.net", caps: [.Net], allow_ffi: true }
         Dep { name: "share", caps: [.Fs, .Net, .Process, .Random] }
