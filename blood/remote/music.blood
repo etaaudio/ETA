@@ -7,7 +7,8 @@ priv fn osa(script: str) -> str needs { std.sys.Process } {
     if !allowed() { return "" }
     let cmd = std.sys.command("/usr/bin/osascript")
     cmd.args.push("-e")
-    cmd.args.push(script.clone())
+    // A permission sheet must not hold the remote hello. Two seconds is enough for Music to answer.
+    cmd.args.push("with timeout of 2 seconds\n$script\nend timeout")
     let o: Option<std.sys.Output> = try std.sys.Process.run(cmd)
     if o is .Some(out) { std.text.from_utf8_lossy(out.stdout).trim().clone() } else { "" }
 }

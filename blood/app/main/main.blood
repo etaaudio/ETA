@@ -516,6 +516,9 @@ priv fn Program.open_session(mut p: Program) needs { std.os.Libc, std.sys.Net, s
     p.seat = .Some(governor.Seat.new(move me))
     p.lan.open()
     let live = session.net.Live.client(p.device)
+    // Alone until another owner answers: this player holds the session, so Play and the remote work at once.
+    live.hold(p.device, now())
+    p.w.owner = live.owner.clone()
     p.w.session = .Some(live.view.clone())
     p.live_session = .Some(live)
 }

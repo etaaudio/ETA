@@ -292,7 +292,11 @@ pub fn Window.new(move p: player.Player, move shelf: Shelf, zone: time.TimeZone,
 }
 
 /// True: this window is a thin client of another machine's session.
-pub fn Window.guest(w: Window) -> bool { w.session.is_some() && w.owner.is_none() }
+/// Until that owner's snapshot arrives, this player still plays its own music.
+pub fn Window.guest(w: Window) -> bool {
+    if w.owner.is_some() { return false }
+    w.session is .Some(v) && v.snap is .Some(_)
+}
 
 /// Keep the last snapshot on screen. A thin client draws that snapshot. The owner publishes from its local player.
 pub fn Window.follow_session(mut w: Window, now: f64) {

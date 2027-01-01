@@ -3,7 +3,7 @@
 #include <Network/Network.h>
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
-#include <compression.h>
+#include <dlfcn.h>
 #include <dispatch/dispatch.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -286,20 +286,35 @@ int eta_remote_count(void)
     return n;
 }
 
+/* Load Compression at run time. A Mac without the framework still builds, and the pack stays stored blocks. */
+enum { COMPRESSION_LZFSE = 0x801 };
+static size_t (*encode_buffer)(uint8_t *, size_t, const uint8_t *, size_t, void *, int);
+static size_t (*decode_buffer)(uint8_t *, size_t, const uint8_t *, size_t, void *, int);
+static int compression_ready;
+
+static int load_compression(void)
+{
+    if (compression_ready) return encode_buffer && decode_buffer;
+    compression_ready = 1;
+    void *h = dlopen("/System/Library/Frameworks/Compression.framework/Compression", RTLD_NOW);
+    if (!h) return 0;
+    encode_buffer = dlsym(h, "compression_encode_buffer");
+    decode_buffer = dlsym(h, "compression_decode_buffer");
+    return encode_buffer && decode_buffer;
+}
+
 int eta_remote_lzfse(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t cap)
 {
-    if (!out || cap == 0) {
-        size_t need = compression_encode_scratch_buffer_size(COMPRESSION_LZFSE);
-        (void)need;
-        return (int)(n + 64);
-    }
-    size_t got = compression_encode_buffer(out, cap, in, n, NULL, COMPRESSION_LZFSE);
+    if (!out || cap == 0) return (int)(n + 64);
+    if (!load_compression()) return -1;
+    size_t got = encode_buffer(out, cap, in, n, NULL, COMPRESSION_LZFSE);
     return got ? (int)got : -1;
 }
 
 int eta_remote_unlzfse(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t cap)
 {
-    size_t got = compression_decode_buffer(out, cap, in, n, NULL, COMPRESSION_LZFSE);
+    if (!load_compression()) return -1;
+    size_t got = decode_buffer(out, cap, in, n, NULL, COMPRESSION_LZFSE);
     return got ? (int)got : -1;
 }
 
