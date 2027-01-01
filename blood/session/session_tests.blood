@@ -119,6 +119,15 @@ test "a dedicated server is preferred, else a player that can read and send" {
     assert elect([], only).is_none()
 }
 
+test "the pair URL travels on the snapshot only while the remote is on" {
+    let s = Snapshot.new("s1", "pi")
+    assert s.pair.is_empty()
+    s.pair = "etaremote://pair?key=0000000000000000000000000000000000000000000000000000000000000000"
+    let line = std.json.encode(s)
+    let .Ok(back) = try std.json.decode<Snapshot>(line) else { assert false; return }
+    assert back.pair.starts_with("etaremote://pair?key=")
+}
+
 test "a JSON line of a command round-trips, and nonsense is left alone" {
     let c = Command.new("c1", 3, "s1", 4, .Seek)
     c.at = .Some(12.5)

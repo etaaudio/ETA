@@ -60,4 +60,14 @@ test "Siri play pause and what is playing become a press, and Siri does not chan
     assert r.is_none() && name == "ETA output"
     let (s, why) = siri("become the receiver", h, "")
     assert s.is_none() && why.contains("role")
+    let (t, named) = siri("Switch output to Direct output", h, "")
+    assert t.is_none() && named == "ETA output"
+}
+
+test "Radio Browser search and a DSP mode are presses, and crossfeed detail is not a phone press" {
+    let s = radio_search("jazz")
+    assert s.key == .Radiosearch && s.id == .Some("jazz")
+    let d = dsp_press("crossfeed", "low")
+    assert d.key == .Dsp && d.id == .Some("crossfeed") && d.song == .Some("low")
+    assert play_station("kcrw").key == .Station
 }

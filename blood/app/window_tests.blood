@@ -235,6 +235,14 @@ test "DSP on the player window applies All, dither, and DSD" {
     assert !s.w.dsp_all && s.w.dsp_cross == "off" && s.w.dsp_dither == "off"
 }
 
+test "a client shows the owner's pair code, and the hidden remote switch stays hidden" {
+    let s = app.stage.new(4)
+    assert !app.more(s.w).any({ i => i.text.contains("iPhone Remote") })
+    s.w.remote_code = "etaremote://pair?key=0000000000000000000000000000000000000000000000000000000000000000"
+    assert app.more(s.w).any({ i => i.text.starts_with("etaremote://pair?key=") })
+    assert !app.more(s.w).any({ i => i.text.contains("iPhone Remote") })
+}
+
 test "the settings of 2.8.1 are read" {
     let make = [("albumArt", "false"), ("libraryOrder", "Genre + Format"), ("showsRadio", "true")]
     let p = player.Player.new({ _k => .None }, move std.rand.seeded(1))

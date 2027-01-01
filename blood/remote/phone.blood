@@ -88,12 +88,27 @@ pub fn play_all(query: str) -> remote.Press {
     .{ key: .Addall, source: .Files, id: .Some(query.clone()) }
 }
 
+/// Radio Browser search goes through the session owner. The phone does not ask the directory itself.
+pub fn radio_search(query: str) -> remote.Press {
+    .{ key: .Radiosearch, source: .Files, id: .Some(query.clone()) }
+}
+
+pub fn play_station(id: str) -> remote.Press {
+    .{ key: .Station, source: .Files, id: .Some(id.clone()) }
+}
+
+pub fn dsp_press(what: str, value: str) -> remote.Press {
+    .{ key: .Dsp, source: .Files, id: .Some(what.clone()), song: .Some(value.clone()) }
+}
+
 /// Siri talks to the same session as the buttons. It does not change the output menu.
 pub fn siri(phrase: str, held: Held, on_screen: str) -> (Option<remote.Press>, str) {
     let p = player.text.plain(phrase)
     if p.contains("become the sender") || p.contains("become the receiver") { return (.None, "The phone does not choose a role.") }
     if p.contains("what is playing") || p.contains("what's playing") { return (.Some(.{ key: .What, source: .Files }), remote.serve.said(held.now)) }
-    if p.contains("which output") || p.contains("what output") { return (.None, remote.serve.output_name(held.now)) }
+    if p.contains("which output") || p.contains("what output") || p.contains("switch output") || p.contains("change output") || p.contains("choose output") || (p.contains("output") && (p.contains("switch") || p.contains("change") || p.contains("choose") || p.contains("set"))) {
+        return (.None, remote.serve.output_name(held.now))
+    }
     if p.contains("play on eta") { return (.Some(.{ key: .Eta, source: .Music }), "") }
     if p.contains("play apple music") {
         return (.Some(.{ key: .Play, source: .Music }), "")

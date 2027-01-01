@@ -99,6 +99,9 @@ pub fn more(w: Window) -> Vec<Item> {
         if !w.remote_code.is_empty() { out.push(.{ text: w.remote_code.clone(), msg: .None }) }
         out.push(.{ text: if w.remote_phones == 0 { "No phone connected" } else { "${w.remote_phones} connected" }, msg: .None })
         out.push(item("Disconnect All", .ForgetPhones))
+    } else if !w.remote_code.is_empty() {
+        // A client of a headless server shows the owner's pair code. The hidden switch stays until the phone app is released.
+        out.push(.{ text: w.remote_code.clone(), msg: .None })
     }
     if w.log is .Some(l) {
         out.push(.{ text: "Listening Log", msg: .None, head: true, apart: true })
