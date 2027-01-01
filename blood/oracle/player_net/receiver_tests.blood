@@ -1,7 +1,7 @@
 /// The receiver's row in the panel, "Switch to ODE" and ETA's own update: the promises of 2.8.1's tests/check_update_test.swift.
 namespace oracle.player_net
 
-const RX: str = "\"rx_system\":\"beta-os\",\"rx_version\":\"1.2.0-beta.2\""
+priv const RX: str = "\"rx_system\":\"beta-os\",\"rx_version\":\"1.2.0-beta.2\""
 
 priv fn status(more: str) -> updates.Receiver { updates.Receiver.parse(std.bytes.of_str("{\"ok\":true,\"level_ms\":1.5,$RX$more}")) }
 /// With an update in this state; the version is the receiver's now.
@@ -269,7 +269,7 @@ test "jobs: etad is asked for ODE once" {
     }
 }
 
-const PKG: str = "https://github.com/etaaudio/ETA/releases"
+priv const PKG: str = "https://github.com/etaaudio/ETA/releases"
 
 /// All that is said and done when ETA itself is updated, on a Mac with version 2.8.0.
 priv fn own(mac: Mac, sums: str, package: str) -> Vec<str> needs { std.sys.Fs } {

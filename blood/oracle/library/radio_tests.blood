@@ -1,7 +1,7 @@
 /// Titles in a station's sound against 2.8.1's.
 namespace oracle.library.radio
 
-extern service C {
+pub extern service C {
     fn take(every: u32, mut all: [u8], cuts: [u32], mut pieces: [u32], mut titles: [u8], mut sound: [u64]) -> u64 = "c_radio"
     fn wait(tries: u32) -> u32 = "c_wait"
     fn head(rate: u32, bits: u8, exact: i32, mut out: [u8]) -> () = "c_head"

@@ -34,7 +34,7 @@ pub struct Album {
 pub fn is_loose(path: str) -> bool { path.contains("/Unsorted/") || path.contains("\\Unsorted\\") }
 
 /// Of fewer songs the contents say nothing.
-const CONTENTS: u64 = 3
+priv const CONTENTS: u64 = 3
 
 // ---- what two albums have in common ----
 

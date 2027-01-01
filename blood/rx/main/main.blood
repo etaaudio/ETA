@@ -2,5 +2,5 @@
 namespace rx.main
 
 pub fn main() -> u8 {
-    provide { rx.Linux, rx.Alsa, rx.Avahi, rx.Usb, rx.Time.Live, rx.Wire.Live, std.sys.SystemProcess, rx.Machine } { rx.run(std.os.args()) }
+    provide { rx.Linux, rx.Alsa, rx.Avahi, rx.Usb, rx.Time.Live, rx.Wire.Live, std.sys.SystemProcess, std.sys.Clock.Live, rx.Machine } { rx.run(std.os.args()) }
 }

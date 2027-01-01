@@ -2,46 +2,46 @@
 /// a receiver that stores songs, and what the user presses, each at its millisecond.
 namespace etad
 
-const RATE: u64 = 44_100
+pub const RATE: u64 = 44_100
 
 @derive(Copy)
-enum Press { Pause, Resume, Toggle, Skip(i32), Seek(f64), Stop, Again, Refuse, Look }
+pub enum Press { Pause, Resume, Toggle, Skip(i32), Seek(f64), Stop, Again, Refuse, Look }
 
-struct Room {
-    now: u64
+pub struct Room {
+    pub now: u64
     /// ms and what happens then, in order.
-    script: Vec<(u64, Press)>
-    said: Vec<str>
-    looks: Vec<Playing>
+    pub script: Vec<(u64, Press)>
+    pub said: Vec<str>
+    pub looks: Vec<Playing>
     /// The left channel as it left, S32.
-    heard: Vec<i32>
+    pub heard: Vec<i32>
     /// Where each stream ended in it.
-    ends: Vec<u64>
-    woken: u64
+    pub ends: Vec<u64>
+    pub woken: u64
     /// So many times: another DAC now.
-    refuse: u32
+    pub refuse: u32
     /// What the DAC takes of a lossy song's rate.
-    times: u32
+    pub times: u32
     // control: how long it is still busy, and the format of the open stream
-    busy: u64
-    format: u64
-    epoch: u32
+    pub busy: u64
+    pub format: u64
+    pub epoch: u32
     /// Songs go ahead. The receiver's store: frames from 0 on, what the DAC has played of them, and since when it runs.
-    stores: bool
-    store: Vec<i32>
+    pub stores: bool
+    pub store: Vec<i32>
     /// Afterwards it is in `heard`.
-    played: u64
-    runs: bool
+    pub played: u64
+    pub runs: bool
 }
 
-fn Room.new(script: [(u64, Press)]) -> Room {
+pub fn Room.new(script: [(u64, Press)]) -> Room {
     Room {
         now: 1000 * MS, script: script.to_vec(), said: [], looks: [], heard: [], ends: [], woken: 0, refuse: 0, times: 1, busy: 0, format: 0, epoch: 0, stores: false
         store: [], played: 0, runs: false
     }
 }
 
-layer Pretend(r: view Mutex<Room>, s: view Mutex<Sender>, w: view Board): Stage, World needs { etad.shm.Region } {
+pub layer Pretend(r: view Mutex<Room>, s: view Mutex<Sender>, w: view Board): Stage, World needs { etad.shm.Region } {
     fn nap(us: u64) {
         let to = r.with { mut x => x.now + us * 1000 }
         while true {
@@ -79,7 +79,7 @@ layer Pretend(r: view Mutex<Room>, s: view Mutex<Sender>, w: view Board): Stage,
     fn remove(name: str) -> bool { true }
 }
 
-layer Ear(r: view Mutex<Room>): Wire {
+priv layer Ear(r: view Mutex<Room>): Wire {
     fn send(on: u64, to: [u8; 6], b: [u8]) -> i32 {
         r.with { mut x =>
             for i in 0..(b.len() - eta.proto.AUDIO_HEADER) / 8 {
@@ -92,7 +92,7 @@ layer Ear(r: view Mutex<Room>): Wire {
 }
 
 /// In place of the Mac's own decoder: "LOSSY.", then a song's 24 bits.
-layer Apple: Codec {
+pub layer Apple: Codec {
     fn open(move file: Vec<u8>) -> Result<Coded, str> {
         if !file.view_of().starts_with("LOSSY.") { return .Err("not an audio file macOS can read") }
         let frames = file.len() / 6 - 1
@@ -120,13 +120,13 @@ layer Apple: Codec {
     fn room() -> u64 { 1 << 40 }
 }
 
-struct Tape {
-    b: Vec<u8>
-    at: u64
+priv struct Tape {
+    pub b: Vec<u8>
+    pub at: u64
 }
 
 /// One millisecond of the rest of the Mac.
-fn moment(r: Mutex<Room>, s: Mutex<Sender>, w: Board, now: u64) needs { etad.shm.Region, Wire } {
+pub fn moment(r: Mutex<Room>, s: Mutex<Sender>, w: Board, now: u64) needs { etad.shm.Region, Wire } {
     let press: Vec<Press> = r.with { mut x =>
         let l: Vec<Press> = []
         while !x.script.is_empty() && x.script[0].0 * MS + 1000 * MS <= now { if (try x.script.remove(0)) is .Ok(p) { l.push(p.1) } }
@@ -137,7 +137,7 @@ fn moment(r: Mutex<Room>, s: Mutex<Sender>, w: Board, now: u64) needs { etad.shm
     s.with { mut s => s.cycle(w, now) }
 }
 
-fn Board.press(w: Board, p: Press, r: Mutex<Room>, now: u64) needs { etad.shm.Region } {
+pub fn Board.press(w: Board, p: Press, r: Mutex<Room>, now: u64) needs { etad.shm.Region } {
         match p {
             .Pause => w.play.pause()
             .Resume => w.play.resume()
@@ -155,7 +155,7 @@ fn Board.press(w: Board, p: Press, r: Mutex<Room>, now: u64) needs { etad.shm.Re
 }
 
 /// control.blood's part, with a receiver that takes 20 ms to close and to open.
-fn control(r: Mutex<Room>, w: Board, now: u64) needs { etad.shm.Region } {
+pub fn control(r: Mutex<Room>, w: Board, now: u64) needs { etad.shm.Region } {
     let want = w.play.is_active() && w.play.ready() && !w.play.is_paused()
     let open = w.shm.get(.LinkState) == 2
     let epoch = w.shm.get(.FormatEpoch)
@@ -214,9 +214,9 @@ fn control(r: Mutex<Room>, w: Board, now: u64) needs { etad.shm.Region } {
 }
 
 /// 200 Hz, both sides the same.
-fn sine(i: u64) -> i16 { (16000.0 * std.f64.sin(6.283185307179586 * 200.0 * i.to_f64() / RATE.to_f64())).to_i64().to_i16() }
+pub fn sine(i: u64) -> i16 { (16000.0 * std.f64.sin(6.283185307179586 * 200.0 * i.to_f64() / RATE.to_f64())).to_i64().to_i16() }
 
-fn wav(bits: u32, data: [u8]) -> Vec<u8> {
+pub fn wav(bits: u32, data: [u8]) -> Vec<u8> {
     let frame = bits / 4
     let b = std.bytes.Bytes.new()
     b.push_str("RIFF")
@@ -229,14 +229,14 @@ fn wav(bits: u32, data: [u8]) -> Vec<u8> {
     b.into_vec()
 }
 
-fn sines(from: u64, n: u64) -> Vec<u8> {
+pub fn sines(from: u64, n: u64) -> Vec<u8> {
     let b = std.bytes.Bytes.with_capacity(n * 4)
     for i in from..from + n { for _ in 0..2 { b.push_u16_le(sine(i).to_u16()) } }
     wav(16, b.view_of())
 }
 
 /// The files, open.
-fn tracks(files: [Vec<u8>]) -> Vec<Track> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+pub fn tracks(files: [Vec<u8>]) -> Vec<Track> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let dir = std.r#test.TempDir.with_prefix("play")?
     let l: Vec<Track> = []
     for i in 0..files.len() {
@@ -252,7 +252,7 @@ fn tracks(files: [Vec<u8>]) -> Vec<Track> needs { std.sys.Fs, std.sys.Env } fail
 }
 
 /// Plays it to the end, with these presses.
-fn play(ask: Ask, move room: Room) -> Room needs { std.sys.Fs, std.sys.Threads, etad.shm.Region, std.os.Libc } fails { std.os.Errno } {
+pub fn play(ask: Ask, move room: Room) -> Room needs { std.sys.Fs, std.sys.Threads, etad.shm.Region, std.os.Libc } fails { std.os.Errno } {
     provide { Apple } {
         let shm = etad.shm.Shm.new()?
         let w = Board.new(shm, .{ numer: 1, denom: 1 })
@@ -276,12 +276,12 @@ fn play(ask: Ask, move room: Room) -> Room needs { std.sys.Fs, std.sys.Threads, 
     }
 }
 
-fn songs(files: [Vec<u8>], start: u64) -> Ask needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } { .Songs { tracks: tracks(files)?, start, seconds: 0.0 } }
+pub fn songs(files: [Vec<u8>], start: u64) -> Ask needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } { .Songs { tracks: tracks(files)?, start, seconds: 0.0 } }
 
-fn i32_of(v: i16) -> i32 { v.to_i32() << 16 }
+priv fn i32_of(v: i16) -> i32 { v.to_i32() << 16 }
 
 /// The frame that is shown.
-fn Playing.frame(p: Playing) -> u64 { (p.position_s * p.rate.to_f64() + 0.5).to_u64() }
+pub fn Playing.frame(p: Playing) -> u64 { (p.position_s * p.rate.to_f64() + 0.5).to_u64() }
 
 test "a pause fades out, and the song goes on right after the fade" {
     provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {
@@ -355,7 +355,7 @@ test "pause and play pressed quickly, or while it fades: the last press counts" 
     }
 }
 
-fn open_still(f: Option<i32>) -> bool needs { std.os.Libc } { if f is .Some(n) { (try std.os.Libc.fcntl(n, 1, 0)).is_ok() } else { false } }
+priv fn open_still(f: Option<i32>) -> bool needs { std.os.Libc } { if f is .Some(n) { (try std.os.Libc.fcntl(n, 1, 0)).is_ok() } else { false } }
 
 test "the song that was chosen plays, Stop is at once, and no file stays open" {
     provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {
@@ -459,7 +459,7 @@ test "the place shown stays when a song is opened again" {
 }
 
 /// `n` frames of noise at 24 bits, not too loud.
-fn noise(mut r: std.rand.Rng, n: u64) -> Vec<u8> {
+pub fn noise(mut r: std.rand.Rng, n: u64) -> Vec<u8> {
     let b: Vec<u8> = []
     for _ in 0..2 * n {
         let v = (r.below(1 << 22).to_i64() - (1 << 21)).to_u64()
@@ -468,7 +468,7 @@ fn noise(mut r: std.rand.Rng, n: u64) -> Vec<u8> {
     b
 }
 
-fn left24(b: [u8], i: u64) -> i32 { (b[6 * i].to_u32() << 8 | b[6 * i + 1].to_u32() << 16 | b[6 * i + 2].to_u32() << 24).to_i32() }
+priv fn left24(b: [u8], i: u64) -> i32 { (b[6 * i].to_u32() << 8 | b[6 * i + 1].to_u32() << 16 | b[6 * i + 2].to_u32() << 24).to_i32() }
 
 test "lossy songs at four times their rate: one after the other without a gap, also after a jump" {
     provide { std.sys.Host, std.sys.Threads.Live, etad.shm.Region, std.os.Libc } {

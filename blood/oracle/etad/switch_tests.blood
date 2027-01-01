@@ -1,7 +1,7 @@
 /// switch.blood and update.blood against 2.8.1's switch.h and update.c.
 namespace oracle.etad
 
-shareable extern service Switch {
+pub shareable extern service Switch {
     fn pick(o: [u64], lost_at: u64, now: u64) -> i32 = "c_pick"
     fn begin() -> () = "c_switch_new"
     fn epoch(have: i32, cur: u32, epoch: u32, now: u64) -> i32 = "c_epoch"
@@ -26,7 +26,7 @@ shareable extern service Switch {
     fn other_says(mut out: [u8]) -> i32 = "c_other_says"
 }
 
-const SEC: u64 = 1_000_000_000
+pub const SEC: u64 = 1_000_000_000
 
 priv fn int(b: bool) -> i32 { if b { 1 } else { 0 } }
 priv fn said(k: i32, out: [u8]) -> str { std.text.from_utf8_lossy(out[..k.to_u64()].to_vec()) }

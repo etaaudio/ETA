@@ -2,7 +2,7 @@
 /// own shared memory, written by etad.shm and read by the C through the driver's own header.
 namespace oracle.etad
 
-shareable extern service Snd {
+priv shareable extern service Snd {
     fn reset(shm: u64) -> () = "c_reset"
     fn sent(mut out: [u8]) -> i32 = "c_sent"
     fn stream(s: [u32]) -> () = "c_stream"
@@ -24,7 +24,7 @@ shareable extern service Snd {
 }
 
 /// What is sent, in the shim's words: interface, address, length, bytes.
-layer Kept(b: view Mutex<Vec<u8>>): etad.Wire {
+pub layer Kept(b: view Mutex<Vec<u8>>): etad.Wire {
     fn send(on: u64, to: [u8; 6], b_: [u8]) -> i32 {
         b.with { mut v =>
             v.push(on.to_u8())

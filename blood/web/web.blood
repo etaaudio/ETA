@@ -33,7 +33,7 @@ pub service Web {
 }
 
 /// As many as macOS follows.
-const HOPS: u64 = 20
+priv const HOPS: u64 = 20
 
 /// An open answer, and the address that gave it.
 @derive(Eq, Show)

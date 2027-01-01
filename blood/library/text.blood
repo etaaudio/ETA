@@ -15,7 +15,7 @@ pub fn begins(s: [u8], with: str) -> bool { s.len() >= with.len() && std.bytes.e
 
 pub fn same(s: [u8], as_: str) -> bool { std.bytes.eq_ignore_ascii_case(s, 0, s.len(), as_) }
 
-const SPACE: str = " \t\n\u{b}\u{c}\r"
+priv const SPACE: str = " \t\n\u{b}\u{c}\r"
 
 /// The number at the start, as C's atoi; 0 without one, or for one below 0. Of one that doesn't fit its low bits, as in C.
 pub fn whole(s: [u8]) -> u32 {

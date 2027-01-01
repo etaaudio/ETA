@@ -36,13 +36,13 @@ pub struct Choice {
 }
 
 /// The song that plays or played last. It is in `plays`, as the last one, once enough of it was heard.
-struct Now {
-    play: Play
-    at: f64
+pub struct Now {
+    pub play: Play
+    pub at: f64
     /// When it was at `at`; none: it doesn't play, and where it goes on is no listening.
-    seen: Option<f64>
-    counts: bool
-    saved: f64
+    pub seen: Option<f64>
+    pub counts: bool
+    pub saved: f64
 }
 
 pub struct Log {
@@ -69,25 +69,25 @@ priv fn key_of(t: player.Track) -> str { key(t.path, t.title, t.artist, t.album)
 // ---- the file ----
 
 @derive(std.Json)
-struct PlayLine {
-    key: str
-    title: str
-    artist: str
-    album: str
-    start: str
-    seconds: f64
+priv struct PlayLine {
+    pub key: str
+    pub title: str
+    pub artist: str
+    pub album: str
+    pub start: str
+    pub seconds: f64
 }
 
 @derive(std.Json)
-struct ChoiceLine {
-    choice: str
-    path: str
-    title: str
-    artist: str
-    album: str
-    mood: str
-    time: str
-    @std.Json(omit_empty: true) seconds: Option<f64>
+priv struct ChoiceLine {
+    pub choice: str
+    pub path: str
+    pub title: str
+    pub artist: str
+    pub album: str
+    pub mood: str
+    pub time: str
+    @std.Json(omit_empty: true) pub seconds: Option<f64>
 }
 
 priv fn stamp(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(t).to_i64() * 1_000_000_000 }) }

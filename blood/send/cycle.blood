@@ -136,7 +136,7 @@ priv fn Sender.send_frames(mut s: Sender, f: u32) needs { World } {
 }
 
 /// Frames decoded in one go for songs sent ahead.
-const PIECE: u32 = 8192
+pub const PIECE: u32 = 8192
 
 /// One round of a stream of songs sent ahead: decode, and send what is due. The receiver's DAC keeps the time.
 pub fn Sender.songs_send(mut s: Sender, now: u64) needs { World, Player } {

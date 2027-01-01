@@ -2,7 +2,7 @@
 /// one that comes on joins the music [SPEC 11.8]; and what the user chose.
 namespace send.session
 
-const GROW_HOLD: u64 = 5000 * MS
+pub const GROW_HOLD: u64 = 5000 * MS
 
 pub fn Member.answers(m: Member) -> bool { m.st != .Discovering && m.st != .Fault }
 

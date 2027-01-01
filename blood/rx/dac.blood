@@ -16,10 +16,14 @@ priv fn clock(id: i32) -> u64 needs { Linux } {
     t.sec.to_u64() * 1_000_000_000 + t.nsec.to_u64()
 }
 
-pub layer Time.Live: Time needs { Linux } {
-    fn mono() -> u64 { clock(1) }
+pub layer Time.Live: Time needs { Linux, std.sys.Clock } {
+    fn mono() -> u64 { std.sys.Clock.now() }
+    /// `std.sys.Clock` has no `CLOCK_MONOTONIC_RAW`.
     fn raw() -> u64 { clock(4) }
-    fn real() -> u64 { clock(0) }
+    fn real() -> u64 {
+        let ns = std.sys.Clock.wall().ns
+        if ns < 0 { 0 } else { ns.to_u64() }
+    }
     fn sleep(ns: u64) {
         let t = Timespec { sec: (ns / 1_000_000_000).to_i64(), nsec: (ns % 1_000_000_000).to_i64() }
         let _ = Linux.nanosleep(mut t, 0)
@@ -44,7 +48,7 @@ pub fn Source.take(mut s: Source, d: u64, mut out: [u8]) needs { Linux } {
 }
 
 /// Frames in the scratch buffer: more than any DAC is given at once, as a rule.
-const SCRATCH: u64 = (MAX_RATE / 1000 * eta.tuning.ALSA_FILL_MS + 1024).to_u64()
+priv const SCRATCH: u64 = (MAX_RATE / 1000 * eta.tuning.ALSA_FILL_MS + 1024).to_u64()
 
 pub fn scratch() -> Vec<u8> { Vec.filled(SCRATCH * MAX_FRAME, 0) }
 

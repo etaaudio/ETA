@@ -95,11 +95,11 @@ pub fn listed(sums: str, repo: str, version: str, kind: Kind) -> Option<File> {
 }
 
 @derive(std.Json)
-struct Release { assets: Vec<Asset> }
+pub struct Release { pub assets: Vec<Asset> }
 @derive(std.Json)
-struct Asset {
-    name: str = ""
-    digest: Option<str>
+priv struct Asset {
+    pub name: str = ""
+    pub digest: Option<str>
 }
 
 /// The same from GitHub's description of one release, for those without a SHA256SUMS.
@@ -138,7 +138,7 @@ priv fn time_of_day(at: f64) -> str needs { std.sys.Clock } {
 }
 
 /// The year 2100: a time that a calendar has.
-const LAST: f64 = 4_102_444_800.0
+pub const LAST: f64 = 4_102_444_800.0
 
 /// GitHub's hourly limit for one internet address, used up: also by others who share it.
 priv fn GitHub.refused(mut g: GitHub, h: web.Head) -> str needs { std.sys.Clock } {
@@ -153,13 +153,13 @@ priv fn GitHub.refused(mut g: GitHub, h: web.Head) -> str needs { std.sys.Clock 
 
 pub fn why(b: web.Broken) -> str { match b { .NoInternet => "No internet connection.", .NoAnswer => "GitHub isn't answering. Try again later." } }
 
-const PAGE_MAX: u64 = 4 << 20
+priv const PAGE_MAX: u64 = 4 << 20
 /// For a whole check: a server that sends a byte now and then would hold it for ever.
-const CHECK_NS: u64 = 120_000_000_000
+priv const CHECK_NS: u64 = 120_000_000_000
 
-struct Page {
-    head: web.Head
-    body: str
+pub struct Page {
+    pub head: web.Head
+    pub body: str
 }
 
 priv fn page(url: str, until: u64) -> Page needs { web.Web, std.sys.Clock } fails { web.Broken } {

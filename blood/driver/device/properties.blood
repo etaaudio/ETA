@@ -3,11 +3,11 @@ namespace driver.device
 
 /// The receiver's buffer, until etad says how long it is.
 pub const DEFAULT_BUFFER_MS: u32 = 50
-const CYCLE_NS: u64 = 500_000
+pub const CYCLE_NS: u64 = 500_000
 
-const MAKER: str = "ETA"
-const DEVICE_ID: str = "com.etaaudio.device"
-const MODEL_ID: str = "com.etaaudio.model"
+priv const MAKER: str = "ETA"
+pub const DEVICE_ID: str = "com.etaaudio.device"
+priv const MODEL_ID: str = "com.etaaudio.model"
 
 /// The driver at one moment.
 @derive(Copy)
@@ -162,7 +162,7 @@ pub fn settable(object: u32, what: u32) -> bool {
 /// The longest: every format with its range of rates.
 pub const LONGEST: u64 = FORMATS * RANGED
 /// Apple's AudioStreamRangedDescription.
-const RANGED: u64 = 56
+priv const RANGED: u64 = 56
 
 /// Apple's bytes of a list, or of an answer that needs nothing else. How many.
 pub fn Seen.write(s: Seen, a: Answer, mut b: [u8; 3584]) -> u64 {

@@ -5,7 +5,7 @@ namespace eta.conf
 /// Bytes in a value: names and interfaces. A value cut short must not run.
 pub const VALUE_MAX: u64 = 127
 /// Bytes in a line.
-const LINE_MAX: u64 = 510
+pub const LINE_MAX: u64 = 510
 
 @derive(Eq, Show)
 pub struct Key {

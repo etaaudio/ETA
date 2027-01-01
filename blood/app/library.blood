@@ -1,7 +1,7 @@
 /// The library: a row of covers to flick through, the bar of colours below it, and the songs of the album in the middle; or one album by itself.
 namespace app
 
-fn library(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn library(w: Window, k: Look, mut v: ui.View<Msg>) {
     if w.over.is_none() { v.key(.Escape, ui.Mods {}, .Browse(.Back)) }
     v.key(.Up, ui.Mods {}, .Browse(.Step(-1)))
     v.key(.Down, ui.Mods {}, .Browse(.Step(1)))
@@ -40,7 +40,7 @@ fn library(w: Window, k: Look, mut v: ui.View<Msg>) {
 }
 priv fn part_here(w: Window) -> str { let i = w.here(); if w.parts.find_index({ p => i >= p.from && i < p.end }) is .Some(n) { w.parts[n].name.clone() } else { "" } }
 
-fn empty(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn empty(w: Window, k: Look, mut v: ui.View<Msg>) {
     v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets { left: 40.0, right: 40.0, top: 0.0, bottom: FOOT } }) { mut v =>
         if w.shelf.folders.is_empty() {
             page(mut v, k, "square.stack", "No music yet", ["Add the folder your music is in, on this Mac or on a NAS."])
@@ -60,7 +60,7 @@ fn empty(w: Window, k: Look, mut v: ui.View<Msg>) {
 /// How far a cover `d` places from the middle stands from it, in sides.
 pub fn stands(d: f64) -> f64 { let c = std.f64.clamp(d, -1.0, 1.0); c * 0.68 + (d - c) * 0.24 }
 
-fn covers(w: Window, s: Sizes, k: Look, mut v: ui.View<Msg>) {
+pub fn covers(w: Window, s: Sizes, k: Look, mut v: ui.View<Msg>) {
     let a = w.front() ?? 0
     let album = w.shelf.albums[a]
     // wider than the window, and in its middle: covers reach over both its edges
@@ -128,7 +128,7 @@ priv fn picture(w: Window, a: u64, d: f64, lit: bool) -> (ui.ImageId, f64) {
     (ui.ImageId.none(), c)
 }
 
-fn about(w: Window, a: u64, k: Look, mut v: ui.View<Msg>) {
+pub fn about(w: Window, a: u64, k: Look, mut v: ui.View<Msg>) {
     let album = w.shelf.albums[a]
     v.stack("about", ui.Box { h: .Fixed(42.0) }) { mut v =>
         v.col("names", ui.Box { align: .Center, gap: 2.0 }) { mut v =>
@@ -152,7 +152,7 @@ fn about(w: Window, a: u64, k: Look, mut v: ui.View<Msg>) {
     }
 }
 /// Beside what plays.
-fn sign(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn sign(w: Window, k: Look, mut v: ui.View<Msg>) {
     v.row("sign", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0) }) { mut v =>
         v.describe_label(if w.player.paused() { "Paused" } else { "Playing" })
         symbol(mut v, "symbol", if w.player.paused() { "pause.fill" } else { "speaker.wave.2.fill" }, 18.0, 13.0, k.text())
@@ -161,7 +161,7 @@ fn sign(w: Window, k: Look, mut v: ui.View<Msg>) {
 
 // ---- the bar ----
 
-fn strip(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn strip(w: Window, k: Look, mut v: ui.View<Msg>) {
     let wide = w.w - 2.0 * SIDE
     let room = (wide - 2.0 * END).to_f64()
     let (a, b) = w.bubble()
@@ -200,7 +200,7 @@ pub fn drop(mut v: ui.View<Msg>, key: str, c: ui.Color, side: f32) {
 }
 
 /// The names of the sections, each from where its section starts. The one you are in stands out.
-fn part_names(w: Window, k: Look, mut v: ui.View<Msg>) {
+priv fn part_names(w: Window, k: Look, mut v: ui.View<Msg>) {
     let wide = w.w - 2.0 * SIDE - 2.0 * END
     let font = ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
     let widths: Vec<f64> = []
@@ -225,7 +225,7 @@ fn part_names(w: Window, k: Look, mut v: ui.View<Msg>) {
 
 // ---- the songs of an album ----
 
-fn songs(w: Window, a: Album, large: bool, k: Look, mut v: ui.View<Msg>) {
+pub fn songs(w: Window, a: Album, large: bool, k: Look, mut v: ui.View<Msg>) {
     let at = w.songs.shown()
     let first: u64 = if large { 1 } else { 0 }
     let fit = a.matches(w.query)

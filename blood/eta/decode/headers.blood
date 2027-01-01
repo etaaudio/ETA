@@ -23,7 +23,7 @@ priv struct Found {
 
 /// The most frames, or words of DSD, a second: DSD at 2048 times 48 kHz. 2.8.1 takes any number from a header, but no file has more, and
 /// what is made of a rate (twice as much for DoP, a table for PCM) stays small.
-const MOST: u32 = 3_072_000
+pub const MOST: u32 = 3_072_000
 
 /// What the header says. Whatever is in it: 2 channels, a rate from 1 to MOST, and no more frames than the file has bytes. `b` is the file's
 /// beginning, or all of its `size`. Not for FLAC: [[eta.decode.flac.Flac.open]].
@@ -116,7 +116,7 @@ priv fn aiff(b: [u8]) -> Found fails { Refused } {
 }
 
 /// The least DSD there is: 64 times 44.1 kHz.
-const DSD64: u32 = 2822400
+pub const DSD64: u32 = 2822400
 
 /// Sony's: blocks of a channel, in turn. `b` as [[parse]] has it.
 priv fn dsf(b: [u8], size: u64) -> Found fails { Refused } {

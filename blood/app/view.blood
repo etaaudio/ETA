@@ -24,7 +24,7 @@ pub fn draw(w: Window, mut v: ui.View<Msg>) {
 priv const TAB: f32 = 60.0
 priv const ORDERS: [Order; 6] = [.Colour, .Tempo, .Genre, .Format, .Artist, .Date]
 
-fn bar(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn bar(w: Window, k: Look, mut v: ui.View<Msg>) {
     // 84 points on the left are the window's own buttons
     v.row("bar", ui.Box { h: .Fixed(TOP), gap: 10.0, align: .Center, pad: ui.Insets { left: 84.0, right: 12.0, top: 0.0, bottom: 0.0 } }) { mut v =>
         pages(w, k, mut v)
@@ -36,7 +36,7 @@ fn bar(w: Window, k: Look, mut v: ui.View<Msg>) {
 }
 
 /// The search, the rings, DSP and the More menu. The way to the DAC stands to their right.
-fn buttons(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn buttons(w: Window, k: Look, mut v: ui.View<Msg>) {
     v.row("buttons", ui.Box { w: .Hug, h: .Fixed(36.0), gap: 4.0, align: .Center }) { mut v =>
         search_bar(w, k, mut v)
         v.row("rings", ui.Box { w: .Fixed(36.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
@@ -53,10 +53,10 @@ fn buttons(w: Window, k: Look, mut v: ui.View<Msg>) {
 /// The room of the way to the DAC in the bar.
 pub const WAY: f32 = 140.0
 /// From the end of the buttons to the window's edge.
-fn end() -> f32 { WAY + 22.0 }
+pub fn end() -> f32 { WAY + 22.0 }
 
 /// Mix or Library.
-fn pages(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn pages(w: Window, k: Look, mut v: ui.View<Msg>) {
     v.row("pages", ui.Box { w: .Fixed(128.0), h: .Fixed(28.0), align: .Center, pad: ui.Insets.all(2.0), style: v.style(ui.Style { bg: .Some(k.on(0.09)), radius: 7.0 }) }) { mut v =>
         v.describe_label("Show")
         for i in 0..2u64 {
@@ -68,7 +68,7 @@ fn pages(w: Window, k: Look, mut v: ui.View<Msg>) {
 }
 
 /// The library's orders on a slider.
-fn orders(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn orders(w: Window, k: Look, mut v: ui.View<Msg>) {
     v.row("orders", ui.Box { w: .Fixed(TAB * 6.0 + 6.0), h: .Fixed(34.0), align: .Center, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(k.on(0.09)), corners: .Capsule }) }) { mut v =>
         v.describe_label("Sort by")
         for i in 0..6u64 {
@@ -81,7 +81,7 @@ fn orders(w: Window, k: Look, mut v: ui.View<Msg>) {
 }
 
 /// One part of a switch. The second click of a double-click says so; the first one was a click already.
-fn tab(mut v: ui.View<Msg>, i: u64, name: str, wide: f32, high: f32, radius: f32, on: bool, k: Look, send: |bool| -> Msg) {
+pub fn tab(mut v: ui.View<Msg>, i: u64, name: str, wide: f32, high: f32, radius: f32, on: bool, k: Look, send: |bool| -> Msg) {
     let style = ui.Style { radius }
     if on { style = ui.Style { bg: .Some(k.knob), border_w: 0.5, border: .Some(k.on(0.2)), shadow_blur: 5.0, shadow_dy: 1.5, shadow_alpha: 0.2, ..style } }
     v.row_ix(i, ui.Box { w: .Fixed(wide), h: .Fixed(high), align: .Center, justify: .Center, style: v.style(style) }) { mut v =>
@@ -96,7 +96,7 @@ fn tab(mut v: ui.View<Msg>, i: u64, name: str, wide: f32, high: f32, radius: f32
 }
 
 /// A round button that stays on or off.
-fn symbol_round(mut v: ui.View<Msg>, key: str, name: str, says: str, k: Look, on: bool, move msg: Msg) {
+priv fn symbol_round(mut v: ui.View<Msg>, key: str, name: str, says: str, k: Look, on: bool, move msg: Msg) {
     v.row(key, ui.Box { w: .Fixed(34.0), h: .Fixed(34.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(k.on(0.09)) }) }) { mut v =>
         let knob = if on { ui.Style { corners: .Circle, bg: .Some(k.knob), border_w: 0.5, border: .Some(k.on(0.2)) } } else { ui.Style {} }
         v.row("knob", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(knob) }) { mut v =>

@@ -4,13 +4,13 @@
 /// fit there comes piece by piece. A pipe in place of a file is live sound, such as a radio station that ETA Player decodes.
 namespace etad
 
-const NO_FILE: str = "can't read the file into memory"
+priv const NO_FILE: str = "can't read the file into memory"
 /// No song is as large; a file can say so all the same.
-const MOST: u64 = 1 << 36
-const FILE_TYPE: u16 = 0o170000
-const FIFO: u16 = 0o010000
+pub const MOST: u64 = 1 << 36
+priv const FILE_TYPE: u16 = 0o170000
+priv const FIFO: u16 = 0o010000
 /// How a WMA file begins.
-const WMA: [u8; 8] = [0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11]
+pub const WMA: [u8; 8] = [0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11]
 
 /// What the Mac's decoder makes of a file.
 @derive(Copy)
@@ -172,7 +172,7 @@ pub fn Music.close(move m: Music, mut loaders: Vec<std.sys.Thread<()>>) needs { 
 // ---- live sound ----
 
 /// "ETALIVE1", the rate, the bits (16 or 24), 1 for the source's own bits, 2 zeros.
-const HEAD: u64 = 16
+pub const HEAD: u64 = 16
 
 /// PCM from a pipe, until it is closed. Where nothing comes there is silence.
 priv linear struct Live {

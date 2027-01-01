@@ -3,7 +3,7 @@ namespace player.addon
 
 /// For questions, in seconds; its version gets 5.
 pub const LIMIT: f64 = 20.0
-const MOST: u64 = 4 << 20
+pub const MOST: u64 = 4 << 20
 
 /// asked: ETA_SUGGEST_BIN, if it is set. Else the one that came with ETA Player, which its updates replace, or the user's own in the add-ons' folder, which
 /// they leave alone: that one only if it is known to be newer, so that an old download never hides a newer one. Any of them only if it is trusted: it runs

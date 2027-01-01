@@ -1,7 +1,7 @@
 /// Formats and keys by name, against 2.8.1's.
 namespace oracle.library.sound
 
-extern service C {
+pub extern service C {
     fn sound(kind: [u8], rate: i32, bits: i32, mut worth: [f64], mut out: [u8]) -> u64 = "c_sound"
     fn fits(kind: [u8], rate: i32, bits: i32, typed: [u8]) -> i32 = "c_fits"
     fn suggests(name: [u8], typed: [u8]) -> i32 = "c_suggests"

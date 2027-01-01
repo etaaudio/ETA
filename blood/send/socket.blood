@@ -3,12 +3,12 @@
 namespace send.socket
 
 /// `play files` with 200 long paths.
-const LINE_MAX: u64 = 1 << 20
+pub const LINE_MAX: u64 = 1 << 20
 /// The largest update file.
-const UPDATE_MAX: u64 = 256 << 20
-const NOT_READY: str = "{\"ok\":false,\"error\":\"not ready\"}"
-const OK: str = "{\"ok\":true}"
-const WAIT: str = "{\"ok\":false,\"error\":\"the receiver is being updated: wait until that is done\"}"
+priv const UPDATE_MAX: u64 = 256 << 20
+priv const NOT_READY: str = "{\"ok\":false,\"error\":\"not ready\"}"
+pub const OK: str = "{\"ok\":true}"
+pub const WAIT: str = "{\"ok\":false,\"error\":\"the receiver is being updated: wait until that is done\"}"
 
 /// Between the main loop and the socket's thread.
 pub struct Board {
@@ -71,7 +71,7 @@ pub fn default_path() -> str needs { send.os.Libc, std.sys.Env } {
 }
 
 /// The socket; -1: there is none, and why is said. It works without it.
-pub fn listen(path: str) -> i32 needs { send.os.Libc, send.os.Files, std.sys.Fs } {
+pub fn listen(path: str) -> i32 needs { send.os.Libc, send.os.Files, std.sys.Fs, std.sys.Unix, std.os.Libc } {
     if path.len() >= 108 {
         send.os.say("eta-send: status socket path too long")
         return -1
@@ -84,14 +84,14 @@ pub fn listen(path: str) -> i32 needs { send.os.Libc, send.os.Files, std.sys.Fs 
     if slash > 0 { let _ = (try std.sys.Fs.create_dir_mode(path[..slash], 0o755)).is_ok() }
     // of a previous run
     let _ = (try std.sys.Fs.remove(path)).is_ok()
-    match send.os.listen_unix(path) {
+    match try std.sys.Unix.listen(path, 8) {
         .Ok(fd) => {
             let e = send.os.socket_mode(path)
             if e != 0 { send.os.say("chown status socket: ${send.os.strerror(e)}") }
-            fd
+            std.os.into_raw(move fd)
         }
         .Err(e) => {
-            send.os.say("eta-send: status socket $path: ${send.os.strerror(e)} (eta-tui won't connect)")
+            send.os.say("eta-send: status socket $path: ${send.os.strerror(send.os.code(e.kind))} (eta-tui won't connect)")
             -1
         }
     }
@@ -103,20 +103,45 @@ pub linear struct Serve {
     priv player: std.sync.Shared<std.sync.Mutex<send.player.Player>>
 }
 
-/// The thread: one client after the other.
-pub fn serve(move a: Serve) needs { send.os.Libc, std.os.Libc, send.os.Files, std.sys.Fs } {
+priv fn read_line(c: std.os.Fd, mut line: std.bytes.Bytes, most: u64) needs { std.sys.Net } {
+    while line.len() < most - 1 {
+        let n = (try std.sys.Net.recv_upto(c, mut line, most - 1 - line.len())).ok() ?? 0
+        if n == 0 { return }
+        let end = std.bytes.find_byte(line, 0, line.len(), '\n')
+        if end < line.len() {
+            // keep only this line, without the newline
+            let kept = std.mem.take(mut line)
+            line.push_bytes(kept.view_of()[..end])
+            return
+        }
+    }
+}
+
+priv fn answer(move c: std.os.Fd, reply: [u8]) needs { std.sys.Net } {
+    // a client may close before its reply
+    let _ = (try std.sys.Net.send(c, reply)).is_ok()
+    let _ = (try std.sys.Net.shutdown_write(c)).is_ok()
+    std.sys.Net.close_quiet(move c)
+}
+
+/// The thread: one client after the other. `std.sys.Unix` is not shareable, so this thread accepts through `Net`.
+pub fn serve(move a: Serve) needs { send.os.Libc, std.os.Libc, send.os.Files, std.sys.Fs, std.sys.Net } {
     let line = std.bytes.Bytes.with_capacity(65536)
     // for as long as the program runs
     while a.fd >= 0 {
-        let .Some(c) = send.os.accept(a.fd) else {
+        let listener = std.os.from_raw(a.fd)
+        let .Ok(c) = try std.sys.Net.accept(listener) else {
+            let _ = std.os.into_raw(move listener)
             send.os.nap(100_000_000)
             continue
         }
-        let who = send.os.client(c)
+        let _ = std.os.into_raw(move listener)
+        send.os.client_timeout(c.borrow().raw_fd())
+        let who = send.os.client(c.borrow().raw_fd())
         line.clear()
-        send.os.read_line(c, mut line, LINE_MAX)
+        read_line(c, mut line, LINE_MAX)
         let reply = a.reply(send.text.cut(line, LINE_MAX), who)
-        send.os.answer(c, "$reply\n")
+        answer(move c, "$reply\n")
     }
     a.end()
 }

@@ -80,16 +80,16 @@ pub shareable extern service Linux {
     fn memory_read(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
 }
 
-const SIGPIPE: i32 = 13
-const SC_PAGESIZE: i32 = 30
-const SC_PHYS_PAGES: i32 = 85
-const MAP_FAILED: u64 = std.u64.MAX
-const MAP_PRIVATE: i32 = 0x02
-const MAP_ANONYMOUS: i32 = 0x20
-const MAP_NORESERVE: i32 = 0x4000
-const PROT_NONE: i32 = 0
-const PROT_READ: i32 = 1
-const PROT_WRITE: i32 = 2
-const MLOCK_ONFAULT: u32 = 1
-const MADV_DONTNEED: i32 = 4
-const MADV_NOHUGEPAGE: i32 = 15
+pub const SIGPIPE: i32 = 13
+priv const SC_PAGESIZE: i32 = 30
+priv const SC_PHYS_PAGES: i32 = 85
+priv const MAP_FAILED: u64 = std.u64.MAX
+priv const MAP_PRIVATE: i32 = 0x02
+priv const MAP_ANONYMOUS: i32 = 0x20
+priv const MAP_NORESERVE: i32 = 0x4000
+priv const PROT_NONE: i32 = 0
+priv const PROT_READ: i32 = 1
+priv const PROT_WRITE: i32 = 2
+priv const MLOCK_ONFAULT: u32 = 1
+priv const MADV_DONTNEED: i32 = 4
+priv const MADV_NOHUGEPAGE: i32 = 15

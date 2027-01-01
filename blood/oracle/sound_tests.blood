@@ -1,7 +1,7 @@
 /// As oracle_tests.blood: the sound's way to the wire, the test signal, songs sent ahead and the histograms.
 namespace oracle.sound
 
-extern service S {
+pub extern service S {
     fn choose(p: i32, rate: u32, caps: [u32]) -> i32 = "c_choose"
     fn dsd_way(asked: i32, word_rate: u32, caps: [u32]) -> u64 = "c_dsd_way"
     fn convert(p: i32, w: i32, src: [u8], mut out: [u8], frames: u32) -> i32 = "c_convert"
@@ -34,11 +34,11 @@ extern service S {
 }
 
 /// In C's order.
-const PHYS: [eta.format.Phys; 6] = [.S16, .S24Packed, .S24, .S32, .F32, .Dsd32]
-const WIRE: [eta.proto.Format; 6] = [.S16, .S24Packed, .S24, .S32, .DsdBe, .DsdLe]
-const WAYS: [eta.format.Dsd; 4] = [.Auto, .Native, .Dop, .Pcm]
-const DITHER: [eta.feed.DitherMode; 3] = [.Auto, .On, .Off]
-const RATES: [u32; 9] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 768000]
+pub const PHYS: [eta.format.Phys; 6] = [.S16, .S24Packed, .S24, .S32, .F32, .Dsd32]
+pub const WIRE: [eta.proto.Format; 6] = [.S16, .S24Packed, .S24, .S32, .DsdBe, .DsdLe]
+priv const WAYS: [eta.format.Dsd; 4] = [.Auto, .Native, .Dop, .Pcm]
+priv const DITHER: [eta.feed.DitherMode; 3] = [.Auto, .On, .Off]
+pub const RATES: [u32; 9] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 768000]
 
 /// The same buffer and code from both.
 priv fn assert_same(rc: i32, mine: std.Result<(), eta.proto.Bad>, theirs: [u8], ours: [u8]) {

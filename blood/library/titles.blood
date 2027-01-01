@@ -13,7 +13,7 @@ pub fn begins(longer: [u8], shorter: [u8]) -> bool {
 
 // ---- discs ----
 
-const NUMBERS: [str; 4] = ["one", "two", "three", "four"]
+priv const NUMBERS: [str; 4] = ["one", "two", "three", "four"]
 
 /// Where the number begins in "CD 1", "disc_two" or "Disk-1".
 pub fn disc_word(s: [u8]) -> Option<u64> {
@@ -113,7 +113,7 @@ priv const MIX: u32 = 1 << 14
 priv const MONO: u32 = 4
 
 /// Words that say the same of a mastering, each group for a bit of [[mastering]].
-const MASTERED: [str; 16] = [
+priv const MASTERED: [str; 16] = [
     " mfsl mofi mobile ultradisc udcd ", " remaster remastered remasters mastered mastering rm ", " mono ", " sacd ", " vinyl ", " dcc gold ", " hdcd ", " xrcd ", " shm ",
     " reissue reissued ", " live unplugged concert ", " demo demos ", " acoustic ", " instrumental instrumentals karaoke ", " mix mixes mixed remix remixes remixed ",
     " session sessions outtakes ",

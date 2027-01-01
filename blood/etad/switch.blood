@@ -2,14 +2,14 @@
 /// decisions. Times are ns of one clock.
 namespace etad.switch
 
-const SEC: u64 = 1_000_000_000
+pub const SEC: u64 = 1_000_000_000
 /// The others were on all along: the old one may only be restarting.
-const WAIT: u64 = 60 * SEC
+pub const WAIT: u64 = 60 * SEC
 /// First answer this long after the old one went: turned on since. Wi-Fi is asked a few seconds later than the cable.
-const FRESH: u64 = 3 * SEC
-const FRESH_WIFI: u64 = 7 * SEC
+pub const FRESH: u64 = 3 * SEC
+pub const FRESH_WIFI: u64 = 7 * SEC
 /// It has to answer this long: our cable back in brings the old one back too.
-const SURE: u64 = 3 * SEC
+pub const SURE: u64 = 3 * SEC
 /// Rounds of HELLOs to the old one alone before everyone is asked.
 pub const LOOK: u32 = 1
 pub const LOOK_WIFI: u32 = 4
@@ -20,7 +20,7 @@ pub const LAPSE: u64 = 5 * SEC
 /// The apps say so for this long.
 pub const SHOWN: u64 = 600 * SEC
 
-const NO_ID: [u8; 16] = [0; 16]
+pub const NO_ID: [u8; 16] = [0; 16]
 
 /// A receiver other than the paired one that answers now.
 @derive(Copy)
@@ -284,12 +284,12 @@ pub fn path_step(mut was: Path, wifi: bool, mut set: Setting, min_us: u32) -> bo
 // ---- receivers join the music by themselves [SPEC 11.8] ----
 
 /// It played for another computer: a pause there doesn't bring our music.
-const JOIN_FREE: u64 = 60 * SEC
+pub const JOIN_FREE: u64 = 60 * SEC
 /// Further from the leader than this, for [[SYNC_BAD]]: out of sync. A first guess, to be measured.
-const SYNC_MAX_NS: i64 = 1_000_000
-const SYNC_BAD: u64 = 5 * SEC
+pub const SYNC_MAX_NS: i64 = 1_000_000
+pub const SYNC_BAD: u64 = 5 * SEC
 /// A member that fails three times within this ends the group.
-const FAIL_WINDOW: u64 = 60 * SEC
+pub const FAIL_WINDOW: u64 = 60 * SEC
 /// The smallest buffer with a member on Wi-Fi. To be measured: 50, 100 or 200 ms.
 pub const GROUP_WIFI_US: u32 = 200_000
 /// A buffer this much too small grows at once; the clock takes minutes for it.

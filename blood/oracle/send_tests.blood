@@ -1,7 +1,7 @@
 /// As oracle_tests.blood: the sender's rules (switch.h) and its songs sent ahead (songs.h).
 namespace oracle.send_c
 
-extern service W {
+pub extern service W {
     fn pick(o: [u64], lost_at: u64, now: u64) -> i32 = "s_pick"
     fn epoch_reset() -> () = "s_epoch_reset"
     fn epoch_changed(was: u16) -> () = "s_epoch_changed"
@@ -37,7 +37,7 @@ extern service W {
     fn songs_state(now: u64, mut o: [u64]) -> () = "s_songs_state"
 }
 
-extern service Up {
+pub extern service Up {
     fn open(times: u32, dither: u8) -> () = "s_up_open"
     fn song(b: [u8]) -> () = "s_up_song"
     fn at(frame: u64) -> () = "s_up_at"
@@ -48,7 +48,7 @@ extern service Up {
 }
 
 /// The file player.
-extern service P {
+pub extern service P {
     fn new() -> () = "s_p_new"
     fn load() -> () = "s_p_load"
     fn command(cmd: [u8], mut o: [u8]) -> u32 = "s_p_command"
@@ -71,7 +71,7 @@ extern service P {
 }
 
 /// The whole program in a made-up world.
-extern service C {
+pub extern service C {
     fn new(now: u64, epoch: u16, gen: u16, id: [u8], host: [u8]) -> () = "s_new"
     fn file(name: [u8], text: [u8]) -> () = "s_file"
     fn iface(name: [u8], wifi: u8, link: u8, opens: u8, mtu: u32, i: u8) -> () = "s_iface"
@@ -87,7 +87,7 @@ extern service C {
     fn events(mut o: [u8]) -> u32 = "s_events"
 }
 
-const MS: u64 = 1_000_000
+pub const MS: u64 = 1_000_000
 
 priv fn bit(b: bool) -> u8 { if b { 1 } else { 0 } }
 priv fn coin(mut r: std.rand.Rng, n: u64) -> bool { r.below(n) == 0 }
@@ -651,9 +651,9 @@ priv struct Mail {
 }
 
 /// No DAC has these; a packet can say them. C counts laps without end at less than 4 Hz, and wraps above 17.1 MHz.
-const ODD_RATES: [u32; 5] = [4, 7, 1000, 1_000_000, 17_000_000]
-const RATES: [u32; 6] = [44_100, 48_000, 96_000, 192_000, 88_200, 5_644_800]
-const NAMES: [str; 5] = ["Kitchen", "Café box", "β\"x\\", "Living room", "a name of sixty-four letters, more than fits in most of the places"]
+priv const ODD_RATES: [u32; 5] = [4, 7, 1000, 1_000_000, 17_000_000]
+pub const RATES: [u32; 6] = [44_100, 48_000, 96_000, 192_000, 88_200, 5_644_800]
+pub const NAMES: [str; 5] = ["Kitchen", "Café box", "β\"x\\", "Living room", "a name of sixty-four letters, more than fits in most of the places"]
 
 priv fn some_formats(mut r: std.rand.Rng) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
@@ -898,7 +898,7 @@ priv fn Rx.answer(mut x: Rx, mut r: std.rand.Rng, b: [u8], now: u64) -> Vec<Vec<
     out
 }
 
-const UPDATE_LEN: u32 = 20_000
+priv const UPDATE_LEN: u32 = 20_000
 
 /// An update file. Nobody here checks its signature.
 priv fn update_file(system: str) -> Vec<u8> fails { eta.update.Refusal } {
@@ -1112,7 +1112,7 @@ priv fn reply(serve: send.socket.Serve, cmd: str, ifs: [send.net.Interface], upd
 }
 
 /// It waits for a network, and looks again in a second.
-const WAITS: u8 = 99
+priv const WAITS: u8 = 99
 
 priv fn begun(args: [str], move song: Vec<u8>, files: [(str, str)], me: ([u8; 16], u16, u16), now: u64) -> send.session.Sender
     needs { send.session.World, send.session.Device, send.session.Player, send.session.Board } fails { send.session.Quit } {
@@ -1508,7 +1508,7 @@ priv fn world(seed: u64, turns: u64, odd: bool, update: str, mut tally: Tally) -
 }
 
 /// More of them, or others, find what is rare: 15,500 have been the same.
-const WORLDS: u64 = 130
+priv const WORLDS: u64 = 130
 
 @target(os: "linux")
 test "the whole sender: packets, log, files, status and time as 2.8.1's" {
@@ -1823,7 +1823,7 @@ test "the player as player.c: what it plays, whatever is asked, live and ahead" 
 }
 
 /// 2.8.1's source_aloop.c on a made-up card. shim_send.c is libasound here: [[send.aloop.Alsa]] gets another that hears the same.
-extern service A {
+pub extern service A {
     fn side(n: u32) -> () = "s_a_side"
     fn hear(there: u8, lost: u8, fails: u8, active: i64, format: i64, rate: i64, channels: i64) -> () = "s_a_hear"
     fn play(frames: i64) -> () = "s_a_play"

@@ -3,7 +3,7 @@
 namespace rx
 
 /// IPv6 + UDP: off the largest packet there.
-const UDP_HEADERS: u32 = 48
+pub const UDP_HEADERS: u32 = 48
 
 /// The helper's side. The oracle's tests have their own.
 pub service Wire {

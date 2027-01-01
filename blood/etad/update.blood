@@ -2,7 +2,7 @@
 /// and when to give up. 2.8.1's mac/Daemon/update.c. No clock of its own, and it sends nothing itself.
 namespace etad.update
 
-const SEC: u64 = 1_000_000_000
+pub const SEC: u64 = 1_000_000_000
 
 @derive(Copy, Eq, Show)
 pub enum Stage { None, Begin, Sending, Writing, Restarting, Keeping, Done, Failed }

@@ -7,9 +7,9 @@ namespace updates
 pub struct Wrong { pub why: str }
 
 /// etad's limit too.
-const FILE_MAX: u64 = 256 << 20
+pub const FILE_MAX: u64 = 256 << 20
 /// A server that sends a byte now and then would hold it for ever.
-const FILE_NS: u64 = 86_400_000_000_000
+priv const FILE_NS: u64 = 86_400_000_000_000
 
 /// A receiver's update, signed with one of `keys`, ETA's public ones: without any, every file is refused. `folder` mustn't exist yet.
 pub fn get_update(f: File, keys: [[u8; 32]], folder: str) -> str needs { web.Web, std.sys.Clock, std.sys.Fs } fails { Wrong } {
@@ -28,7 +28,7 @@ priv fn first(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError
     b.into_vec()
 }
 
-const UNSAVED: Wrong = Wrong { why: "Couldn't save the file on this Mac." }
+priv const UNSAVED: Wrong = Wrong { why: "Couldn't save the file on this Mac." }
 
 /// ETA's own installer. It has no signature of ETA's own: macOS's Installer checks Apple's before it installs anything.
 pub fn get_installer(f: File, folder: str) -> str needs { web.Web, std.sys.Clock, std.sys.Fs } fails { Wrong } { get(f, folder)? }
@@ -51,7 +51,7 @@ priv fn get(f: File, folder: str) -> str needs { web.Web, std.sys.Clock, std.sys
     path
 }
 
-const TOO_LARGE: Wrong = Wrong { why: "The file is too large to be an update." }
+priv const TOO_LARGE: Wrong = Wrong { why: "The file is too large to be an update." }
 
 /// Its checksum.
 priv fn save(a: web.Answer, path: str) -> [u8; 32] needs { web.Web, std.sys.Clock, std.sys.Fs } fails { web.Broken, web.TooLarge, std.sys.IoError } {

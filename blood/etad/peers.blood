@@ -1,8 +1,8 @@
 /// Receivers heard in the last minute, for `peers`, `pair <id>` and the switch to another one. Only bookkeeping.
 namespace etad
 
-const PEERS_MAX: u64 = 16
-const PEER_AGE_NS: u64 = 60_000_000_000
+priv const PEERS_MAX: u64 = 16
+priv const PEER_AGE_NS: u64 = 60_000_000_000
 
 /// `Gone`: switched off, not answering [SPEC 11.6].
 @derive(Copy, Eq, Show)

@@ -139,7 +139,7 @@ pub struct News {
 pub fn News.new() -> News { News { snap: Snap.new(), holes: Vec.with_capacity(eta.ahead.NACK_MAX) } }
 
 /// Control packets on their way to the helper.
-const SLOTS: u32 = 64
+pub const SLOTS: u32 = 64
 
 priv struct Slot {
     data: Vec<u8>

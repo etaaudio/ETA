@@ -1,10 +1,10 @@
 /// Tempo and key, from about a minute of a song: mono sound at 22050 Hz.
 namespace library.hear
 
-const SPAN: u64 = 1024
-const HOP: u64 = 256
-const KEY_SPAN: u64 = 8192
-const KEY_HOP: u64 = 4096
+pub const SPAN: u64 = 1024
+priv const HOP: u64 = 256
+priv const KEY_SPAN: u64 = 8192
+priv const KEY_HOP: u64 = 4096
 
 /// For each step of the transform the cosines of its angles, and `size` further on their sines; behind them the window.
 priv fn angles(size: u64) -> Vec<f32> {
@@ -165,11 +165,11 @@ pub fn tempo(starts: [f32]) -> f64 {
 
 /// How much each note, from C on, sounds in C major and C minor: below 52 (E3), then above. Measured on 300 songs put together from loops whose key is
 /// known, from packs it wasn't fitted on: 65% right, 70% the right Camelot number.
-const FITS: [[f64; 24]; 2] = [
+pub const FITS: [[f64; 24]; 2] = [
     [5.75, 1.04, -1.18, 0.48, -0.11, -0.87, 2.01, 1.27, -0.03, 1.34, -1.58, -3.35, 21.77, -20.63, -4.23, -22.01, 26.40, -11.02, -1.02, 25.80, -7.58, -14.43, 4.28, 1.99],
     [8.79, -3.94, -2.78, -1.89, -0.60, -3.77, 1.10, 1.86, -1.49, 0.39, -1.58, -0.84, 17.54, -13.01, 5.50, 15.48, -4.17, -7.30, -6.01, 17.46, -8.74, -21.64, 9.82, -4.25],
 ]
-const BIAS: [f64; 2] = [-1.475, 1.475]
+priv const BIAS: [f64; 2] = [-1.475, 1.475]
 
 /// A pitch that stands out in a moment: as MIDI counts, and how loud.
 @derive(Copy)

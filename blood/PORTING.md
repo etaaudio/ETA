@@ -21,7 +21,7 @@ The loop: `blood check`, `blood lint` (must exit 0: advice is fine, warnings are
 - Arithmetic traps on overflow, shifts past the width and bounds. **A packet, a file or a clock must never be able to trap a program**: use `wrapping_*` or
   `saturating_*`, or check first, wherever a value comes from outside.
 - `str` has no `[i]` (use `[u8]`); array lengths are written out; float lists need one typed element (`0.0f64`).
-- C from Blood: `Ffi { symbols, common: Link {..}, linux: Link {..}, macos: Link {..} }`. C files lie inside their package, links are refused.
+- C from Blood: `Ffi { symbols, links: [Link { target: "linux", .. }, Link { .. }] }`. A `Link` without `target` is for every system. C files lie inside their package, links are refused.
   `@target(os: "macos")` goes on the line before a `test`, `extern service` or item.
 
 ## True Blood

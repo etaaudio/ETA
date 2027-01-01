@@ -2,9 +2,9 @@
 namespace send.session
 
 /// Only digital silence this long: give the receiver back [SPEC 11].
-const SILENCE_RELEASE: u64 = 5000 * MS
+pub const SILENCE_RELEASE: u64 = 5000 * MS
 /// Take a playing receiver only for this much sound: not a notification ping.
-const TAKEOVER_SOUND: u64 = 1500 * MS
+pub const TAKEOVER_SOUND: u64 = 1500 * MS
 
 /// Does anything play to the ETA device? Asked of it at most every 100 ms.
 priv fn Sender.driver_playing(mut s: Sender, now: u64) -> bool needs { World, Device } fails { Quit } {

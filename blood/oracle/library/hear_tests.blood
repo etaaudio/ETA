@@ -2,7 +2,7 @@
 /// to the last bit, so what differs from `c_` comes from them alone.
 namespace oracle.library.hear
 
-extern service C {
+pub extern service C {
     fn starts(x: [f32], mut out: [f32]) -> i32 = "c_starts"
     fn tempo(starts: [f32]) -> f64 = "c_tempo"
     fn key(x: [f32]) -> i32 = "c_key"

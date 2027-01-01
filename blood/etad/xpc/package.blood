@@ -1,5 +1,5 @@
 Package {
     name: "etad.xpc"
     version: "2.8.1"
-    ffi: Ffi { symbols: ["xpc_*", "_xpc_*", "mbr_*", "_NSConcreteStackBlock", "etad_xpc_said", "calloc", "memcpy", "free", "pipe", "fcntl", "write", "close"] }
+    ffi: Ffi { symbols: ["xpc_*", "_xpc_*", "mbr_*", "dlsym", "etad_xpc_said", "calloc", "memcpy", "free", "pipe", "fcntl", "write", "close"] }
 }

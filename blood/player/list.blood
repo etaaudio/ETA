@@ -63,9 +63,9 @@ pub struct Question {
 /// Fewer than these to come: more are asked for.
 pub const FEW: u64 = 5
 /// So many stay that were played.
-const MOST: u64 = 100
+pub const MOST: u64 = 100
 /// What the player takes at once.
-const BATCH: u64 = 200
+priv const BATCH: u64 = 200
 
 pub struct List {
     pub rows: Vec<Row>
@@ -250,26 +250,26 @@ pub fn List.lose(mut l: List, gone: Row -> bool) {
 
 /// With what a row shows, so that nothing has to be read from a NAS that is off. Words, as a newer version may have others.
 @derive(std.Json)
-struct Kept {
-    path: str
-    title: str
-    artist: str
-    album: str
-    format: str
-    seconds: f64
-    @std.Json(omit_empty: true) mood: Option<str>
+pub struct Kept {
+    pub path: str
+    pub title: str
+    pub artist: str
+    pub album: str
+    pub format: str
+    pub seconds: f64
+    @std.Json(omit_empty: true) pub mood: Option<str>
     /// An album.
-    @std.Json(omit_empty: true) whole: Option<bool>
-    @std.Json(omit_empty: true) why: Option<Vec<str>>
+    @std.Json(omit_empty: true) pub whole: Option<bool>
+    @std.Json(omit_empty: true) pub why: Option<Vec<str>>
 }
 
 /// What the player had isn't in it: that is over then.
 @derive(std.Json)
-struct Saved {
-    rows: Vec<Kept>
-    dice: Option<i64>
-    @std.Json(omit_empty: true) renews: Option<bool>
-    @std.Json(omit_empty: true) at: Option<i64>
+pub struct Saved {
+    pub rows: Vec<Kept>
+    pub dice: Option<i64>
+    @std.Json(omit_empty: true) pub renews: Option<bool>
+    @std.Json(omit_empty: true) pub at: Option<i64>
 }
 
 /// The setting `etaList`, as 2.8.1 writes and reads it.

@@ -1,7 +1,7 @@
 /// As oracle_tests.blood: what no ordinary stream reaches. Found missing by a review that broke the code and saw the other tests pass.
 namespace oracle.edge
 
-extern service E {
+pub extern service E {
     fn utf8_at(b: [u8], at: u32) -> i32 = "c_utf8_at"
     fn fill_ms(v: u32) -> u32 = "c_fill_ms"
     fn fill_us(v: u32) -> u32 = "c_fill_us"
@@ -43,9 +43,9 @@ extern service E {
     fn tx_next(most: u32, now: u64, mut pos: [u64]) -> u32 = "c_tx_next"
 }
 
-const RATES: [u32; 11] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200]
-const PHYS: [eta.format.Phys; 6] = [.S16, .S24Packed, .S24, .S32, .F32, .Dsd32]
-const WIRE: [eta.proto.Format; 6] = [.S16, .S24Packed, .S24, .S32, .DsdBe, .DsdLe]
+pub const RATES: [u32; 11] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200]
+pub const PHYS: [eta.format.Phys; 6] = [.S16, .S24Packed, .S24, .S32, .F32, .Dsd32]
+pub const WIRE: [eta.proto.Format; 6] = [.S16, .S24Packed, .S24, .S32, .DsdBe, .DsdLe]
 
 test "names: the length of a character at any place in them" {
     let r = std.rand.seeded(400)

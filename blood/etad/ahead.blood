@@ -4,10 +4,10 @@
 namespace etad
 
 /// Bytes kept, and most in flight; also how much must have played before it fills up again.
-const KEEP: u64 = 64 << 20
+pub const KEEP: u64 = 64 << 20
 /// Times playing speed, up to 50 Mbit/s, but never below 1.5 times.
-const SPEED: f64 = 4.0
-const MOST_BYTES: f64 = 6_250_000.0
+pub const SPEED: f64 = 4.0
+priv const MOST_BYTES: f64 = 6_250_000.0
 /// With [[Songs.finish]]: where it was last heard of.
 pub const LAST: u64 = std.u64.MAX
 

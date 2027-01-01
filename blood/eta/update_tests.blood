@@ -1,7 +1,7 @@
 /// A receiver takes the right file only. The keys are for these tests.
 namespace eta.update
 
-const RECEIVER: str = "beta-os"
+priv const RECEIVER: str = "beta-os"
 
 priv fn seed(k: u8) -> [u8; 32] { [k; 32] }
 priv fn public(k: u8) -> [u8; 32] { std.crypto.ed25519_public(seed(k)) }

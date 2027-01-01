@@ -5,9 +5,9 @@ namespace app
 pub fn field() -> ui.Id { ui.key("window").child("page").child("bar").child("buttons").child("search").child("field") }
 
 /// How wide it may be: what the bar has left.
-fn Window.search_room(w: Window) -> f32 { w.w - 788.0 - 210.0 }
+pub fn Window.search_room(w: Window) -> f32 { w.w - 788.0 - 210.0 }
 
-fn search_bar(w: Window, k: Look, mut v: ui.View<Msg>) {
+priv fn search_bar(w: Window, k: Look, mut v: ui.View<Msg>) {
     let (boxed, text) = boxes(w.query)
     let on = !w.query.is_empty()
     let open = w.over == .Some(.Search)
@@ -53,11 +53,11 @@ priv fn box(mut v: ui.View<Msg>, i: u64, b: str, p: Look) {
 
 priv fn is_colour(b: str) -> bool { let s = player.text.lower(b); s == "color:" || s == "colour:" }
 /// "color:" with nothing after it: the wheel, not a list.
-fn Window.wheels(w: Window) -> bool { let (b, t) = boxes(w.query); t.is_empty() && b.len() > 0 && is_colour(b[b.len() - 1]) && !w.hints.is_empty() }
+pub fn Window.wheels(w: Window) -> bool { let (b, t) = boxes(w.query); t.is_empty() && b.len() > 0 && is_colour(b[b.len() - 1]) && !w.hints.is_empty() }
 /// The search with the wheel's colour in it.
-fn Window.asked(w: Window) -> str { if w.wheel is .Some(c) && w.hints.find_index({ h => h.label == c }) is .Some(i) { w.hints[i].query.clone() } else { w.query.clone() } }
+pub fn Window.asked(w: Window) -> str { if w.wheel is .Some(c) && w.hints.find_index({ h => h.label == c }) is .Some(i) { w.hints[i].query.clone() } else { w.query.clone() } }
 
-fn finds(w: Window, p: Look, mut v: ui.View<Msg>) {
+pub fn finds(w: Window, p: Look, mut v: ui.View<Msg>) {
     let wheel = w.wheels()
     // a value of a filter is being picked: the songs come after it
     let picking = w.wheel.is_none() && w.hints.any({ h => h.note.is_empty() })
@@ -144,10 +144,10 @@ priv fn section(w: Window, name: str, hits: [Hit], first: u64, p: Look, mut v: u
 
 pub const WHEEL: f32 = 236.0
 /// Where each colour lies on the wheel, in degrees from the top, clockwise.
-const SPOTS: [(str, f64); 8] = [("Green", 20.0), ("Cyan", 52.0), ("Blue", 88.0), ("Purple", 132.0), ("Pink", 166.0), ("Red", 205.0), ("Orange", 262.0), ("Yellow", 312.0)]
+priv const SPOTS: [(str, f64); 8] = [("Green", 20.0), ("Cyan", 52.0), ("Blue", 88.0), ("Purple", 132.0), ("Pink", 166.0), ("Red", 205.0), ("Orange", 262.0), ("Yellow", 312.0)]
 priv fn spot(name: str) -> Option<f64> { SPOTS.find_index({ s => s.0 == name }).map({ move i => SPOTS[i].1 }) }
 
-fn colour_wheel(w: Window, p: Look, mut v: ui.View<Msg>) {
+priv fn colour_wheel(w: Window, p: Look, mut v: ui.View<Msg>) {
     let says = if w.wheel is .Some(c) && w.hints.find_index({ h => h.label == c }) is .Some(i) { "$c, ${many(w.hints[i].count, "cover")}" } else { "Any color" }
     v.col("wheel", ui.Box { gap: 12.0, align: .Center }) { mut v =>
         v.stack("disc", ui.Box { w: .Fixed(WHEEL), h: .Fixed(WHEEL) }) { mut v =>
@@ -193,22 +193,22 @@ fn colour_wheel(w: Window, p: Look, mut v: ui.View<Msg>) {
 
 /// The colours on the wheel that the library has, round it.
 priv fn Window.round(w: Window) -> Vec<str> { [s.0.clone() for s in SPOTS if w.hints.any({ h => h.label == s.0 })] }
-fn Window.beside(w: Window, on: bool) -> str {
+pub fn Window.beside(w: Window, on: bool) -> str {
     let all = w.round()
     if all.is_empty() { return "" }
     let at: Option<u64> = if w.wheel is .Some(c) { all.find_index({ x => x == c }) } else { .None }
     let n = all.len()
     all[if at is .Some(i) { if on { (i + 1) % n } else { (i + n - 1) % n } } else if on { 0 } else { n - 1 }].clone()
 }
-fn Window.rests_on(mut w: Window, c: str) {
+pub fn Window.rests_on(mut w: Window, c: str) {
     if c.is_empty() { return }
     w.wheel = .Some(c.clone())
     w.drop = if spot(c) is .Some(a) { (a, 0.78) } else { (0.0, 0.0) }
 }
 
-const GLASS: [(u32, f64); 12] = [(0xb9e27c, 0.0), (0x45cd9c, 20.0), (0x43c0c4, 50.0), (0x2f8cff, 82.0), (0x5a66ee, 112.0), (0x7d4fc4, 138.0), (0xff2f9c, 168.0), (0xff3030, 204.0), (0xff7a2a, 248.0), (0xffb02e, 280.0), (0xffe92e, 314.0), (0xb9e27c, 360.0)]
+priv const GLASS: [(u32, f64); 12] = [(0xb9e27c, 0.0), (0x45cd9c, 20.0), (0x43c0c4, 50.0), (0x2f8cff, 82.0), (0x5a66ee, 112.0), (0x7d4fc4, 138.0), (0xff2f9c, 168.0), (0xff3030, 204.0), (0xff7a2a, 248.0), (0xffb02e, 280.0), (0xffe92e, 314.0), (0xb9e27c, 360.0)]
 /// White in its middle, and a little at its rim: how strong, and how far out.
-const LIGHT: [(f64, f64); 6] = [(1.0, 0.0), (0.82, 0.09), (0.42, 0.34), (0.08, 0.64), (0.0, 0.82), (0.28, 1.0)]
+priv const LIGHT: [(f64, f64); 6] = [(1.0, 0.0), (0.82, 0.09), (0.42, 0.34), (0.08, 0.64), (0.0, 0.82), (0.28, 1.0)]
 
 /// Red, green or blue between two colours, with so much white in it.
 priv fn blend(a: u32, b: u32, shift: u32, f: f64, white: f64) -> f32 {
@@ -243,18 +243,18 @@ pub fn disc(side: u64) -> Picture {
 // ---- what a click does ----
 
 /// Looks anew for what is typed. The row in the library follows it.
-fn Window.searched(mut w: Window) {
+pub fn Window.searched(mut w: Window) {
     w.hints = w.shelf.hints(w.query)
     w.finds = w.shelf.look(w.asked())
     w.arrange()
 }
-fn Window.hit(w: Window, i: u64) -> Option<Hit> {
+pub fn Window.hit(w: Window, i: u64) -> Option<Hit> {
     let (a, b) = (w.finds.covers.len(), w.finds.albums.len())
     if i < a { w.finds.covers.get_cloned(i) } else if i < a + b { w.finds.albums.get_cloned(i - a) } else { w.finds.songs.get_cloned(i - a - b) }
 }
-fn Window.paths(w: Window, h: Hit) -> Vec<str> { [w.shelf.albums[h.album].songs[i].path.clone() for i in h.songs] }
+pub fn Window.paths(w: Window, h: Hit) -> Vec<str> { [w.shelf.albums[h.album].songs[i].path.clone() for i in h.songs] }
 
-fn finder(mut w: Window, move f: Finder, mut cmds: ui.Cmds<Msg>) {
+priv fn finder(mut w: Window, move f: Finder, mut cmds: ui.Cmds<Msg>) {
     match move f {
         .Toggle => if w.over == .Some(.Search) { w.opens(.None) } else {
             w.opens(.Some(.Search))

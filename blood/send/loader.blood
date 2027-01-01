@@ -3,10 +3,10 @@
 namespace send.player
 
 /// Between two looks at whether the file is still wanted.
-const PIECE: u64 = 1 << 20
+pub const PIECE: u64 = 1 << 20
 /// Not an error to show: another queue by now, or stopped.
-const GIVEN_UP: str = "given up"
-const NOT_FOUND: str = "file not found"
+priv const GIVEN_UP: str = "given up"
+priv const NOT_FOUND: str = "file not found"
 
 /// A file that is read whole.
 priv linear struct Opened {

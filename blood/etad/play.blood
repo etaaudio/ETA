@@ -38,7 +38,7 @@ pub enum Ask {
 
 pub const NO_MARK: eta.timeline.Mark = .{ sample: 0, host: 0, ppb: 0 }
 /// Read at a time.
-const BLOCK: u64 = 4096
+priv const BLOCK: u64 = 4096
 
 /// The next track, opened while this one plays, so that a change without a gap never waits for the disk.
 priv linear struct Next {

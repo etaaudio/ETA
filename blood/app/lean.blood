@@ -14,13 +14,13 @@ pub struct Picture {
 pub const STANDS: u64 = 300
 pub const GLIDES: u64 = 200
 /// Around the cover, in sides: room for the shadow or the glow.
-const MARGIN: f64 = 0.12
+priv const MARGIN: f64 = 0.12
 /// The reflection below the cover, and the gap above it.
-const FLOOR: f64 = 0.22
-const CRACK: f64 = 0.007
-const HIGH: f64 = 1.0 + CRACK + FLOOR
-const LEAN: f64 = 62.0
-const NEAR: f64 = 0.45
+priv const FLOOR: f64 = 0.22
+priv const CRACK: f64 = 0.007
+priv const HIGH: f64 = 1.0 + CRACK + FLOOR
+priv const LEAN: f64 = 62.0
+priv const NEAR: f64 = 0.45
 
 /// How wide the picture of a cover that leans this much is, in sides: half of it is on each side of the cover's middle.
 pub fn width(c: f64) -> f64 {

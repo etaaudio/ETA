@@ -46,7 +46,7 @@ pub fn Player.choose(mut p: Player, m: Mood) {
 pub fn Player.refresh(mut p: Player) { if !p.list.renews() { p.ask(true, false, true) } }
 
 /// One of ETA's own songs was left, or is over. After a skip it chooses anew.
-fn Player.left(mut p: Player, move row: Row, move h: Outcome) {
+pub fn Player.left(mut p: Player, move row: Row, move h: Outcome) {
     if p.heard.len() > 99 { p.heard.drop_front(p.heard.len() - 99) }
     p.heard.push(h.clone())
     let skip = h.kind is .Skip(_)

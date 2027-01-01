@@ -2,9 +2,9 @@
 /// CLOCK_MONOTONIC_RAW. One for each sim_ppm value.
 namespace rx
 
-const PCM_RATES: [u32; 11] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200]
-const DSD_RATES: [u32; 5] = [88200, 176400, 352800, 705600, 1411200]
-const PCM: [eta.proto.Format; 4] = [.S16, .S24Packed, .S24, .S32]
+priv const PCM_RATES: [u32; 11] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200]
+priv const DSD_RATES: [u32; 5] = [88200, 176400, 352800, 705600, 1411200]
+pub const PCM: [eta.proto.Format; 4] = [.S16, .S24Packed, .S24, .S32]
 
 @derive(Copy)
 pub struct Sim {

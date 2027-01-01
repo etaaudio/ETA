@@ -1,7 +1,7 @@
 /// As oracle_tests.blood: settings, versions and signed updates.
 namespace oracle.update
 
-extern service U {
+pub extern service U {
     fn conf(text: [u8], mut out: [u8]) -> i32 = "c_conf"
     fn version(a: [u8], b: [u8]) -> i32 = "c_version"
     fn system(v: [u8]) -> i32 = "c_system"

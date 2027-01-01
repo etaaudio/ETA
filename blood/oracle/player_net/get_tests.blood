@@ -2,13 +2,13 @@
 /// nothing stays of one that doesn't.
 namespace oracle.player_net
 
-const URL: str = "https://github.com/etaaudio/beta-os/releases/download/v1.3.0/beta-os-1.3.0.update"
-const DIR: str = "/new"
-const OFF: str = "GitHub isn't answering. Try again later."
+priv const URL: str = "https://github.com/etaaudio/beta-os/releases/download/v1.3.0/beta-os-1.3.0.update"
+pub const DIR: str = "/new"
+priv const OFF: str = "GitHub isn't answering. Try again later."
 
 priv fn seed(k: u8) -> [u8; 32] { [k; 32] }
 
-const SYSTEM: [u8; 5000] = [7; 5000]
+pub const SYSTEM: [u8; 5000] = [7; 5000]
 
 /// An update for version 1.3.0, signed by key `k`.
 pub fn update_file(k: u8, data: [u8]) -> Vec<u8> fails { eta.update.Refusal } {
@@ -147,7 +147,7 @@ test "get: cut, late, endless or stopped in the middle" {
 }
 
 /// A disk that forgets: for a file that would fill the memory.
-layer Nowhere: std.sys.Fs needs { std.sys.Fs } {
+pub layer Nowhere: std.sys.Fs needs { std.sys.Fs } {
     fn write_all(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } {}
     ..
 }

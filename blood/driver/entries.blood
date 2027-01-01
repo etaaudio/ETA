@@ -12,7 +12,7 @@ pub shareable extern service Cf {
     fn release(o: u64) -> () = "CFRelease"
     fn uuid(id: u64) -> Uuid = "CFUUIDGetUUIDBytes"
 }
-const UTF8: u32 = 0x0800_0100
+priv const UTF8: u32 = 0x0800_0100
 
 /// Apple's CFUUIDBytes, in two halves.
 @repr(C)
@@ -22,11 +22,11 @@ pub struct Uuid { pub first: u64, pub second: u64 }
 priv fn uuid(first: u64, second: u64) -> Uuid { .{ first: first.swap_bytes(), second: second.swap_bytes() } }
 
 /// kAudioServerPlugInTypeUUID, kAudioServerPlugInDriverInterfaceUUID and COM's IUnknown.
-const TYPE_ID: Uuid = uuid(0x443A_BAB8_E7B3_491A, 0xB985_BEB9_1870_30DB)
-const INTERFACE_ID: Uuid = uuid(0xEEA5_773D_CC43_49F1, 0x8E00_8F96_E7D2_3B17)
-const ANY_ID: Uuid = uuid(0, 0xC000_0000_0000_0046)
+priv const TYPE_ID: Uuid = uuid(0x443A_BAB8_E7B3_491A, 0xB985_BEB9_1870_30DB)
+priv const INTERFACE_ID: Uuid = uuid(0xEEA5_773D_CC43_49F1, 0x8E00_8F96_E7D2_3B17)
+priv const ANY_ID: Uuid = uuid(0, 0xC000_0000_0000_0046)
 /// E_NOINTERFACE as Apple's CFPlugInCOM.h has it, 0x8000_0004: not the number that Windows uses.
-const NO_INTERFACE: i32 = -2147483644
+priv const NO_INTERFACE: i32 = -2147483644
 
 pub extern service Table {
     @c_symbol("eta_driver_query")
@@ -361,8 +361,8 @@ pub fn time(d: u64, _device: u32, _client: u32, sample: u64, host: u64, seed: u6
     0
 }
 
-const YES: [u8; 1] = [1]
-const NO: [u8; 1] = [0]
+priv const YES: [u8; 1] = [1]
+priv const NO: [u8; 1] = [0]
 
 /// Whether it takes part in this step of the cycle, and leaves the result where the sound was.
 @c_fn("eta_driver_will", signal_safe: true)

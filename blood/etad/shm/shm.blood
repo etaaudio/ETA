@@ -15,13 +15,13 @@ pub const SIZE: u64 = RING + RING_BYTES
 pub const SHARED: u64 = (SIZE + 16383) / 16384 * 16384
 
 // Blocks begin at 128 bytes, a cache line of Apple's: one writer each.
-const CAPS_SEQ: u64 = 128
-const CAPS_COUNT: u64 = 136
-const CAPS_NAME: u64 = 140
-const CAPS_NAME_MAX: u64 = 63
-const CAPS_FORMATS: u64 = 204
-const MARK: u64 = 1024
-const RING: u64 = 1280
+priv const CAPS_SEQ: u64 = 128
+priv const CAPS_COUNT: u64 = 136
+priv const CAPS_NAME: u64 = 140
+priv const CAPS_NAME_MAX: u64 = 63
+priv const CAPS_FORMATS: u64 = 204
+pub const MARK: u64 = 1024
+pub const RING: u64 = 1280
 
 @derive(Copy)
 pub enum Field {
@@ -106,11 +106,11 @@ pub shareable extern service Region {
     fn add8(at: u64, v: u64, order: i32) -> u64 = "__atomic_fetch_add_8"
 }
 
-const RELAXED: i32 = 0
-const ACQUIRE: i32 = 2
-const RELEASE: i32 = 3
+pub const RELAXED: i32 = 0
+pub const ACQUIRE: i32 = 2
+pub const RELEASE: i32 = 3
 
-const READ_WRITE: i32 = 3
+priv const READ_WRITE: i32 = 3
 /// MAP_SHARED and MAP_ANON, whose number each system has its own of.
 priv fn shared_anon() -> i32 { if std.os.target() is .MacOs { 0x1001 } else { 0x21 } }
 

@@ -1,15 +1,15 @@
 /// As list_tests.blood: the shuffle, what skips say, and the add-on's answers.
 namespace oracle.player
 
-extern service Mix {
+pub extern service Mix {
     fn songs(lines: [u8]) -> () = "c_songs"
     fn pick(n: u32, after: i32, used: [u32], heard: [u32], played: [f64], chances: [f64], mut weights: [f64], mut out: [u32]) -> i32 = "c_pick"
     fn skips(at: f64, long: f64) -> bool = "c_skips"
     fn answer(json: [u8], code: i32, mut out: [u8]) -> i32 = "c_answer"
 }
 
-const ARTISTS: [str; 6] = ["Bright Cartography", "bright CARTOGRAPHY", "Copper Fable", "Velvet Parallax", "", "Odalys"]
-const GENRES: [str; 7] = ["Jazz; Fusion", " JAZZ ;Pop", "Rock", "", ";", "; ;ambient", "Fusion"]
+pub const ARTISTS: [str; 6] = ["Bright Cartography", "bright CARTOGRAPHY", "Copper Fable", "Velvet Parallax", "", "Odalys"]
+pub const GENRES: [str; 7] = ["Jazz; Fusion", " JAZZ ;Pop", "Rock", "", ";", "; ;ambient", "Fusion"]
 
 test "the shuffle: the same songs by the same dice, with skips that count the same" {
     let r = std.rand.seeded(31)

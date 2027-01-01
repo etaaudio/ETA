@@ -5,24 +5,24 @@ namespace rx
 /// How long the helper sleeps between looks at the control queue. Every time it wakes costs the CPUs beside the poll thread's a timer
 /// interrupt and more, so it looks seldom unless a sender talks to us: nothing else it does is due more often than every 100 ms.
 /// This one is for a second after a control packet: OPEN, PROBE and CLOSE come in a row.
-const NAP_BUSY_NS: u64 = 2 * MS
-const NAP_NS: u64 = 10 * MS
+priv const NAP_BUSY_NS: u64 = 2 * MS
+priv const NAP_NS: u64 = 10 * MS
 /// No music plays then.
-const NAP_UPDATE_NS: u64 = MS / 10
+priv const NAP_UPDATE_NS: u64 = MS / 10
 /// No sound for so long: a sender heard at another address has moved.
-const PATH_QUIET_NS: i64 = 500_000_000
+priv const PATH_QUIET_NS: i64 = 500_000_000
 /// Longer than the gap between tracks, short enough to switch players.
-const DAC_RELEASE_NS: i64 = 5_000_000_000
+priv const DAC_RELEASE_NS: i64 = 5_000_000_000
 /// Senders heard, for `peers` and CAPS.
-const SEEN_MAX: u64 = 16
-const HEARD_NS: u64 = 60_000 * MS
+priv const SEEN_MAX: u64 = 16
+priv const HEARD_NS: u64 = 60_000 * MS
 /// Cut to so many bytes in CAPS.
-const SHORT_NAME: u64 = 40
+priv const SHORT_NAME: u64 = 40
 /// The largest OPEN that can wait for the DAC.
-const HOLD_MAX: u64 = 256
+priv const HOLD_MAX: u64 = 256
 
 /// What the helper needs: the clocks, the network, and the machine's files and log.
-pub bundle Works = { Time.Live, Wire.Live, Linux, Alsa, Avahi, Usb, std.sys.SystemFs, std.sys.SystemStdio }
+pub bundle Works = { Time.Live, Wire.Live, Linux, Alsa, Avahi, Usb, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live }
 
 priv fn log(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("eta-rx: $s") }
 
@@ -160,7 +160,7 @@ pub struct Helper {
     priv update: Updater
     priv announcer: Announcer
     /// The DAC that ETA drives itself, if `Rx.usb` says so.
-    held_usb: Output
+    pub held_usb: Output
     /// Of the sender of a song sent ahead (revision 1.19), and when the song was ended.
     priv song_epoch: u16
     priv song_end: u64
@@ -481,7 +481,7 @@ priv fn Helper.let_go(mut h: Helper, rx: Rx) -> bool needs { Works } {
     h.wait_settled(rx)
 }
 
-/// The DAC is gone, or another program on this machine (AirPlay, Roon...) has it [SPEC 12.2: DAC lost]. It is looked for every second, and
+/// The DAC is gone, or another program on this machine (AirPlay and the like) has it [SPEC 12.2: DAC lost]. It is looked for every second, and
 /// CAPS goes out when it is back: senders wait for that.
 priv fn Helper.dac_lost(mut h: Helper, rx: Rx) needs { Works } {
     if h.state == .Streaming { h.go(.Idle) }
@@ -746,7 +746,7 @@ priv fn Helper.apply_pair(mut h: Helper, rx: Rx, id: [u8; 16], by: u64) -> Optio
     .None
 }
 
-const FULL: str = "already 8 senders paired: unpair one first"
+priv const FULL: str = "already 8 senders paired: unpair one first"
 
 /// A name, or what to say without one.
 priv fn or(name: str, else_say: str) -> str { if name.is_empty() { else_say.clone() } else { name.clone() } }
@@ -1192,7 +1192,7 @@ pub fn device_ids(s: str) -> Option<Vec<str>> {
 }
 
 /// Most of them kept.
-const LATENCIES: u64 = 16
+priv const LATENCIES: u64 = 16
 
 /// One "id us" a line.
 priv fn Helper.load_latencies(mut h: Helper) needs { std.sys.Fs } {

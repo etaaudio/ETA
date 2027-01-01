@@ -11,10 +11,10 @@ priv fn stand_in(dir: std.r#test.TempDir, does: str) -> str needs { std.sys.Fs }
 }
 
 @derive(Eq, Show)
-struct Heard {
-    head: Result<web.Head, web.Broken>
-    body: Result<str, web.Broken>
-    asked: Vec<str>
+pub struct Heard {
+    pub head: Result<web.Head, web.Broken>
+    pub body: Result<str, web.Broken>
+    pub asked: Vec<str>
 }
 
 /// The head, the body, and what curl was asked.
@@ -36,7 +36,7 @@ priv fn hear(does: str, what: web.What) -> Heard needs { std.sys.Env, std.sys.Fs
     }
 }
 
-const PAGE: str = r"printf 'HTTP/2 200 \r\nContent-Length: 5\r\nset-cookie: a=b\r\n\r\nhello'"
+pub const PAGE: str = r"printf 'HTTP/2 200 \r\nContent-Length: 5\r\nset-cookie: a=b\r\n\r\nhello'"
 
 test "curl: what it is asked, and nothing about this computer" {
     provide { std.sys.Host } {

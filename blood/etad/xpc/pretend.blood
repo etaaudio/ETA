@@ -33,8 +33,8 @@ priv struct Script {
     received: Vec<(Caller, Message)> = []
 }
 
-const F_DUPFD: i32 = 0
-const NOBODY: Caller = Caller { user: 0, process: 0 }
+priv const F_DUPFD: i32 = 0
+pub const NOBODY: Caller = Caller { user: 0, process: 0 }
 
 pub layer Pretend: Xpc, Other needs { std.os.Libc } {
     let script: std.sync.Shared<std.sync.Mutex<Script>> = std.sync.Shared.new_mutex<Script>(Script {})
@@ -82,7 +82,7 @@ pub layer Pretend: Xpc, Other needs { std.os.Libc } {
     fn next(_l: Listener) -> Received fails { Unheard } {
         script.with_mutex() { mut s =>
             if s.asks.is_empty() { fail Unheard { why: "nobody is left" } }
-            let (from, m) = s.asks.remove(0)
+            let (from, m) = s.asks.remove(0) catch { std.NotFound {} => fail Unheard { why: "nobody is left" } }
             s.receive(from, move m)
         }
     }
@@ -126,7 +126,9 @@ pub layer Pretend: Xpc, Other needs { std.os.Libc } {
     fn free(move r: Received) { let Received { .. } = r }
 }
 
-priv fn Script.next_answer(mut s: Script) -> Option<Result<Message, Gone>> { if s.answers.is_empty() { .None } else { .Some(s.answers.remove(0)) } }
+priv fn Script.next_answer(mut s: Script) -> Option<Result<Message, Gone>> {
+    if s.answers.is_empty() { .None } else { (try s.answers.remove(0)).ok() }
+}
 
 priv fn Script.receive(mut s: Script, from: Caller, move m: Message) -> Received {
     s.received.push((from, move m))

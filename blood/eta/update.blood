@@ -10,16 +10,16 @@ pub const SIGNED: u64 = 116
 /// Of the system file, in one UPDATE.
 pub const PIECE_MAX: u64 = 1275
 /// The last byte is the layout's version.
-const MAGIC: [u8; 8] = b"ETAUPD\x00\x01"
-const AT_SYSTEM: u64 = 8
-const AT_BOARD: u64 = 24
-const AT_VERSION: u64 = 40
-const AT_LENGTH: u64 = 72
-const AT_SHA: u64 = 76
-const AT_KEY: u64 = 108
+pub const MAGIC: [u8; 8] = b"ETAUPD\x00\x01"
+priv const AT_SYSTEM: u64 = 8
+priv const AT_BOARD: u64 = 24
+priv const AT_VERSION: u64 = 40
+priv const AT_LENGTH: u64 = 72
+priv const AT_SHA: u64 = 76
+priv const AT_KEY: u64 = 108
 /// Of a system's or board's name, and of a version.
-const NAME_MAX: u64 = 15
-const VERSION_MAX: u64 = 31
+pub const NAME_MAX: u64 = 15
+priv const VERSION_MAX: u64 = 31
 
 /// Why an update is refused; UPDATE_RESULT carries it. From Trial on, only the receiver itself can tell.
 @derive(Copy, Eq, Show)

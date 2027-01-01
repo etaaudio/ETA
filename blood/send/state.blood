@@ -3,14 +3,14 @@
 /// change (receivers that come and go), settings, status (JSON), timers.
 namespace send.session
 
-const MS: u64 = 1_000_000
-const MEMBERS: u64 = 8
+pub const MS: u64 = 1_000_000
+pub const MEMBERS: u64 = 8
 /// Receivers remembered that aren't members.
-const SEEN: u64 = 16
+priv const SEEN: u64 = 16
 /// Packets in a cycle.
-const PACKETS: u64 = 255
+priv const PACKETS: u64 = 255
 /// Sound after this much silence is new audio (TAKEOVER again).
-const QUIET_ANEW: u64 = 2000 * MS
+pub const QUIET_ANEW: u64 = 2000 * MS
 
 @derive(Copy, Eq, Show)
 pub enum St { Discovering, Ready, Probing, Opening, Streaming, Closing, Fault }
@@ -319,7 +319,7 @@ pub struct Sender {
 }
 
 /// Formats a CAPS can list.
-const CAPS_MAX: u64 = 64
+pub const CAPS_MAX: u64 = 64
 
 pub fn Sender.new(move cfg: Settings, seed: u64, id: [u8; 16], epoch: u16, next_gen: u16) -> Sender {
     let bits = match cfg.fmt { .S16 => 16, .S32 => 32, _ => 24 }

@@ -29,17 +29,17 @@ pub struct Watch {
 
 pub const MS: u64 = 1_000_000
 /// etad is gone after this long without a heartbeat, and the device after this long without a receiver.
-const HEARTBEAT_NS: u64 = 200 * MS
-const GRACE_NS: u64 = 60_000 * MS
-const RETRY_NS: u64 = 1000 * MS
+priv const HEARTBEAT_NS: u64 = 200 * MS
+priv const GRACE_NS: u64 = 60_000 * MS
+priv const RETRY_NS: u64 = 1000 * MS
 
 /// The host's functions, by their addresses in its AudioServerPlugInHostInterface.
 pub extern service Host {
     @indirect fn changed(f: u64, host: u64, object: u32, count: u32, @ptr what: [u32]) -> i32
     @indirect fn ask(f: u64, host: u64, device: u32, change: u64, info: u64) -> i32
 }
-const HOST_CHANGED: u64 = 0
-const HOST_ASK: u64 = 32
+priv const HOST_CHANGED: u64 = 0
+priv const HOST_ASK: u64 = 32
 
 /// These properties of an object have changed. The host may ask for them before this returns.
 pub fn Driver.announce(d: Driver, object: u32, what: u32, also: Option<u32>) needs { etad.shm.Region, Host } {
@@ -57,10 +57,10 @@ pub fn Driver.ask(d: Driver, c: device.Change) -> i32 needs { etad.shm.Region, H
 }
 
 // where etad.shm puts the offer
-const OFFER_SEQ: u64 = 128
-const OFFER_COUNT: u64 = 136
-const OFFER_NAME: u64 = 140
-const OFFER_FORMATS: u64 = 204
+priv const OFFER_SEQ: u64 = 128
+priv const OFFER_COUNT: u64 = 136
+priv const OFFER_NAME: u64 = 140
+priv const OFFER_FORMATS: u64 = 204
 
 /// etad's offer. `.None`: it is being written, also when its writer died halfway.
 /// ponytail: etad.shm can only write one; this belongs beside it.

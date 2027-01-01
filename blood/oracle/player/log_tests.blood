@@ -1,7 +1,7 @@
 /// As list_tests.blood: the listening log, what it writes, and what each reads of the other's file.
 namespace oracle.player
 
-extern service Listening {
+pub extern service Listening {
     fn open(has: [u8], zone: [u8], paused: bool) -> () = "c_log_open"
     fn close() -> () = "c_log_close"
     fn hear(song: [u8], at: f64, long: f64, time: f64) -> () = "c_log_hear"
@@ -26,7 +26,7 @@ priv fn log_state(l: player.log.Log) -> str {
 }
 priv fn tags(t: player.Track) -> Vec<u8> { zero_ended("${t.path}\n${t.title}\n${t.artist}\n${t.album}\n") }
 
-const ZONES: [str; 4] = ["EST5EDT,M3.2.0,M11.1.0", "<+0545>-5:45", "UTC0", "CST5CDT,M3.2.0/0,M11.1.0/1"]
+priv const ZONES: [str; 4] = ["EST5EDT,M3.2.0,M11.1.0", "<+0545>-5:45", "UTC0", "CST5CDT,M3.2.0/0,M11.1.0/1"]
 
 test "the listening log: songs, pauses, jumps, midnights and restarts" {
     let r = std.rand.seeded(41)

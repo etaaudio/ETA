@@ -5,15 +5,15 @@ namespace web
 /// "ETA-Player/2.8.1 ( https://github.com/etaaudio/ETA )"
 pub fn agent(version: str) -> str { "ETA-Player/$version ( https://github.com/etaaudio/ETA )" }
 
-const WAIT_NS: u64 = 15_000_000_000
+priv const WAIT_NS: u64 = 15_000_000_000
 /// More than any server's head.
-const HEAD_MAX: u64 = 256 << 10
+priv const HEAD_MAX: u64 = 256 << 10
 
 /// A question that is open.
-linear struct Asked {
-    child: std.sys.IoChild
+pub linear struct Asked {
+    pub child: std.sys.IoChild
     /// What came and wasn't given on yet.
-    came: std.bytes.Bytes
+    pub came: std.bytes.Bytes
 }
 
 priv fn Asked.end(move a: Asked) needs { std.sys.Process } {

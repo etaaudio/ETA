@@ -3,8 +3,8 @@
 /// 128 bits between, so nothing drifts and nothing overflows however long a stream runs.
 namespace eta.timeline
 
-const E9: i64 = 1_000_000_000
-const E18: u64 = 1_000_000_000_000_000_000
+pub const E9: i64 = 1_000_000_000
+priv const E18: u64 = 1_000_000_000_000_000_000
 
 /// The host's clock: nanoseconds = ticks * numer / denom.
 @derive(Copy, Eq, Show)

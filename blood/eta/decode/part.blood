@@ -3,13 +3,13 @@
 namespace eta.decode
 
 /// Pieces that stay behind the place that plays, and that are loaded ahead of it.
-const BEHIND: u64 = 8
-const AHEAD: u64 = 120
+priv const BEHIND: u64 = 8
+priv const AHEAD: u64 = 120
 /// Of the free memory, for the rest of the computer.
-const SPARE: u64 = 512
+pub const SPARE: u64 = 512
 /// Pieces in memory: those, the one that plays and one being loaded.
-const SLOTS: u64 = BEHIND + AHEAD + 2
-const MS: u64 = 1_000_000
+pub const SLOTS: u64 = BEHIND + AHEAD + 2
+pub const MS: u64 = 1_000_000
 
 /// How a file is loaded. The tests have smaller pieces.
 @derive(Copy)

@@ -3,9 +3,9 @@
 namespace rx
 
 /// For the rest of the system.
-const KEEP_FREE: u64 = 100 << 20
+priv const KEEP_FREE: u64 = 100 << 20
 /// Given back at a time.
-const PIECE: u64 = 64 << 20
+pub const PIECE: u64 = 64 << 20
 
 /// The memory. Shared: `used` and `tight` tell each thread what the other did.
 pub struct Store {

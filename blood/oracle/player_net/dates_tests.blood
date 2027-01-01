@@ -2,13 +2,13 @@
 namespace oracle.player_net
 
 /// ETA Meta's stand-in: what it was sent.
-struct Meta {
-    sent: Vec<str>
-    takes: bool = true
-    starts: bool = true
+pub struct Meta {
+    pub sent: Vec<str>
+    pub takes: bool = true
+    pub starts: bool = true
 }
 
-layer Standin(m: view std.sync.Shared<std.sync.Mutex<Meta>>): dates.Engine {
+priv layer Standin(m: view std.sync.Shared<std.sync.Mutex<Meta>>): dates.Engine {
     fn start() -> bool {
         m.with_mutex { mut m =>
             if m.starts { m.sent.push("start") }
@@ -32,7 +32,7 @@ priv fn seen(f: dates.Find) -> str {
         , f.why.clone(), std.text.join(f.tags, ","), when, f.page.clone() ?? "none"], "|")
 }
 
-const KEPT: str = "/eta/new/dates.json"
+pub const KEPT: str = "/eta/new/dates.json"
 
 /// As the Swift program tells it.
 priv fn all_of(d: dates.Dates, changed: Vec<str>, sent: Vec<str>) -> str needs { std.sys.Fs } {
@@ -124,7 +124,7 @@ test "dates: names in a person's order, and the words, as 2.8.1 has them" {
 }
 
 /// As 2.8.1 wrote it.
-const THEIRS: str = r#"{"\/Music\/0\/\nlow tide":{"why":"","date":"1977-02-04","on":false,"look":[],"when":878403573.25,"musicbrainz":"1977","asked":"found","discogs":"","name":"Harbor – Name","by":"musicbrainz","words":[],"tags":["Velvet 2","Low Tide","1998"],"page":""}}"#
+priv const THEIRS: str = r#"{"\/Music\/0\/\nlow tide":{"why":"","date":"1977-02-04","on":false,"look":[],"when":878403573.25,"musicbrainz":"1977","asked":"found","discogs":"","name":"Harbor – Name","by":"musicbrainz","words":[],"tags":["Velvet 2","Low Tide","1998"],"page":""}}"#
 
 test "dates: the file of 2.8.1, and one that is broken" {
     provide { std.sys.MemFs } {

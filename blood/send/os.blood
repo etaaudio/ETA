@@ -103,33 +103,33 @@ pub shareable extern service Files {
     fn socket_mode(path: std.ffi.CStr) -> i32 = "eta_send_socket_mode"
 }
 
-const AF_UNIX: i32 = 1
-const SOCK_STREAM: i32 = 1
-const SO_PEERCRED: i32 = 17
-const SO_RCVTIMEO: i32 = 20
-const SO_SNDTIMEO: i32 = 21
-const MSG_NOSIGNAL: i32 = 0x4000
-const AF_PACKET: i32 = 17
-const AF_INET6: i32 = 10
-const SOCK_DGRAM: i32 = 2
-const CLOEXEC: i32 = 0o2000000
-const DONTWAIT: i32 = 0x40
-const SIOCGIFMTU: u64 = 0x8921
-const SIOCGIFINDEX: u64 = 0x8933
-const SOL_SOCKET: i32 = 1
-const SO_BINDTODEVICE: i32 = 25
-const IPPROTO_IPV6: i32 = 41
-const MULTICAST_IF: i32 = 17
-const MULTICAST_HOPS: i32 = 18
-const MULTICAST_LOOP: i32 = 19
-const DONTFRAG: i32 = 62
-const PACKET_OTHERHOST: u8 = 3
-const PACKET_OUTGOING: u8 = 4
-const EPERM: i32 = 1
-const EINTR: i32 = 4
-const EAGAIN: i32 = 11
-const ENAMETOOLONG: i32 = 36
-const ENOBUFS: i32 = 105
+priv const AF_UNIX: i32 = 1
+priv const SOCK_STREAM: i32 = 1
+priv const SO_PEERCRED: i32 = 17
+priv const SO_RCVTIMEO: i32 = 20
+priv const SO_SNDTIMEO: i32 = 21
+priv const MSG_NOSIGNAL: i32 = 0x4000
+priv const AF_PACKET: i32 = 17
+pub const AF_INET6: i32 = 10
+priv const SOCK_DGRAM: i32 = 2
+priv const CLOEXEC: i32 = 0o2000000
+priv const DONTWAIT: i32 = 0x40
+pub const SIOCGIFMTU: u64 = 0x8921
+priv const SIOCGIFINDEX: u64 = 0x8933
+priv const SOL_SOCKET: i32 = 1
+priv const SO_BINDTODEVICE: i32 = 25
+priv const IPPROTO_IPV6: i32 = 41
+priv const MULTICAST_IF: i32 = 17
+priv const MULTICAST_HOPS: i32 = 18
+priv const MULTICAST_LOOP: i32 = 19
+priv const DONTFRAG: i32 = 62
+priv const PACKET_OTHERHOST: u8 = 3
+priv const PACKET_OUTGOING: u8 = 4
+pub const EPERM: i32 = 1
+pub const EINTR: i32 = 4
+pub const EAGAIN: i32 = 11
+priv const ENAMETOOLONG: i32 = 36
+priv const ENOBUFS: i32 = 105
 
 pub fn strerror(e: i32) -> str needs { Libc } { (try Libc.strerror(e).to_str()).ok() ?? "?" }
 
@@ -232,14 +232,12 @@ pub fn socket_mode(path: str) -> i32 needs { Files } {
     }
 }
 
-/// A client; it gets 2 s for each step.
-pub fn accept(fd: i32) -> Option<i32> needs { Libc } {
-    let .Ok(c) = try Libc.accept(fd, .None, .None) else { return .None }
+/// A client of the status socket gets 2 s for each step. `std.sys` has no socket timeout.
+pub fn client_timeout(fd: i32) needs { Libc } {
     for option in [SO_RCVTIMEO, SO_SNDTIMEO] {
         let t = Timeval { sec: 2, usec: 0 }
-        let _ = Libc.set_time(c, SOL_SOCKET, option, mut t, 16) catch { std.os.Errno { .. } => 0 }
+        let _ = Libc.set_time(fd, SOL_SOCKET, option, mut t, 16) catch { std.os.Errno { .. } => 0 }
     }
-    .Some(c)
 }
 
 pub fn client(c: i32) -> Option<send.player.Who> needs { Libc } {

@@ -261,7 +261,7 @@ pub fn Window.saved(w: Window, s: Setting) -> str {
 }
 /// What there is to do since this was called last.
 pub fn Window.todo(mut w: Window) -> Vec<Do> { std.mem.replace(mut w.doing, move []) }
-fn Window.keep(mut w: Window, s: Setting) { if !w.doing.contains(.Keep(s)) { w.doing.push(.Keep(s)) } }
+pub fn Window.keep(mut w: Window, s: Setting) { if !w.doing.contains(.Keep(s)) { w.doing.push(.Keep(s)) } }
 
 pub fn Window.look(w: Window) -> Look { look(w.ground, w.dark) }
 
@@ -277,7 +277,7 @@ pub fn Window.colour(w: Window) -> ui.Color {
 /// Something glides: [[Browse.Frame]] is wanted often.
 pub fn Window.moves(w: Window) -> bool { !w.flow.rests() || w.part < 1.0 || w.ground != w.colour() }
 /// Over to another colour in 0.8 seconds; while the covers rush by it waits.
-fn Window.ease(mut w: Window, dt: f64) {
+pub fn Window.ease(mut w: Window, dt: f64) {
     let to = w.colour()
     if w.ground == to { w.part = 1.0 }
     if w.ground == to || !w.flow.rests() { return }
@@ -305,7 +305,7 @@ pub fn Window.head(w: Window) -> Option<player.Track> {
 pub fn Window.says(w: Window) -> Option<str> { if w.told.is_some() { w.told.clone() } else { w.player.note.clone() } }
 
 /// Makes the list anew if its rows or its head changed, and stays where it is scrolled to.
-fn Window.fit(mut w: Window) {
+pub fn Window.fit(mut w: Window) {
     let none = w.coming() == 0 && w.head().is_none()
     let n = if none { 0 } else { w.coming() + 2 }
     let head = w.head_height()
@@ -324,7 +324,7 @@ fn Window.fit(mut w: Window) {
 }
 
 /// The row of the song that plays comes into view, in the middle.
-fn Window.seek_row(mut w: Window) {
+pub fn Window.seek_row(mut w: Window) {
     w.fit()
     if w.list.len() > 1 { let _ = w.list.scroll_to(w.list.rows.top(1) - (w.list.view - ui.engine.units(ROW)) / 2) }
 }
@@ -433,7 +433,7 @@ pub fn on(mut w: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     w.fit()
 }
 
-fn Window.show(mut w: Window, page: Page) {
+pub fn Window.show(mut w: Window, page: Page) {
     // with an album open, Library leads back to the covers
     if page == .Library && w.page == .Library { w.close() }
     if page == w.page { return }
@@ -442,7 +442,7 @@ fn Window.show(mut w: Window, page: Page) {
     w.keep(.Radio)
 }
 
-fn Window.to_album(mut w: Window) {
+pub fn Window.to_album(mut w: Window) {
     let .Some(t) = w.player.shown() else { return }
     let .Some(a) = w.shelf.with(t.path) else { return }
     w.query = ""
@@ -455,7 +455,7 @@ fn Window.to_album(mut w: Window) {
 }
 
 /// From the covers a second click on Tempo changes to key and back. From anywhere else a click leads to the covers in that order.
-fn Window.sort(mut w: Window, o: Order, twice: bool) {
+pub fn Window.sort(mut w: Window, o: Order, twice: bool) {
     let away = w.page != .Library || w.opened.is_some()
     if o == .Tempo && w.order.keyed() && !away { w.by_key = !w.by_key }
     w.order = if o.half() && twice { .Both } else if o == .Tempo && w.by_key { .Key } else { o }

@@ -3,10 +3,10 @@
 namespace rx
 
 /// The largest command and reply.
-const COMMAND_MAX: u64 = 319
-const REPLY_MAX: u64 = 8191
+pub const COMMAND_MAX: u64 = 319
+priv const REPLY_MAX: u64 = 8191
 /// A slow client can't hold up the helper for longer.
-const CLIENT_NS: u64 = 100 * MS
+priv const CLIENT_NS: u64 = 100 * MS
 
 // ---- JSON ----
 
@@ -208,7 +208,7 @@ priv fn Helper.outputs_json(h: Helper, rx: Rx) -> str needs { Alsa, Linux } {
 
 // ---- commands ----
 
-const OK: str = "{\"ok\":true}\n"
+pub const OK: str = "{\"ok\":true}\n"
 
 priv fn refused(why: str) -> str { "{\"ok\":false,\"error\":\"$why\"}\n" }
 priv fn answer(wrong: Option<str>) -> str { if wrong is .Some(why) { refused(why) } else { OK.clone() } }

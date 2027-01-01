@@ -18,77 +18,77 @@ pub fn State.answers(s: State) -> bool { !(s is .Discovering | .Fault) }
 /// How far behind the sender's timeline a receiver plays [SPEC 10.3].
 @derive(Copy)
 pub struct Lag {
-    ns: i32
-    at: u64
+    pub ns: i32
+    pub at: u64
 }
 
 /// A receiver: its place among those chosen, and its session. The first one is the paired receiver, with paths and failover of its own [SPEC 11.2].
 /// Alone it is all there is. In a group [SPEC 11.4] all share one format, one cycle and one clock, which follows the leader. A time of 0: none.
 pub struct Member {
     /// NAME or DEVICE_ID (8 digits or more); "": whoever answers first.
-    sel: str
-    lag: Option<Lag>
-    slips: u32
+    pub sel: str
+    pub lag: Option<Lag>
+    pub slips: u32
     /// It doesn't answer since then.
-    gone_since: u64
+    pub gone_since: u64
     /// Seconds it didn't while another did.
-    silent: u32
+    pub silent: u32
     /// Switched off; it leaves the group once nothing plays.
-    off: bool
+    pub off: bool
     /// It joined by itself, and we said so [SPEC 11.8].
-    joined: bool
-    told: bool
-    sync: etad.switch.SyncWatch
-    fails: etad.switch.FailLog
+    pub joined: bool
+    pub told: bool
+    pub sync: etad.switch.SyncWatch
+    pub fails: etad.switch.FailLog
 
-    state: State
-    paired: bool
+    pub state: State
+    pub paired: bool
     /// Its address stays when it isn't paired any more.
-    who: Pair
-    on: Option<u64>
+    pub who: Pair
+    pub on: Option<u64>
     /// Its last start.
-    epoch: Option<u16>
-    epochs: etad.switch.EpochWatch
-    caps: Vec<eta.format.Cap>
+    pub epoch: Option<u16>
+    pub epochs: etad.switch.EpochWatch
+    pub caps: Vec<eta.format.Cap>
     /// It said NO_DAC after its last CAPS.
-    stale: bool
+    pub stale: bool
     /// What its DAC didn't open with since its last CAPS [SPEC 9.1].
-    refused: Vec<eta.format.Cap>
-    name: str
-    dac: str
+    pub refused: Vec<eta.format.Cap>
+    pub name: str
+    pub dac: str
     /// Shown until its next CAPS; about another sender: until that stops.
-    error: str
+    pub error: str
     /// The largest packet: what CAPS says, what is agreed (0: nothing yet), what is being tried.
-    size_most: u32
-    size: u32
-    size_try: u32
+    pub size_most: u32
+    pub size: u32
+    pub size_try: u32
     /// The buffer it asks for, us, and its smallest.
-    buffer: u32
-    least: u32
-    tries: u32
-    timer: u64
-    next_hello: u64
-    last_status: u64
+    pub buffer: u32
+    pub least: u32
+    pub tries: u32
+    pub timer: u64
+    pub next_hello: u64
+    pub last_status: u64
     /// Another sender has it: open again after this.
-    busy_until: u64
+    pub busy_until: u64
     /// Its OPEN_OK.
-    joined_at: u64
+    pub joined_at: u64
     /// It sends STATUS.
-    armed: bool
+    pub armed: bool
     /// Taken over: no TAKEOVER until our sound starts anew.
-    yielded: bool
+    pub yielded: bool
     /// It refused another cycle than 500 us (older than revision 1.6).
-    only_500: bool
-    gen: u16
-    packets: u32
-    cap: u32
+    pub only_500: bool
+    pub gen: u16
+    pub packets: u32
+    pub cap: u32
     /// Its last STATUS: its state, the stream it plays, does the output run.
-    says: u8
-    says_gen: u16
-    runs: bool
-    counters: [u32; 6]
+    pub says: u8
+    pub says_gen: u16
+    pub runs: bool
+    pub counters: [u32; 6]
     /// Its underruns that the clock knows of.
-    dry: u32
+    pub dry: u32
 }
 
 pub fn Member.new(sel: str) -> Member {
@@ -114,159 +114,159 @@ pub fn Member.takes(m: Member, f: eta.proto.Format, rate: u32) -> bool { lists(m
 
 /// The first receiver's playback devices [SPEC 1.5], and senders waiting to pair with it (revision 1.8).
 pub struct Output {
-    id: str
-    name: str
-    current: bool
+    pub id: str
+    pub name: str
+    pub current: bool
     /// The others are held to its clock (revision 1.10).
-    leads: bool
+    pub leads: bool
 }
 
 pub struct Waiting {
-    id: str
-    name: str
+    pub id: str
+    pub name: str
 }
 
 /// What only the first receiver's STATUS is kept of.
 @derive(Copy)
 pub struct Report {
-    played: u64
-    delay: u32
-    ring: u32
-    arrival: [u16; 4]
-    write: [u16; 4]
+    pub played: u64
+    pub delay: u32
+    pub ring: u32
+    pub arrival: [u16; 4]
+    pub write: [u16; 4]
 }
 
 pub struct Control {
     /// Of the state files, for the log.
-    dir: str
-    ports: Vec<Port>
-    epoch: u16
-    next_gen: u16
+    pub dir: str
+    pub ports: Vec<Port>
+    pub epoch: u16
+    pub next_gen: u16
     /// Ours, in every HELLO.
-    id: [u8; 16]
-    host: Option<[u8; 16]>
-    m: Vec<Member>
+    pub id: [u8; 16]
+    pub host: Option<[u8; 16]>
+    pub m: Vec<Member>
     /// The stream, as the sender gets it.
-    sp: Stream
+    pub sp: Stream
     /// The first receiver isn't in the group's stream.
-    out: bool
+    pub out: bool
     /// The device's format that the stream was opened for.
-    opened: u32
-    stream_start: u64
+    pub opened: u32
+    pub stream_start: u64
 
     /// When the ring last had a sample that isn't 0, how far it was looked through, and since when there is sound (gaps under 300 ms don't count).
-    last_sound: u64
-    sound_pos: u64
-    sound_since: u64
+    pub last_sound: u64
+    pub sound_pos: u64
+    pub sound_since: u64
     /// The last tick that wanted the stream.
-    want_at: u64
-    noted: bool
+    pub want_at: u64
+    pub noted: bool
 
-    block: u32
-    block_auto: bool
-    block_most: u32
-    outputs: Vec<Output>
-    waiting: Vec<Waiting>
-    report: Report
-    reported: bool
+    pub block: u32
+    pub block_auto: bool
+    pub block_most: u32
+    pub outputs: Vec<Output>
+    pub waiting: Vec<Waiting>
+    pub report: Report
+    pub reported: bool
     /// "beta-os" and its version; empty: it can't be updated.
-    system: str
-    version: str
-    no_way_back: bool
+    pub system: str
+    pub version: str
+    pub no_way_back: bool
     /// The other system it could start.
-    other: str
+    pub other: str
 
     /// The send cycle setting.
-    cycle: u32
-    clock: eta.clock.Clock
-    saved_ppb: i64
-    saved_integral: f64
+    pub cycle: u32
+    pub clock: eta.clock.Clock
+    pub saved_ppb: i64
+    pub saved_integral: f64
     /// The sender's underruns that the clock knows of.
-    dry: u64
-    dropped: u64
+    pub dry: u64
+    pub dropped: u64
     /// The user's interface; `.None`: automatic, wired first.
-    only: Option<str>
-    seen: Peers
-    failover: bool
-    dsd: eta.format.Dsd
-    dither: eta.feed.DitherMode
+    pub only: Option<str>
+    pub seen: Peers
+    pub failover: bool
+    pub dsd: eta.format.Dsd
+    pub dither: eta.feed.DitherMode
     /// Crossfeed as the status says it.
-    feed: str
+    pub feed: str
 
     /// Rounds of HELLO: to other paths in FAULT, since DISCOVERING began, and without the paired receiver.
-    elsewhere: u32
-    looked: u32
-    lost: u32
-    lost_at: u64
+    pub elsewhere: u32
+    pub looked: u32
+    pub lost: u32
+    pub lost_at: u64
     /// Played to; taken out by hand; fell out of sync (until a restart); told already that these didn't join, at this rate.
-    known: etad.switch.Known
-    taken: etad.switch.Known
-    failed: etad.switch.Known
-    cant: etad.switch.Known
-    cant_rate: u32
+    pub known: etad.switch.Known
+    pub taken: etad.switch.Known
+    pub failed: etad.switch.Known
+    pub cant: etad.switch.Known
+    pub cant_rate: u32
     /// The user chose no receiver: one joined by itself, and the first one's `sel` only says which it is.
-    any: bool
-    switched_from: str
-    switched_at: u64
-    gone: etad.switch.GoneList
-    next_gone: u64
-    next_ask: u64
-    trial: etad.switch.Trial
-    path: etad.switch.Path
+    pub any: bool
+    pub switched_from: str
+    pub switched_at: u64
+    pub gone: etad.switch.GoneList
+    pub next_gone: u64
+    pub next_ask: u64
+    pub trial: etad.switch.Trial
+    pub path: etad.switch.Path
     /// `ahead on`: songs sent ahead [SPEC 10.4]. What the receiver can store; is the last stream such a one; its format epoch, which isn't opened a
     /// second time; and until when it may say where it ended.
-    ahead: bool
-    ahead_bytes: u64
-    songs: bool
-    songs_format: u32
-    songs_wait: u64
-    notice: str
-    notice_at: u64
+    pub ahead: bool
+    pub ahead_bytes: u64
+    pub songs: bool
+    pub songs_format: u32
+    pub songs_wait: u64
+    pub notice: str
+    pub notice_at: u64
     /// The paired receiver's address on each interface, from CAPS since we run.
-    seen_on: Vec<Option<[u8; 6]>>
+    pub seen_on: Vec<Option<[u8; 6]>>
     /// `autoswitch off` [SPEC 11.5, 11.8].
-    no_switch: bool
-    update: etad.update.Run
-    update_was: etad.update.Stage
-    switching: etad.update.Other
-    switching_was: etad.update.Phase
+    pub no_switch: bool
+    pub update: etad.update.Run
+    pub update_was: etad.update.Stage
+    pub switching: etad.update.Other
+    pub switching_was: etad.update.Phase
     pub mode: Pace
 
     /// The group.
-    leader: Option<u64>
-    first_ok: u64
-    next_sync: u64
-    group_hello: u64
+    pub leader: Option<u64>
+    pub first_ok: u64
+    pub next_sync: u64
+    pub group_hello: u64
     /// The buffer this stream was started at, or grew to [SPEC 11.8].
-    level: u32
+    pub level: u32
     /// The leader's lag follows a growth slowly: until GROW_HOLD after it the others get `hold_ns`.
-    grown_at: u64
-    hold_ns: i32
+    pub grown_at: u64
+    pub hold_ns: i32
 
     /// The driver's heartbeat, and when it last moved.
-    beat: u64
-    beat_at: u64
+    pub beat: u64
+    pub beat_at: u64
     /// `eta play` last had the ring.
-    played_at: u64
+    pub played_at: u64
     /// Frames between what was sent and played, in the last five reports.
-    levels: [i64; 5]
-    leveled: u64
+    pub levels: [i64; 5]
+    pub leveled: u64
     /// An interface that failed while nobody used it.
-    dead: str
-    next_scan: u64
+    pub dead: str
+    pub next_scan: u64
     /// Not before this: the apps read how an update ended.
-    shown: u64
-    port_gone: Vec<bool>
-    pending: str
-    wired_new: bool
-    next_look: u64
+    pub shown: u64
+    pub port_gone: Vec<bool>
+    pub pending: str
+    pub wired_new: bool
+    pub next_look: u64
     /// Crossfeed was changed: a stored song is sent again then.
-    feed_at: u64
+    pub feed_at: u64
     /// The service ends, with this exit code. launchd starts it again.
     pub quit: Option<u8>
 }
 
-const GROW_HOLD: u64 = 5 * SECOND
+pub const GROW_HOLD: u64 = 5 * SECOND
 
 /// Between two times. A clock that went back gives a long time, not a trap.
 pub fn since(now: u64, then: u64) -> u64 { now.wrapping_sub(then) }
@@ -333,7 +333,7 @@ pub fn Control.send(c: Control, i: u64, b: [u8]) needs { Mac } {
     if e != 0 { World.say("${c.tag(i)}send failed: ${if on.is_none() { "Network is down" } else { World.why(e) }}") }
 }
 
-const NO_NETWORK: i32 = -1
+priv const NO_NETWORK: i32 = -1
 
 // ---- paths ----
 
@@ -351,7 +351,7 @@ pub fn Control.wired_link(c: Control) -> bool needs { World } {
 }
 
 /// Rounds of HELLO that wired interfaces get to answer before Wi-Fi is asked too.
-const WIRED_ROUNDS: u32 = 3
+priv const WIRED_ROUNDS: u32 = 3
 
 /// HELLO goes out there, and CAPS is taken from there, while no interface is pinned.
 pub fn Control.candidate(c: Control, on: u64) -> bool needs { World } {
@@ -415,7 +415,7 @@ pub fn Control.move_ok(c: Control, on: u64) -> bool needs { World } {
 // ---- files ----
 
 /// No real DAC's clock is further off. More was measured over a bad link, and starting from it would drain or flood the receiver's buffer.
-const CLOCK_REAL_PPB: i64 = 200_000
+priv const CLOCK_REAL_PPB: i64 = 200_000
 
 pub fn Control.clock_file(c: Control) -> str {
     let o = std.bytes.Bytes.new()
@@ -477,7 +477,7 @@ pub fn save_known(name: str, k: etad.switch.Known) needs { World } {
 
 /// A control packet being written. It has the room for all that goes in here, so nothing is left out.
 pub struct Letter {
-    b: Vec<u8>
+    pub b: Vec<u8>
 }
 
 pub fn Letter.new(kind: u8, epoch: u16, room: u64) -> Letter {

@@ -4,8 +4,8 @@
 namespace send.up
 
 /// Frames made at a time.
-const PIECE: u32 = 512
-const FRAME: u64 = 6
+pub const PIECE: u32 = 512
+pub const FRAME: u64 = 6
 
 /// ETA Player on Windows gives eta-send a lossy song as a WAV with this empty chunk behind the sound.
 pub fn marked(wav: [u8]) -> bool { wav.len() > 52 && wav[..4] == b"RIFF" && wav[wav.len() - 8..] == b"lssy\0\0\0\0" }

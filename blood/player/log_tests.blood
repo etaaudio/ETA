@@ -1,18 +1,18 @@
 /// The cases of 2.8.1's tests/listening_log_test.swift.
 namespace player.log
 
-const FILE: str = "/new/listening.jsonl"
+pub const FILE: str = "/new/listening.jsonl"
 
 priv fn song(title: str, artist: str = "Bright Cartography", album: str = "Atlas of Small Rooms", file: str = "") -> player.Track {
     player.Track { path: if file.is_empty() { "/Demo Music/$title.flac" } else { file.clone() }, title: title.clone(), artist: artist.clone(), album: album.clone(), format: "FLAC 16/44.1" }
 }
 
 /// A log with a clock, in New York.
-struct Desk {
-    l: Log
-    zone: time.TimeZone
-    noon: f64
-    t: f64
+pub struct Desk {
+    pub l: Log
+    pub zone: time.TimeZone
+    pub noon: f64
+    pub t: f64
 }
 priv fn desk() -> Desk needs { std.sys.Fs } {
     let zone = player.day.zone("EST5EDT,M3.2.0,M11.1.0")

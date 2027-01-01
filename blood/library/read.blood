@@ -2,10 +2,10 @@
 namespace library.tags
 
 /// A cover of more is none.
-const MOST_TAG: u64 = 24 << 20
+priv const MOST_TAG: u64 = 24 << 20
 
 /// On a NAS every read is a way there and back, and most files need only one or two of these.
-const PIECE: u64 = 32 << 10
+pub const PIECE: u64 = 32 << 10
 
 priv linear struct Source {
     fd: std.os.Fd
@@ -268,7 +268,7 @@ priv fn average(bytes: u64, seconds: f64) -> u32 {
 }
 
 /// Of MPEG 1, and of MPEG 2 and 2.5, by the frame's number for it.
-const KBPS: [[u32; 15]; 2] = [
+priv const KBPS: [[u32; 15]; 2] = [
     [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
 ]
 

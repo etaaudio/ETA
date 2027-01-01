@@ -2,18 +2,18 @@
 namespace player.index
 
 /// As 2.8.1 writes it: every field, one song with everything and one with nothing.
-const NOW_FILE: str = r#"{"small":["AQID",null],"kbps":[null,0],"album":["b","Box"],"track":[3,null],"changed":[1.5,2],"light":[0.25,1],"folders":["\/m"],"version":2,"seconds":[61.25,0],"title":["t","\u00e9"],"heard":[true,false],
+priv const NOW_FILE: str = r#"{"small":["AQID",null],"kbps":[null,0],"album":["b","Box"],"track":[3,null],"changed":[1.5,2],"light":[0.25,1],"folders":["\/m"],"version":2,"seconds":[61.25,0],"title":["t","\u00e9"],"heard":[true,false],
 "key":[21,null],"date":[5,6.5],"whole":true,"things":[["hat","people"],null],"composer":["k",""],"artist":["a",""],"path":["\/m\/1.flac","\/away\/é\/2.mp3"],"day":[817,null],"albumArtist":["c",""],"dated":["\/m","\/m\/x"],
 "bpm":[120.5,null],"formats":[{"bits":24,"kind":"FLAC","rate":96000}],"format":[0,-1],"lookID":["\/m\nb","\/away\nbox"],"hue":[0.5,null],"genre":["g",""],"year":[1999,null],"later":{"x":[1]}}"#
 
-fn full() -> player.album.Song {
+pub fn full() -> player.album.Song {
     .{
         path: "/m/1.flac", changed: 1.5, title: "t", artist: "a", album: "b", album_artist: "c", genre: "g", composer: "k", year: .Some(1999), day: .Some(817), track: .Some(3), seconds: 61.25, bpm: .Some(120.5), heard: true
         format: .Some(.{ kind: "FLAC", rate: 96_000, bits: 24 }), key: .Some(21)
     }
 }
-fn bare() -> player.album.Song { .{ path: "/away/é/2.mp3", changed: 2.0, title: "é", album: "Box", kbps: .Some(0) } }
-fn index() -> Index {
+pub fn bare() -> player.album.Song { .{ path: "/away/é/2.mp3", changed: 2.0, title: "é", album: "Box", kbps: .Some(0) } }
+pub fn index() -> Index {
     let x = Index { folders: ["/m"], is_whole: true }
     for s in [full(), bare()] { x.songs.insert(s.path.clone(), s.clone()) }
     x.looks.insert("/m\nb", .{ hue: .Some(0.5), light: 0.25, things: .Some(["hat", "people"]), small: .Some([1, 2, 3]) })
@@ -22,20 +22,20 @@ fn index() -> Index {
     x
 }
 /// Without one field of the file.
-fn without(field: str) -> str {
+pub fn without(field: str) -> str {
     let at = NOW_FILE.find("\"$field\":") catch { NotFound => return "" }
     let end = NOW_FILE.find_from(",\"", at) catch { NotFound => return "" }
     // a list's own strings: up to the next name
     while !is_name(NOW_FILE, end + 1) { end = NOW_FILE.find_from(",\"", end + 1) catch { NotFound => return "" } }
     "${NOW_FILE[..at]}${NOW_FILE[end + 1..]}"
 }
-fn is_name(s: str, at: u64) -> bool {
+priv fn is_name(s: str, at: u64) -> bool {
     let end = s.find_from("\"", at + 1) catch { NotFound => return false }
     s.byte(end + 1) == ':'
 }
-fn put(name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write("/lib/$name", std.bytes.of_str(text))? }
-fn saved_text(name: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/lib/$name") ?? "-" }
-fn names() -> Vec<str> needs { std.sys.Fs } {
+pub fn put(name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write("/lib/$name", std.bytes.of_str(text))? }
+priv fn saved_text(name: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/lib/$name") ?? "-" }
+pub fn names() -> Vec<str> needs { std.sys.Fs } {
     let all = [e.name.clone() for e in std.sys.Fs.list("/lib") ?? []]
     all.sort()
     all
@@ -126,7 +126,7 @@ test "the file of 1.2.6, with an object for each song" {
     }
 }
 
-fn opens(text: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn opens(text: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     put("library.json", text)?
     let (_, x, _) = File.open("/lib")
     x.songs.len() == 2
@@ -164,7 +164,7 @@ test "a number JSON doesn't have can't spoil the file" {
     }
 }
 
-fn joined(a: [u8], b: [u8], c: [u8]) -> Vec<u8> {
+pub fn joined(a: [u8], b: [u8], c: [u8]) -> Vec<u8> {
     let all = a.to_vec()
     for x in b { all.push(x) }
     for x in c { all.push(x) }

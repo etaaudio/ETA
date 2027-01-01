@@ -122,7 +122,7 @@ priv fn crc16_table() -> [u16; 256] {
     t
 }
 
-const CRC16: [u16; 256] = crc16_table()
+priv const CRC16: [u16; 256] = crc16_table()
 
 @overflow(wrap)
 priv fn crc16(p: [u8]) -> u16 {
@@ -133,9 +133,9 @@ priv fn crc16(p: [u8]) -> u16 {
 
 // ---- frame headers ----
 
-const RATES: [u32; 12] = [0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000]
+pub const RATES: [u32; 12] = [0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000]
 /// 3 is reserved.
-const DEPTHS: [u32; 8] = [0, 8, 12, 0, 16, 20, 24, 32]
+priv const DEPTHS: [u32; 8] = [0, 8, 12, 0, 16, 20, 24, 32]
 
 /// The frame header at `at`, if there is one that fits this stream.
 @overflow(wrap)
@@ -268,7 +268,7 @@ priv fn predict(mut s: [i64], c: [i64], shift: i64) {
 }
 
 /// The predictors without coefficients in the file, the oldest sample first.
-const FIXED: [[i64; 4]; 5] = [[0, 0, 0, 0], [1, 0, 0, 0], [-1, 2, 0, 0], [1, -3, 3, 0], [-1, 4, -6, 4]]
+priv const FIXED: [[i64; 4]; 5] = [[0, 0, 0, 0], [1, 0, 0, 0], [-1, 2, 0, 0], [1, -3, 3, 0], [-1, 4, -6, 4]]
 
 /// One channel's samples. False: damaged.
 @overflow(wrap)

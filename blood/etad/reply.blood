@@ -4,7 +4,7 @@ namespace etad
 /// `group` takes up to 8 names of 64 bytes.
 pub const COMMAND_MAX: u64 = 639
 
-const NOTHING_PLAYS: str = "nothing is playing (eta play <files>)"
+priv const NOTHING_PLAYS: str = "nothing is playing (eta play <files>)"
 
 priv fn after(cmd: str, what: str) -> Option<str> { if cmd.starts_with(what) { .Some(cmd[what.len()..].clone()) } else { .None } }
 

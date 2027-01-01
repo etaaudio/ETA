@@ -2,9 +2,9 @@
 namespace send.session
 
 /// No receiver answers for this long: the next interface.
-const IF_LOST: u64 = 6000 * MS
+priv const IF_LOST: u64 = 6000 * MS
 /// On Wi-Fi, between looks for the receiver on the cable.
-const IF_ASK: u64 = 10_000 * MS
+priv const IF_ASK: u64 = 10_000 * MS
 
 /// From here on everything goes over this one; the receivers are looked for anew.
 priv fn Sender.use_interface(mut s: Sender, name: str, now: u64) -> bool needs { World, Board } {

@@ -10,7 +10,7 @@ pub fn Window.album(w: Window) -> Option<u64> { if w.opened.is_some() { w.opened
 pub fn Window.here(w: Window) -> u64 { if w.front() is .Some(a) && w.found.find_index({ x => x == a }) is .Some(i) { i } else { 0 } }
 
 /// Searches and sorts anew. The album you went to stays in the middle; if it isn't found, the first one is, and back to it afterwards.
-fn Window.arrange(mut w: Window) {
+pub fn Window.arrange(mut w: Window) {
     w.found = w.shelf.find(w.query, w.order)
     w.parts = w.shelf.parts(w.found, w.order)
     w.narrow()
@@ -18,23 +18,23 @@ fn Window.arrange(mut w: Window) {
     w.went()
 }
 /// What shows of the row. A choice with nothing in it is over, but not by a search that finds nothing: that may be half typed.
-fn Window.narrow(mut w: Window) {
+pub fn Window.narrow(mut w: Window) {
     let some = [a for a in w.found if w.chosen.contains(a)]
     if !w.found.is_empty() && some.is_empty() { w.chosen = Set.new() }
     w.shown = if w.chosen.is_empty() { w.found.clone() } else { some }
 }
 /// The hue you are on goes to the end of the trail: the bubble's drop has the last one that isn't what it lies on.
-fn Window.went(mut w: Window) {
+pub fn Window.went(mut w: Window) {
     let .Some(h) = w.under() else { return }
     if w.trail.len() > 0 && w.trail[w.trail.len() - 1] == h { return }
     w.trail.retain({ x => !near(x, h) })
     w.trail.push(h)
 }
 /// 40 degrees: red and orange are near, red and yellow aren't.
-fn near(a: f64, b: f64) -> bool { let d = (a - b).abs(); std.f64.min(d, 1.0 - d) < 0.11 }
-fn Window.under(w: Window) -> Option<f64> { if w.front() is .Some(a) { hue_of(bar_ink(w.order, w.shelf.albums[a])) } else { .None } }
+pub fn near(a: f64, b: f64) -> bool { let d = (a - b).abs(); std.f64.min(d, 1.0 - d) < 0.11 }
+pub fn Window.under(w: Window) -> Option<f64> { if w.front() is .Some(a) { hue_of(bar_ink(w.order, w.shelf.albums[a])) } else { .None } }
 /// None for grey.
-fn hue_of(c: Ink) -> Option<f64> {
+priv fn hue_of(c: Ink) -> Option<f64> {
     let most = std.f32.max(c.r, std.f32.max(c.g, c.b))
     let d = most - std.f32.min(c.r, std.f32.min(c.g, c.b))
     if d <= 0.05 { return .None }
@@ -43,7 +43,7 @@ fn hue_of(c: Ink) -> Option<f64> {
 }
 
 /// Glides to this place, or is there at once.
-fn Window.go(mut w: Window, place: f64, glides: bool) {
+pub fn Window.go(mut w: Window, place: f64, glides: bool) {
     let to = std.f64.clamp(place, 0.0, w.shown.len().saturating_sub(1).to_f64())
     let was = w.middle()
     if glides && !w.still { w.flow.to = to } else { w.flow.jump(to) }
@@ -51,12 +51,12 @@ fn Window.go(mut w: Window, place: f64, glides: bool) {
     if next < w.shown.len() { w.picked = .Some(w.shown[next]) }
     if w.middle() != was { w.moved_on() }
 }
-fn Window.moved_on(mut w: Window) {
+pub fn Window.moved_on(mut w: Window) {
     w.pick = .None
     w.went()
 }
 /// To this place of the whole row, or the nearest that shows.
-fn Window.jump(mut w: Window, i: u64) {
+pub fn Window.jump(mut w: Window, i: u64) {
     let best: Option<u64> = .None
     for k in 0..w.found.len() {
         if !w.chosen.is_empty() && !w.chosen.contains(w.found[k]) { continue }
@@ -67,12 +67,12 @@ fn Window.jump(mut w: Window, i: u64) {
 
 priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
 
-fn Window.open(mut w: Window, a: u64) {
+pub fn Window.open(mut w: Window, a: u64) {
     w.opened = .Some(a)
     w.pick = .None
     w.fit_songs()
 }
-fn Window.close(mut w: Window) {
+pub fn Window.close(mut w: Window) {
     if w.opened is .Some(a) {
         w.picked = .Some(a)
         if w.shown.find_index({ x => x == a }) is .Some(i) { w.flow.jump(i.to_f64()) }
@@ -81,7 +81,7 @@ fn Window.close(mut w: Window) {
     w.pick = .None
 }
 
-fn Window.play_from(mut w: Window, a: u64, i: u64) {
+pub fn Window.play_from(mut w: Window, a: u64, i: u64) {
     let songs = [s.path.clone() for s in w.shelf.albums[a].songs]
     if i < songs.len() { w.player.play_songs(songs, i, true) }
 }
@@ -92,9 +92,9 @@ priv fn Window.wait(mut w: Window, ms: i64, mut cmds: ui.Cmds<Msg>) {
 }
 
 /// A place on the bar, 0 to 1, as one of the row's: 2.5 is between the third and the fourth album.
-fn Window.place(w: Window, x: f64) -> f64 { std.f64.clamp(x * w.found.len().to_f64() - 0.5, 0.0, w.found.len().saturating_sub(1).to_f64()) }
-fn Window.on_bar(w: Window, i: u64) -> f64 { (i.to_f64() + 0.5) / std.num.max(w.found.len(), 1).to_f64() }
-fn Window.follow(mut w: Window, x: f64) { let to = w.place(x); if w.chosen.is_empty() { w.go(to, false) } else { w.jump(std.f64.round(to).to_u64()) } }
+pub fn Window.place(w: Window, x: f64) -> f64 { std.f64.clamp(x * w.found.len().to_f64() - 0.5, 0.0, w.found.len().saturating_sub(1).to_f64()) }
+pub fn Window.on_bar(w: Window, i: u64) -> f64 { (i.to_f64() + 0.5) / std.num.max(w.found.len(), 1).to_f64() }
+pub fn Window.follow(mut w: Window, x: f64) { let to = w.place(x); if w.chosen.is_empty() { w.go(to, false) } else { w.jump(std.f64.round(to).to_u64()) } }
 
 /// The chosen stretch of the bar, or the section you are in, or only where you are: from and to, 0 to 1.
 pub fn Window.bubble(w: Window) -> (f64, f64) {
@@ -119,7 +119,7 @@ pub fn Window.chosen_ends(w: Window) -> Option<(f64, f64)> {
 pub const END: f32 = 12.0
 
 /// Drag the bubble, and the covers follow. A click goes there; a drag beside it chooses a stretch, or undoes that.
-fn Window.bar_drag(mut w: Window, e: ui.DragEvent) {
+pub fn Window.bar_drag(mut w: Window, e: ui.DragEvent) {
     let room = std.f32.max(e.rect.w - 2.0 * END, 1.0)
     let x = std.f64.clamp(((e.x - e.rect.x - END) / room).to_f64(), 0.0, 1.0)
     let began = std.f64.clamp(((e.start_x - e.rect.x - END) / room).to_f64(), 0.0, 1.0)
@@ -154,7 +154,7 @@ fn Window.bar_drag(mut w: Window, e: ui.DragEvent) {
     }
 }
 
-fn browse(mut w: Window, move msg: Browse, mut cmds: ui.Cmds<Msg>) {
+priv fn browse(mut w: Window, move msg: Browse, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Cover(i) => if i < w.shown.len() {
             w.again = .Some(w.shown[i])
@@ -216,7 +216,7 @@ pub const SONG: f32 = 42.0
 pub const LINE: f32 = 24.0
 
 /// Above the songs of an open album is its head, below them a line that sums them up. Then room for the player.
-fn Window.fit_songs(mut w: Window) {
+pub fn Window.fit_songs(mut w: Window) {
     let large = w.opened.is_some()
     let of: Option<(u64, bool)> = if w.album() is .Some(a) { .Some((a, large)) } else { .None }
     let n = if w.album() is .Some(a) { w.shelf.albums[a].songs.len() } else { 0 }
@@ -234,7 +234,7 @@ fn Window.fit_songs(mut w: Window) {
         w.songs_of = of
     }
 }
-fn Window.pick_into_view(mut w: Window, i: u64) {
+pub fn Window.pick_into_view(mut w: Window, i: u64) {
     w.pick = .Some(i)
     w.fit_songs()
     let row = if w.opened.is_some() { i + 1 } else { i }

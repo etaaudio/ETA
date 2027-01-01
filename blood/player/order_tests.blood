@@ -2,12 +2,12 @@
 namespace player.order
 
 /// An album in a folder of its own, with songs that differ in genre, format or key.
-struct On {
-    id: str
-    songs: Vec<player.album.Song>
-    look: Option<player.album.Look> = .None
+pub struct On {
+    pub id: str
+    pub songs: Vec<player.album.Song>
+    pub look: Option<player.album.Look> = .None
 }
-fn made(all: [On]) -> Vec<player.album.Album> {
+pub fn made(all: [On]) -> Vec<player.album.Album> {
     let songs: Vec<player.album.Song> = []
     let looks: Map<str, player.album.Look> = Map.new()
     for o in all {
@@ -21,12 +21,12 @@ fn made(all: [On]) -> Vec<player.album.Album> {
     player.album.gather(player.album.Songs.of(move songs), looks)
 }
 /// The folders in this order.
-fn row(o: library.order.Order, albums: [player.album.Album]) -> str { std.text.join([albums[i].id[1..].trim() for i in sort(o, albums)], "") }
-fn shelves(o: library.order.Order, albums: [player.album.Album]) -> str { std.text.join([shelf(o, albums[i]) for i in sort(o, albums)], "/") }
-fn bar(o: library.order.Order, albums: [player.album.Album]) -> Strip { Strip.of(albums, sort(o, albums), o) }
+pub fn row(o: library.order.Order, albums: [player.album.Album]) -> str { std.text.join([albums[i].id[1..].trim() for i in sort(o, albums)], "") }
+pub fn shelves(o: library.order.Order, albums: [player.album.Album]) -> str { std.text.join([shelf(o, albums[i]) for i in sort(o, albums)], "/") }
+pub fn bar(o: library.order.Order, albums: [player.album.Album]) -> Strip { Strip.of(albums, sort(o, albums), o) }
 
-fn pcm(kind: str, rate: u32, bits: u32) -> Option<library.sound.Sound> { .Some(.{ kind: kind.clone(), rate: rate, bits: bits }) }
-fn keyed(id: str, bpm: Option<f64>, keys: [i64]) -> On { On { id: id.clone(), songs: [player.album.Song { path: "", bpm: bpm, key: .Some(k) } for k in keys] } }
+pub fn pcm(kind: str, rate: u32, bits: u32) -> Option<library.sound.Sound> { .Some(.{ kind: kind.clone(), rate: rate, bits: bits }) }
+pub fn keyed(id: str, bpm: Option<f64>, keys: [i64]) -> On { On { id: id.clone(), songs: [player.album.Song { path: "", bpm: bpm, key: .Some(k) } for k in keys] } }
 
 test "by format: DSD, then the sample rate, then the type, and the bits last" {
     assert row(.Format, made([
@@ -54,11 +54,11 @@ test "by tempo and by key" {
     assert bar(.Key, k).names.is_empty() && bar(.Tempo, k).names.is_empty() && bar(.Colour, k).shelves.is_empty()
 }
 
-fn tagged(id: str, genres: [str]) -> On { On { id: id.clone(), songs: [.{ path: "", artist: id.clone(), genre: g.clone() } for g in genres] } }
+pub fn tagged(id: str, genres: [str]) -> On { On { id: id.clone(), songs: [.{ path: "", artist: id.clone(), genre: g.clone() } for g in genres] } }
 
-fn coloured(id: str, genre: str, hue: Option<f64>) -> On { On { id: id.clone(), songs: [.{ path: "", artist: id.clone(), genre: genre.clone() }], look: .Some(.{ hue: hue, light: 0.0 }) } }
+pub fn coloured(id: str, genre: str, hue: Option<f64>) -> On { On { id: id.clone(), songs: [.{ path: "", artist: id.clone(), genre: genre.clone() }], look: .Some(.{ hue: hue, light: 0.0 }) } }
 
-fn both(id: str, genre: str, rate: u32) -> On { On { id: id.clone(), songs: [.{ path: "", genre: genre.clone(), format: if rate > 0 { pcm("FLAC", rate, 16) } else { .None } }] } }
+pub fn both(id: str, genre: str, rate: u32) -> On { On { id: id.clone(), songs: [.{ path: "", genre: genre.clone(), format: if rate > 0 { pcm("FLAC", rate, 16) } else { .None } }] } }
 
 test "by genre, however it is spelled" {
     let g = made([tagged("a", [""]), tagged("b", ["Rock"]), tagged("c", ["hip hop"]), tagged("d", ["House"]), tagged("e", ["Hip-Hop", "Rock", "HipHop"]), tagged("f", ["; Jazz; Fusion"]), tagged("g", ["Électro"]), tagged("h", ["演歌"])])
@@ -72,9 +72,9 @@ test "by genre, however it is spelled" {
     assert row(.Both, mix) == "ecfdba" && shelf(.Both, mix[4]) == "Jazz · 192 kHz" && bar(.Both, mix).shelves == [(0, 3), (3, 5), (5, 6)] && bar(.Both, mix).names == ["Jazz", "Rock", "No genre"]
 }
 
-fn out(id: str, artist: str, date: i64) -> On { On { id: id.clone(), songs: [if date > 0 { .{ path: "", artist: artist.clone(), year: .Some(date / 10_000), day: .Some(date % 10_000) } } else { .{ path: "", artist: artist.clone() } }] } }
+pub fn out(id: str, artist: str, date: i64) -> On { On { id: id.clone(), songs: [if date > 0 { .{ path: "", artist: artist.clone(), year: .Some(date / 10_000), day: .Some(date % 10_000) } } else { .{ path: "", artist: artist.clone() } }] } }
 
-fn shown(s: Strip, length: f64, here: u64) -> str { std.text.join([s.names[l.0].clone() for l in s.labels(Vec.filled(s.names.len(), 40.0f64), length, here)], "/") }
+pub fn shown(s: Strip, length: f64, here: u64) -> str { std.text.join([s.names[l.0].clone() for l in s.labels(Vec.filled(s.names.len(), 40.0f64), length, here)], "/") }
 
 test "by artist and by release, and the names below the bar" {
     let shop = made([
@@ -87,7 +87,7 @@ test "by artist and by release, and the names below the bar" {
     assert shown(line, 700.0, 0) == "1960s/1990s/No date" && shown(line, 100.0, 0) == "1960s/1990s" && shown(line, 100.0, 6) == "1960s/No date"
 }
 
-fn hued(id: str, hue: Option<f64>, light: f64) -> On { On { id: id.clone(), songs: [.{ path: "" }], look: .Some(.{ hue: hue, light: light }) } }
+priv fn hued(id: str, hue: Option<f64>, light: f64) -> On { On { id: id.clone(), songs: [.{ path: "" }], look: .Some(.{ hue: hue, light: light }) } }
 
 test "by colour, each hue as long as it has albums" {
     let c = made([hued("a", .None, 0.5), On { id: "b", songs: [.{ path: "" }] }, hued("c", .Some(0.6), 0.5), hued("d", .Some(0.99), 0.0), hued("e", .Some(0.3), 0.5), hued("f", .None, 0.95)])

@@ -1,15 +1,15 @@
 /// As list_tests.blood: the numbers of Mix, of made-up logs and libraries.
 namespace oracle.player
 
-extern service Numbers {
+pub extern service Numbers {
     fn of(now: f64, week_begins: i32, mut out: [u8]) -> i32 = "c_insights"
 }
 
-const WHO: [str; 12] = [
+priv const WHO: [str; 12] = [
     "Bright Cartography", "bright  CARTOGRAPHY", "Copper Fable", "Copper Fable feat. Odalys", "Salt, Pine & Sons", "Marl", "Fen", "Marl; Fen", "Various Artists", "", "Рыжий Ёж", "Copper Fable FT. Marl & Fen"
 ]
-const WHAT: [str; 9] = ["Lattice", "Lattice (feat. Odalys)", "Lattice [ft. Marl and Fen] (Live)", "Defeat. The Loft", "Ember featuring Salt, Pine & Sons", "(Feat. Fen/Marl)", "Oak (feat. Ember & Fen)", "Oak feat. Marl , Copper Fable", "Лес"]
-const KINDS: [str; 11] = ["Jazz", "Hip-Hop", "hip hop", "HipHop", "", " ; Fusion", "Rock; Pop", "Folk", "Ambient", "Рок-н-ролл", "???"]
+priv const WHAT: [str; 9] = ["Lattice", "Lattice (feat. Odalys)", "Lattice [ft. Marl and Fen] (Live)", "Defeat. The Loft", "Ember featuring Salt, Pine & Sons", "(Feat. Fen/Marl)", "Oak (feat. Ember & Fen)", "Oak feat. Marl , Copper Fable", "Лес"]
+pub const KINDS: [str; 11] = ["Jazz", "Hip-Hop", "hip hop", "HipHop", "", " ; Fusion", "Rock; Pop", "Folk", "Ambient", "Рок-н-ролл", "???"]
 
 priv fn numbers(i: player.insights.Insights) -> str {
     let s = "row ${i.streak} ${i.longest} gauge ${if i.gauge() is .Some(g) { g.to_i64() } else { -1 }}\n"

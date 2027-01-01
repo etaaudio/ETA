@@ -3,11 +3,11 @@
 /// the decoders the main loop is done with, so a cycle never waits for that.
 namespace send.player
 
-const TRACKS: u64 = 200
+priv const TRACKS: u64 = 200
 /// Room for decoders that wait for the loader, which frees them every 10 ms: each command can bring three.
-const TRASH: u64 = 512
+priv const TRASH: u64 = 512
 /// Of a frame: the way from a position to seconds and back must not end one short.
-const BIT: f64 = 0.25
+priv const BIT: f64 = 0.25
 
 /// Whose files they are: the client of the status socket. eta-send runs as root.
 @derive(Copy)

@@ -3,9 +3,9 @@ namespace etad
 
 /// A control packet that is whole.
 pub struct Mail {
-    kind: u8
-    epoch: u16
-    t: eta.proto.Tlvs
+    pub kind: u8
+    pub epoch: u16
+    pub t: eta.proto.Tlvs
 }
 
 priv fn read_mail(b: [u8]) -> Mail fails { eta.proto.Bad } {
@@ -32,7 +32,7 @@ pub fn Mail.is_caps(m: Mail, b: [u8]) -> bool {
 }
 
 /// Formats a receiver can list.
-const CAPS_MAX: u64 = 64
+pub const CAPS_MAX: u64 = 64
 
 /// `.None`: the list is broken, or longer than any receiver's.
 pub fn formats_of(b: [u8]) -> Option<Vec<eta.format.Cap>> {
@@ -81,7 +81,7 @@ pub fn Control.probe_failed(mut c: Control, w: Board, i: u64, now: u64) needs { 
     if !c.open(w, i, now) { c.go(w, i, .Ready) }
 }
 
-const NEEDS_500: str = "needs the 500 us cycle (older than revision 1.6)"
+pub const NEEDS_500: str = "needs the 500 us cycle (older than revision 1.6)"
 
 /// OPEN, in the group's format once another member has it, else in the device's. False: not possible.
 pub fn Control.open(mut c: Control, w: Board, i: u64, now: u64) -> bool needs { Mac } {

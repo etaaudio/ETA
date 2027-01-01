@@ -81,7 +81,7 @@ pub fn initial(filed: str) -> str {
 }
 
 /// Of twelve parts of the wheel.
-const HUES: [str; 12] = ["Red", "Orange", "Yellow", "Green", "Green", "Green", "Cyan", "Blue", "Blue", "Purple", "Pink", "Pink"]
+priv const HUES: [str; 12] = ["Red", "Orange", "Yellow", "Green", "Green", "Green", "Cyan", "Blue", "Blue", "Purple", "Pink", "Pink"]
 
 /// "Red" to "Pink", "White", "Grey" or "Black". `hue`: 0 to 1, below 0 without colour.
 pub fn colour(hue: f64, light: f64) -> str {
@@ -113,8 +113,8 @@ pub struct Label {
 }
 
 /// Between two names, and what one is cut down to at most.
-const GAP: f64 = 14.0
-const LEAST: f64 = 60.0
+pub const GAP: f64 = 14.0
+pub const LEAST: f64 = 60.0
 
 /// Each name from where its section starts, or a little on if another reaches in there. The longest sections come first, and none overlaps another.
 /// One with too little room is cut short, if enough of it is left to read. `here`, the section you are in, always shows, and whole: what is in its way

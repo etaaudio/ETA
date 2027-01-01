@@ -86,7 +86,7 @@ priv fn plain_name(n: str) -> bool {
     !n.is_empty() && n.len() < 16 && std.bytes.of_str(n).all { b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') }
 }
 
-const AUTO: str = "auto (wired first, then Wi-Fi)"
+priv const AUTO: str = "auto (wired first, then Wi-Fi)"
 
 /// The state as it was last time. Each file says one thing; a broken one is as good as none.
 pub fn start(w: Board, s: Start, now: u64) -> Control needs { Mac } {
@@ -158,7 +158,7 @@ pub fn Control.stop(mut c: Control, w: Board, now: u64) needs { Mac } {
 
 // ---- what the receiver could do last time ----
 
-const CAPS_AT: u64 = 132
+priv const CAPS_AT: u64 = 132
 
 pub fn Control.save_caps(c: Control) needs { World } {
     let b: Vec<u8> = Vec.filled(CAPS_AT, 0)
@@ -330,7 +330,7 @@ pub fn Control.choose_group(mut c: Control, w: Board, list: str, now: u64) -> Op
 
 priv fn Control.connected(c: Control) -> bool { c.m[0].paired && c.m[0].on.is_some() }
 
-const NONE_CONNECTED: str = "no receiver connected"
+priv const NONE_CONNECTED: str = "no receiver connected"
 
 /// Why the receiver can't be updated or switched now.
 priv fn Control.not_alone(c: Control) -> Option<str> {
@@ -442,7 +442,7 @@ pub fn Control.rx_pair(c: Control, hex: str) -> Option<str> needs { Mac } {
 
 // ---- settings ----
 
-const NOT_SAVED: str = "could not save the setting"
+priv const NOT_SAVED: str = "could not save the setting"
 
 priv fn saved(name: str, v: str, failed: str) -> Option<str> needs { World } { if World.save(name, std.bytes.of_str(v)) { .None } else { .Some(failed.clone()) } }
 

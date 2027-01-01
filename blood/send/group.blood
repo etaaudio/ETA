@@ -1,7 +1,7 @@
 /// The group [SPEC 11.4]: one source, one cycle and one clock for all its members, and the streams that begin and end with them.
 namespace send.session
 
-const TARGET_US: u32 = 50_000
+priv const TARGET_US: u32 = 50_000
 
 /// The clock follows the first member in the user's order that streams.
 priv fn Sender.pick_leader(s: Sender) -> Option<u64> {

@@ -7,8 +7,8 @@ PAUSED on 31 December at the user's wish. No planted mistake is left, no program
 WHERE XPC IS
 - service.blood: the types and the service `Xpc`, both ends: ask, call/heard/hang_up; listen/next/caller/is_member/answer/refuse; text/number/real/flag/file/memory/item/free. Nearly settled; not yet told to `etad` or the driver's machine.
 - mac.blood: the real one, all Blood, no C and no Objective-C: a block is laid out by hand (`Block`) and its function is a `@c_fn`; what XPC says goes through a pipe. It passed `blood check` on Linux and has NEVER RUN, neither on a Mac nor against a made-up libxpc. To be proved first: that XPC's own threads may call a `@c_fn`, and that the finalizer closes the pipe only after the last event.
-- pretend.blood: another side made up by a test. It does NOT pass `blood check`: `Vec.remove` fails with std.NotFound, so line 85 needs `catch { std.NotFound {} => fail Unheard { why: "nobody is left" } }` and line 129 `(try s.answers.remove(0)).ok()`. There may be more behind these two.
-- etad/xpc is in my copy's workspace.blood: take it out if the workspace has to pass before that is mended.
+- pretend.blood: another side made up by a test. `Vec.remove` now handles `std.NotFound`. `blood check` passes on Blood 0.0.30, and `etad/xpc` is in the workspace.
+- mac.blood looks up Apple's stack-block class with `dlsym`: Blood 0.0.30 emits a trap stub if a library names that symbol.
 
 WHAT COMES NEXT
 1. mend pretend.blood, then tell the lead the public functions of etad.xpc

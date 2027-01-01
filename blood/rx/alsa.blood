@@ -68,15 +68,15 @@ pub shareable extern service Alsa {
     fn ctl_pcm_info(ctl: u64, p: u64) -> i32 = "snd_ctl_pcm_info"
 }
 
-const PLAYBACK: i32 = 0
-const NONBLOCK: i32 = 1
-const MMAP_INTERLEAVED: i32 = 0
-const DISCONNECTED: i32 = 8
-const TSTAMP_ENABLE: i32 = 1
-const TSTAMP_MONOTONIC: i32 = 1
+priv const PLAYBACK: i32 = 0
+pub const NONBLOCK: i32 = 1
+priv const MMAP_INTERLEAVED: i32 = 0
+priv const DISCONNECTED: i32 = 8
+priv const TSTAMP_ENABLE: i32 = 1
+priv const TSTAMP_MONOTONIC: i32 = 1
 
 /// A position older than this isn't of now.
-const STAMP_OLD_NS: u64 = 20 * MS
+priv const STAMP_OLD_NS: u64 = 20 * MS
 
 /// ALSA's number for it.
 priv fn number_of(f: eta.proto.Format) -> i32 { match f { .S16 => 2, .S24Packed => 32, .S24 => 6, .S32 => 10, .DsdBe => 52, .DsdLe => 50 } }

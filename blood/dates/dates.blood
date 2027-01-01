@@ -103,9 +103,9 @@ pub struct Dates {
 /// About a second for each album at MusicBrainz, and some for the way.
 pub const PACE: f64 = 1.2
 /// Discogs' terms: hours older than its own isn't shown.
-const FRESH: f64 = 18_000.0
+pub const FRESH: f64 = 18_000.0
 /// The player may be closed at any time.
-const STORE_EVERY: f64 = 30.0
+priv const STORE_EVERY: f64 = 30.0
 
 /// `file`: where the finds are kept.
 pub fn Dates.new(file: str) -> Dates needs { std.sys.Fs, std.sys.Clock } {
@@ -263,7 +263,7 @@ priv fn Dates.next(mut d: Dates) needs { Engine, std.sys.Fs, std.sys.Clock } {
     }
 }
 
-const STOPPED: str = "ETA Meta stopped. There was a problem."
+priv const STOPPED: str = "ETA Meta stopped. There was a problem."
 
 /// `wrong`: why it ends early.
 priv fn Dates.over(mut d: Dates, j: Job, wrong: str) needs { Engine, std.sys.Fs, std.sys.Clock } {

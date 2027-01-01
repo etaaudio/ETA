@@ -1,7 +1,7 @@
 /// 2.8.1's Windows player, whose rules for the Mix list are the Mac's, and the Blood code side by side.
 namespace oracle.player
 
-extern service List {
+pub extern service List {
     fn new(dice: i32) -> () = "c_list_new"
     fn plays(id: u32) -> () = "c_list_plays"
     fn choose(songs: [u32], from: u32, album: u32) -> i32 = "c_list_choose"
@@ -13,7 +13,7 @@ extern service List {
     fn state(mut out: [u8]) -> i32 = "c_list_state"
 }
 
-fn said(n: i32, b: [u8]) -> str {
+pub fn said(n: i32, b: [u8]) -> str {
     assert n >= 0
     std.text.from_utf8_lossy(b[..n.to_u64()])
 }
@@ -25,15 +25,15 @@ priv fn place(at: Option<u64>) -> i32 { if at is .Some(i) { i.to_i32() } else { 
 priv fn bit(b: bool) -> u8 { if b { 1 } else { 0 } }
 priv fn index_of(m: player.Mood) -> u64 { player.MOODS.find_index({ x => x == m }) ?? 0 }
 
-const WHYS: [player.Why; 3] = [.Genre, .Tempo, .Mood]
-fn why_bits(why: [player.Why]) -> u32 {
+priv const WHYS: [player.Why; 3] = [.Genre, .Tempo, .Mood]
+priv fn why_bits(why: [player.Why]) -> u32 {
     let bits: u32 = 0
     for k in 0..WHYS.len() { if why.any({ w => w == WHYS[k] }) { bits |= 1 << k.to_u32() } }
     bits
 }
 
 /// As C wants a text.
-fn zero_ended(s: str) -> Vec<u8> {
+pub fn zero_ended(s: str) -> Vec<u8> {
     let z = std.bytes.of_str(s)
     z.push(0)
     z

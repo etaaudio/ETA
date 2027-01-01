@@ -51,9 +51,9 @@ pub service Etad {
 }
 
 @derive(std.Json)
-struct Reply {
-    ok: bool = false
-    error: Option<str>
+pub struct Reply {
+    pub ok: bool = false
+    pub error: Option<str>
 }
 
 // ---- what takes a while ----
@@ -256,7 +256,7 @@ pub fn ReceiverUpdate.row(u: ReceiverUpdate) -> Option<Row> {
     .Some(.{ title, note: if u.started && state == "done" { UP_TO_DATE } else { "Installed" }, button: check })
 }
 
-const UP_TO_DATE: str = "Up to date"
+priv const UP_TO_DATE: str = "Up to date"
 
 /// What the row shows under the receiver's name: the version only once the button was pressed.
 pub fn Row.lines(r: Row) -> Vec<str> {

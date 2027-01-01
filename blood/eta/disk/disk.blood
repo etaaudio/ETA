@@ -2,7 +2,7 @@
 namespace eta.disk
 
 /// More than any settings file or saved state has.
-const FILE_MAX: u64 = 1 << 20
+pub const FILE_MAX: u64 = 1 << 20
 
 /// Sets `keys` from the file, and says what in it doesn't count; [[eta.conf.read]]. Without the file they stay as they are.
 pub fn settings(path: str, mut keys: [eta.conf.Key]) -> Vec<eta.conf.Note> needs { std.sys.Fs } fails { std.sys.IoError } {

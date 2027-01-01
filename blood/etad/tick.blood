@@ -2,15 +2,15 @@
 namespace etad
 
 /// Only digital silence for this long: the receiver is given back [SPEC 11].
-const SILENCE_RELEASE: u64 = 5 * SECOND
+pub const SILENCE_RELEASE: u64 = 5 * SECOND
 /// Sound after this much silence is new, so it takes a receiver over again.
-const QUIET_ANEW: u64 = 2 * SECOND
+pub const QUIET_ANEW: u64 = 2 * SECOND
 /// A receiver that plays is taken only for this much sound: not for a notification.
-const TAKEOVER_SOUND: u64 = 1500 * MS
+pub const TAKEOVER_SOUND: u64 = 1500 * MS
 /// IO stopped: time for the unsent end of the music and its fade before CLOSE.
-const GROUP_FADE: u64 = 100 * MS
+priv const GROUP_FADE: u64 = 100 * MS
 /// The group's start waits this long for every member's OPEN_OK [SPEC 11.4].
-const GROUP_WAIT: u64 = 300 * MS
+pub const GROUP_WAIT: u64 = 300 * MS
 
 /// The driver's IO runs only while its heartbeat moves: a host killed in the middle leaves IO_RUNNING set for ever, and a stream opened on it would
 /// never get a timeline.

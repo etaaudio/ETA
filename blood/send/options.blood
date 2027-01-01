@@ -32,7 +32,7 @@ priv struct Known {
 }
 
 /// The last three are Windows': known here too, so that they make other names ambiguous as they always did, and then refused.
-const KNOWN: [Known; 17] = [
+pub const KNOWN: [Known; 17] = [
     .{ name: "iface", value: true }, .{ name: "format", value: true }, .{ name: "rate", value: true }
     .{ name: "max-packet", value: true }, .{ name: "cycle", value: true }, .{ name: "seconds", value: true }
     .{ name: "testsignal", value: true }, .{ name: "file", value: true }, .{ name: "udp", value: false }

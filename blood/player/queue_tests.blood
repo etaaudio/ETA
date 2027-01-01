@@ -980,9 +980,9 @@ test "three songs go on for ever, none twice in a row" {
 }
 
 @derive(Show)
-struct Broken {
-    seed: u64
-    what: str
+pub struct Broken {
+    pub seed: u64
+    pub what: str
 }
 
 /// Random clicks while songs end and answers are slow. Whatever happens: no song is cut off unless somebody asked for another one, what plays is

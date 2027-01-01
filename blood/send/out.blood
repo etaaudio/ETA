@@ -30,7 +30,7 @@ pub fn Sender.cycle_us(s: Sender) -> u32 {
 /// It takes 500 us only, and the group plays at another cycle: it waits for the next stream.
 pub fn Sender.sits_out(s: Sender, i: u64) -> bool { s.g[i].only_500 && s.cycle_us() != eta.proto.CYCLE_US }
 
-const NEEDS_500: str = "needs the 500 us cycle (older than revision 1.6)"
+pub const NEEDS_500: str = "needs the 500 us cycle (older than revision 1.6)"
 
 pub fn Sender.go(mut s: Sender, i: u64, to: St) needs { World } {
     let was = s.g[i].st
@@ -86,7 +86,7 @@ priv fn probe(mut b: [u8], epoch: u16, size: u32) fails { eta.proto.Bad } {
     }
 }
 
-const RETRY: u64 = 200 * MS
+priv const RETRY: u64 = 200 * MS
 
 pub fn Sender.send_probe(mut s: Sender, i: u64, now: u64) needs { World } {
     let made = try probe(mut s.cbuf, s.epoch, s.g[i].probe_size)

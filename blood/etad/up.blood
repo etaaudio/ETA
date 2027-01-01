@@ -3,8 +3,8 @@
 namespace etad.up
 
 /// Frames made at a time, and a frame's bytes: 24 bits in 3, two channels.
-const PIECE: u64 = 512
-const FRAME: u64 = 6
+pub const PIECE: u64 = 512
+pub const FRAME: u64 = 6
 
 /// The rate for a lossy song of this one: the highest multiple up to four times that the DAC takes, else its own.
 pub fn rate(rate: u32, caps: [eta.format.Cap]) -> u32 {

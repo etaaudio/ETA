@@ -4,21 +4,21 @@
 /// Until `etad` and `library` are here it plays made-up songs without a sound ([[app.Deck]]).
 namespace app.main
 
-struct Program {
-    w: app.Window
-    deck: app.Deck
+priv struct Program {
+    pub w: app.Window
+    pub deck: app.Deck
     /// Time goes by; not for a picture.
-    live: bool
+    pub live: bool
     /// Covers as they are, as long as `library` has none.
-    covers: Vec<app.Picture>
-    slab: str
-    frame: u64
+    pub covers: Vec<app.Picture>
+    pub slab: str
+    pub frame: u64
 }
 
-const W: f32 = 1240.0
-const H: f32 = 760.0
+pub const W: f32 = 1240.0
+pub const H: f32 = 760.0
 
-fn shell(p: Program, mut sh: ui.app.Shell<ui.app.Main, app.Msg>) {
+priv fn shell(p: Program, mut sh: ui.app.Shell<ui.app.Main, app.Msg>) {
     sh.window_with(ui.app.MAIN, "ETA Player", ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.Size { w: p.w.w, h: p.w.h }, min: .Some(ui.Size { w: 1218.0, h: 560.0 }), toolbar: .Unified {} }
         theme: if p.w.dark { .Dark } else { .Light }
@@ -29,11 +29,11 @@ fn shell(p: Program, mut sh: ui.app.Shell<ui.app.Main, app.Msg>) {
     if p.live { sh.every("tick", std.time.millis(1000), .Tick(0.0)) }
     if p.live && p.w.moves() { sh.every("glide", std.time.millis(8), .Browse(.Frame(0.0))) }
 }
-fn paint(_id: ui.app.Main, p: Program, mut v: ui.View<app.Msg>) { app.draw(p.w, mut v) }
-fn now() -> f64 needs { std.sys.Clock } { std.time.wall_ns().to_f64() / 1.0e9 }
+pub fn paint(_id: ui.app.Main, p: Program, mut v: ui.View<app.Msg>) { app.draw(p.w, mut v) }
+pub fn now() -> f64 needs { std.sys.Clock } { std.time.wall_ns().to_f64() / 1.0e9 }
 
 /// A made-up cover: two soft bands in the album's colour.
-fn picture(hue: Option<f64>, side: u64, seed: u64) -> Vec<u8> {
+pub fn picture(hue: Option<f64>, side: u64, seed: u64) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(side * side * 4)
     let (a, b) = if hue is .Some(h) { (app.hsb(h, 0.75, 0.85), app.hsb((h + 0.08) % 1.0, 0.6, 0.35)) } else { (app.grey(0.8), app.grey(0.25)) }
     for y in 0..side {
@@ -49,7 +49,7 @@ fn picture(hue: Option<f64>, side: u64, seed: u64) -> Vec<u8> {
     out
 }
 
-fn Program.new(words: [str], at: f64) -> Program {
+pub fn Program.new(words: [str], at: f64) -> Program {
     let shelf = if has(words, "empty") { app.Shelf.new([], []) } else { app.Shelf.new(app.made_up(60), ["/Music"]) }
     let p = player.Player.new({ _k => .None }, move std.rand.seeded(7))
     p.watched = true
@@ -61,9 +61,9 @@ fn Program.new(words: [str], at: f64) -> Program {
     Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0 }
 }
 
-fn stamp(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(t).to_i64() * 1_000_000_000 }) }
+pub fn stamp(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(t).to_i64() * 1_000_000_000 }) }
 /// Three months of made-up listening, as the log's file has it.
-fn made_up_log(shelf: app.Shelf, at: f64) -> str {
+priv fn made_up_log(shelf: app.Shelf, at: f64) -> str {
     let r = std.rand.seeded(21)
     let out = ""
     for back in 0..84u64 {
@@ -81,13 +81,13 @@ fn made_up_log(shelf: app.Shelf, at: f64) -> str {
 }
 
 /// The numbers for the cards, when the log has changed.
-fn Program.count(mut p: Program) {
+pub fn Program.count(mut p: Program) {
     p.w.numbers = if p.w.log is .Some(l) && l.speaks() { .Some(player.insights.of(l, p.w.shelf.songs(), p.w.now, p.w.zone, 1)) } else { .None }
 }
 
-const LOG: str = "/listening.jsonl"
+priv const LOG: str = "/listening.jsonl"
 
-fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs } {
+pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs } {
     app.on(mut p.w, move m, mut cmds)
     p.deck.serve(mut p.w)
     for d in move std.mem.replace(mut p.deck.asked, move []) {
@@ -113,10 +113,10 @@ fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs
     }
 }
 
-fn has(words: [str], one: str) -> bool { words.any({ w => w == one }) }
+pub fn has(words: [str], one: str) -> bool { words.any({ w => w == one }) }
 
 /// Makes the pictures that the row needs, at most so many of those that stay. True: there are new ones to show.
-fn Program.prepare(mut p: Program, mut sh: ui.Window, most: u64) -> bool needs { ui.WindowHost } {
+pub fn Program.prepare(mut p: Program, mut sh: ui.Window, most: u64) -> bool needs { ui.WindowHost } {
     let new = false
     for b in p.w.bakes(most) {
         let hue = p.w.shelf.albums[b.album].hue
@@ -137,7 +137,7 @@ fn Program.prepare(mut p: Program, mut sh: ui.Window, most: u64) -> bool needs {
 }
 
 /// What the picture is to show, one step after the other.
-fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs } {
+pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs } {
     if has(words, "log") {
         let _ = try std.sys.Fs.write(LOG, std.bytes.of_str(made_up_log(p.w.shelf, p.w.now)))
         p.w.log = .Some(player.log.open(LOG, has(words, "nolog")))

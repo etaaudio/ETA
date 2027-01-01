@@ -9,7 +9,7 @@ pub const DAYS: i64 = 30
 pub const SPAN: str = "Last 30 days"
 /// So many of ETA's choices have to be over before they say something.
 pub const ENOUGH: u64 = 10
-const WEEKS: i64 = 12
+priv const WEEKS: i64 = 12
 
 @derive(Copy, Eq, Show)
 pub enum Kind { Genre, Other, Untagged }
@@ -127,10 +127,10 @@ priv fn sum(plays: [player.log.Play]) -> Sum {
 // ---- sums by name ----
 
 /// Seconds by name. Several spellings can be one name (`id`), shown as the one heard most.
-struct Tally {
-    seconds: Vec<f64>
-    ids: Map<str, u64>
-    names: Vec<Map<str, (str, f64)>>
+pub struct Tally {
+    pub seconds: Vec<f64>
+    pub ids: Map<str, u64>
+    pub names: Vec<Map<str, (str, f64)>>
 }
 priv fn tally() -> Tally { Tally { seconds: [], ids: Map.new(), names: [] } }
 

@@ -2,17 +2,17 @@
 /// the newest 1 MB is kept. The service may write to that file but, no longer root, neither rename it nor make another: it is cut in place.
 namespace etad.mac
 
-const LOG_MAX: u64 = 4 << 20
-const LOG_KEEP: u64 = 1 << 20
+priv const LOG_MAX: u64 = 4 << 20
+priv const LOG_KEEP: u64 = 1 << 20
 
 /// The Mac's files and its clock.
 pub layer Files = { std.sys.Fs, std.sys.Clock, std.os.Libc }
 
 pub struct Log {
-    fd: i32
+    pub fd: i32
     /// Where the file is, if it is one: it is opened again to be read.
-    path: Option<str>
-    turn: Mutex<u64>
+    pub path: Option<str>
+    pub turn: Mutex<u64>
 }
 
 /// `path`: of the file behind `fd`; `.None`: that is a terminal or a pipe, and never cut.
@@ -31,7 +31,7 @@ pub fn Log.say(l: Log, line: str) needs { Files } {
 }
 
 /// "2026-01-31 07:05:09.042", where the Mac is.
-fn stamp() -> str needs { std.sys.Clock } {
+pub fn stamp() -> str needs { std.sys.Clock } {
     let t = std.sys.Clock.wall()
     let d = std.time.local(t) catch { std.sys.IoError { .. } => std.time.utc(t) }
     let s = std.time.format_civil(d, "%Y-%m-%d %H:%M:%S.")
@@ -40,7 +40,7 @@ fn stamp() -> str needs { std.sys.Clock } {
     s
 }
 
-fn cut(to: std.os.Fd, path: str) needs { Files } {
+pub fn cut(to: std.os.Fd, path: str) needs { Files } {
     let size = std.sys.Fs.size(to) ?? 0
     if size < LOG_MAX { return }
     let b = std.bytes.Bytes.new()

@@ -1,7 +1,7 @@
 /// The `play` commands of the status socket.
 namespace send.player
 
-const OK: str = "{\"ok\":true}"
+pub const OK: str = "{\"ok\":true}"
 
 priv fn refused(why: str) -> str { "{\"ok\":false,\"error\":\"$why\"}" }
 

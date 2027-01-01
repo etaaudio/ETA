@@ -139,7 +139,7 @@ pub fn take_apart(title: [u8], artist: [u8]) -> Parts {
 }
 
 /// Where [[summed]] begins.
-const SUM: u64 = 14695981039346656037
+pub const SUM: u64 = 14695981039346656037
 
 /// FNV-1a, with a 0 behind the text.
 pub fn summed(h: u64, s: [u8]) -> u64 {

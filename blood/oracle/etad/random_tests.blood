@@ -2,7 +2,7 @@
 /// a full disk, updates and restarts. After each step [[Both.same]] compares all that was sent, logged and kept.
 namespace oracle.etad
 
-const SYSTEMS: [str; 7] = ["beta-os 1.3.0", "beta-os 1.4.0", "ode-os 2.0", "beta-os", "lyte-os 1.0.0", "x", " 1"]
+priv const SYSTEMS: [str; 7] = ["beta-os 1.3.0", "beta-os 1.4.0", "ode-os 2.0", "beta-os", "lyte-os 1.0.0", "x", " 1"]
 
 priv fn commands() -> Vec<str> { [
     "unpair", "group", "group $BETA", "group $BETA,$KITCHEN", "group $BETA,$KITCHEN", "group $KITCHEN,$BETA,$LYTE", "group $BEDROOM_ID,$BETA,$KITCHEN,$LYTE", "group Kitchen"

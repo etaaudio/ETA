@@ -8,14 +8,14 @@ priv const CARDS: f32 = 270.0
 
 /// The window is tall enough for the cards.
 pub fn Window.roomy(w: Window) -> bool { w.h - TOP >= 640.0 }
-fn Window.numbers_show(w: Window) -> bool { w.numbers.is_some() && w.log is .Some(l) && l.speaks() }
-fn Window.head_height(w: Window) -> f32 {
+pub fn Window.numbers_show(w: Window) -> bool { w.numbers.is_some() && w.log is .Some(l) && l.speaks() }
+pub fn Window.head_height(w: Window) -> f32 {
     let says: f32 = if w.says().is_some() { line(12.0) + GAP } else { 0.0 }
     let cards: f32 = if w.cards && w.roomy() && w.numbers_show() { CARDS + GAP } else { 0.0 }
     GAP + HEAD + GAP + 40.0 + GAP + says + line(12.0) + cards + GAP
 }
 
-fn mix(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn mix(w: Window, k: Look, mut v: ui.View<Msg>) {
     let at = w.list.shown()
     if at.count == 0 {
         nothing(w, k, mut v)
@@ -36,7 +36,7 @@ fn mix(w: Window, k: Look, mut v: ui.View<Msg>) {
 
 // ---- with no songs ----
 
-fn nothing(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn nothing(w: Window, k: Look, mut v: ui.View<Msg>) {
     v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets { left: 40.0, right: 40.0, top: 0.0, bottom: FOOT } }) { mut v =>
         if w.shelf.folders.is_empty() {
             page(mut v, k, "music.note.list", "Add your music", ["Mix picks songs from your library that go together. It is still empty: add your music folder, or drop it here.", "ETA Player plays FLAC, ALAC, WAV, AIFF, CAF, MP3, AAC and WMA. DSF and DFF are in beta."])
@@ -51,20 +51,20 @@ fn nothing(w: Window, k: Look, mut v: ui.View<Msg>) {
     }
 }
 /// A page with nothing on it, and why.
-fn page(mut v: ui.View<Msg>, k: Look, sign: str, title: str, lines: [str]) {
+pub fn page(mut v: ui.View<Msg>, k: Look, sign: str, title: str, lines: [str]) {
     symbol(mut v, "symbol", sign, 52.0, 42.0, k.second())
     words(mut v, "title", title, .Fill, 22.0, ui.FACE_BOLD, k.text(), .Center)
     v.describe_heading()
     for i in 0..lines.len() { words(mut v, "line$i", lines[i], .Fill, 13.0, ui.FACE_REGULAR, k.second(), .Center) }
 }
-fn add(mut v: ui.View<Msg>, k: Look, name: str, main: bool) {
+pub fn add(mut v: ui.View<Msg>, k: Look, name: str, main: bool) {
     let style = ui.Style { radius: 6.0, bg: .Some(if main { k.tint } else { k.on(0.14) }), color: .Some(if main { grey(1.0) } else { k.text() }), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center) }
     v.button_box("add", name, .Fixed(104.0), .Fixed(26.0), v.style(style), .AddMusic)
 }
 
 // ---- the head ----
 
-fn top(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn top(w: Window, k: Look, mut v: ui.View<Msg>) {
     v.col_ix(0, ui.Box { h: .Fixed(w.head_height()), gap: GAP, pad: ui.Insets.xy(SIDE, GAP) }) { mut v =>
         if w.head() is .Some(t) { header(w, t, k, mut v) }
         moods(w, k, mut v)
@@ -104,7 +104,7 @@ priv fn header(w: Window, t: player.Track, k: Look, mut v: ui.View<Msg>) {
     }
 }
 /// The large button of a page.
-fn play_button(mut v: ui.View<Msg>, k: Look, name: str, sign: str, move msg: Msg) {
+priv fn play_button(mut v: ui.View<Msg>, k: Look, name: str, sign: str, move msg: Msg) {
     v.row("play", ui.Box { w: .Fixed(130.0), h: .Fixed(36.0), gap: 6.0, align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Capsule, bg: .Some(k.ink) }) }) { mut v =>
         v.on_click(move msg)
         let ink = grey(if k.dark { 0.0 } else { 1.0 })
@@ -113,13 +113,13 @@ fn play_button(mut v: ui.View<Msg>, k: Look, name: str, sign: str, move msg: Msg
     }
 }
 /// A click on this isn't one on the empty space around it.
-fn mine(mut v: ui.View<Msg>) { v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Take } }
+pub fn mine(mut v: ui.View<Msg>) { v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Take } }
 
 // ---- the moods ----
 
 priv fn help(m: player.Mood) -> str { if m == .Shuffle { "Any song of your library, at random" } else { "Songs that go together, not at random. The one that plays goes on" } }
 
-fn moods(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn moods(w: Window, k: Look, mut v: ui.View<Msg>) {
     let busy = w.player.list.renews()
     v.row("moods", ui.Box { w: .Hug, h: .Fixed(40.0), gap: 8.0, align: .Center }) { mut v =>
         v.describe_label("Mood")
@@ -150,7 +150,7 @@ pub fn rings(w: Window, k: Look, mut v: ui.View<Msg>, side: f32) {
     draw_rings(mut v, side, side / 12.5, if on { k.tint } else { k.text() }, if busy && !w.still { 1.0 } else { 0.0 }, busy && w.still)
 }
 /// turns: how often they go round in 0.7 seconds. pale: without motion they only turn pale.
-fn draw_rings(mut v: ui.View<Msg>, side: f32, width: f32, ink: ui.Color, turns: f32, pale: bool) {
+priv fn draw_rings(mut v: ui.View<Msg>, side: f32, width: f32, ink: ui.Color, turns: f32, pale: bool) {
     let deg = std.f32.PI / 180.0
     v.canvas("mark", ui.Size { w: side, h: side }) { mut c, _t =>
         if pale { c.set_alpha(0.4) }
@@ -166,7 +166,7 @@ fn draw_rings(mut v: ui.View<Msg>, side: f32, width: f32, ink: ui.Color, turns: 
 
 // ---- the numbers ----
 
-fn numbers(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn numbers(w: Window, k: Look, mut v: ui.View<Msg>) {
     v.row("numbers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         if w.log is .Some(l) && l.paused {
             words(mut v, "say", "The listening log is paused, so there are no numbers.", .Hug, 12.0, ui.FACE_REGULAR, k.second())
@@ -202,13 +202,13 @@ pub fn last(at: f64, now: f64, zone: time.TimeZone) -> str {
     if d.year == std.time.civil_from_days(today).year { name } else { "$name, ${d.year}" }
 }
 
-fn Window.played(w: Window, t: player.Track) -> str {
+pub fn Window.played(w: Window, t: player.Track) -> str {
     let .Some(l) = w.log else { return "" }
     if l.played(t) is .Some(n) { return "${n.0} play${if n.0 == 1 { "" } else { "s" }}, ${last(n.1, w.now, w.zone)}" }
     if l.speaks() { "No plays yet" } else { "" }
 }
 
-fn song(w: Window, r: u64, x: player.Row, k: Look, mut v: ui.View<Msg>) {
+pub fn song(w: Window, r: u64, x: player.Row, k: Look, mut v: ui.View<Msg>) {
     let t = x.track
     let playing = if w.player.starting.is_some() { w.player.starting.clone() } else { w.player.playing() }
     let now = playing is .Some(p) && p.id == t.id

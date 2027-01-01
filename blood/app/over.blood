@@ -2,9 +2,9 @@
 namespace app
 
 /// Opens this, or nothing.
-fn Window.opens(mut w: Window, o: Option<Over>) { w.over = o }
+pub fn Window.opens(mut w: Window, o: Option<Over>) { w.over = o }
 
-fn over(w: Window, k: Look, mut v: ui.View<Msg>) {
+pub fn over(w: Window, k: Look, mut v: ui.View<Msg>) {
     let .Some(o) = w.over else { return }
     v.key(.Escape, ui.Mods {}, .Close)
     v.col("beside", ui.Box.fill()) { mut v => v.space() }
@@ -41,11 +41,11 @@ pub struct Item {
     /// A line above it.
     pub apart: bool = false
 }
-fn item(text: str, move msg: Msg, can: bool = true) -> Item { Item { text: text.clone(), msg: if can { .Some(move msg) } else { .None } } }
-fn switch(text: str, on: bool, move msg: Msg) -> Item { Item { text: text.clone(), msg: .Some(move msg), on: .Some(on) } }
+pub fn item(text: str, move msg: Msg, can: bool = true) -> Item { Item { text: text.clone(), msg: if can { .Some(move msg) } else { .None } } }
+pub fn switch(text: str, on: bool, move msg: Msg) -> Item { Item { text: text.clone(), msg: .Some(move msg), on: .Some(on) } }
 
 /// The More menu. Over the library it starts with the folders.
-fn more(w: Window) -> Vec<Item> {
+pub fn more(w: Window) -> Vec<Item> {
     let out: Vec<Item> = []
     if w.page == .Library {
         if w.shelf.doing is .Some(d) { out.push(.{ text: d.clone(), msg: .None, head: true }) }
@@ -113,7 +113,7 @@ pub fn menu(move items: Vec<Item>, p: Look, most: f32, mut v: ui.View<Msg>) {
 }
 
 /// The moods, from the rings in the bar.
-fn mood_menu(w: Window, p: Look, mut v: ui.View<Msg>) {
+priv fn mood_menu(w: Window, p: Look, mut v: ui.View<Msg>) {
     v.col("moods", ui.Box { w: .Fixed(230.0), pad: ui.Insets.all(8.0), style: v.style(p.sheet(12.0)) }) { mut v =>
         v.row("title", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             words(mut v, "name", "Mix", .Fill, 13.0, ui.FACE_BOLD, p.text())

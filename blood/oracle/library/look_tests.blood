@@ -1,7 +1,7 @@
 /// Colours of covers and the glow against 2.8.1's, on made-up pictures. As in hear_tests.blood, `b_` has Blood's power function.
 namespace oracle.library.look
 
-extern service C {
+pub extern service C {
     fn hue(pixels: [u8], red: i32) -> f64 = "c_hue"
     fn look(pixels: [u8], red: i32, mut out: [f64], mut small: [u8]) -> () = "c_look"
     fn second(pixels: [u8], side: i32, row: i32, red: i32, mut hue: [f64], mut out: [f32]) -> i32 = "c_second"

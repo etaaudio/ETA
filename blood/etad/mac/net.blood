@@ -7,7 +7,7 @@ pub const UDP_PORT: u16 = 47111
 
 /// The numbers and layouts here are macOS's own: net/bpf.h, net/if.h, net/if_media.h, netinet6/in6.h.
 @target(os: "macos")
-shareable extern service Kernel {
+priv shareable extern service Kernel {
     fn interfaces(mut list: u64) -> i32 = "getifaddrs"
     fn interfaces_free(list: u64) = "freeifaddrs"
     fn index(name: std.ffi.CStr) -> u32 = "if_nametoindex"
@@ -23,7 +23,7 @@ shareable extern service Kernel {
 
 /// The names that System Settings shows.
 @target(os: "macos")
-shareable extern service Names {
+pub shareable extern service Names {
     fn all() -> u64 = "SCNetworkInterfaceCopyAll"
     fn device(i: u64) -> u64 = "SCNetworkInterfaceGetBSDName"
     fn label(i: u64) -> u64 = "SCNetworkInterfaceGetLocalizedDisplayName"
@@ -33,24 +33,24 @@ shareable extern service Names {
     fn release(o: u64) = "CFRelease"
 }
 
-const AF_INET: i32 = 2
-const AF_LINK: u8 = 18
-const AF_INET6: i32 = 30
-const DATAGRAMS: i32 = 2
-const IPV6: i32 = 41
+priv const AF_INET: i32 = 2
+priv const AF_LINK: u8 = 18
+pub const AF_INET6: i32 = 30
+priv const DATAGRAMS: i32 = 2
+priv const IPV6: i32 = 41
 
 // ---- raw Ethernet ----
 
-const BUFFER: u64 = 32768
-const HEADER: u64 = 14
+priv const BUFFER: u64 = 32768
+pub const HEADER: u64 = 14
 /// The least a frame has.
-const FRAME_MIN: u64 = 60
+priv const FRAME_MIN: u64 = 60
 /// The place of the EtherType, and that of ETA.
-const ETHERTYPE_AT: u32 = 12
-const ETHERTYPE: u16 = 0x88B5
+priv const ETHERTYPE_AT: u32 = 12
+pub const ETHERTYPE: u16 = 0x88B5
 
 /// A BPF program: ETA's frames, from `only` if there is one.
-fn filter(only: Option<[u8; 6]>) -> Vec<u8> {
+pub fn filter(only: Option<[u8; 6]>) -> Vec<u8> {
     // load 2 bytes, load 4 bytes, go on if equal, give so many bytes
     let half: u16 = 0x28
     let word: u16 = 0x20
@@ -78,7 +78,7 @@ fn filter(only: Option<[u8; 6]>) -> Vec<u8> {
 }
 
 /// `b` as a frame.
-fn frame(to: [u8; 6], from: [u8; 6], b: [u8]) -> ([u8; 1514], u64) {
+pub fn frame(to: [u8; 6], from: [u8; 6], b: [u8]) -> ([u8; 1514], u64) {
     let f: [u8; 1514] = [0; 1514]
     let _ = std.slice.copy_bytes(mut f[..6], to)
     let _ = std.slice.copy_bytes(mut f[6..12], from)
@@ -88,16 +88,16 @@ fn frame(to: [u8; 6], from: [u8; 6], b: [u8]) -> ([u8; 1514], u64) {
 }
 
 /// What /dev/bpf gave in one read: frames, each behind a header of its own.
-struct Batch {
-    b: Vec<u8>
-    at: u64
-    end: u64
+priv struct Batch {
+    pub b: Vec<u8>
+    pub at: u64
+    pub end: u64
 }
 
-fn Batch.new() -> Batch { Batch { b: Vec.filled(BUFFER, 0u8), at: 0, end: 0 } }
+pub fn Batch.new() -> Batch { Batch { b: Vec.filled(BUFFER, 0u8), at: 0, end: 0 } }
 
 /// The next frame's place, but for those that `mine` sent.
-fn Batch.next(mut q: Batch, mine: [u8; 6]) -> Option<(u64, u64)> {
+pub fn Batch.next(mut q: Batch, mine: [u8; 6]) -> Option<(u64, u64)> {
     // the time, the bytes caught (4), the bytes there were (4), the header's own length (2)
     while q.at + 18 <= q.end {
         let head = std.bytes.load_u16_le(q.b, q.at + 16).to_u64()
@@ -116,7 +116,7 @@ fn Batch.next(mut q: Batch, mine: [u8; 6]) -> Option<(u64, u64)> {
 // ---- UDP ----
 
 /// A link-local address without its first 8 bytes, which are the same for all: fe80 and zeros.
-fn low_of(ip: [u8]) -> u64 { std.bytes.load_u64_be(ip, 8) }
+priv fn low_of(ip: [u8]) -> u64 { std.bytes.load_u64_be(ip, 8) }
 
 /// The MAC a link-local address was made from (EUI-64), as Linux does it. The others say nothing.
 pub fn mac_of(low: u64) -> Option<[u8; 6]> {
@@ -127,7 +127,7 @@ pub fn mac_of(low: u64) -> Option<[u8; 6]> {
 }
 
 /// The 6 bytes that a receiver on UDP goes by: see [[etad.is_udp]].
-fn key_of(low: u64) -> [u8; 6] {
+pub fn key_of(low: u64) -> [u8; 6] {
     let b: [u8; 8] = [0; 8]
     std.bytes.store_u64_be_slice(mut b, 0, low)
     let k = mac_of(low) ?? [b[2], b[3], b[4], b[5], b[6], b[7]]
@@ -136,12 +136,12 @@ fn key_of(low: u64) -> [u8; 6] {
 }
 
 /// The address made from its MAC, for one that hasn't been heard since the start.
-fn guess(key: [u8; 6]) -> u64 {
+pub fn guess(key: [u8; 6]) -> u64 {
     std.bytes.load_u64_be([(key[0] & 0xFE) ^ 2, key[1], key[2], 0xFF, 0xFE, key[3], key[4], key[5]], 0)
 }
 
 /// sockaddr_in6.
-fn address(high: u64, low: u64, port: u16, index: u32) -> [u8; 28] {
+pub fn address(high: u64, low: u64, port: u16, index: u32) -> [u8; 28] {
     let a: [u8; 28] = [0; 28]
     a[0] = 28
     a[1] = AF_INET6.to_u8()
@@ -152,32 +152,32 @@ fn address(high: u64, low: u64, port: u16, index: u32) -> [u8; 28] {
     a
 }
 
-const LINK_LOCAL: u64 = 0xFE80_0000_0000_0000
-const ALL_NODES: (u64, u64) = (0xFF02_0000_0000_0000, 1)
+priv const LINK_LOCAL: u64 = 0xFE80_0000_0000_0000
+priv const ALL_NODES: (u64, u64) = (0xFF02_0000_0000_0000, 1)
 
 /// Whom a packet over UDP came from, if that is a receiver.
-fn sender_of(a: [u8]) -> Option<u64> {
+priv fn sender_of(a: [u8]) -> Option<u64> {
     let local = a[8] == 0xFE && a[9] & 0xC0 == 0x80
     if local && std.bytes.load_u16_be(a, 2) == UDP_PORT { .Some(low_of(a[8..])) } else { .None }
 }
 
 /// The receivers heard over UDP on one interface, by the last 8 bytes of their addresses. The state machine writes, the sender's thread reads.
-struct Heard {
-    low: Vec<Atomic<u64>>
+pub struct Heard {
+    pub low: Vec<Atomic<u64>>
     /// Counts on: the ninth takes the place of the first.
-    n: Atomic<u64>
+    pub n: Atomic<u64>
 }
 
-fn Heard.new() -> Heard { Heard { low: [Atomic.new(0u64) for _ in 0..8], n: Atomic.new(0) } }
+pub fn Heard.new() -> Heard { Heard { low: [Atomic.new(0u64) for _ in 0..8], n: Atomic.new(0) } }
 
-fn Heard.note(h: Heard, low: u64) {
+pub fn Heard.note(h: Heard, low: u64) {
     if h.find(key_of(low)).is_some() { return }
     let n = h.n.load(.Relaxed)
     h.low[n % h.low.len()].store(low, .Release)
     h.n.store(n + 1, .Release)
 }
 
-fn Heard.find(h: Heard, key: [u8; 6]) -> Option<u64> {
+pub fn Heard.find(h: Heard, key: [u8; 6]) -> Option<u64> {
     for i in 0..std.num.min(h.n.load(.Acquire), h.low.len()) {
         let low = h.low[i].load(.Acquire)
         if key_of(low) == key { return .Some(low) }
@@ -193,25 +193,25 @@ pub struct Nic {
     pub label: str
     pub wifi: bool
     pub mtu: u32
-    mac: [u8; 6]
+    pub mac: [u8; 6]
     /// /dev/bpf's descriptor, and UDP's: .None if it couldn't be had. Open until the program ends.
-    raw: i32
-    udp: Option<i32>
-    index: u32
-    heard: Heard
+    pub raw: i32
+    pub udp: Option<i32>
+    pub index: u32
+    pub heard: Heard
     /// HELLOs to everyone in a row that found nobody to stay with, and when the last was.
-    calls: Atomic<u32>
-    called: Atomic<u64>
+    pub calls: Atomic<u32>
+    pub called: Atomic<u64>
 }
 
 /// Raw Ethernet gets three tries before UDP is asked too: it is to answer first [SPEC 11.2].
-fn Nic.asks(n: Nic, now: u64) -> bool {
+pub fn Nic.asks(n: Nic, now: u64) -> bool {
     if now.wrapping_sub(n.called.swap(now, .Relaxed)) > 3 * etad.SECOND { n.calls.store(0, .Relaxed) }
     n.calls.fetch_add(1, .Relaxed) >= 3
 }
 
-const ENXIO: i32 = 6
-const ENETDOWN: i32 = 50
+priv const ENXIO: i32 = 6
+priv const ENETDOWN: i32 = 50
 
 /// 0, or an errno.
 pub fn Nic.send(n: Nic, to: [u8; 6], b: [u8], now: u64) -> i32 needs { Kernel, std.os.Libc } {
@@ -228,7 +228,7 @@ pub fn Nic.send(n: Nic, to: [u8; 6], b: [u8], now: u64) -> i32 needs { Kernel, s
     0
 }
 
-fn Nic.send_udp(n: Nic, to: [u8; 28], b: [u8]) -> i32 needs { Kernel } {
+priv fn Nic.send_udp(n: Nic, to: [u8; 28], b: [u8]) -> i32 needs { Kernel } {
     let .Some(fd) = n.udp else { return ENETDOWN }
     while true {
         match try Kernel.send(fd, b, 0, to, 28) { .Ok(_) => return 0, .Err(e) => if e.code != std.os.EINTR { return e.code } }
@@ -237,7 +237,7 @@ fn Nic.send_udp(n: Nic, to: [u8; 28], b: [u8]) -> i32 needs { Kernel } {
 }
 
 /// Its packets, as they come. One thread's.
-pub struct Inbox { batch: Batch }
+priv struct Inbox { pub batch: Batch }
 
 pub fn Inbox.new() -> Inbox { Inbox { batch: Batch.new() } }
 
@@ -272,7 +272,7 @@ pub fn Inbox.next(mut q: Inbox, n: Nic, mut b: [u8]) -> Got needs { Kernel, std.
 }
 
 /// A lost interface shows on the raw side.
-fn Nic.next_udp(n: Nic, mut b: [u8]) -> Got needs { Kernel } {
+priv fn Nic.next_udp(n: Nic, mut b: [u8]) -> Got needs { Kernel } {
     let .Some(fd) = n.udp else { return .Nothing }
     while true {
         let from: [u8; 28] = [0; 28]
@@ -288,45 +288,45 @@ fn Nic.next_udp(n: Nic, mut b: [u8]) -> Got needs { Kernel } {
 
 // ---- opening ----
 
-const IOCTL_BUFFER: u64 = 0xC004_4266
-const IOCTL_INTERFACE: u64 = 0x8020_426C
-const IOCTL_IMMEDIATE: u64 = 0x8004_4270
+priv const IOCTL_BUFFER: u64 = 0xC004_4266
+priv const IOCTL_INTERFACE: u64 = 0x8020_426C
+priv const IOCTL_IMMEDIATE: u64 = 0x8004_4270
 /// The frame's header is whole: it has our address.
-const IOCTL_HEADER_WHOLE: u64 = 0x8004_4275
+priv const IOCTL_HEADER_WHOLE: u64 = 0x8004_4275
 /// Not what we send ourselves.
-const IOCTL_SEE_SENT: u64 = 0x8004_4277
-const IOCTL_FILTER: u64 = 0x8010_4267
-const IOCTL_MTU: u64 = 0xC020_6933
-const IOCTL_FLAGS: u64 = 0xC020_6911
-const IOCTL_KIND: u64 = 0xC020_69AD
-const IOCTL_MEDIA: u64 = 0xC02C_6938
+priv const IOCTL_SEE_SENT: u64 = 0x8004_4277
+priv const IOCTL_FILTER: u64 = 0x8010_4267
+priv const IOCTL_MTU: u64 = 0xC020_6933
+priv const IOCTL_FLAGS: u64 = 0xC020_6911
+priv const IOCTL_KIND: u64 = 0xC020_69AD
+priv const IOCTL_MEDIA: u64 = 0xC02C_6938
 
 /// ifreq and ifmediareq: the interface's name, and from byte 16 on what the call is about.
-fn request(name: str) -> std.os.SockValue {
+pub fn request(name: str) -> std.os.SockValue {
     let r = std.os.SockValue { bytes: [0; 128] }
     let n = std.num.min(name.len(), 15)
     let _ = std.slice.copy_bytes(mut r.bytes[..n], std.bytes.of_str(name)[..n])
     r
 }
 
-fn number(v: u32) -> std.os.SockValue {
+pub fn number(v: u32) -> std.os.SockValue {
     let r = std.os.SockValue { bytes: [0; 128] }
     std.bytes.store_u32_le_slice(mut r.bytes, 0, v)
     r
 }
 
 /// The answer's number `i`, each of 4 bytes, behind the name.
-fn answer(r: std.os.SockValue, i: u64) -> u32 { std.bytes.load_u32_le(r.bytes, 16 + 4 * i) }
+pub fn answer(r: std.os.SockValue, i: u64) -> u32 { std.bytes.load_u32_le(r.bytes, 16 + 4 * i) }
 
 /// A socket only to ask with. `.None`: not even that.
-fn asking<R>(f: i32 -> R) -> Option<R> needs { std.sys.Fs, std.os.Libc } {
+pub fn asking<R>(f: i32 -> R) -> Option<R> needs { std.sys.Fs, std.os.Libc } {
     let .Ok(s) = try std.os.Libc.socket(AF_INET, DATAGRAMS, 0) else { return .None }
     let r = f(s)
     std.sys.close_quiet(std.os.from_raw(s))
     .Some(r)
 }
 
-fn ask(s: i32, call: u64, name: str) -> std.os.SockValue needs { std.os.Libc } fails { std.os.Errno } {
+pub fn ask(s: i32, call: u64, name: str) -> std.os.SockValue needs { std.os.Libc } fails { std.os.Errno } {
     let r = request(name)
     let _ = std.os.Libc.ioctl(s, call, mut r)?
     r
@@ -340,15 +340,15 @@ pub fn why(e: i32) -> str needs { Kernel } {
 }
 
 /// What failed, and why.
-struct Failed {
-    what: str
-    code: i32
+pub struct Failed {
+    pub what: str
+    pub code: i32
 }
 
 /// Only frames from `only`, once there is a receiver.
 pub fn Nic.hear(n: Nic, only: Option<[u8; 6]>) -> Option<i32> needs { Kernel, std.os.Libc } { (try listen(n.raw, only)).err().map({ move e => e.code }) }
 
-fn listen(raw: i32, only: Option<[u8; 6]>) needs { Kernel, std.os.Libc } fails { std.os.Errno } {
+pub fn listen(raw: i32, only: Option<[u8; 6]>) needs { Kernel, std.os.Libc } fails { std.os.Errno } {
     let steps = filter(only)
     // bpf_program: how many steps, and where they are
     let p = number((steps.len() / 8).to_u32())
@@ -358,7 +358,7 @@ fn listen(raw: i32, only: Option<[u8; 6]>) needs { Kernel, std.os.Libc } fails {
 }
 
 /// `v` is there until here: the kernel had its address.
-fn keep(_v: Vec<u8>) {}
+pub fn keep(_v: Vec<u8>) {}
 
 /// As root. One line in the log for what fails.
 pub fn Nic.open(c: etad.Card, l: Log) -> Option<Nic> needs { Kernel, Names, Files, std.sys.Host } {
@@ -380,7 +380,7 @@ pub fn Nic.open(c: etad.Card, l: Log) -> Option<Nic> needs { Kernel, Names, File
     }
 }
 
-fn open_raw(name: str) -> (i32, u32, [u8; 6]) needs { Kernel, Files } fails { Failed } {
+pub fn open_raw(name: str) -> (i32, u32, [u8; 6]) needs { Kernel, Files } fails { Failed } {
     let raw: i32 = -1
     let e: i32 = std.os.EBUSY
     for i in 0..256u64 {
@@ -400,7 +400,7 @@ fn open_raw(name: str) -> (i32, u32, [u8; 6]) needs { Kernel, Files } fails { Fa
     }
 }
 
-fn set_up(raw: i32, name: str) -> (u32, [u8; 6]) needs { Kernel, Files } fails { Failed } {
+pub fn set_up(raw: i32, name: str) -> (u32, [u8; 6]) needs { Kernel, Files } fails { Failed } {
     // the buffer before the interface
     let calls: Vec<(u64, str, std.os.SockValue)> = [
         (IOCTL_BUFFER, "BIOCSBLEN", number(BUFFER.to_u32())), (IOCTL_INTERFACE, "BIOCSETIF", request(name)), (IOCTL_IMMEDIATE, "BIOCIMMEDIATE", number(1))
@@ -422,7 +422,7 @@ fn set_up(raw: i32, name: str) -> (u32, [u8; 6]) needs { Kernel, Files } fails {
 }
 
 /// Reading and writing it never wait.
-fn without_waiting(raw: i32) needs { std.os.Libc } fails { std.os.Errno } {
+priv fn without_waiting(raw: i32) needs { std.os.Libc } fails { std.os.Errno } {
     let fd = std.os.from_raw(raw)
     let r = try std.os.set_nonblocking(fd)
     let _ = std.os.into_raw(move fd)
@@ -430,7 +430,7 @@ fn without_waiting(raw: i32) needs { std.os.Libc } fails { std.os.Errno } {
 }
 
 /// Without it, raw Ethernet still works.
-fn open_udp(index: u32) -> i32 needs { Kernel, Files } fails { std.os.Errno } {
+pub fn open_udp(index: u32) -> i32 needs { Kernel, Files } fails { std.os.Errno } {
     let fd = std.os.Libc.socket(AF_INET6, DATAGRAMS, 0)?
     match try set_up_udp(fd, index) {
         .Ok(_) => fd
@@ -441,7 +441,7 @@ fn open_udp(index: u32) -> i32 needs { Kernel, Files } fails { std.os.Errno } {
     }
 }
 
-fn set_up_udp(fd: i32, index: u32) needs { Kernel, Files } fails { std.os.Errno } {
+priv fn set_up_udp(fd: i32, index: u32) needs { Kernel, Files } fails { std.os.Errno } {
     if index == 0 { fail std.os.Errno { code: ENXIO } }
     // IPv6 alone; this interface, for what comes, goes out and goes to everyone; to everyone on this cable, but not to us; never in fragments
     for (option, v) in [(27i32, 1u32), (125, index), (9, index), (10, 1), (11, 0), (62, 1)] {
@@ -455,16 +455,16 @@ fn set_up_udp(fd: i32, index: u32) needs { Kernel, Files } fails { std.os.Errno 
 // ---- which there are ----
 
 /// What getifaddrs says of an interface.
-struct Adapter {
-    name: str
-    up: bool
+priv struct Adapter {
+    pub name: str
+    pub up: bool
     /// Ethernet or Wi-Fi.
-    ethernet: bool
-    mac: Option<[u8; 6]>
+    pub ethernet: bool
+    pub mac: Option<[u8; 6]>
 }
 
 /// sockaddr_dl: its length, its family, the interface's number (2), the kind, the lengths of its name and of its address, 1 more, both of them.
-fn link_of(a: [u8]) -> Option<(u8, Option<[u8; 6]>)> {
+priv fn link_of(a: [u8]) -> Option<(u8, Option<[u8; 6]>)> {
     if a.len() < 8 || a[1] != AF_LINK { return .None }
     let at = 8 + a[5].to_u64()
     if a[6] != 6 || at + 6 > a.len() { return .Some((a[4], .None)) }
@@ -473,7 +473,7 @@ fn link_of(a: [u8]) -> Option<(u8, Option<[u8; 6]>)> {
     .Some((a[4], .Some(mac)))
 }
 
-fn adapters() -> Vec<Adapter> needs { Kernel } {
+pub fn adapters() -> Vec<Adapter> needs { Kernel } {
     let all: Vec<Adapter> = []
     let list: u64 = 0
     if Kernel.interfaces(mut list) != 0 { return all }
@@ -513,7 +513,7 @@ pub fn cards() -> Vec<etad.Card> needs { Kernel, Files } {
 }
 
 /// Whether it is Wi-Fi. `.None`: neither that nor a cable.
-fn wifi_of(s: i32, name: str) -> Option<bool> needs { std.os.Libc } {
+priv fn wifi_of(s: i32, name: str) -> Option<bool> needs { std.os.Libc } {
     if (try ask(s, IOCTL_KIND, name)) is .Ok(r) {
         // its use: 2 wired, 3 Wi-Fi with an access point
         if answer(r, 0) == 2 { return .Some(false) }
@@ -526,7 +526,7 @@ fn wifi_of(s: i32, name: str) -> Option<bool> needs { std.os.Libc } {
 }
 
 /// By its media; if it doesn't tell, whether it runs.
-fn linked(s: i32, name: str) -> bool needs { std.os.Libc } {
+priv fn linked(s: i32, name: str) -> bool needs { std.os.Libc } {
     if (try ask(s, IOCTL_MEDIA, name)) is .Ok(r) && answer(r, 2) & 1 != 0 { return answer(r, 2) & 2 != 0 }
     (try ask(s, IOCTL_FLAGS, name)) is .Ok(r) && answer(r, 0) & 0x40 != 0
 }
@@ -540,7 +540,7 @@ pub fn link(name: str) -> etad.Link needs { Files } {
 }
 
 /// As System Settings has it: "Wi-Fi", "USB 10/100/1000 LAN".
-fn label_of(name: str) -> str needs { Names } {
+priv fn label_of(name: str) -> str needs { Names } {
     let label = name.clone()
     let all = Names.all()
     if all == 0 { return label }
@@ -557,7 +557,7 @@ fn label_of(name: str) -> str needs { Names } {
 }
 
 /// A CFString in UTF-8. `.None`: longer than `most`, its end included.
-fn string(s: u64, most: u64) -> Option<str> needs { Names } {
+pub fn string(s: u64, most: u64) -> Option<str> needs { Names } {
     let b: [u8; 128] = [0; 128]
     if Names.text(s, mut b, most.to_i64(), 0x0800_0100) == 0 { return .None }
     .Some(etad.name_of(b, most))

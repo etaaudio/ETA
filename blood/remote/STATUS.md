@@ -4,12 +4,12 @@ Paused in the middle of slice 4. Delete this file when `remote` is finished.
 
 **Finished, with tests in `oracle/player_net`:** `web`, `updates` (updates of the app and of a receiver) and `dates` (release dates).
 
-**`remote` is unfinished, has no tests, and doesn't pass `blood check`:** two errors in `shelf.blood`, a `.None` without a type in `Shelf.of` and
-the arguments of `std.enc.base64_str` in `Shelf.pack`. `link.blood` (key, names, lines) and `talk.blood` (messages) are written.
+**`remote` is unfinished and has no tests.** `blood check` passes on Blood 0.0.30: `player` is granted `.Process`, `Shelf.of` types its `.None`, and
+`std.enc.base64_str` is given `.Standard`. `link.blood` (key, names, lines) and `talk.blood` (messages) are written.
 
 Next:
 
-1. Fix those two. Check `Squeeze.Stored` against a real LZFSE decoder: not done yet.
+1. Check `Squeeze.Stored` against a real LZFSE decoder: not done yet.
 2. The logic of `Remote.swift`, `RemoteLibrary.swift` and `RemoteBell.swift`: nothing of it is here yet, neither the switch, `used` and the setting
    `iphoneRemote`, nor anything that listens.
 3. Tests: the promises of 2.8.1's `tests/remote_test.swift`.

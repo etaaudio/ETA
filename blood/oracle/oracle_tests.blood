@@ -2,7 +2,7 @@
 /// c/ is that C, a copy of eta-protocol b039962's common/. It is the spec: never change it.
 namespace oracle
 
-extern service C {
+pub extern service C {
     fn check(b: [u8], frame_bytes: u16) -> i32 = "eta_validate"
     fn audio_read(b: [u8], mut out: [u64]) -> i32 = "c_audio_read"
     fn tlvs(b: [u8], mut at: [u32], mut len: [u8]) -> i32 = "c_tlvs"
@@ -182,7 +182,7 @@ priv fn std.u32.show_tail(n: u32) -> str {
     s[1..].clone()
 }
 
-const RATES: [u32; 11] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200]
+pub const RATES: [u32; 11] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200]
 
 test "timeline: laps, and where it is at any moment" {
     let r = std.rand.seeded(4)

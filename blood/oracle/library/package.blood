@@ -9,10 +9,12 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["c_*", "b_*", "blood_*"]
-        common: Link {
-            c_sources: ["c/LibraryCore.c", "c/RadioCore.c", "shim.c", "shim_same.c"]
-            include_dirs: ["c", "."]
-            c_flags: ["-std=gnu11", "-O2", "-ffp-contract=off", "-D_GNU_SOURCE"]
-        }
+        links: [
+            Link {
+                c_sources: ["c/LibraryCore.c", "c/RadioCore.c", "shim.c", "shim_same.c"]
+                include_dirs: ["c", "."]
+                c_flags: ["-std=gnu11", "-O2", "-ffp-contract=off", "-D_GNU_SOURCE"]
+            }
+        ]
     }
 }

@@ -1,7 +1,7 @@
 /// The receiver's parts and 2.8.1's, fed the same: the ring, the pairing table, and the poll thread with its DACs on a clock set by the test.
 namespace oracle.rx
 
-shareable extern service C {
+pub shareable extern service C {
     fn ring_reset(f: u8, rate: u32) -> () = "c_ring_reset"
     fn ring_put(pos: u64, s: [u8], frames: u32) -> i32 = "c_ring_put"
     fn ring_take(d: u32, mut out: [u8]) -> () = "c_ring_take"
@@ -87,14 +87,14 @@ shareable extern service C {
 }
 
 /// The clocks that the C has.
-layer Clocks: rx.Time needs { C } {
+priv layer Clocks: rx.Time needs { C } {
     fn mono() -> u64 { C.time(0) }
     fn raw() -> u64 { C.time(1) }
     fn real() -> u64 { C.time(2) }
     fn sleep(_ns: u64) {}
 }
 
-const WIRE: [eta.proto.Format; 6] = [.S16, .S24Packed, .S24, .S32, .DsdBe, .DsdLe]
+pub const WIRE: [eta.proto.Format; 6] = [.S16, .S24Packed, .S24, .S32, .DsdBe, .DsdLe]
 
 priv fn put_code(p: rx.Put) -> i32 { match p { .Ok => 0, .Late => 1, .Far => 2 } }
 
@@ -365,7 +365,7 @@ test "songs sent ahead, with little memory too" {
     assert short != 0
 }
 
-const MS: u64 = 1_000_000
+pub const MS: u64 = 1_000_000
 
 priv fn bit(b: bool) -> u64 { if b { 1 } else { 0 } }
 
@@ -414,8 +414,8 @@ priv struct World {
     real: u64
 }
 
-const SENDER: [u8; 6] = [2, 0, 0, 0, 0, 1]
-const STRANGER: [u8; 6] = [2, 0, 0, 0, 0, 2]
+priv const SENDER: [u8; 6] = [2, 0, 0, 0, 0, 1]
+priv const STRANGER: [u8; 6] = [2, 0, 0, 0, 0, 2]
 
 /// The sender of one stream.
 priv struct Talk {
@@ -800,13 +800,13 @@ priv struct Pair {
     system: Vec<u8>
 }
 
-const ME: [u8; 16] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-const OTHER: [u8; 16] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-const SEED: [u8; 32] = [7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+priv const ME: [u8; 16] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+pub const OTHER: [u8; 16] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+priv const SEED: [u8; 32] = [7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 /// How an answer that is no refusal counts.
-const TOOK: u32 = 100
-const NONE: u32 = 1000
-const S: u64 = 1_000_000_000
+priv const TOOK: u32 = 100
+pub const NONE: u32 = 1000
+pub const S: u64 = 1_000_000_000
 
 priv fn header(p: Pair, system: str, board: str, version: str) -> Vec<u8> {
     let u = eta.update.Update {
@@ -1058,32 +1058,32 @@ test "updates: a command that hangs is ended after 15 minutes, with all it start
 
 // ---- USB DACs, on pretend ones in pretend time: 2.8.1 has one, Blood another. What rx/usb.c asks the kernel for is pretended, no more ----
 
-layer DacTime: rx.Time needs { C } {
+priv layer DacTime: rx.Time needs { C } {
     fn mono() -> u64 { C.mine_mono() }
     fn raw() -> u64 { C.mine_mono() }
     fn real() -> u64 { C.mine_mono() }
     fn sleep(ns: u64) { C.mine_sleep(ns) }
 }
 
-const PASS: u32 = 0
-const ANSWER: u32 = 1
-const EXACT: u32 = 2
-const PIN: u32 = 3
-const CLOCK: u32 = 4
-const ASKS: u32 = 5
-const SETTLE: u32 = 6
-const UNPLUGGED: u32 = 7
-const NO_TRANSFERS: u32 = 8
-const STUCK: u32 = 9
-const MUTE: u32 = 10
-const SLOW_AT: u32 = 11
-const ONLY: u32 = 12
-const LISTEN: u32 = 13
-const RANGES: u32 = 14
-const NEW: u32 = 15
-const REAP_NS: u32 = 16
-const FAILS_AT: u32 = 17
-const SPREAD: u32 = 18
+pub const PASS: u32 = 0
+priv const ANSWER: u32 = 1
+pub const EXACT: u32 = 2
+priv const PIN: u32 = 3
+priv const CLOCK: u32 = 4
+priv const ASKS: u32 = 5
+priv const SETTLE: u32 = 6
+priv const UNPLUGGED: u32 = 7
+priv const NO_TRANSFERS: u32 = 8
+priv const STUCK: u32 = 9
+priv const MUTE: u32 = 10
+priv const SLOW_AT: u32 = 11
+priv const ONLY: u32 = 12
+priv const LISTEN: u32 = 13
+pub const RANGES: u32 = 14
+pub const NEW: u32 = 15
+priv const REAP_NS: u32 = 16
+priv const FAILS_AT: u32 = 17
+pub const SPREAD: u32 = 18
 
 priv fn both(what: u32, v: i64) needs { C } {
     C.world_set(what, v)
@@ -1133,9 +1133,9 @@ priv fn a_setting(alt: u8, size: u8, bits: u8, most: u16, kinds: u8, top: u8) ->
 priv fn pcm(alt: u8, size: u8, bits: u8, most: u16) -> Vec<u8> { a_setting(alt, size, bits, most, 1, 0) }
 priv fn raw_data(alt: u8, also: u8, most: u16) -> Vec<u8> { a_setting(alt, 4, 32, most, also, 0x80) }
 
-const KINDS: [rx.Samples; 4] = [.Two, .Three, .Four, .Dsd]
+pub const KINDS: [rx.Samples; 4] = [.Two, .Three, .Four, .Dsd]
 /// As 2.8.1's C counts them.
-const KIND_CODES: [u8; 4] = [2, 3, 4, 0x84]
+priv const KIND_CODES: [u8; 4] = [2, 3, 4, 0x84]
 
 priv fn kind_at(s: rx.Samples) -> i64 { match s { .Two => 0, .Three => 1, .Four => 2, .Dsd => 3 } }
 

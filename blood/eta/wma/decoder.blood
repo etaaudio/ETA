@@ -22,20 +22,20 @@ priv struct Format {
 }
 
 /// The only way we know.
-const LOUDNESS_IN_CODES: u64 = 1
+priv const LOUDNESS_IN_CODES: u64 = 1
 /// Frames go on from one packet to the next.
-const RESERVOIR: u64 = 2
+priv const RESERVOIR: u64 = 2
 /// A frame can have more than one block. The next two bits have how many sizes there are.
-const SHORT_BLOCKS: u64 = 4
+priv const SHORT_BLOCKS: u64 = 4
 
 /// The packet can't be played.
 @derive(Copy)
 priv struct Damaged {}
 
 /// The longest frame, in samples.
-const MOST: u64 = 2048
+pub const MOST: u64 = 2048
 /// So many bits of a frame can wait for the next packet.
-const MOST_WAITING: u64 = 65535 * 8
+priv const MOST_WAITING: u64 = 65535 * 8
 
 // ---- numbers ----
 
@@ -215,7 +215,7 @@ priv fn Size.new(f: Format, whole: u64, halvings: u64, high_hz: f64) -> Size {
 }
 
 /// Where the bands of hearing end, in Hz (Zwicker's).
-const CRITICAL: [u64; 25] = [
+priv const CRITICAL: [u64; 25] = [
     100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150, 3700, 4400, 5300, 6400, 7700, 9500, 12000, 15500, 24500
 ]
 
@@ -269,9 +269,9 @@ priv fn noise_from(f: Format, bits: f64, stereo_bits: f64) -> Option<f64> {
 }
 
 /// So loud is the noise in the file's own.
-const NOISE_GAIN: f32 = 0.02
+priv const NOISE_GAIN: f32 = 0.02
 
-const NOISE: u64 = 8192
+priv const NOISE: u64 = 8192
 
 /// The same samples again and again. Empty: this stream has none.
 priv struct Noise {

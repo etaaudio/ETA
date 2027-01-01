@@ -3,7 +3,7 @@
 namespace rx
 
 /// Packets in a transfer, at most.
-const MAX_PACKS: u64 = 32
+priv const MAX_PACKS: u64 = 32
 
 /// usb.c's etarx_reaped: a finished transfer.
 @repr(C) @derive(Copy)
@@ -34,19 +34,19 @@ pub shareable extern service Usb {
     fn reap(mut r: Reaped) -> i32 = "etarx_usb_reap"
 }
 
-const USB_RATES: [u32; 11] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200]
+priv const USB_RATES: [u32; 11] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200]
 /// Answers to "which rates?" that are read.
-const RANGES: u64 = 64
+pub const RANGES: u64 = 64
 /// Requests: read and write a clock.
-const READ: u8 = 0xa1
-const WRITE: u8 = 0x21
-const CURRENT: u8 = 1
-const RANGE: u8 = 2
+priv const READ: u8 = 0xa1
+priv const WRITE: u8 = 0x21
+priv const CURRENT: u8 = 1
+priv const RANGE: u8 = 2
 /// A clock's rate; a selector's input.
-const VALUE: u16 = 0x0100
+priv const VALUE: u16 = 0x0100
 
-const ENODEV: i32 = 19
-const ETIMEDOUT: i32 = 110
+priv const ENODEV: i32 = 19
+priv const ETIMEDOUT: i32 = 110
 
 /// What a setting takes: 2, 3 or 4 bytes a sample, little endian, or native DSD in 4.
 @derive(Copy, Eq, Show)

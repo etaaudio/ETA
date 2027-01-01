@@ -20,17 +20,17 @@ pub struct At {
 pub struct World {
     pub p: player.Player
     pub t: f64
-    n: u64
-    events: Vec<At>
+    pub n: u64
+    pub events: Vec<At>
     /// When all that is in the line by now is done.
-    line: f64
+    pub line: f64
     pub every: f64
 
     // The service. A song's place moves by itself only with `runs`.
     pub queue: Vec<str>
     pub at: Option<u64>
     pub pos: f64
-    from: f64
+    pub from: f64
     pub state: str
     pub link: str
     pub runs: bool
@@ -67,7 +67,7 @@ pub struct World {
 
     pub settings: Map<str, str>
     pub opened: i64
-    rng: std.rand.Rng
+    pub rng: std.rand.Rng
 }
 
 pub fn new(settings: Map<str, str>, seed: u64) -> World {
@@ -83,12 +83,12 @@ pub fn new(settings: Map<str, str>, seed: u64) -> World {
     w
 }
 
-fn World.add(mut w: World, t: f64, move what: Event) {
+pub fn World.add(mut w: World, t: f64, move what: Event) {
     w.n += 1
     w.events.push(.{ t, n: w.n, what })
 }
 
-fn World.nap(mut w: World) -> f64 { if w.slow > 0.0 { w.rng.range_f64(0.0, w.slow) } else { 0.0 } }
+pub fn World.nap(mut w: World) -> f64 { if w.slow > 0.0 { w.rng.range_f64(0.0, w.slow) } else { 0.0 } }
 
 /// What the player wants done begins.
 pub fn World.take(mut w: World) {
@@ -150,15 +150,15 @@ pub fn World.long(w: World, name: str) -> f64 {
     for i in 0..name.len() { n = n * 31 + name.byte(i).to_u64() & 0xffff }
     0.5 + (n % 8).to_f64() / 10.0
 }
-fn World.place(w: World) -> f64 { if w.runs && w.state == "playing" { w.pos + w.t - w.from } else { w.pos } }
-fn World.set(mut w: World, i: u64) {
+pub fn World.place(w: World) -> f64 { if w.runs && w.state == "playing" { w.pos + w.t - w.from } else { w.pos } }
+pub fn World.set(mut w: World, i: u64) {
     w.at = if i < w.queue.len() && !w.mute.contains(w.queue[i]) { .Some(i) } else { .None }
     w.pos = 0.0
     w.from = w.t
     w.state = "playing"
 }
 /// Songs that ended by now.
-fn World.run(mut w: World) {
+pub fn World.run(mut w: World) {
     while w.runs && w.at is .Some(i) && w.place() >= w.long(w.queue[i]) {
         let over = w.place() - w.long(w.queue[i])
         w.log.push("ends ${w.queue[i]}")
@@ -174,7 +174,7 @@ pub fn World.plays(mut w: World) -> Option<str> {
     if w.at is .Some(i) { .Some(w.queue[i].clone()) } else { .None }
 }
 
-fn World.told(mut w: World, cmd: str) -> Option<str> {
+pub fn World.told(mut w: World, cmd: str) -> Option<str> {
     w.run()
     w.log.push(cmd[5..].clone())
     let .Some(i) = w.at else { return if cmd == "play stop" { .None } else { .Some("nothing is playing") } }
@@ -197,7 +197,7 @@ fn World.told(mut w: World, cmd: str) -> Option<str> {
     .None
 }
 
-fn World.gets(mut w: World, way: player.Way) -> Option<str> {
+pub fn World.gets(mut w: World, way: player.Way) -> Option<str> {
     w.run()
     let name = way.songs[way.start].title.clone()
     if w.at is .Some(i) { if w.may > 0 { w.may -= 1 } else { w.cut.push("${w.queue[i]} by $name") } }
@@ -210,7 +210,7 @@ fn World.gets(mut w: World, way: player.Way) -> Option<str> {
     .None
 }
 
-fn World.status(mut w: World) -> player.Status {
+pub fn World.status(mut w: World) -> player.Status {
     w.run()
     let s = player.Status { state: w.link.clone(), player: .None }
     if w.at is .Some(i) {

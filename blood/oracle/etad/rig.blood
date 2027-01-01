@@ -198,7 +198,7 @@ pub struct Both {
     pub stored: f64
     /// Ended, with this code.
     pub ended: bool
-    his: Vec<u8>
+    pub his: Vec<u8>
 }
 
 /// With C's NUL.

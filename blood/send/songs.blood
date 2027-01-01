@@ -3,11 +3,11 @@
 namespace send.songs
 
 /// Bytes kept, and most in flight; also how much must have played before it fills up again.
-const KEEP: u64 = 64 << 20
+pub const KEEP: u64 = 64 << 20
 /// Times playing speed, up to 50 Mbit/s, but never below 1.5 times playing speed.
-const SPEED: f64 = 4.0
-const MOST: f64 = 6_250_000.0
-const S: f64 = 1e9
+pub const SPEED: f64 = 4.0
+pub const MOST: f64 = 6_250_000.0
+pub const S: f64 = 1e9
 
 /// What a stream sent ahead is made of.
 @derive(Copy)

@@ -32,7 +32,7 @@ pub enum Cell {
     Denom
 }
 
-fn Cell.place(c: Cell) -> u64 {
+pub fn Cell.place(c: Cell) -> u64 {
     match c {
         .Shared => 8
         .FrameBytes => 16
@@ -51,14 +51,14 @@ fn Cell.place(c: Cell) -> u64 {
 }
 
 // what lies behind the cells
-const TABLE: u64 = 128
-const LOCK: u64 = 384
-const TIMELINE: u64 = 512
-const WATCH: u64 = 640
-const LITERAL: u64 = 896
-const DESK: u64 = 1024
+priv const TABLE: u64 = 128
+priv const LOCK: u64 = 384
+priv const TIMELINE: u64 = 512
+priv const WATCH: u64 = 640
+priv const LITERAL: u64 = 896
+priv const DESK: u64 = 1024
 /// All of it.
-const BYTES: u64 = 4096
+priv const BYTES: u64 = 4096
 
 /// The C library's.
 pub shareable extern service Raw {
@@ -92,10 +92,10 @@ pub shareable extern service Mach {
     fn timebase(mut to: MachTimebase) -> i32 = "mach_timebase_info"
 }
 
-const RELAXED: i32 = 0
-const ACQUIRE: i32 = 2
-const RELEASE: i32 = 3
-const BOTH: i32 = 5
+pub const RELAXED: i32 = 0
+pub const ACQUIRE: i32 = 2
+pub const RELEASE: i32 = 3
+priv const BOTH: i32 = 5
 
 @derive(Copy)
 pub struct Driver { priv at: u64 }
@@ -128,7 +128,7 @@ pub fn Driver.add(d: Driver, c: Cell, v: u64) -> u64 needs { etad.shm.Region } {
 pub fn Driver.swap(d: Driver, c: Cell, v: u64) -> u64 needs { Raw } { Raw.swap(d.at.wrapping_add(c.place()), v, BOTH) }
 
 /// Beyond any address that a process has. etad.shm adds to the address of its memory in arithmetic that traps, and below this it can't.
-const NO_ADDRESS: u64 = 1 << 56
+priv const NO_ADDRESS: u64 = 1 << 56
 
 /// The memory shared with etad. ponytail: looked at anew each time; if its head breaks later on, it counts as missing.
 pub fn Driver.shared(d: Driver) -> Option<etad.shm.Shm> needs { etad.shm.Region } {
@@ -152,9 +152,9 @@ pub fn Driver.leave(d: Driver, desk: device.Desk) needs { Raw, Lock } {
     let _ = Lock.leave(d.at.wrapping_add(LOCK))
 }
 
-const DESK_BYTES: u64 = std.mem.size_of<device.Desk>()
-const TIMELINE_BYTES: u64 = std.mem.size_of<Timeline>()
-const WATCH_BYTES: u64 = std.mem.size_of<Watch>()
+priv const DESK_BYTES: u64 = std.mem.size_of<device.Desk>()
+priv const TIMELINE_BYTES: u64 = std.mem.size_of<Timeline>()
+priv const WATCH_BYTES: u64 = std.mem.size_of<Watch>()
 
 /// The desk as it is.
 pub fn Driver.desk(d: Driver) -> device.Desk needs { Raw, Lock } {

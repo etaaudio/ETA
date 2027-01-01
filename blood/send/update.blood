@@ -2,7 +2,7 @@
 /// mean, and when to give up. The session gives it the time, the answers and each CAPS, and sends what it writes. No I/O and no clock.
 namespace send.update
 
-const S: u64 = 1_000_000_000
+pub const S: u64 = 1_000_000_000
 pub const BUSY: str = "An update is already running."
 pub const OTHER_BUSY: str = "The receiver is already starting its other system."
 
@@ -305,7 +305,7 @@ pub struct Other {
     pub error: str
 }
 
-const RUNNING: u64 = 16
+priv const RUNNING: u64 = 16
 
 pub fn Other.new() -> Other {
     Other { phase: .None, to: "", epoch: 0, ready: false, began: 0, heard: 0, sent: 0, rest: 0, running: [], error: "" }

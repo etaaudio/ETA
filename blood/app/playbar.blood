@@ -1,7 +1,7 @@
 /// The player: its buttons, what plays, and where it is.
 namespace app
 
-fn Window.wide(w: Window) -> f32 { std.f32.min(w.w - 2.0 * SIDE, if w.player.busy() { 894.0 } else { 860.0 }) }
+pub fn Window.wide(w: Window) -> f32 { std.f32.min(w.w - 2.0 * SIDE, if w.player.busy() { 894.0 } else { 860.0 }) }
 
 /// Where the song is, and how long it is.
 pub fn Window.where_at(w: Window) -> (f64, f64) {
@@ -9,7 +9,7 @@ pub fn Window.where_at(w: Window) -> (f64, f64) {
     if w.player.shown() is .Some(t) { (w.player.starts_at(t), t.seconds) } else { (0.0, 0.0) }
 }
 
-fn player_bar(w: Window, k: Look, mut v: ui.View<Msg>) {
+priv fn player_bar(w: Window, k: Look, mut v: ui.View<Msg>) {
     let t = w.player.shown()
     let busy = w.player.busy()
     let plays = w.player.plays()

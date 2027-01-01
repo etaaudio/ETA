@@ -1,6 +1,6 @@
 namespace eta.timeline
 
-const MAC: Timebase = .{ numer: 125, denom: 3 }
+pub const MAC: Timebase = .{ numer: 125, denom: 3 }
 
 test "a day of laps is a day" {
     let l = Lap.start(5, 11025, 44100, MAC)

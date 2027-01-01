@@ -1,7 +1,7 @@
 /// Albums, orders, search and suggestions of 2.8.1's C and of the Blood code, on the same thousands of made-up songs.
 namespace oracle.player.shelf
 
-extern service Shelf {
+pub extern service Shelf {
     fn open(songs: [u8], editions: bool) -> () = "c_shelf_open"
     fn album(all: bool, i: u32, mut out: [u8]) -> i32 = "c_shelf_album"
     fn home(i: u32) -> i32 = "c_shelf_home"
@@ -12,17 +12,17 @@ extern service Shelf {
 }
 
 /// In the order of 2.8.1's numbers.
-const ORDERS: [library.order.Order; 8] = [.Colour, .Tempo, .Genre, .Format, .Both, .Key, .Artist, .Date]
-const ARTISTS: [str; 12] = ["Odalys Verne", "Copper Fable", "Blöma", "The Beacons", "Beacons", "Trio Marlow Finch", "Finch, Marlow", "Marlow Finch", "Velvet Parallax", "2nd Tide", "", "Salt/Pine"]
-const NAMES: [str; 14] = ["Harbour of Blue", "Ultramarine", "Kaleido", "Green Room", "Undertow", "Citrus Hours", "Red Clay & Radio", "1967: Citrus Weather", "Paper Moonrise", "Hits", "Partners", "Odalys", "Best of 1974", "Émigré"]
-const KINDS: [str; 22] = [
+pub const ORDERS: [library.order.Order; 8] = [.Colour, .Tempo, .Genre, .Format, .Both, .Key, .Artist, .Date]
+pub const ARTISTS: [str; 12] = ["Odalys Verne", "Copper Fable", "Blöma", "The Beacons", "Beacons", "Trio Marlow Finch", "Finch, Marlow", "Marlow Finch", "Velvet Parallax", "2nd Tide", "", "Salt/Pine"]
+pub const NAMES: [str; 14] = ["Harbour of Blue", "Ultramarine", "Kaleido", "Green Room", "Undertow", "Citrus Hours", "Red Clay & Radio", "1967: Citrus Weather", "Paper Moonrise", "Hits", "Partners", "Odalys", "Best of 1974", "Émigré"]
+pub const KINDS: [str; 22] = [
     "", "", "", "", "", "", " (Deluxe Edition)", " [2009 Remaster]", " [2009 Mono Remaster]", " [2009 Stereo Remaster]", " [MFSL]", " (Live)", " (Mono)", " (2022 Mix)", " (Bonus Disc)", " - RCA", " Volume 1", " Volume 2"
     " (Disc 1)", " (Disc 2)", " [Disc 2 of 2]", " CD1"
 ]
-const WORDS: [str; 24] = [
+pub const WORDS: [str; 24] = [
     "North", "Window", "Blue", "Shift", "Parallax", "Undertow", "Tíde", "Rope", "Traffic", "Slow", "Painter's", "Holiday", "Lamplighter", "Room", "Intro", "Ash", "Pepper", "Dawn", "Noon", "Dusk", "Red", "Hat", "Symphony", "Nacht"
 ]
-const GENRES: [str; 12] = ["Jazz", "jazz", "Hip-Hop", "hip hop", "HipHop", "House; Pop", "House", "Électro", "", "Rock/Pop", "; Folk; Jazz", "Drum & Bass"]
+pub const GENRES: [str; 12] = ["Jazz", "jazz", "Hip-Hop", "hip hop", "HipHop", "House; Pop", "House", "Électro", "", "Rock/Pop", "; Folk; Jazz", "Drum & Bass"]
 
 priv fn any(mut r: std.rand.Rng, all: [str]) -> str { all[r.below(all.len())].clone() }
 priv fn often(mut r: std.rand.Rng, percent: u64) -> bool { r.below(100) < percent }
@@ -197,8 +197,8 @@ test "albums: how songs make them, and which are one" {
     }
 }
 
-const COLOURS: [str; 12] = ["red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "white", "grey", "gray", "black"]
-const VALUES: [str; 40] = [
+pub const COLOURS: [str; 12] = ["red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "white", "grey", "gray", "black"]
+priv const VALUES: [str; 40] = [
     "color:", "color:bl", "colour:", "genre:", "genre:ja", "genre:hip-hop", "genre:\"hip hop\"", "year:", "year:1997", "year:1960-1979", "year:>2000", "year:<1970", "bpm:", "bpm:120", "bpm:90-120", "bpm:>140", "bpm:<100", "tempo:120-126", "bpm:x"
     "format:", "format:dsd", "format:dsd64", "format:hi-res", "format:cd", "format:flac", "format:44.1", "format:96", "format:4", "format:mp3", "artist:", "artist:mar", "artist:\"=beacons\"", "artist:\"=marlow finch\"", "composer:", "composer:bloma"
     "album:", "album:undertow", "title:", "title:ash", "\u{201C}green room\u{201D}"

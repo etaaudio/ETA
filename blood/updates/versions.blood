@@ -2,7 +2,7 @@
 namespace updates.versions
 
 /// The longest one that counts. 2.8.1's Windows app has the same limit, its Mac app none.
-const LONGEST: u64 = 38
+pub const LONGEST: u64 = 38
 
 priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
 

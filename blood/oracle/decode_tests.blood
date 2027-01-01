@@ -1,7 +1,7 @@
 /// As oracle_tests.blood: what plays files. Whole files, damaged ones and cut ones, read in pieces of any size and from anywhere.
 namespace oracle.decode
 
-extern service D {
+pub extern service D {
     fn sniff(b: [u8]) -> i32 = "c_dec_sniff"
     fn open(file: [u8], mut out: [u64], mut err: [u8]) -> u64 = "c_dec_open"
     fn read(d: u64, mut out: [u8], frames: u32) -> u32 = "c_dec_read"
@@ -13,16 +13,16 @@ extern service D {
 }
 
 /// In C's order.
-const PHYS: [eta.format.Phys; 6] = [.S16, .S24Packed, .S24, .S32, .F32, .Dsd32]
-const KINDS: [Option<eta.decode.Kind>; 6] = [.None, .Some(.Flac), .Some(.Wav), .Some(.Aiff), .Some(.Dsf), .Some(.Dff)]
-const RATES: [u32; 9] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 768000]
+pub const PHYS: [eta.format.Phys; 6] = [.S16, .S24Packed, .S24, .S32, .F32, .Dsd32]
+pub const KINDS: [Option<eta.decode.Kind>; 6] = [.None, .Some(.Flac), .Some(.Wav), .Some(.Aiff), .Some(.Dsf), .Some(.Dff)]
+pub const RATES: [u32; 9] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 768000]
 
 /// What to make of DSD.
 @derive(Copy, Eq)
 priv enum As { Is, Dop, Pcm(eta.format.Phys, u32, bool) }
 
 /// The one thing that 2.8.1 plays and we don't: more frames a second than any file has.
-const MOST: u64 = 3_072_000
+pub const MOST: u64 = 3_072_000
 
 /// Plays `file` with both: the same answer, format, length, sound and damage, with `jumps` from one place to another. True: it plays.
 priv fn assert_same(mut r: std.rand.Rng, file: [u8], how: As, jumps: u64) -> bool needs { D } {

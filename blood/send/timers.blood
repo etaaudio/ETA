@@ -2,13 +2,13 @@
 namespace send.session
 
 /// The cycle waits this long for every member's OPEN_OK [SPEC 11.4].
-const GROUP_WAIT: u64 = 300 * MS
+pub const GROUP_WAIT: u64 = 300 * MS
 /// A stream of songs sent ahead: between two looks at what is due.
-const SONGS_ROUND: u64 = 4 * MS
+priv const SONGS_ROUND: u64 = 4 * MS
 /// No stream: enough for the socket, HELLO, the receivers' replies and new sound.
-const IDLE_TICK: u64 = 20 * MS
+priv const IDLE_TICK: u64 = 20 * MS
 /// Standby: nothing to start, just the socket and the receivers' replies.
-const STANDBY_TICK: u64 = 100 * MS
+priv const STANDBY_TICK: u64 = 100 * MS
 
 /// `want`: there is audio to send. The group can be a smaller one afterwards.
 priv fn Sender.member_timers(mut s: Sender, i: u64, now: u64, want: bool) needs { World, Player } fails { Quit } {

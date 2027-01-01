@@ -257,7 +257,7 @@ priv fn Sender.taken_over(mut s: Sender, i: u64, now: u64) needs { World, Player
     s.fall(i, .Ready)
 }
 
-const EARLY: u64 = 300 * MS
+priv const EARLY: u64 = 300 * MS
 
 priv fn counters(v: [u8]) -> [u32; 6] {
     let c: [u32; 6] = [0; 6]

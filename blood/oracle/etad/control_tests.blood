@@ -2,15 +2,15 @@
 /// everything at random.
 namespace oracle.etad
 
-const BEDROOM: u64 = 0
-const OLD: u64 = 1
-const NEW: u64 = 2
-const D: u64 = 3
-const BEDROOM_ID: str = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
-const LYTE: str = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
-const KITCHEN: str = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
-const BETA: str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
-const TWO: str = "group a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1,d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+priv const BEDROOM: u64 = 0
+priv const OLD: u64 = 1
+pub const NEW: u64 = 2
+pub const D: u64 = 3
+priv const BEDROOM_ID: str = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+priv const LYTE: str = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+priv const KITCHEN: str = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+priv const BETA: str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+priv const TWO: str = "group a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1,d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
 
 /// The cable and Wi-Fi; four receivers, of which the second is on and gets paired.
 pub fn begin(d: Mutex<Desk>, chosen: str) -> Both needs { etad.Mac, Snd, Ctl } { begin_by(d, chosen, false) }

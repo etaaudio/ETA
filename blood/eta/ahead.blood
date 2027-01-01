@@ -8,10 +8,10 @@ pub const NACK_MAX: u64 = 100
 /// Holes a receiver keeps.
 pub const HOLES: u64 = 1024
 /// Of a hole in MISSING: where it begins (u64) and its frames (u32).
-const ENTRY: u64 = 12
+priv const ENTRY: u64 = 12
 /// Those that fit in one TLV.
-const ENTRIES: u64 = 21
-const MS: u64 = 1_000_000
+priv const ENTRIES: u64 = 21
+pub const MS: u64 = 1_000_000
 
 /// Frames from..to.
 @derive(Copy, Eq, Show)

@@ -1,7 +1,7 @@
 /// The orders and the bar against 2.8.1's.
 namespace oracle.library.order
 
-extern service C {
+pub extern service C {
     fn filed(s: [u8]) -> i32 = "c_filed"
     fn initial(s: [u8], mut out: [u8]) -> u64 = "c_initial"
     fn colour(hue: f64, light: f64, mut out: [u8]) -> u64 = "c_colour"

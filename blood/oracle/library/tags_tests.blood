@@ -1,7 +1,7 @@
 /// The library's Blood code against 2.8.1's C, on the same inputs: first the tags. Every file here is made up.
 namespace oracle.library.tags
 
-extern service C {
+pub extern service C {
     fn tags(file: [u8], ending: [u8], path: [u8], picture: i32, mut numbers: [i64], mut real: [f64], mut out: [u8]) -> u64 = "c_tags"
     fn date(s: [u8]) -> i32 = "c_date"
     fn chosen_cover(s: [u8]) -> i32 = "c_chosen_cover"

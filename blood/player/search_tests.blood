@@ -2,7 +2,7 @@
 /// search, its suggestions and its word list, from eta-library/tests/library_test.swift, with the same answers.
 namespace player.search
 
-const ANSWERS: str = r#"song|blue/1.flac|North Window|Odalys Verne|Harbour of Blue||Jazz|Odalys Verne|1959-08-17|1|540|136|2|FLAC|96000|24
+priv const ANSWERS: str = r#"song|blue/1.flac|North Window|Odalys Verne|Harbour of Blue||Jazz|Odalys Verne|1959-08-17|1|540|136|2|FLAC|96000|24
 song|blue/2.flac|Blue Shift|Odalys Verne|Harbour of Blue||jazz|Hana Orlov|1959|3|330|60|2|FLAC|96000|24
 cover|blue|harbour of blue|-1|0.1
 song|disco/CD 1/1.flac|Parallax|Copper Fable|Ultramarine||House; Pop|Ivo Lind|2001|1|320|123|9|FLAC|44100|16
@@ -78,19 +78,19 @@ shelf|date|Kaleido|1990s
 shelf|color|Paper Moonrise|Orange
 shelf|color|Red Clay & Radio|No cover"#
 
-fn number(s: str) -> f64 { std.num.parse_f64(s) ?? 0.0 }
-fn above(n: f64) -> Option<f64> { if n > 0.0 { .Some(n) } else { .None } }
+pub fn number(s: str) -> f64 { std.num.parse_f64(s) ?? 0.0 }
+pub fn above(n: f64) -> Option<f64> { if n > 0.0 { .Some(n) } else { .None } }
 
 /// The albums these songs make.
-fn shelf(move songs: Vec<player.album.Song>, looks: Map<str, player.album.Look>) -> Shelf {
+pub fn shelf(move songs: Vec<player.album.Song>, looks: Map<str, player.album.Look>) -> Shelf {
     let s = player.album.Songs.of(move songs)
     let albums = player.album.gather(s, looks)
     Shelf { songs: move s, albums: move albums }
 }
-fn Shelf.titles(all: Shelf, row: [u64]) -> str { std.text.join([all.albums[i].title.clone() for i in row], "/") }
-fn labels(q: str, all: Shelf) -> str { std.text.join([h.label.clone() for h in player.hints.of(q, all)], "/") }
-fn queries(q: str, all: Shelf) -> str { std.text.join([h.query.clone() for h in player.hints.of(q, all)], "|") }
-fn counts(q: str, all: Shelf) -> Vec<u64> { [h.count for h in player.hints.of(q, all)] }
+pub fn Shelf.titles(all: Shelf, row: [u64]) -> str { std.text.join([all.albums[i].title.clone() for i in row], "/") }
+pub fn labels(q: str, all: Shelf) -> str { std.text.join([h.label.clone() for h in player.hints.of(q, all)], "/") }
+priv fn queries(q: str, all: Shelf) -> str { std.text.join([h.query.clone() for h in player.hints.of(q, all)], "|") }
+pub fn counts(q: str, all: Shelf) -> Vec<u64> { [h.count for h in player.hints.of(q, all)] }
 
 test "the same answers as both players of 2.8.1" {
     let orders: [(str, library.order.Order); 8] = [("color", .Colour), ("tempo", .Tempo), ("key", .Key), ("genre", .Genre), ("format", .Format), ("both", .Both), ("artist", .Artist), ("date", .Date)]
@@ -129,18 +129,18 @@ test "the same answers as both players of 2.8.1" {
 }
 
 /// One album in a folder of its own.
-struct On {
-    dir: str
-    title: str = ""
-    songs: Vec<str> = [""]
-    artist: str = "X"
-    genre: str = ""
-    year: i64 = 0
-    hue: Option<f64> = .None
-    light: f64 = 0.5
-    things: Vec<str> = []
+pub struct On {
+    pub dir: str
+    pub title: str = ""
+    pub songs: Vec<str> = [""]
+    pub artist: str = "X"
+    pub genre: str = ""
+    pub year: i64 = 0
+    pub hue: Option<f64> = .None
+    pub light: f64 = 0.5
+    pub things: Vec<str> = []
 }
-fn on(all: [On]) -> Shelf {
+pub fn on(all: [On]) -> Shelf {
     let songs: Vec<player.album.Song> = []
     let looks: Map<str, player.album.Look> = Map.new()
     for o in all {
@@ -152,17 +152,17 @@ fn on(all: [On]) -> Shelf {
     shelf(move songs, looks)
 }
 /// The folders of what is found.
-fn Shelf.dirs(all: Shelf, hits: [Hit]) -> str { std.text.join([all.songs.get(h.songs[0]).folder() for h in hits], "") }
-fn Shelf.row(all: Shelf, q: str, o: library.order.Order = .Tempo) -> str { std.text.join([all.songs.get(all.albums[i].songs[0]).folder() for i in Search.parse(q).albums(all, o)], "") }
-fn Shelf.named(all: Shelf, q: str) -> str {
+pub fn Shelf.dirs(all: Shelf, hits: [Hit]) -> str { std.text.join([all.songs.get(h.songs[0]).folder() for h in hits], "") }
+pub fn Shelf.row(all: Shelf, q: str, o: library.order.Order = .Tempo) -> str { std.text.join([all.songs.get(all.albums[i].songs[0]).folder() for i in Search.parse(q).albums(all, o)], "") }
+pub fn Shelf.named(all: Shelf, q: str) -> str {
     let row = [all.albums[h.album].title.clone() for h in Search.parse(q).matches(all)]
     row.sort()
     std.text.join(row, "/")
 }
 
 /// Two songs of 1959.
-fn jazz(dir: str, title: str, hue: f64) -> On { On { dir: dir.clone(), title: title.clone(), songs: ["One", "Two"], genre: "Jazz", year: 1959, hue: .Some(hue) } }
-fn four() -> Vec<On> {
+pub fn jazz(dir: str, title: str, hue: f64) -> On { On { dir: dir.clone(), title: title.clone(), songs: ["One", "Two"], genre: "Jazz", year: 1959, hue: .Some(hue) } }
+pub fn four() -> Vec<On> {
     let sky = jazz("2", "Sky", 7.5 / 12.0)
     sky.year = 1974
     [jazz("1", "Harbour of Blue", 0.0), move sky, On { dir: "3", title: "Fire", songs: ["Blue Shift", "Ash"], genre: "Hip Hop", year: 1959, hue: .Some(0.0) }, jazz("4", "Fire Too", 0.0)]
@@ -256,8 +256,8 @@ test "the word list finds what the songs' text does" {
     }
 }
 
-fn found(q: str, all: Shelf) -> str { std.text.join([all.albums[i].format.clone() for i in Search.parse(q).albums(all, .Format)], "/") }
-fn count(q: str, all: Shelf) -> u64 { Search.parse(q).matches(all).len() }
+pub fn found(q: str, all: Shelf) -> str { std.text.join([all.albums[i].format.clone() for i in Search.parse(q).albums(all, .Format)], "/") }
+pub fn count(q: str, all: Shelf) -> u64 { Search.parse(q).matches(all).len() }
 
 test "formats" {
     let kinds: Vec<(str, u32, u32)> = [

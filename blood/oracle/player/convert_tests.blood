@@ -1,7 +1,7 @@
 /// As list_tests.blood: the converter, to the last bit.
 namespace oracle.player
 
-extern service Sound {
+pub extern service Sound {
     fn sin(x: f64) -> f64 = "c_sin"
     fn open(p: i32, from: u32, deep: bool, to: u32) -> bool = "c_conv_open"
     fn need(n: u32) -> u32 = "c_conv_need"
@@ -18,9 +18,9 @@ extern service Sound {
     fn is_lossy(b: [u8]) -> bool = "c_is_lossy"
 }
 
-const ALL: [u32; 16] = [8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 44101]
+pub const ALL: [u32; 16] = [8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 44101]
 /// In C's order.
-const PHYS: [eta.format.Phys; 6] = [.S16, .S24Packed, .S24, .S32, .F32, .Dsd32]
+pub const PHYS: [eta.format.Phys; 6] = [.S16, .S24Packed, .S24, .S32, .F32, .Dsd32]
 
 test "what to ask an output for" {
     provide { Sound } {

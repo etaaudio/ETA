@@ -19,7 +19,7 @@ priv struct Dsd {
 /// Where in the file the block with a channel's byte `c` is, and the right channel's behind it.
 priv fn block_at(x: Dsd, c: u64) -> u64 { x.at + c / x.block * x.block * 2 }
 
-const CHUNK: u64 = 4096
+priv const CHUNK: u64 = 4096
 
 /// A piece of both channels, each byte as the file has it.
 priv struct Channels {
@@ -139,7 +139,7 @@ priv fn silence(mut d: Decoder, mut out: [u8]) {
 // ---- as PCM ----
 
 /// The second low-pass has so many taps on either side of its middle.
-const HALF: u64 = 84
+priv const HALF: u64 = 84
 
 /// DSD to PCM: a low-pass by the byte gives twice 44.1 or 48 kHz, a second one half of that.
 @derive(Default)

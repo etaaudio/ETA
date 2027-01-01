@@ -9,9 +9,11 @@ Package {
             "ETA_Create", "@indirect", "eta_driver_*", "memcpy", "calloc", "__atomic_exchange_8", "log10f", "powf"
             "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock", "mach_absolute_time", "mach_timebase_info"
             "CFStringCreateWithCString", "CFStringCompare", "CFRelease", "CFUUIDGetUUIDBytes"
-            "dispatch_*", "_dispatch_source_type_timer", "xpc_*", "_xpc_type_*", "_NSConcreteStackBlock"
+            "dispatch_*", "_dispatch_source_type_timer", "xpc_*", "_xpc_type_*", "dlsym"
         ]
-        linux: Link { libs: ["atomic", "m"] }
-        macos: Link { frameworks: ["CoreFoundation"] }
+        links: [
+            Link { target: "macos", frameworks: ["CoreFoundation"] }
+            Link { target: "linux", libs: ["atomic", "m"] }
+        ]
     }
 }

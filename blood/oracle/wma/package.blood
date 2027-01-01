@@ -4,10 +4,12 @@ Package {
     deps: [Dep { name: "eta.wma" }]
     ffi: Ffi {
         symbols: ["c_*"]
-        common: Link {
-            c_sources: ["shim.c"]
-            include_dirs: ["c"]
-            c_flags: ["-std=gnu11", "-O2", "-ffp-contract=off"]
-        }
+        links: [
+            Link {
+                c_sources: ["shim.c"]
+                include_dirs: ["c"]
+                c_flags: ["-std=gnu11", "-O2", "-ffp-contract=off"]
+            }
+        ]
     }
 }

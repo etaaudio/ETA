@@ -2,7 +2,7 @@
 namespace player.insights
 
 /// Thursday, 2026-05-14, eight in the evening.
-const NOW: f64 = 1778788800.0
+pub const NOW: f64 = 1778788800.0
 
 priv fn play(title: str, artist: str, album: str = "Ultramarine", days: i64 = 0, seconds: f64 = 60.0) -> player.log.Play {
     player.log.Play { key: player.log.key("", title, artist, album), title: title.clone(), artist: artist.clone(), album: album.clone(), start: NOW - (days * 86400 + 3600).to_f64(), seconds }

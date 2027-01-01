@@ -41,7 +41,7 @@ pub fn Sound.quality(f: Sound) -> str {
 pub fn Sound.rate_name(f: Sound) -> str { if f.bits == 1 || !f.is_known() { "" } else { khz(f.rate) } }
 
 /// Without loss, the best first.
-const KINDS: [str; 7] = ["DSF", "DFF", "FLAC", "ALAC", "WAV", "AIFF", "CAF"]
+pub const KINDS: [str; 7] = ["DSF", "DFF", "FLAC", "ALAC", "WAV", "AIFF", "CAF"]
 
 /// Higher comes first: DSD, then lossless, then MP3 and the like; in each by sample rate, then type, bits last.
 pub fn Sound.worth(f: Sound) -> f64 {
@@ -108,7 +108,7 @@ pub fn suggests(name: str, typed: str) -> bool {
 /// Is a word without a field enough to suggest formats?
 pub fn is_enough(word: str) -> bool { word.len() >= 3 || (word is "cd" | "44" | "48" | "88" | "96") }
 
-const LISTED: [str; 7] = ["Hi-Res", "CD", "FLAC", "ALAC", "WAV", "AIFF", "CAF"]
+priv const LISTED: [str; 7] = ["Hi-Res", "CD", "FLAC", "ALAC", "WAV", "AIFF", "CAF"]
 
 /// The order of what format: lists, the smallest first. None: not one of them.
 pub fn rank(name: str) -> Option<f64> {
@@ -128,7 +128,7 @@ pub fn key_name(key: u32) -> str {
 }
 
 /// Of minor, then of major, from 1 to 12 on the wheel.
-const KEY_TINTS: [[[f32; 3]; 12]; 2] = [
+priv const KEY_TINTS: [[[f32; 3]; 12]; 2] = [
     [
         [0.71, 1.0, 0.88], [0.77, 1.0, 0.74], [0.82, 0.97, 0.66], [0.88, 0.89, 0.65], [0.96, 0.77, 0.67], [0.99, 0.69, 0.72], [0.96, 0.68, 0.80], [0.89, 0.68, 0.91],
         [0.82, 0.69, 0.98], [0.76, 0.77, 0.99], [0.71, 0.90, 0.99], [0.69, 0.99, 0.98],

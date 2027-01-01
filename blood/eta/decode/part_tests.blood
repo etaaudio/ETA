@@ -1,7 +1,7 @@
 /// A long DSD file loaded while it is read, against the whole file, in pieces of 16 KB and as if no memory were free.
 namespace eta.decode
 
-const SMALL: Loading = Loading { piece: 16384, room: 0, give_up_ms: 300 }
+priv const SMALL: Loading = Loading { piece: 16384, room: 0, give_up_ms: 300 }
 
 priv fn part_of(path: str) -> Decoder needs { std.sys.Fs, std.sys.Threads } fails { std.sys.IoError } {
     match move open_part(std.sys.Fs.open(path, .Read)?, SMALL, { => false }) {

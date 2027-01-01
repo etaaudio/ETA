@@ -1,6 +1,6 @@
 # The Mac's sound driver: paused, unfinished
 
-**Can it be Blood? Yes, as far as Linux can show. It has never run on a Mac.**
+**Can it be Blood? Yes, as far as Linux can show. It has never run on a Mac.** On Blood 0.0.30 the loaded library ticks: Apple's stack-block class is looked up with `dlsym`, because naming that symbol made the compiler emit a trap stub.
 
 ## What was found out about a Blood 0.0.28 library in another process
 
@@ -16,7 +16,7 @@ Tested on Linux with a small library loaded by a C program; the Mac's build was 
 
 Ported: all of ETADriver.c. `driver` is the library, `driver.device` its rules without any C. No C is left in the driver itself.
 
-`oracle/driver/library.sh [seeds]` (Linux x86-64, Clang/LLVM 18) last passed with 600 seeds: 2.8.1's test_driver.c against the loaded library, random calls
+`oracle/driver/library.sh [seeds]` (Linux x86-64, Clang/LLVM 18) passed here with 64 seeds on Blood 0.0.30: 2.8.1's test_driver.c against the loaded library, random calls
 to both drivers (also with broken memory, and etad ending and coming back), three threads at once, and the machine code for Linux and arm64.
 `blood check`, `blood lint` and `blood test` pass for both packages. 38 mistakes planted on purpose were all noticed; that was before the split into
 two packages. They were made in copies, none is in this tree.

@@ -1,12 +1,12 @@
 /// Which release is offered: the promises of 2.8.1's tests/check_update_test.swift, and what comes of a bad internet.
 namespace oracle.player_net
 
-const B2: str = "1.2.0-beta.2"
-const B3: str = "1.2.0-beta.3"
-const B10: str = "1.2.0-beta.10"
-const REPO: str = "etaaudio/beta-os"
-const BASE: str = "https://github.com/etaaudio/beta-os/releases"
-const SUM: str = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+priv const B2: str = "1.2.0-beta.2"
+priv const B3: str = "1.2.0-beta.3"
+priv const B10: str = "1.2.0-beta.10"
+priv const REPO: str = "etaaudio/beta-os"
+pub const BASE: str = "https://github.com/etaaudio/beta-os/releases"
+pub const SUM: str = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
 
 priv fn first(running: str, feed: [str], latest: Option<str>) -> str {
     let all = updates.offers(latest, feed, running)
@@ -82,11 +82,11 @@ priv fn github(versions: [str]) -> Vec<Reply> {
 }
 priv fn sums(v: str) -> Reply { reply("$BASE/download/v$v/SHA256SUMS", 200, std.bytes.of_str("$SUM  beta-os-$v.update\n")) }
 
-struct Said {
-    found: updates.Found
+pub struct Said {
+    pub found: updates.Found
     /// Asked right afterwards again.
-    again: updates.Found
-    asked: Vec<str>
+    pub again: updates.Found
+    pub asked: Vec<str>
 }
 
 priv fn check(move replies: Vec<Reply>, running: str, takes: u64 = 1000, later: i64 = 0) -> Said {

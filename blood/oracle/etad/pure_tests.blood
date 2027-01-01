@@ -2,7 +2,7 @@
 /// change it.
 namespace oracle.etad
 
-shareable extern service C {
+pub shareable extern service C {
     fn json_str(s: [u8], utf8: i32, mut out: [u8]) -> i32 = "c_json_str"
     fn peers_new() -> () = "c_peers_new"
     fn peers_note(@ptr mac: [u8], @ptr id: Option<[u8]>, standing: u32, @ptr name: Option<[u8]>, @ptr detail: Option<[u8]>, on: i32, now: u64) -> () = "c_peers_note"
@@ -24,7 +24,7 @@ priv fn z(b: [u8]) -> Vec<u8> {
 
 priv fn some_of(mut d: std.rand.Rng, n: u64, of: [u8]) -> Vec<u8> { [of[d.below(of.len())] for _ in 0..n] }
 
-const LETTERS: [u8; 20] = b"aB3 -\"\\/\t\x7f\xc3\xa9\xe2\x82\xac\xf0\xff\xed\xa0\x80"
+pub const LETTERS: [u8; 20] = b"aB3 -\"\\/\t\x7f\xc3\xa9\xe2\x82\xac\xf0\xff\xed\xa0\x80"
 
 test "names in JSON are the C's" {
     provide { C } {

@@ -2,11 +2,11 @@
 namespace dates.order
 
 /// Marks before digits before letters, in Unicode's own order for them.
-const MARKS: str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$"
+pub const MARKS: str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$"
 
 /// A place in the order: numbers by their value, letters without case and accents.
 @derive(Copy, Eq, Ord)
-enum Piece {
+pub enum Piece {
     Space
     Mark(u64)
     /// Its length without zeros in front, then a digit in each of the next ones.

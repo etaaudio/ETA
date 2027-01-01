@@ -4,7 +4,7 @@ namespace rx
 /// The machine, as std has it, for [[run]].
 pub bundle Machine = { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Signals.Live, std.sys.Threads.Live }
 
-const USAGE: str = """
+pub const USAGE: str = """
     usage: eta-rx [--config <path>] [--no-alsa] [--verify] [--seconds <n>] [--status-socket <path>] [--foreground]
            eta-rx --status | --unpair [--config <path>]
     """
@@ -21,8 +21,8 @@ priv struct Options {
 }
 
 /// Those with a value come first.
-const OPTIONS: [str; 8] = ["config", "seconds", "status-socket", "status", "unpair", "verify", "no-alsa", "foreground"]
-const WITH_VALUE: u64 = 3
+priv const OPTIONS: [str; 8] = ["config", "seconds", "status-socket", "status", "unpair", "verify", "no-alsa", "foreground"]
+priv const WITH_VALUE: u64 = 3
 
 /// As C's getopt_long: "--name value" or "--name=value", and a name may be cut short while only one begins so. `.Err`: what is wrong.
 priv fn Options.read(args: [str]) -> Result<Options, str> {

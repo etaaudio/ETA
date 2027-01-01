@@ -18,10 +18,10 @@ pub struct Timeline {
 }
 
 /// The most that the clock may be off, and may change in a second [2.8.1's eta_tuning.h].
-const MOST_PPB: i64 = 500_000
-const PPB_PER_S: f64 = 20000.0
+priv const MOST_PPB: i64 = 500_000
+priv const PPB_PER_S: f64 = 20000.0
 /// How long the timeline runs on after the last app stopped: longer than etad holds the stream (3 s).
-const KEEP_NS: u64 = 10_000_000_000
+priv const KEEP_NS: u64 = 10_000_000_000
 
 priv fn Timeline.lap(t: Timeline, tb: eta.timeline.Timebase) -> eta.timeline.Lap {
     .{ host: t.host, sample: t.sample, rem: t.rem, ring_frames: t.lap_frames, rate: t.rate, tb }
@@ -76,10 +76,10 @@ pub fn Driver.start_timeline(d: Driver, desk: device.Desk) needs { etad.shm.Regi
 }
 
 // Apple's AudioServerPlugInIOCycleInfo: where the times are that the cycle begins at, and that its sound is for
-const CYCLE_NOW: u64 = 16
-const CYCLE_OUTPUT: u64 = 144
+priv const CYCLE_NOW: u64 = 16
+priv const CYCLE_OUTPUT: u64 = 144
 
-const STEP: u64 = 256
+priv const STEP: u64 = 256
 
 /// The volume, on the float mix before the Mac turns it into the device's format. At full volume it isn't touched.
 pub fn Driver.scale(d: Driver, buffer: u64, frames: u32) needs { etad.shm.Region, Raw } {

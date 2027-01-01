@@ -8,7 +8,7 @@
 namespace eta.testsignal
 
 pub const PREAMBLE: u64 = 1024
-const MAGIC: u16 = 0x5746
+pub const MAGIC: u16 = 0x5746
 
 @derive(Copy, Eq, Show)
 pub struct Signal {

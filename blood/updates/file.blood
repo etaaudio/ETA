@@ -3,7 +3,7 @@
 namespace updates
 
 /// βETA OS keeps an update of this size in memory.
-const ALONE_MAX: u64 = 16 << 20
+priv const ALONE_MAX: u64 = 16 << 20
 
 /// A βETA OS update that brings another system to put beside it: its data starts with "ETA-WITH-OTHER-1" (beta-os kernel/other.h), or it is larger
 /// than what βETA OS keeps in memory.

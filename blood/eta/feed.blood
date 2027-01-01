@@ -23,7 +23,7 @@ pub fn parse(s: str) -> Option<Feed> fails { std.Malformed } {
 }
 
 /// Frames of delay it can hold: 700 us at 768 kHz, and more.
-const RING: u64 = 1024
+pub const RING: u64 = 1024
 
 pub struct Cross {
     /// `.None`: off; it fades out first.

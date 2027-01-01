@@ -17,8 +17,8 @@ pub struct Offered {
     pub rate: u32
 }
 
-const OFFER: [eta.format.Phys; 5] = [.S16, .S24Packed, .S24, .S32, .F32]
-const OFFERS_MAX: u64 = 64
+priv const OFFER: [eta.format.Phys; 5] = [.S16, .S24Packed, .S24, .S32, .F32]
+priv const OFFERS_MAX: u64 = 64
 
 /// Every format and rate that the wire can carry without loss, and float, by rate.
 pub fn offers(caps: [eta.format.Cap]) -> Vec<Offered> {

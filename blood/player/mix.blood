@@ -194,21 +194,21 @@ pub struct Request {
 }
 
 @derive(std.Json)
-struct Event {
-    path: str
-    event: str
-    @std.Json(omit_empty: true) played_s: Option<f64>
+pub struct Event {
+    pub path: str
+    pub event: str
+    @std.Json(omit_empty: true) pub played_s: Option<f64>
 }
 
 @derive(std.Json)
-struct Asked {
-    version: u64
-    seed: str
-    mood: str
-    count: u64
-    seed_rng: i64
-    played: Vec<str>
-    feedback: Vec<Event>
+pub struct Asked {
+    pub version: u64
+    pub seed: str
+    pub mood: str
+    pub count: u64
+    pub seed_rng: i64
+    pub played: Vec<str>
+    pub feedback: Vec<Event>
 }
 
 pub fn Request.json(r: Request) -> str {

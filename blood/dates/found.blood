@@ -35,7 +35,7 @@ pub fn Find.new() -> Find {
 }
 
 /// 2001-01-01 since 1970.
-const EPOCH: f64 = 978_307_200.0
+priv const EPOCH: f64 = 978_307_200.0
 /// Seconds since 2001.
 priv fn now() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1_000_000_000.0 - EPOCH }
 
@@ -79,7 +79,7 @@ pub fn Find.own(f: Find) -> Find {
     g
 }
 
-const DAY: f64 = 86400.0
+pub const DAY: f64 = 86400.0
 
 /// Not if the songs say something else by now. What wasn't found may be there after a month.
 pub fn Find.holds(f: Find, tags: [str], now: f64) -> bool {

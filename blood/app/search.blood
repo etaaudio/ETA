@@ -29,8 +29,8 @@ pub struct Hint {
     pub count: u64 = 0
 }
 
-struct Field { name: str, key: str, icon: str, note: str }
-const FIELDS: [Field; 10] = [
+pub struct Field { pub name: str, pub key: str, pub icon: str, pub note: str }
+pub const FIELDS: [Field; 10] = [
     .{ name: "Color", key: "color:", icon: "paintpalette", note: "Blue shows blue covers first, then names with blue" }
     .{ name: "Cover", key: "cover:", icon: "photo", note: "What the cover shows, such as a hat" }
     .{ name: "Genre", key: "genre:", icon: "guitars", note: "Jazz, electronic or another genre you have" }
@@ -43,7 +43,7 @@ const FIELDS: [Field; 10] = [
     .{ name: "Title", key: "title:", icon: "music.note", note: "Search only song titles" }
 ]
 /// The colours in the order of the wheel, white, grey and black last; a hue of -1 has none.
-const NAMES: [(str, f64); 11] = [("Red", 0.0), ("Orange", 0.0833), ("Yellow", 0.1667), ("Green", 0.3333), ("Cyan", 0.5), ("Blue", 0.625), ("Purple", 0.75), ("Pink", 0.875), ("White", -1.0), ("Grey", -1.0), ("Black", -1.0)]
+pub const NAMES: [(str, f64); 11] = [("Red", 0.0), ("Orange", 0.0833), ("Yellow", 0.1667), ("Green", 0.3333), ("Cyan", 0.5), ("Blue", 0.625), ("Purple", 0.75), ("Pink", 0.875), ("White", -1.0), ("Grey", -1.0), ("Black", -1.0)]
 pub fn name_ink(name: str) -> Option<Ink> {
     for (n, h) in NAMES {
         if player.text.lower(n) != player.text.lower(name) { continue }
@@ -51,11 +51,11 @@ pub fn name_ink(name: str) -> Option<Ink> {
     }
     .None
 }
-fn Album.is_all(a: Album, colours: [str]) -> bool { colours.all({ w => player.text.lower(a.colour()).starts_with(w) }) }
-fn Album.colour(a: Album) -> str { if a.hue is .Some(h) { colour(h) } else { "Grey" } }
+pub fn Album.is_all(a: Album, colours: [str]) -> bool { colours.all({ w => player.text.lower(a.colour()).starts_with(w) }) }
+pub fn Album.colour(a: Album) -> str { if a.hue is .Some(h) { colour(h) } else { "Grey" } }
 
 /// The search cut into words, the space at the end of each included. Quotes keep words together.
-fn cut(q: str) -> Vec<str> {
+pub fn cut(q: str) -> Vec<str> {
     let out: Vec<str> = []
     let from: u64 = 0
     let quoted = false
@@ -68,7 +68,7 @@ fn cut(q: str) -> Vec<str> {
     if from < q.len() { out.push(q[from..].clone()) }
     out
 }
-fn is_filter(w: str) -> bool { let s = player.text.lower(w); FIELDS.any({ f => s.starts_with(f.key) }) || s.starts_with("colour:") || s.starts_with("tempo:") }
+priv fn is_filter(w: str) -> bool { let s = player.text.lower(w); FIELDS.any({ f => s.starts_with(f.key) }) || s.starts_with("colour:") || s.starts_with("tempo:") }
 
 /// The search as its field shows it: everything up to the last filter in boxes, and the rest to type in. Together they are the search again.
 pub fn boxes(q: str) -> (Vec<str>, str) {
@@ -88,17 +88,17 @@ pub fn boxes(q: str) -> (Vec<str>, str) {
 /// For people: without the sign for a whole name.
 pub fn shown(q: str) -> str { q.replace(":\"=", ":\"").trim().clone() }
 
-enum Term { Word(str), Artist(str), Whole(str), Title(str), Album(str), Genre(str), Format(str), Colour(str), Year(f64, f64), Tempo(f64, f64), Never }
+pub enum Term { Word(str), Artist(str), Whole(str), Title(str), Album(str), Genre(str), Format(str), Colour(str), Year(f64, f64), Tempo(f64, f64), Never }
 
-fn n(s: str) -> Option<f64> { (try std.num.parse_f64(s)).ok() }
+pub fn n(s: str) -> Option<f64> { (try std.num.parse_f64(s)).ok() }
 /// "120", "118-126", ">140" or "<90".
-fn range(s: str) -> Option<(f64, f64)> {
+pub fn range(s: str) -> Option<(f64, f64)> {
     if s.starts_with(">") { return n(s[1..]).map({ move x => (x + 0.001, 1.0e9) }) }
     if s.starts_with("<") { return n(s[1..]).map({ move x => (0.0, x - 0.001) }) }
     if (try s.find("-")) is .Ok(i) && n(s[..i]) is .Some(a) && n(s[i + 1..]) is .Some(b) { return .Some((a, b)) }
     n(s).map({ move x => (x, x + 0.999) })
 }
-fn terms(q: str) -> Vec<Term> {
+pub fn terms(q: str) -> Vec<Term> {
     let out: Vec<Term> = []
     for w in cut(player.text.lower(q)) {
         let s = w.trim().replace("\"", "")
@@ -170,7 +170,7 @@ pub fn Shelf.look(s: Shelf, q: str) -> Found {
     }
     f
 }
-fn large(w: str) -> str { if w.is_empty() { "" } else { let n = w.floor_char_boundary(1); if n == 0 { w.clone() } else { "${std.text.upper(w[..n])}${w[n..]}" } } }
+pub fn large(w: str) -> str { if w.is_empty() { "" } else { let n = w.floor_char_boundary(1); if n == 0 { w.clone() } else { "${std.text.upper(w[..n])}${w[n..]}" } } }
 
 /// For what is being typed, the last word: "col" suggests `color:`, and `color:` the colours in the library, those with the most albums first. With nothing typed yet,
 /// the filters.

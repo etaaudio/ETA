@@ -2,39 +2,39 @@
 namespace player.together
 
 /// An album in a folder of /m, its songs numbered from `from`, the first 200 s long and each a second longer.
-struct On {
-    dir: str
-    title: str
-    songs: Vec<str>
-    format: Option<library.sound.Sound> = .Some(cd())
-    artist: str = "Odalys"
-    look: Option<player.album.Look> = first()
-    from: i64 = 1
-    longer: f64 = 0.0
+pub struct On {
+    pub dir: str
+    pub title: str
+    pub songs: Vec<str>
+    pub format: Option<library.sound.Sound> = .Some(cd())
+    pub artist: str = "Odalys"
+    pub look: Option<player.album.Look> = first()
+    pub from: i64 = 1
+    pub longer: f64 = 0.0
 }
-fn cd() -> library.sound.Sound { .{ kind: "FLAC", rate: 44_100, bits: 16 } }
-fn hires() -> library.sound.Sound { .{ kind: "FLAC", rate: 96_000, bits: 24 } }
-fn dsd() -> library.sound.Sound { .{ kind: "DSF", rate: 2_822_400, bits: 1 } }
+pub fn cd() -> library.sound.Sound { .{ kind: "FLAC", rate: 44_100, bits: 16 } }
+pub fn hires() -> library.sound.Sound { .{ kind: "FLAC", rate: 96_000, bits: 24 } }
+pub fn dsd() -> library.sound.Sound { .{ kind: "DSF", rate: 2_822_400, bits: 1 } }
 
-fn pic(n: u64, off: u64 = 0) -> Vec<u8> {
+pub fn pic(n: u64, off: u64 = 0) -> Vec<u8> {
     Vec.from_fn(432, { i =>
         let v = (i * n * 37 + n * 90) % 200
         (if i == 7 { v + off } else { v }).to_u8()
     })
 }
-fn look(move small: Vec<u8>) -> player.album.Look { .{ light: 0.5, small: .Some(move small) } }
+pub fn look(move small: Vec<u8>) -> player.album.Look { .{ light: 0.5, small: .Some(move small) } }
 
-fn first() -> Option<player.album.Look> { .Some(look(pic(1))) }
+pub fn first() -> Option<player.album.Look> { .Some(look(pic(1))) }
 
 /// Titles of songs from "A" to "D", or with something behind each.
-fn four(more: str = "") -> Vec<str> { ["A$more", "B$more", "C$more", "D$more"] }
-fn two() -> Vec<str> { ["P", "Q", "R", "S"] }
+pub fn four(more: str = "") -> Vec<str> { ["A$more", "B$more", "C$more", "D$more"] }
+pub fn two() -> Vec<str> { ["P", "Q", "R", "S"] }
 
-struct Folder {
-    songs: Vec<player.album.Song>
-    look: Option<player.album.Look> = .None
+pub struct Folder {
+    pub songs: Vec<player.album.Song>
+    pub look: Option<player.album.Look> = .None
 }
-fn on(o: On) -> Folder {
+pub fn on(o: On) -> Folder {
     let all: Vec<player.album.Song> = []
     for i in 0..o.songs.len() {
         let n = o.from + i.to_i64()
@@ -43,14 +43,14 @@ fn on(o: On) -> Folder {
     Folder { songs: move all, look: o.look.clone() }
 }
 
-struct Got {
-    s: player.album.Songs
-    parts: Vec<player.album.Album>
-    albums: Vec<player.album.Album>
-    home: Map<str, str>
+pub struct Got {
+    pub s: player.album.Songs
+    pub parts: Vec<player.album.Album>
+    pub albums: Vec<player.album.Album>
+    pub home: Map<str, str>
 }
-fn together(all: [On], editions: bool = true, away: str = "-") -> Got { joined([on(o) for o in all], editions, away) }
-fn joined(all: [Folder], editions: bool = true, away: str = "-") -> Got {
+pub fn together(all: [On], editions: bool = true, away: str = "-") -> Got { joined([on(o) for o in all], editions, away) }
+pub fn joined(all: [Folder], editions: bool = true, away: str = "-") -> Got {
     let songs: Vec<player.album.Song> = []
     let looks: Map<str, player.album.Look> = Map.new()
     for x in all {
@@ -65,27 +65,27 @@ fn joined(all: [Folder], editions: bool = true, away: str = "-") -> Got {
     Got { s: move s, parts: move parts, albums: move row, home: shelf.home.clone() }
 }
 
-fn Got.titles(g: Got, i: u64 = 0) -> str { std.text.join([g.s.get(n).title.clone() for n in g.albums[i].songs], " ") }
-fn Got.names(g: Got) -> str {
+pub fn Got.titles(g: Got, i: u64 = 0) -> str { std.text.join([g.s.get(n).title.clone() for n in g.albums[i].songs], " ") }
+pub fn Got.names(g: Got) -> str {
     let all = [a.title.clone() for a in g.albums]
     all.sort()
     std.text.join(all, "/")
 }
-fn Got.from(g: Got) -> Vec<u64> { g.albums[0].versions.clone() }
+pub fn Got.from(g: Got) -> Vec<u64> { g.albums[0].versions.clone() }
 /// It is one album, with these versions.
-fn Got.is(g: Got, name: str, from: Vec<u64>) -> bool { g.names() == name && g.from() == from }
-fn Got.heading(g: Got, i: u64) -> str { g.albums[0].heading(g.s, i) }
+pub fn Got.is(g: Got, name: str, from: Vec<u64>) -> bool { g.names() == name && g.from() == from }
+pub fn Got.heading(g: Got, i: u64) -> str { g.albums[0].heading(g.s, i) }
 /// The album tag of its song `i`.
-fn Got.tag(g: Got, i: u64) -> str { g.s.get(g.albums[0].songs[i]).album.clone() }
+pub fn Got.tag(g: Got, i: u64) -> str { g.s.get(g.albums[0].songs[i]).album.clone() }
 /// Every album of the folders is in this one now.
-fn Got.is_in(g: Got, id: str) -> bool { g.parts.all({ p => (g.home.lookup(p.id) ?? "") == id }) }
-fn count(all: [On]) -> u64 { together(all).albums.len() }
+pub fn Got.is_in(g: Got, id: str) -> bool { g.parts.all({ p => (g.home.lookup(p.id) ?? "") == id }) }
+pub fn count(all: [On]) -> u64 { together(all).albums.len() }
 
-fn blue(dir: str = "a") -> On { On { dir: dir.clone(), title: "Blue", songs: ["North Window", "Stairwell"] } }
+pub fn blue(dir: str = "a") -> On { On { dir: dir.clone(), title: "Blue", songs: ["North Window", "Stairwell"] } }
 /// With this cover.
-fn named(dir: str, title: str, move songs: Vec<str>, cover: u64 = 1, longer: f64 = 0.0) -> On { On { dir: dir.clone(), title: title.clone(), songs: move songs, look: .Some(look(pic(cover))), longer: longer } }
+pub fn named(dir: str, title: str, move songs: Vec<str>, cover: u64 = 1, longer: f64 = 0.0) -> On { On { dir: dir.clone(), title: title.clone(), songs: move songs, look: .Some(look(pic(cover))), longer: longer } }
 
-fn eighties(dir: str, title: str, song: str) -> On { On { dir: dir.clone(), title: title.clone(), songs: [song.clone()], artist: "Eighties", look: .None } }
+pub fn eighties(dir: str, title: str, song: str) -> On { On { dir: dir.clone(), title: title.clone(), songs: [song.clone()], artist: "Eighties", look: .None } }
 
 test "albums with one cover are one, with each song once" {
     let g = together([blue(), blue("b"), .{ dir: "c", title: "Blue (Deluxe)", songs: ["North Window", "Stairwell", "Take 2"], look: .Some(look(pic(1, 25))) }])
@@ -136,11 +136,11 @@ test "albums with one cover are one, with each song once" {
     assert g.albums[0].songs.all({ i => g.s.get(i).path.starts_with("/m/b") })
 }
 
-fn song(file: str, title: str, track: Option<i64>, kbps: i64, longer: f64 = 0.0) -> player.album.Song {
+pub fn song(file: str, title: str, track: Option<i64>, kbps: i64, longer: f64 = 0.0) -> player.album.Song {
     .{ path: "/m/f/$file", title: title.clone(), artist: "Odalys", album: "Blue", track: track, seconds: 200.0 + longer, format: .Some(.{ kind: "MP3", rate: 44_100 }), kbps: .Some(kbps) }
 }
 
-fn shown(all: Vec<player.album.Song>) -> str {
+pub fn shown(all: Vec<player.album.Song>) -> str {
     let g = joined([Folder { songs: all.clone() }])
     std.text.join([g.s.get(i).name() for i in g.albums[0].songs], " ")
 }
@@ -199,9 +199,9 @@ test "editions are one album, whatever their covers" {
     assert g.albums.len() == 1 && g.albums[0].artist == "Marlow Finch" && g.albums[0].initial == "M"
 }
 
-fn end(s: str) -> str { s[s.len() - 8..].clone() }
+pub fn end(s: str) -> str { s[s.len() - 8..].clone() }
 
-fn intro(d: str, disc: u64, n: i64) -> player.album.Song { player.album.Song { path: "/m/$d$disc/$n.flac", title: "Intro", artist: "X", album: "Box (Disc $disc)", track: .Some(n), seconds: 60.0, format: .Some(cd()) } }
+priv fn intro(d: str, disc: u64, n: i64) -> player.album.Song { player.album.Song { path: "/m/$d$disc/$n.flac", title: "Intro", artist: "X", album: "Box (Disc $disc)", track: .Some(n), seconds: 60.0, format: .Some(cd()) } }
 
 test "discs in several editions" {
     let w = "The Beacons (Paper Album)"
@@ -254,15 +254,15 @@ test "MFSL first, then other masterings, then the normal ones, then concerts and
     assert g.is("Undertow", [0, 4]) && g.tag(0) == "Undertow"
 }
 
-fn hits(dir: str, song: str, artist: str, from: i64) -> On { On { dir: dir.clone(), title: "Hits", songs: [song.clone()], artist: artist.clone(), from: from } }
+pub fn hits(dir: str, song: str, artist: str, from: i64) -> On { On { dir: dir.clone(), title: "Hits", songs: [song.clone()], artist: artist.clone(), from: from } }
 
-fn sizes(all: Vec<On>) -> Vec<u64> {
+pub fn sizes(all: Vec<On>) -> Vec<u64> {
     let n = [a.songs.len() for a in together(all).albums]
     n.sort()
     n
 }
 
-fn seventh(dir: str, title: str) -> On { On { dir: dir.clone(), title: title.clone(), songs: ["G"], look: .Some(look(pic(2))), from: 7 } }
+pub fn seventh(dir: str, title: str) -> On { On { dir: dir.clone(), title: title.clone(), songs: ["G"], look: .Some(look(pic(2))), from: 7 } }
 
 test "one album tag is one album, whatever the covers" {
     let g = together([hits("x", "C", "Z", 3), hits("y", "A", "Y", 1), hits("z", "B", "X", 2)])
@@ -285,11 +285,11 @@ test "one album tag is one album, whatever the covers" {
     assert g.home.len() == 2 && g.is_in(g.albums[0].id)
 }
 
-fn stray(artist: str, f: library.sound.Sound, longer: f64) -> On { On { dir: "Unsorted/Missing tags/Back by Tide", title: "", songs: ["Back by Tide"], format: .Some(f.clone()), artist: artist.clone(), look: .None, longer: longer } }
+pub fn stray(artist: str, f: library.sound.Sound, longer: f64) -> On { On { dir: "Unsorted/Missing tags/Back by Tide", title: "", songs: ["Back by Tide"], format: .Some(f.clone()), artist: artist.clone(), look: .None, longer: longer } }
 
-fn has_singles(all: Vec<On>) -> bool { together(all).albums.any({ a => a.is_singles() }) }
+priv fn has_singles(all: Vec<On>) -> bool { together(all).albums.any({ a => a.is_singles() }) }
 
-fn folder(songs: Vec<str>) -> On { On { dir: "Unsorted/Mixes/F03", title: "", songs: songs.clone(), artist: "Salt/Pine", look: .None } }
+pub fn folder(songs: Vec<str>) -> On { On { dir: "Unsorted/Mixes/F03", title: "", songs: songs.clone(), artist: "Salt/Pine", look: .None } }
 
 test "loose songs, and Singles" {
     let mix: Vec<On> = [
@@ -318,12 +318,12 @@ test "loose songs, and Singles" {
     assert g.albums.any({ a => a.is_singles() }) && g.home.lookup(g.parts[1].id) == .Some(SINGLES.clone())
 }
 
-fn odd(o: On) -> library.titles.Odd {
+pub fn odd(o: On) -> library.titles.Odd {
     let g = together([o.clone()])
     g.parts[0].odd(g.s)
 }
 
-fn ones(album: str, titles: Vec<str>) -> library.titles.Odd {
+pub fn ones(album: str, titles: Vec<str>) -> library.titles.Odd {
     let s = player.album.Songs.of([player.album.Song { path: "/m/o/$i.mp3", title: titles[i].clone(), album: album.clone(), track: .Some(1) } for i in 0..titles.len()])
     player.album.make(s, "o", Vec.from_fn(titles.len(), { i => i.to_u32() }), .None).odd(s)
 }

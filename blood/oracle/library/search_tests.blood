@@ -1,7 +1,7 @@
 /// The search against 2.8.1's.
 namespace oracle.library.search
 
-extern service C {
+pub extern service C {
     fn fold(s: [u8], mut out: [u8]) -> i32 = "c_fold"
     fn find(t: [u8], w: [u8]) -> i32 = "c_find"
     fn find_folded(t: [u8], w: [u8]) -> i32 = "c_find_folded"

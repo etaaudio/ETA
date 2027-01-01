@@ -104,7 +104,7 @@ pub struct Place {
 }
 
 @derive(Copy, Eq, Show)
-enum End { Heard, Next, Neither }
+pub enum End { Heard, Next, Neither }
 
 pub struct Player {
     pub list: List
@@ -162,20 +162,20 @@ pub struct Player {
     priv searches: [bool; 2]
     priv waiting: [Option<Search>; 2]
     priv rng: std.rand.Rng
-    doing: Vec<Do>
+    pub doing: Vec<Do>
 }
 
 // ---- kept for the next start ----
 
 @derive(std.Json)
-struct Last {
-    path: str
-    title: str
-    artist: str
-    album: str
-    format: str
-    seconds: f64
-    @std.Json(omit_empty: true) station: Option<Station>
+pub struct Last {
+    pub path: str
+    pub title: str
+    pub artist: str
+    pub album: str
+    pub format: str
+    pub seconds: f64
+    @std.Json(omit_empty: true) pub station: Option<Station>
 }
 
 /// What the settings have; what can't be read counts as none. The playlist of 2.8 and before stays saved, unread, for whoever goes back to it.
@@ -255,7 +255,7 @@ pub fn Player.saved(p: Player, what: Setting) -> str {
     }
 }
 
-fn Player.keep(mut p: Player, what: Setting) {
+pub fn Player.keep(mut p: Player, what: Setting) {
     if !p.doing.any({ d => d is .Keep(w) && w == what }) { p.doing.push(.Keep(what)) }
 }
 
@@ -484,7 +484,7 @@ priv fn Player.next(mut p: Player, why: End) {
 }
 
 /// ETA has chosen songs, or found none.
-fn Player.came(mut p: Player) {
+pub fn Player.came(mut p: Player) {
     if p.due != .Some(p.asked) { return }
     p.due = .None
     if p.list.following() is .Some(r) { p.go(r, 0.0, true, p.held) }
@@ -560,7 +560,7 @@ priv fn Player.tune(mut p: Player, cmd: str) -> bool {
     true
 }
 
-fn Player.tell(mut p: Player, cmd: str, line: bool) {
+pub fn Player.tell(mut p: Player, cmd: str, line: bool) {
     if line { p.line += 1 }
     p.doing.push(.Tell { cmd: cmd.clone(), line })
 }

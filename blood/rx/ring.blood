@@ -8,7 +8,7 @@ pub const MAX_DACS: u64 = 4
 /// DSD1024's word rate.
 pub const MAX_RATE: u32 = 1_411_200
 pub const MAX_FRAME: u64 = 8
-const RING_FRAMES: u64 = (MAX_RATE / 1000 * eta.tuning.RX_RING_MS).to_u64()
+priv const RING_FRAMES: u64 = (MAX_RATE / 1000 * eta.tuning.RX_RING_MS).to_u64()
 
 /// What became of a packet's frames.
 @derive(Copy, Eq, Show)

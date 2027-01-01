@@ -84,7 +84,7 @@ pub fn Shelf.of(move parts: Vec<Part>, albums: [Album]) -> Shelf {
         for song in p.songs { s.songs.push(song.clone()) }
         let .Some(own) = p.look.clone() else { continue }
         let part_of_it = !p.songs.is_empty() && !is_loose(p.songs[0].path) || p.songs.any({ x => inside.contains(x.path) })
-        let its = if part_of_it && p.home is .Some(h) { looks.get_cloned(h) ?? .None } else { .None }
+        let its: Option<Look> = if part_of_it && p.home is .Some(h) { looks.get_cloned(h) ?? .None } else { .None }
         s.looks.insert(p.id.clone(), its ?? own)
     }
     s
@@ -122,5 +122,5 @@ pub struct Packed {
 /// A third of a second for a large library: not for the window's thread.
 pub fn Shelf.pack(s: Shelf) -> Packed needs { Squeeze } {
     let json = std.bytes.of_str(std.json.encode(s))
-    .{ data: std.enc.base64_str(Squeeze.lzfse(json)), version: std.enc.hex_str(std.crypto.sha256(json)[..8]) }
+    .{ data: std.enc.base64_str(Squeeze.lzfse(json), .Standard), version: std.enc.hex_str(std.crypto.sha256(json)[..8]) }
 }

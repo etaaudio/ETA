@@ -28,17 +28,17 @@ pub extern service Alsa {
     fn readi(pcm: u64, @ptr mut to: [u8], frames: u64) -> i64 = "snd_pcm_readi"
 }
 
-const CARD: str = "hw:ETA"
+pub const CARD: str = "hw:ETA"
 /// SND_CTL_ELEM_IFACE_PCM.
-const IFACE_PCM: i32 = 3
-const CAPTURE: i32 = 1
-const NONBLOCK: i32 = 1
-const RW_INTERLEAVED: i32 = 3
-const EPIPE: i64 = 32
+priv const IFACE_PCM: i32 = 3
+priv const CAPTURE: i32 = 1
+pub const NONBLOCK: i32 = 1
+priv const RW_INTERLEAVED: i32 = 3
+pub const EPIPE: i64 = 32
 /// The capture queue we keep: aloop's timer moves in steps of up to 10 ms (HZ=100).
-const MARGIN_MS: f64 = 12.0
+priv const MARGIN_MS: f64 = 12.0
 /// Frames one read can ask for.
-const MOST: u64 = 16384
+pub const MOST: u64 = 16384
 
 pub struct Cable {
     priv ctl: u64

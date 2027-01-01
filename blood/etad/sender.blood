@@ -6,7 +6,7 @@ namespace etad
 /// A pause fades out over this: a cut from music to silence clicks.
 pub const FADE_MS: u32 = 5
 /// Packets in a cycle.
-const PACKETS_MAX: u64 = 255
+priv const PACKETS_MAX: u64 = 255
 
 pub service Wire {
     /// 0, or an errno. The interface by its place in the list; [[NOWHERE]]: there is none.
@@ -15,31 +15,31 @@ pub service Wire {
 
 pub struct Sender {
     /// The stream as last read, and which change that was.
-    stream: Stream
-    seen: u32
-    epoch: u32
-    started: bool
-    read_pos: u64
-    wire_pos: u64
-    last_send: u64
+    pub stream: Stream
+    pub seen: u32
+    pub epoch: u32
+    pub started: bool
+    pub read_pos: u64
+    pub wire_pos: u64
+    pub last_send: u64
     /// The part of the stream's lead already in wire_pos.
-    lead: u32
+    pub lead: u32
     /// Turns the members' order.
-    cycles: u32
+    pub cycles: u32
     /// Each member's own stream.
-    joined: [bool; 8]
-    gen: [u16; 8]
-    seq: [u32; 8]
-    base: [u64; 8]
-    shape: eta.feed.Shape
+    pub joined: [bool; 8]
+    pub gen: [u16; 8]
+    pub seq: [u32; 8]
+    pub base: [u64; 8]
+    pub shape: eta.feed.Shape
     /// It has begun this stream.
-    shaped: bool
+    pub shaped: bool
     /// One cycle at most, read and converted once for every member.
-    phys: Vec<u8>
-    wire: Vec<u8>
-    packet: Vec<u8>
+    pub phys: Vec<u8>
+    pub wire: Vec<u8>
+    pub packet: Vec<u8>
     /// Frames in each member's packets.
-    frames: Vec<u32>
+    pub frames: Vec<u32>
 }
 
 pub fn Sender.new() -> Sender {

@@ -3,30 +3,30 @@
 namespace app
 
 pub struct Deck {
-    songs: Vec<player.Track>
+    pub songs: Vec<player.Track>
     /// The song that plays; none: nothing does.
-    at: Option<u64>
+    pub at: Option<u64>
     /// Where it was at `since`.
-    pos: f64
-    since: f64
-    paused: bool
+    pub pos: f64
+    pub since: f64
+    pub paused: bool
     pub kept: Map<str, str>
     /// What the window asked the program to do, and isn't done here.
     pub asked: Vec<Do>
-    rng: std.rand.Rng
+    pub rng: std.rand.Rng
 }
 
 pub fn Deck.new(seed: u64) -> Deck { Deck { songs: [], at: .None, pos: 0.0, since: 0.0, paused: false, kept: Map.new(), asked: [], rng: std.rand.seeded(seed) } }
 
-fn Deck.place(d: Deck, now: f64) -> f64 { if d.paused { d.pos } else { d.pos + now - d.since } }
-fn Deck.start(mut d: Deck, i: u64, now: f64) {
+pub fn Deck.place(d: Deck, now: f64) -> f64 { if d.paused { d.pos } else { d.pos + now - d.since } }
+pub fn Deck.start(mut d: Deck, i: u64, now: f64) {
     d.at = if i < d.songs.len() { .Some(i) } else { .None }
     d.pos = 0.0
     d.since = now
     d.paused = false
 }
 
-fn Deck.status(mut d: Deck, now: f64) -> player.Status {
+pub fn Deck.status(mut d: Deck, now: f64) -> player.Status {
     while d.at is .Some(i) && d.place(now) >= d.songs[i].seconds { d.start(i + 1, now) }
     let s = player.Status { state: "STREAMING", player: .None }
     if d.at is .Some(i) {
@@ -39,7 +39,7 @@ fn Deck.status(mut d: Deck, now: f64) -> player.Status {
     s
 }
 
-fn Deck.tell(mut d: Deck, cmd: str, now: f64) {
+pub fn Deck.tell(mut d: Deck, cmd: str, now: f64) {
     let .Some(i) = d.at else { return }
     let here = d.place(now)
     match cmd {

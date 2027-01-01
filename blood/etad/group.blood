@@ -158,10 +158,10 @@ pub fn Control.next_cycle(c: Control) -> u32 {
 
 /// The driver's format, or that of ETA's own player, read as one.
 pub struct Device {
-    epoch: u32
-    phys: u32
-    rate: u32
-    bytes: u32
+    pub epoch: u32
+    pub phys: u32
+    pub rate: u32
+    pub bytes: u32
 }
 
 pub fn device_format(w: Board) -> Device needs { etad.shm.Region } {

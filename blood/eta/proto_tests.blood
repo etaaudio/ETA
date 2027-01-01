@@ -1,9 +1,9 @@
 /// The wire format against docs/SPEC.md, Appendix A, and the rules around it.
 namespace eta.proto
 
-const SND: u16 = 0x3A1F
-const RCV: u16 = 0xC407
-const GEN: u16 = 0x51E2
+pub const SND: u16 = 0x3A1F
+priv const RCV: u16 = 0xC407
+priv const GEN: u16 = 0x51E2
 
 priv fn hex(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s.replace(" ", "").replace("\n", ""))? }
 
@@ -91,7 +91,7 @@ test "A.5 OPEN, A.6 OPEN_OK and A.8 CLOSE" {
     assert_spec(b, packet_len(b), "57 46 01 14 1f 3a 04 00 07 02 e2 51")?
 }
 
-const STATUS: str = "57 46 01 20 07 c4 4e 00 06 01 02 07 02 e2 51 16 01 01 10 08 a8 ba 06 00 00 00 00 00 11 04 72 03 00 00 12 04 2b 05 00 00 13 18 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 14 08 f4 01 00 02 13 02 23 02 15 08 f4 01 f7 01 fd 01 0a 02"
+pub const STATUS: str = "57 46 01 20 07 c4 4e 00 06 01 02 07 02 e2 51 16 01 01 10 08 a8 ba 06 00 00 00 00 00 11 04 72 03 00 00 12 04 2b 05 00 00 13 18 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 14 08 f4 01 00 02 13 02 23 02 15 08 f4 01 f7 01 fd 01 0a 02"
 
 test "A.7 STATUS, made and read" {
     let b = Vec.filled(2048, 0u8)

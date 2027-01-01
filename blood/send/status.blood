@@ -91,7 +91,7 @@ pub fn Sender.publish(mut s: Sender, now: u64) needs { Player, Device, Board } {
 }
 
 /// What the player says of a track that crossfeed changes.
-const EXACT: str = "\"bit_perfect\":true"
+pub const EXACT: str = "\"bit_perfect\":true"
 
 priv fn Sender.put_status(s: Sender, mut o: std.bytes.Bytes, i: u64, d: DeviceFormat, now: u64) needs { Device, Player } {
     let m = s.g[i]

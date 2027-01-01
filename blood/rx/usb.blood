@@ -9,13 +9,13 @@
 namespace rx
 
 /// Transfers for sound, then those for feedback. As in usb.c.
-const OUT: u64 = 8
-const TRANSFERS: u64 = 12
+priv const OUT: u64 = 8
+priv const TRANSFERS: u64 = 12
 /// Descriptors read, bytes.
-const DESCRIPTORS: u64 = 16384
+priv const DESCRIPTORS: u64 = 16384
 /// Tries in a row before a DAC we may not open is left to ALSA: just plugged in, udev may still have to hand it over.
-const DENIED: u32 = 3
-const EACCES: i32 = 13
+priv const DENIED: u32 = 3
+priv const EACCES: i32 = 13
 
 @derive(Copy)
 priv struct Transfer {
@@ -191,7 +191,7 @@ priv fn UsbOut.device_of(u: UsbOut, mut id: str) -> Option<str> needs { std.sys.
 
 /// Makers whose DACs switch between PCM and DSD with a request of their own (snd_usb_select_mode_quirk): TEAC and Esoteric, Denon and
 /// Marantz, Luxman (two), HiBy. ponytail: by maker, as Linux 6.18 has them; ALSA doesn't tell.
-const ASK_FOR_DSD: [u16; 5] = [0x0644, 0x154e, 0x1852, 0x3255, 0xc502]
+priv const ASK_FOR_DSD: [u16; 5] = [0x0644, 0x154e, 0x1852, 0x3255, 0xc502]
 
 /// Native DSD. The descriptors say "raw data" at most; that it is DSD, and in which byte order, snd-usb-audio knows from its own list of DACs,
 /// and says in stream0. Something: that is the one setting the descriptors call raw, and nothing else plays there. Anything less certain would

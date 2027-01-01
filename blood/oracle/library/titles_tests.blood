@@ -1,7 +1,7 @@
 /// Titles and albums that are one, against 2.8.1's. All names are made up.
 namespace oracle.library.titles
 
-extern service C {
+pub extern service C {
     fn begins(a: [u8], b: [u8]) -> i32 = "c_begins"
     fn title(t: [u8], mut out: [u64]) -> () = "c_title"
     fn edition(t: [u8], mut out: [u8]) -> u64 = "c_edition"

@@ -124,7 +124,7 @@ priv fn set_picture(mut t: Tags, p: [u8], front: bool) {
     t.front = front
 }
 
-const MARK: str = "ETA chosen cover"
+pub const MARK: str = "ETA chosen cover"
 
 /// Of a cover.jpg or cover.png, its first 65 bytes: it was chosen in Album Art and couldn't be put into the songs, so it goes before the
 /// pictures in them. A comment right at the start: in JPEG a segment, in PNG a chunk behind the first one.

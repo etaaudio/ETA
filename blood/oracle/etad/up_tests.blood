@@ -1,7 +1,7 @@
 /// up.blood against 2.8.1's eta_up.h.
 namespace oracle.etad
 
-shareable extern service UpC {
+priv shareable extern service UpC {
     fn open(times: u32, dither: i32) -> () = "c_up_open"
     fn song(from: u32, end: u32) -> () = "c_up_song"
     fn from(frame: u64) -> u64 = "c_up_from"

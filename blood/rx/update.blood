@@ -2,11 +2,11 @@
 /// system's own command install it. That command trusts nothing from here: it checks the file itself. The helper thread only.
 namespace rx
 
-const SECOND: u64 = 1000 * MS
+pub const SECOND: u64 = 1000 * MS
 /// Memory left for the rest of the system: the file may be in memory.
-const SPARE: u64 = 100 << 20
-const SIGTERM: i32 = 15
-const SIGKILL: i32 = 9
+pub const SPARE: u64 = 100 << 20
+pub const SIGTERM: i32 = 15
+pub const SIGKILL: i32 = 9
 
 @derive(Copy, Eq, Show)
 pub enum Stage { Nothing, Receiving, Writing, Written }

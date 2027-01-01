@@ -2,20 +2,20 @@
 /// receiver works, and says once that it isn't announcing. The helper thread only.
 namespace rx
 
-shareable extern service Avahi {
+pub shareable extern service Avahi {
     fn load() -> i32 = "etarx_dnssd_load"
     fn register(@ptr interface: [u8], index: u32, @ptr name: [u8], port: u16, txt: [u8]) -> i32 = "etarx_dnssd_register"
     fn poll(mut error: i32) -> i32 = "etarx_dnssd_poll"
     fn stop() -> () = "etarx_dnssd_stop"
 }
 
-const UDP_PORT: u16 = 47111
+pub const UDP_PORT: u16 = 47111
 /// After an error (avahi-daemon restarting, say).
-const ANNOUNCE_AGAIN_NS: u64 = 10_000 * MS
+priv const ANNOUNCE_AGAIN_NS: u64 = 10_000 * MS
 /// A DNS label, bytes.
-const LABEL_MAX: u64 = 63
+priv const LABEL_MAX: u64 = 63
 /// kDNSServiceErr_ServiceNotRunning
-const NOT_RUNNING: i32 = -65563
+priv const NOT_RUNNING: i32 = -65563
 
 pub struct Announcer {
     /// `.None`: not looked for yet.

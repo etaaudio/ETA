@@ -5,11 +5,11 @@ namespace rx
 
 /// A follower DAC's filter and deadband. Measured with two USB DACs at 44.1 kHz: the 0.5 s filter of a group passed +-12 us of timestamp
 /// noise and hunted (as many drops as repeats, 2.5 a second) for some 4 ppm of real drift.
-const DAC_TAU_NS: u64 = 4_000 * MS
-const DAC_BAND_NS: u32 = 20_000
+priv const DAC_TAU_NS: u64 = 4_000 * MS
+priv const DAC_BAND_NS: u32 = 20_000
 /// A USB DAC starts a varying 0-1 ms late, so a follower starts on silence and, once its timestamps say where it plays, joins on the
 /// leader's frame.
-const DAC_PRIME_NS: u64 = 100 * MS
+priv const DAC_PRIME_NS: u64 = 100 * MS
 
 pub struct Packet {
     pub data: Vec<u8>

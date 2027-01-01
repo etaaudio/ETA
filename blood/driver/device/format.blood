@@ -2,11 +2,11 @@
 namespace driver.device
 
 // etad's codes, as in eta.format; stereo, little-endian
-const S16: u32 = 0
-const S24_IN_3: u32 = 1
+pub const S16: u32 = 0
+priv const S24_IN_3: u32 = 1
 /// In the low three of four bytes.
-const S24_IN_4: u32 = 2
-const S32: u32 = 3
+priv const S24_IN_4: u32 = 2
+pub const S32: u32 = 3
 pub const F32: u32 = 4
 
 /// One that the device offers, as the shared memory has it: the code in the lowest byte, the rate in the upper half. Whatever stands there is kept:
@@ -26,7 +26,7 @@ pub fn frame_bytes(phys: u32) -> u32 {
     }
 }
 
-const RING_MS: u64 = 250
+priv const RING_MS: u64 = 250
 
 /// Frames of the ring in use: one lap of the timeline.
 pub fn ring_frames(phys: u32, rate: u32) -> u32 {

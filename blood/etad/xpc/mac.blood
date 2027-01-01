@@ -74,7 +74,7 @@ pub shareable extern service Lib {
     fn id_of_group(group: u32, @ptr mut id: [u8]) -> i32 = "mbr_gid_to_uuid"
     fn is_member(@ptr user: [u8], @ptr group: [u8], mut yes: i32) -> i32 = "mbr_check_membership"
 
-    @c_symbol("_NSConcreteStackBlock") fn on_the_stack() -> std.ffi.Ptr<Known>
+    fn look_up(handle: u64, @ptr name: [u8]) -> u64 = "dlsym"
     @c_symbol("etad_xpc_said") fn said() -> std.ffi.Ptr<Known>
     fn room(n: u64, size: u64) -> u64 = "calloc"
     fn give(to: u64, @ptr b: [u64], bytes: u64) -> u64 = "memcpy"
@@ -88,15 +88,15 @@ pub shareable extern service Lib {
 pub layer Mac = { Real, Lib, std.os.Libc }
 
 /// In place of a pipe, where nobody wants to know. No pipe has it: that is where programs read from.
-const NOWHERE: i32 = 0
+pub const NOWHERE: i32 = 0
 /// XPC_CONNECTION_MACH_SERVICE_LISTENER
-const LISTENER: u64 = 1
+priv const LISTENER: u64 = 1
 /// F_SETNOSIGPIPE: who writes when nobody reads any more gets an error, not a signal.
-const NO_SIGNAL: i32 = 73
+priv const NO_SIGNAL: i32 = 73
 
 // Which block put an object into the pipe: a connection's own, or one for the answers and the callers' messages.
-const FIRST: u64 = 0
-const SECOND: u64 = 1
+pub const FIRST: u64 = 0
+pub const SECOND: u64 = 1
 
 pub layer Real: Xpc needs { Lib, std.os.Libc } {
     let layout: u64 = keep_layout()
@@ -293,9 +293,17 @@ priv fn open_pipe(layout: u64, service: str, flags: u64) -> Piped needs { Lib } 
     Piped { raw, inbox, outbox }
 }
 
+/// Blood 0.0.30 emits a trap stub if this library names Apple's stack-block class, so the class is looked up in the process.
+pub const STACK_BLOCK: [u8; 22] = b"_NSConcreteStackBlock\0"
+
+/// Linux's `RTLD_DEFAULT` is 0; Darwin's is `(void *)-2`.
+priv fn default_handle() -> u64 { if std.os.target() is .MacOs { 0u64.wrapping_sub(2) } else { 0 } }
+
+priv fn stack_class() -> u64 needs { Lib } { Lib.look_up(default_handle(), STACK_BLOCK) }
+
 /// A block that puts what XPC says into a pipe, with `from`.
 priv fn to_pipe(layout: u64, outbox: i32, from: u64) -> Block needs { Lib } {
-    Block { class: Lib.on_the_stack().raw(), function: Lib.said().raw(), layout, outbox: outbox.to_u64(), from }
+    Block { class: stack_class(), function: Lib.said().raw(), layout, outbox: outbox.to_u64(), from }
 }
 
 /// Its function. XPC calls it on threads of its own.

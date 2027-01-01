@@ -2,9 +2,9 @@
 namespace app
 
 /// Told apart with any kind of colour blindness (Okabe and Ito's), and on both grounds. The names and numbers say the same.
-const PARTS: [u32; 5] = [0x0072B2, 0xE69F00, 0x009E73, 0xCC79A7, 0x56B4E9]
+priv const PARTS: [u32; 5] = [0x0072B2, 0xE69F00, 0x009E73, 0xCC79A7, 0x56B4E9]
 
-fn cards(w: Window, i: player.insights.Insights, k: Look, mut v: ui.View<Msg>) {
+pub fn cards(w: Window, i: player.insights.Insights, k: Look, mut v: ui.View<Msg>) {
     // paper in the light, a pale glass in the dark
     let paper = if k.dark { ui.Color.over_srgb(k.ground, grey(1.0), 0.09) } else { ui.Color.over_srgb(k.ground, ui.Color.from_rgb(0xfffefa, 1.0), 0.92) }
     let c = Look { ground: paper, ..k }
@@ -38,7 +38,7 @@ fn cards(w: Window, i: player.insights.Insights, k: Look, mut v: ui.View<Msg>) {
 priv fn part_of(room: f32, of: f32) -> f32 { std.f32.floor(room * of / 1010.0) }
 
 /// "3 today, 12 more than the 30 days before".
-fn compared(today: str, more: Option<f64>, say: f64 -> str) -> str {
+pub fn compared(today: str, more: Option<f64>, say: f64 -> str) -> str {
     let .Some(m) = more else { return today.clone() }
     if m == 0.0 { "$today, as many as before" } else { "$today, ${say(m.abs())}${if m > 0.0 { "more" } else { "less" }} than the 30 days before" }
 }

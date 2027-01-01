@@ -20,8 +20,7 @@ pub shareable extern service Xpc {
     fn a_dictionary() -> std.ffi.CFn<fn()>
     @c_symbol("_xpc_type_shmem")
     fn a_memory() -> std.ffi.CFn<fn()>
-    @c_symbol("_NSConcreteStackBlock")
-    fn on_stack() -> std.ffi.CFn<fn()>
+    fn look_up(handle: u64, @ptr name: [u8]) -> u64 = "dlsym"
     @c_symbol("eta_driver_event")
     fn event() -> std.ffi.CFn<fn(Block, u64)>
     @c_symbol("eta_driver_reply")
@@ -43,7 +42,14 @@ pub struct Block {
 }
 pub const BLOCK_BYTES: u64 = 48
 
-const SERVICE: [u8; 18] = b"com.etaaudio.etad\0"
+pub const SERVICE: [u8; 18] = b"com.etaaudio.etad\0"
+/// Blood 0.0.30 emits a trap stub if this library names Apple's stack-block class, so the class is looked up in the process that loaded us.
+pub const STACK_BLOCK: [u8; 22] = b"_NSConcreteStackBlock\0"
+
+/// Linux's `RTLD_DEFAULT` is 0; Darwin's is `(void *)-2`.
+priv fn default_handle() -> u64 { if std.os.target() is .MacOs { 0u64.wrapping_sub(2) } else { 0 } }
+
+priv fn stack_class() -> u64 needs { Xpc } { Xpc.look_up(default_handle(), STACK_BLOCK) }
 
 pub fn Watch.reconnect(mut w: Watch) needs { Xpc } {
     if w.connection != 0 {
@@ -56,7 +62,7 @@ pub fn Watch.reconnect(mut w: Watch) needs { Xpc } {
 /// The answer comes to `on_reply`, on the queue.
 pub fn Driver.ask_etad(d: Driver, w: Watch) needs { Xpc } {
     let now = w.connection
-    let b = Block { class: Xpc.on_stack().raw(), flags: 0, spare: 0, run: Xpc.event().raw(), about: d.literal(), driver: d.address(), connection: now }
+    let b = Block { class: stack_class(), flags: 0, spare: 0, run: Xpc.event().raw(), about: d.literal(), driver: d.address(), connection: now }
     Xpc.on_event(now, b)
     Xpc.resume(now)
     let message = Xpc.dictionary(0, 0, 0)
@@ -72,7 +78,7 @@ pub fn Block.on_event(b: Block, what: u64) needs { etad.shm.Region, Raw, Mach, X
     if b.connection == d.watch().connection && Xpc.kind(what) == Xpc.an_error().raw() { d.lost() }
 }
 
-const PAGE: u64 = 4096
+pub const PAGE: u64 = 4096
 
 pub fn Block.on_reply(b: Block, answer: u64) needs { etad.shm.Region, Raw, Lock, Mach, Xpc } {
     let d = Driver.at(b.driver)

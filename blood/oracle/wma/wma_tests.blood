@@ -2,7 +2,7 @@
 /// last bit, and the same words for what is refused.
 namespace oracle.wma
 
-extern service C {
+pub extern service C {
     fn open(file: [u8], mut out: [u64], mut err: [u8]) -> u64 = "c_wma_open"
     fn read(w: u64, mut out: [f32], frames: u32) -> u32 = "c_wma_read"
     fn seek(w: u64, frame: u64) -> i32 = "c_wma_seek"
@@ -73,9 +73,9 @@ priv fn assert_same(mut r: std.rand.Rng, file: [u8], jumps: u64) -> u64 needs { 
     }
 }
 
-const NAMES: [str; 7] = ["v1-noise", "v1-stereo", "v2-noise", "v2-short-blocks", "v2-short-noise", "v2-stereo", "tagged"]
+pub const NAMES: [str; 7] = ["v1-noise", "v1-stereo", "v2-noise", "v2-short-blocks", "v2-short-noise", "v2-stereo", "tagged"]
 /// 2.8.1's numbers for them: tests/test_wma.c.
-const MARKS: [u64; 7] = [0x779d6e06fbb98b63, 0xe7e312cd6758311f, 0xba36b31b698da949, 0xc4d1f3a3385f23da, 0xe73251c621f91df3, 0xdb3bc30be9ab42dc, 0x5f0cf5b03bac6fc1]
+pub const MARKS: [u64; 7] = [0x779d6e06fbb98b63, 0xe7e312cd6758311f, 0xba36b31b698da949, 0xc4d1f3a3385f23da, 0xe73251c621f91df3, 0xdb3bc30be9ab42dc, 0x5f0cf5b03bac6fc1]
 
 test "2.8.1's own files" {
     let r = std.rand.seeded(1)
