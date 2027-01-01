@@ -3,7 +3,7 @@ Package {
     name: "app.main"
     version: "2.8.1"
     entry: "app.main.main"
-    caps: [.Clock, .Env, .Fs, .Process, .Random]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "app", caps: [.Fs, .Process] }
         Dep { name: "library", caps: [.Fs] }
@@ -15,6 +15,7 @@ Package {
         Dep { name: "image", source: .Blood }
         Dep { name: "remote", caps: [.Fs, .Process, .Random], allow_ffi: true }
         Dep { name: "etad.xpc", allow_ffi: true }
+        Dep { name: "etad.mac", caps: [.Fs, .Stdio, .Random, .Env, .Scheduler, .Clock, .Net, .Process], allow_ffi: true }
     ]
-    ffi: Ffi { symbols: ["eta_remote_*", "xpc_*", "_xpc_*", "mbr_*", "dlsym", "etad_xpc_said", "calloc", "memcpy", "free", "pipe", "fcntl", "write", "close", "poll"] }
+    ffi: Ffi { symbols: ["eta_remote_*", "xpc_*", "_xpc_*", "mbr_*", "dlsym", "etad_xpc_said", "calloc", "memcpy", "free", "pipe", "fcntl", "write", "close", "poll", "chown", "chmod", "etad_dnssd_*", "etad_at_*"] }
 }

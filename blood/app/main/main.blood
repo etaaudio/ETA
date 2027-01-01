@@ -13,6 +13,9 @@ priv struct Program {
     pub covers: Vec<app.Picture>
     pub slab: str
     pub frame: u64
+    /// What etad was last asked to play.
+    asked_at: Option<u64>
+    asked_paused: bool
 }
 
 pub const W: f32 = 1240.0
@@ -60,7 +63,7 @@ pub fn Program.with_shelf(words: [str], at: f64, move shelf: app.Shelf) -> Progr
     w.art = !has(words, "noart")
     w.w = W
     w.h = if has(words, "small") { 560.0 } else { H }
-    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0 }
+    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0, asked_at: .None, asked_paused: true }
 }
 
 pub fn stamp(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(t).to_i64() * 1_000_000_000 }) }
@@ -89,11 +92,10 @@ pub fn Program.count(mut p: Program) {
 
 priv const LOG: str = "/tmp/eta-listening.jsonl"
 
-pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Random, etad.xpc.Xpc, remote.Wire } {
-    let play = m is .PlayPause
+pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Random, etad.xpc.Xpc, remote.Wire, std.sys.Net, std.sys.Unix, etad.mac.Sock } {
     app.on(mut p.w, move m, mut cmds)
     p.deck.serve(mut p.w)
-    if play && p.live { ask_play(p) }
+    if p.live { follow_play(mut p) }
     if p.live { remote_follow(p.w.remote) }
     for d in move std.mem.replace(mut p.deck.asked, move []) {
         match d {
@@ -226,7 +228,7 @@ pub fn Program.prepare(mut p: Program, mut sh: ui.Window, most: u64) -> bool nee
 }
 
 /// What the picture is to show, one step after the other.
-pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Random, etad.xpc.Xpc, remote.Wire } {
+pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Random, etad.xpc.Xpc, remote.Wire, std.sys.Net, std.sys.Unix, etad.mac.Sock } {
     if has(words, "log") {
         let _ = try std.sys.Fs.write(LOG, std.bytes.of_str(made_up_log(p.w.shelf, p.w.now)))
         p.w.log = .Some(player.log.open(LOG, has(words, "nolog")))
@@ -280,7 +282,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Rand
         if real.albums.len() > 0 { Program.with_shelf(words, at, move real) } else { Program.new(words, at) }
     }
     for i in 0..p.w.shelf.albums.len() { p.covers.push(.{ w: 264, h: 264, rgba: cover_of(p.w.shelf.albums[i], i) }) }
-    provide { ui.WindowHost, etad.xpc.Mac, remote.Wire } {
+    provide { ui.WindowHost, etad.xpc.Mac, remote.Wire, std.sys.Net.Live, std.sys.Unix.Live, etad.mac.Sock } {
         let r = if shot { ui.app.Runner.open_headless<ui.app.Main, app.Msg>() } else { ui.app.Runner.open<ui.app.Main, app.Msg>() }
         defer r.close()
         p.stage(words)
@@ -315,17 +317,38 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Rand
     }
 }
 
+priv fn follow_play(mut p: Program) needs { std.sys.Fs, etad.xpc.Xpc, std.sys.Net, std.sys.Unix } {
+    if p.deck.paused {
+        if !p.asked_paused && p.asked_at.is_some() { let _ = etad.mac.sock_ask("play pause") }
+        p.asked_paused = true
+        return
+    }
+    if p.deck.at.is_some() && (p.asked_paused || p.asked_at != p.deck.at) {
+        ask_play(p)
+        p.asked_at = p.deck.at
+        p.asked_paused = false
+    }
+}
+
 priv fn ask_play(p: Program) needs { std.sys.Fs, etad.xpc.Xpc } {
     let .Some(i) = p.deck.at else { return }
     if i >= p.deck.songs.len() { return }
-    let path = p.deck.songs[i].path.clone()
-    let .Ok(fd) = try std.sys.Fs.open(path, .Read) else { return }
-    let raw = fd.borrow().raw_fd()
-    match try etad.xpc.Xpc.ask("com.etaaudio.etad.cli", .{ fields: [("type", .Text("play_start")), ("source", .Text("file")), ("fd", .File(raw)), ("name", .Text(path.clone()))] }) {
-        .Ok(r) => etad.xpc.Xpc.free(move r)
-        .Err(_) => {}
+    let files: Vec<etad.xpc.Message> = []
+    let keep = Vec.new_linear<std.os.Fd>()
+    for k in i..p.deck.songs.len() {
+        let path = p.deck.songs[k].path.clone()
+        if (try std.sys.Fs.open(path, .Read)) is .Ok(fd) {
+            files.push(.{ fields: [("fd", .File(fd.borrow().raw_fd())), ("name", .Text(path))] })
+            keep.push_linear(move fd)
+        }
     }
-    std.sys.close_quiet(move fd)
+    if !files.is_empty() {
+        match try etad.xpc.Xpc.ask("com.etaaudio.etad.cli", .{ fields: [("type", .Text("play_start")), ("source", .Text("file")), ("files", .List(files)), ("start", .Number(0))] }) {
+            .Ok(r) => etad.xpc.Xpc.free(move r)
+            .Err(_) => {}
+        }
+    }
+    keep.drain_with { move fd => std.sys.close_quiet(move fd) }
 }
 
 priv fn remote_follow(on: bool) needs { std.sys.Random, remote.Wire } {

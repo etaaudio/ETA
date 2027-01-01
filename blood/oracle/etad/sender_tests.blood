@@ -341,7 +341,11 @@ test "songs sent ahead: every packet and answer is the C's, over losses, full re
                         w.songs.with { mut s => s.put(w, noise[from..], n.to_u64()) }
                         assert Snd.ahead_put(noise[from..], n) == 1
                     }
-                    let sent = w.songs.with { mut s => s.send(0, now) }
+                    let sent = w.songs.with { mut s =>
+                        let n = s.send(0, now)
+                        s.flush()
+                        n
+                    }
                     assert (sent != 0) == (Snd.ahead_send(now) != 0)
                     packets += sent
                     let k = Snd.sent(mut his).to_u64()

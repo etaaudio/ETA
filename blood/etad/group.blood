@@ -211,6 +211,18 @@ pub fn Control.show_caps(c: Control, w: Board) needs { Mac } {
     World.say("etad: device \"$name\": ${f.len()} formats")
 }
 
+/// Until a receiver answers, the Mac still has the device: 16- and 24-bit and float at 44.1 and 48 kHz. The C oracle does not do this.
+pub fn Control.show_until(c: Control, w: Board) needs { Mac } {
+    if !c.m[0].caps.is_empty() || c.group() { return }
+    let name = if c.mode == .Standby { "ETA (standby)" } else { "ETA" }
+    let v: Vec<u32> = []
+    for rate in [44_100u32, 48_000] {
+        for phys in [0u32, 1, 3, 4] { v.push(phys << 24 | rate) }
+    }
+    w.shm.offer(v, std.bytes.of_str(name))
+    World.say("etad: device \"$name\": ${v.len()} formats")
+}
+
 // ---- leaving [SPEC 11.6] ----
 
 pub fn Control.list_gone(mut c: Control, i: u64, now: u64) {

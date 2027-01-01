@@ -41,33 +41,38 @@ pub fn Room.new(script: [(u64, Press)]) -> Room {
     }
 }
 
-pub layer Pretend(r: view Mutex<Room>, s: view Mutex<Sender>, w: view Board): Stage, World needs { etad.shm.Region } {
+pub layer Pretend(r: std.sync.Shared<std.sync.Mutex<Room>>, s: std.sync.Shared<std.sync.Mutex<Sender>>, w: std.sync.Shared<Board>): Stage, World needs { etad.shm.Region } {
     fn nap(us: u64) {
-        let to = r.with { mut x => x.now + us * 1000 }
+        let to = r.with_mutex { mut x => x.now + us * 1000 }
         while true {
-            let now = r.with { mut x =>
+            let now = r.with_mutex { mut x =>
                 x.now = std.num.min(x.now / MS * MS + MS, to)
                 x.now
             }
-            if now % MS == 0 { provide { Ear(r) } { moment(r, s, w, now) } }
-            if r.with({ mut x => x.now >= to }) { break }
+            if now % MS == 0 { provide { Ear(r) } {
+                w.with { board =>
+                    moment(r, s, board, now)
+                    board.songs.with { mut songs => songs.flush() }
+                }
+            } }
+            if r.with_mutex({ mut x => x.now >= to }) { break }
         }
     }
     fn dsd_way(word_rate: u32) -> eta.format.DsdWay { .{ way: .Native, phys: .Dsd32, rate: word_rate } }
-    fn up_rate(rate: u32) -> u32 { rate * r.with { mut x => x.times } }
+    fn up_rate(rate: u32) -> u32 { rate * r.with_mutex { mut x => x.times } }
     fn dithers() -> bool { false }
     fn takes(phys: eta.format.Phys, rate: u32) -> bool {
-        r.with { mut x =>
+        r.with_mutex { mut x =>
             if x.refuse == 0 { return true }
             x.refuse -= 1
             false
         }
     }
-    fn skipped(rate: u32, dsd: u32) { r.with { mut x => x.said.push("skipped $rate $dsd") } }
-    fn wake() { r.with { mut x => x.woken += 1 } }
+    fn skipped(rate: u32, dsd: u32) { r.with_mutex { mut x => x.said.push("skipped $rate $dsd") } }
+    fn wake() { r.with_mutex { mut x => x.woken += 1 } }
     fn hurry() {}
-    fn clock() -> u64 { r.with { mut x => x.now } }
-    fn say(line: str) { r.with { mut x => x.said.push(line.clone()) } }
+    fn clock() -> u64 { r.with_mutex { mut x => x.now } }
+    fn say(line: str) { r.with_mutex { mut x => x.said.push(line.clone()) } }
     fn hear(on: u64, only: Option<[u8; 6]>) {}
     fn link(name: str) -> Link { .{ up: true, mtu: 1500 } }
     fn cards() -> Vec<Card> { [] }
@@ -79,9 +84,13 @@ pub layer Pretend(r: view Mutex<Room>, s: view Mutex<Sender>, w: view Board): St
     fn remove(name: str) -> bool { true }
 }
 
-priv layer Ear(r: view Mutex<Room>): Wire {
+pub layer RoomLog(r: std.sync.Shared<std.sync.Mutex<Room>>): PlayLog {
+    fn say(line: str) { r.with_mutex { mut x => x.said.push(line.clone()) } }
+}
+
+priv layer Ear(r: std.sync.Shared<std.sync.Mutex<Room>>): Wire {
     fn send(on: u64, to: [u8; 6], b: [u8]) -> i32 {
-        r.with { mut x =>
+        r.with_mutex { mut x =>
             for i in 0..(b.len() - eta.proto.AUDIO_HEADER) / 8 {
                 let v = std.bytes.load_u32_le(b, eta.proto.AUDIO_HEADER + 8 * i).to_i32()
                 if x.runs { x.store.push(v) } else { x.heard.push(v) }
@@ -126,18 +135,18 @@ priv struct Tape {
 }
 
 /// One millisecond of the rest of the Mac.
-pub fn moment(r: Mutex<Room>, s: Mutex<Sender>, w: Board, now: u64) needs { etad.shm.Region, Wire } {
-    let press: Vec<Press> = r.with { mut x =>
+pub fn moment(r: std.sync.Shared<std.sync.Mutex<Room>>, s: std.sync.Shared<std.sync.Mutex<Sender>>, w: Board, now: u64) needs { etad.shm.Region, Wire } {
+    let press: Vec<Press> = r.with_mutex { mut x =>
         let l: Vec<Press> = []
         while !x.script.is_empty() && x.script[0].0 * MS + 1000 * MS <= now { if (try x.script.remove(0)) is .Ok(p) { l.push(p.1) } }
         l
     }
     for i in 0..press.len() { w.press(press[i], r, now) }
     control(r, w, now)
-    s.with { mut s => s.cycle(w, now) }
+    s.with_mutex { mut s => s.cycle(w, now) }
 }
 
-pub fn Board.press(w: Board, p: Press, r: Mutex<Room>, now: u64) needs { etad.shm.Region } {
+pub fn Board.press(w: Board, p: Press, r: std.sync.Shared<std.sync.Mutex<Room>>, now: u64) needs { etad.shm.Region } {
         match p {
             .Pause => w.play.pause()
             .Resume => w.play.resume()
@@ -148,18 +157,18 @@ pub fn Board.press(w: Board, p: Press, r: Mutex<Room>, now: u64) needs { etad.sh
             .Again => w.play.play_again()
             .Look => {
                 let p = w.playing(now)
-                r.with { mut x => x.looks.push(p.clone()) }
+                r.with_mutex { mut x => x.looks.push(p.clone()) }
             }
-            .Refuse => r.with { mut x => x.refuse = 1 }
+            .Refuse => r.with_mutex { mut x => x.refuse = 1 }
         }
 }
 
 /// control.blood's part, with a receiver that takes 20 ms to close and to open.
-pub fn control(r: Mutex<Room>, w: Board, now: u64) needs { etad.shm.Region } {
+pub fn control(r: std.sync.Shared<std.sync.Mutex<Room>>, w: Board, now: u64) needs { etad.shm.Region } {
     let want = w.play.is_active() && w.play.ready() && !w.play.is_paused()
     let open = w.shm.get(.LinkState) == 2
     let epoch = w.shm.get(.FormatEpoch)
-    r.with { mut x =>
+    r.with_mutex { mut x =>
         if x.busy != 0 {
             x.busy -= 1
             if x.busy == 0 && want {
@@ -255,24 +264,36 @@ pub fn tracks(files: [Vec<u8>]) -> Vec<Track> needs { std.sys.Fs, std.sys.Env } 
 pub fn play(ask: Ask, move room: Room) -> Room needs { std.sys.Fs, std.sys.Threads, etad.shm.Region, std.os.Libc } fails { std.os.Errno } {
     provide { Apple } {
         let shm = etad.shm.Shm.new()?
-        let w = Board.new(shm, .{ numer: 1, denom: 1 })
-        let r = Mutex.new(move room)
-        let s = Mutex.new(Sender.new())
-        provide { Pretend(r, s, w), Ear(r) } {
+        let w = std.sync.Shared.new(Board.new(shm, .{ numer: 1, denom: 1 }))
+        let r = std.sync.Shared.new_mutex(move room)
+        let s = std.sync.Shared.new_mutex(Sender.new())
+        provide { Pretend(r, s, w), Ear(r), RoomLog(r) } {
             match ready(w, ask) {
                 .Ok(plan) => play_all(w, plan)
                 .Err(why) => {
                     if ask is .Songs { tracks, .. } { close_files(tracks) }
-                    World.say(why)
+                    PlayLog.say(why)
                 }
             }
             // what is left of the last stream
             Stage.nap(50_000)
         }
-        let _ = Mutex.into_inner(move s)
-        w.close()
+        match std.sync.Shared.try_unwrap_mutex(move s) {
+            .Ok(_) => ()
+            .Err(x) => x.release_mutex_with { move _s => () }
+        }
+        match std.sync.Shared.try_unwrap(move w) {
+            .Ok(board) => board.close()
+            .Err(x) => x.release_with { move board => board.close() }
+        }
         shm.free()
-        Mutex.into_inner(move r)
+        match std.sync.Shared.try_unwrap_mutex(move r) {
+            .Ok(room) => room
+            .Err(x) => {
+                x.release_mutex_with { move _r => () }
+                Room.new([])
+            }
+        }
     }
 }
 
@@ -395,17 +416,26 @@ test "the song that was chosen plays, Stop is at once, and no file stays open" {
 test "a player that doesn't stop isn't waited for longer than 2 s" {
     provide { etad.shm.Region, Apple, std.sys.Host, std.sys.Threads.Live, std.os.Libc } {
         let shm = etad.shm.Shm.new()?
-        let w = Board.new(shm, .{ numer: 1, denom: 1 })
-        let r = Mutex.new(Room.new([]))
-        let s = Mutex.new(Sender.new())
-        w.play.begin(Shown.new())
-        provide { Pretend(r, s, w), Ear(r) } {
+        let w = std.sync.Shared.new(Board.new(shm, .{ numer: 1, denom: 1 }))
+        let r = std.sync.Shared.new_mutex(Room.new([]))
+        let s = std.sync.Shared.new_mutex(Sender.new())
+        w.with { board => board.play.begin(Shown.new()) }
+        provide { Pretend(r, s, w), Ear(r), RoomLog(r) } {
             assert ready(w, .Songs { tracks: [.{ name: "", file: .Some(-1) }], start: 0, seconds: 0.0 }).err() == .Some("previous play did not stop")
             assert Stage.clock() == 3000 * MS
         }
-        let _ = Mutex.into_inner(move s)
-        let _ = Mutex.into_inner(move r)
-        w.close()
+        match std.sync.Shared.try_unwrap_mutex(move s) {
+            .Ok(_) => ()
+            .Err(x) => x.release_mutex_with { move _s => () }
+        }
+        match std.sync.Shared.try_unwrap_mutex(move r) {
+            .Ok(_) => ()
+            .Err(x) => x.release_mutex_with { move _r => () }
+        }
+        match std.sync.Shared.try_unwrap(move w) {
+            .Ok(board) => board.close()
+            .Err(x) => x.release_with { move board => board.close() }
+        }
         shm.free()
     }
 }

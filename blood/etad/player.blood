@@ -102,41 +102,20 @@ pub struct Player {
     /// `play album-queue`: a song's whole folder goes into memory.
     pub queue: Atomic<bool>
     pub shown: Mutex<Shown>
-    /// Its own thread, and those of its long files: joined once they have ended.
-    priv threads: Mutex<Vec<std.sys.Thread<()>>>
 }
 
 pub fn Player.new() -> Player {
     Player {
         active: Atomic.new(false), stopping: std.sync.Shared.new_atomic(false), paused: Atomic.new(false), hold: Atomic.new(false), published: Atomic.new(false)
         skip: Atomic.new(0), seek: Atomic.new(-1), live: Atomic.new(false), files: Atomic.new(false), fresh: Atomic.new(false), again: Atomic.new(false)
-        queue: Atomic.new(true), shown: Mutex.new(Shown.new()), threads: Mutex.new(Vec.new_linear<std.sys.Thread<()>>())
+        queue: Atomic.new(true), shown: Mutex.new(Shown.new())
     }
 }
 
 pub fn Player.close(move p: Player) {
-    let Player { shown, threads, stopping, .. } = move p
+    let Player { shown, stopping, .. } = move p
     stopping.release_atomic()
     let _ = Mutex.into_inner(move shown)
-    Mutex.into_inner(move threads).drain_with { move t => t.join() }
-}
-
-/// Waits for everything it started. After [[Player.stop]].
-pub fn Player.rest(p: Player) {
-    let all = p.threads.with { mut v => std.mem.replace(mut v, Vec.new_linear<std.sys.Thread<()>>()) }
-    all.drain_with { move t => t.join() }
-}
-
-/// Keeps these threads, to be joined; `from` is empty after it. Joins those that have ended.
-pub fn Player.keep(p: Player, mut from: Vec<std.sys.Thread<()>>) {
-    p.threads.with { mut v =>
-        let i = v.len_linear()
-        while i > 0 {
-            i -= 1
-            if v[i].is_finished() && (try v.swap_remove(i)) is .Ok(old) { old.join() }
-        }
-        while (try from.pop_linear()) is .Ok(t) { v.push_linear(move t) }
-    }
 }
 
 /// Something new, from its beginning; what was asked for before it doesn't count.

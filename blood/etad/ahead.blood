@@ -40,12 +40,14 @@ pub struct Songs {
     priv seq: u32
     priv shape: eta.feed.Shape
     priv packet: Vec<u8>
+    /// Packets the play thread made; the control thread sends them.
+    pub waiting: Vec<(u64, [u8; 6], Vec<u8>)>
 }
 
 pub fn Songs.new() -> Songs {
     Songs {
         on: false, over: false, running: false, at_end: 0, gen: 0, rate: 1, phys: .S16, wire: .S16, peer: NO_MAC, cap: 1, t: eta.ahead.Sender.new(0, 0, 0), ring: []
-        end: 0, rest: 0, at: 0, due: 0.0, seq: 0, shape: eta.feed.Shape.new(), packet: []
+        end: 0, rest: 0, at: 0, due: 0.0, seq: 0, shape: eta.feed.Shape.new(), packet: [], waiting: []
     }
 }
 
@@ -139,7 +141,7 @@ pub fn Songs.put(mut s: Songs, w: Board, src: [u8], n: u64) {
 }
 
 /// One round: what is due since the last. How many packets went out.
-pub fn Songs.send(mut s: Songs, on: u64, now: u64) -> u64 needs { Wire } {
+pub fn Songs.send(mut s: Songs, on: u64, now: u64) -> u64 {
     let bytes = s.wire.frame_bytes()
     let rate = s.rate.to_f64()
     let cap = s.cap.to_f64()
@@ -170,7 +172,7 @@ pub fn Songs.send(mut s: Songs, on: u64, now: u64) -> u64 needs { Wire } {
         let _ = std.slice.copy_bytes(mut s.packet[eta.proto.AUDIO_HEADER..mid], s.ring[at * bytes..(at + k) * bytes])
         let _ = std.slice.copy_bytes(mut s.packet[mid..len], s.ring[..(n - k) * bytes])
         // one that fails is asked for again
-        let _ = Wire.send(on, s.peer, s.packet[..len])
+        s.waiting.push((on, s.peer, s.packet[..len].to_vec()))
         s.seq = s.seq.wrapping_add(1)
         s.due -= n.to_f64()
         sent += 1
@@ -185,4 +187,11 @@ pub fn Songs.played_out(s: Songs) -> bool { (if s.over { s.at_end } else { s.t.p
 pub fn Songs.free(mut s: Songs) {
     s.on = false
     s.ring = []
+    s.waiting = []
+}
+
+/// Sends what the play thread queued.
+pub fn Songs.flush(mut s: Songs) needs { Wire } {
+    for (on, to, b) in s.waiting { let _ = Wire.send(on, to, b) }
+    s.waiting = []
 }

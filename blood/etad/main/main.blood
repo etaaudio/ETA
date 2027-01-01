@@ -60,11 +60,16 @@ priv fn run() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, std.s
     if etad.mac.dnssd_start() != 0 { log.say("etad: DNS-SD browse didn't start") }
     drop_eta(log)
     let shared = Mutex.new(desk)
-    provide { etad.mac.Live(shared), etad.mac.WireLive(shared), etad.mac.Apple } {
+    provide { etad.mac.Live(shared), etad.mac.WireLive(shared), etad.mac.Apple, LiveStage, StderrLog } {
         let now = etad.mac.now_ns()
         let control = etad.start(board, start, now)
-        let _ = serve(shared, board, mut control, shm, sock)
-        board.close()
+        control.show_until(board)
+        let held = std.sync.Shared.new(board)
+        let _ = serve(shared, held, mut control, shm, sock)
+        match std.sync.Shared.try_unwrap(move held) {
+            .Ok(board) => board.close()
+            .Err(s) => s.release_with { move board => board.close() }
+        }
         let _ = Mutex.into_inner(move shared)
     }
     log.end()
@@ -91,41 +96,49 @@ priv fn drop_eta(log: etad.mac.Log) needs { Ids, etad.mac.Kernel, std.os.Libc, s
     log.say("etad: running as _eta")
 }
 
-priv fn serve(shared: Mutex<etad.mac.Desk>, board: etad.Board, mut control: etad.Control, shm: etad.shm.Shm, sock: i32) -> u8 needs { std.sys.Threads, std.sys.Clock, std.sys.Fs, etad.mac.Kernel, etad.mac.Clock, std.os.Libc, etad.shm.Region, etad.xpc.Xpc, etad.Mac, etad.World, std.sys.Net, etad.mac.At, etad.Codec, etad.mac.Sock } {
+priv fn serve(shared: Mutex<etad.mac.Desk>, held: std.sync.Shared<etad.Board>, mut control: etad.Control, shm: etad.shm.Shm, sock: i32) -> u8 needs { std.sys.Threads, std.sys.Clock, std.sys.Fs, etad.mac.Kernel, etad.mac.Clock, etad.mac.Names, etad.mac.At, etad.mac.Dnssd, std.os.Libc, etad.shm.Region, etad.xpc.Xpc, etad.Mac, etad.World, std.sys.Net, etad.Codec, etad.mac.Sock, etad.Stage, etad.PlayLog } {
     let sender = etad.Sender.new()
     let plugin = try etad.xpc.Xpc.listen("com.etaaudio.etad")
     if plugin is .Err(_) { etad.World.say("etad: com.etaaudio.etad listener: not started by launchd?") }
     let cli = try etad.xpc.Xpc.listen("com.etaaudio.etad.cli")
     if cli is .Err(_) { etad.World.say("etad: com.etaaudio.etad.cli listener: not started by launchd?") }
-    let cycle_ns = (board.cycle_us().to_u64()) * 1000
+    let cycle_ns = held.with { board => board.cycle_us().to_u64() } * 1000
     let deadline = etad.mac.now_ticks()
     let idle = false
     let next_tick = etad.mac.now_ns()
+    let plays = Vec.new_linear<std.sys.Thread<()>>()
     loop {
         if idle { let _ = etad.mac.Clock.wait_until(deadline) }
         let ticks = etad.mac.now_ticks()
-        sender.cycle(board, ticks)
-        let pace = board.pace.load(.Relaxed)
+        held.with { board =>
+            sender.cycle(board, ticks)
+            board.songs.with { mut s => s.flush() }
+        }
+        let pace = held.with { board => board.pace.load(.Relaxed) }
         idle = pace != 0 && !sender.live()
         // 0 priority: every cycle; 1 normal: 20 ms; 2 standby: 100 ms. Same as 2.8.1.
         deadline = if idle { ticks + etad.mac.ticks_of_ns(if pace == 2 { 100_000_000 } else { 20_000_000 }) } else { deadline + etad.mac.ticks_of_ns(cycle_ns) }
         let now = etad.mac.now_ns()
         if now >= next_tick {
-            shared.with { t => t.drain(mut control, board, now) }
-            control.tick(board, now)
+            held.with { board =>
+                shared.with { t => t.drain(mut control, board, now) }
+                control.tick(board, now)
+            }
             next_tick = now + control.period() * etad.MS
         }
         if plugin is .Ok(l) {
             if etad.xpc.Xpc.try_next(l) is .Some(r) { on_plugin(move r, shm.address()) }
         }
         if cli is .Ok(l) {
-            if etad.xpc.Xpc.try_next(l) is .Some(r) { on_cli(move r, mut control, board, now) }
+            if etad.xpc.Xpc.try_next(l) is .Some(r) { on_cli(move r, mut control, held, mut plays, now) }
         }
         if etad.mac.sock_take(sock) is .Some((c, line)) {
-            etad.mac.sock_answer(move c, control.reply(board, line, now))
+            let reply = held.with { board => control.reply(board, line, now) }
+            etad.mac.sock_answer(move c, reply)
         }
         if false { break }
     }
+    plays.drain_with { move t => std.sys.Thread.join(move t) }
     0
 }
 
@@ -145,7 +158,7 @@ priv fn on_plugin(move r: etad.xpc.Received, at: u64) needs { etad.xpc.Xpc, etad
     etad.World.say("etad: plug-in attached (pid ${who.process})")
 }
 
-priv fn on_cli(move r: etad.xpc.Received, mut control: etad.Control, board: etad.Board, now: u64) needs { etad.xpc.Xpc, etad.Mac, etad.Codec, std.sys.Fs, std.os.Libc, std.sys.Threads } {
+priv fn on_cli(move r: etad.xpc.Received, mut control: etad.Control, held: std.sync.Shared<etad.Board>, mut plays: Vec<std.sys.Thread<()>>, now: u64) needs { etad.xpc.Xpc, etad.Mac, etad.Codec, std.sys.Fs, std.os.Libc, std.sys.Threads, etad.Stage, etad.PlayLog, etad.mac.Clock, etad.mac.At, etad.shm.Region } {
     let who = etad.xpc.Xpc.caller(r)
     let kind = etad.xpc.Xpc.text(r, "type") ?? ""
     if kind.is_empty() {
@@ -153,11 +166,13 @@ priv fn on_cli(move r: etad.xpc.Received, mut control: etad.Control, board: etad
         return
     }
     if kind == "status" {
-        etad.xpc.Xpc.answer(move r, .{ fields: [("json", .Text(control.status_json(board, now)))] })
+        let json = held.with { board => control.status_json(board, now) }
+        etad.xpc.Xpc.answer(move r, .{ fields: [("json", .Text(json))] })
         return
     }
     if kind == "histo_dump" {
-        etad.xpc.Xpc.answer(move r, .{ fields: [("csv", .Text(etad.histo_csv(board)))] })
+        let csv = held.with { board => etad.histo_csv(board) }
+        etad.xpc.Xpc.answer(move r, .{ fields: [("csv", .Text(csv))] })
         return
     }
     if who.user != 0 && !etad.xpc.Xpc.is_member(who.user, 80) {
@@ -165,19 +180,22 @@ priv fn on_cli(move r: etad.xpc.Received, mut control: etad.Control, board: etad
         return
     }
     if kind == "play_stop" {
-        board.play.stop()
+        held.with { board => board.play.stop() }
         etad.xpc.Xpc.answer(move r, .{ fields: [] })
         return
     }
     if kind == "pair_reset" {
-        let e = control.reply(board, std.bytes.of_str("unpair\n"), now)
+        let e = held.with { board => control.reply(board, std.bytes.of_str("unpair\n"), now) }
         if e.contains("\"ok\":true") { etad.xpc.Xpc.answer(move r, .{ fields: [] }) }
         else { etad.xpc.Xpc.answer(move r, .{ fields: [("error", .Text("could not remove the pairing file"))] }) }
         return
     }
     if kind == "play_start" {
-        match start_play(r, board) {
-            .Ok(_) => etad.xpc.Xpc.answer(move r, .{ fields: [] })
+        match start_play(r, held, mut plays) {
+            .Ok(_) => {
+                held.with { board => control.play(board) }
+                etad.xpc.Xpc.answer(move r, .{ fields: [] })
+            }
             .Err(why) => etad.xpc.Xpc.answer(move r, .{ fields: [("error", .Text(why))] })
         }
         return
@@ -185,7 +203,7 @@ priv fn on_cli(move r: etad.xpc.Received, mut control: etad.Control, board: etad
     etad.xpc.Xpc.answer(move r, .{ fields: [("error", .Text("unknown request"))] })
 }
 
-priv fn start_play(r: etad.xpc.Received, board: etad.Board) -> Result<(), str> needs { etad.xpc.Xpc, etad.Codec, std.sys.Fs, std.os.Libc, std.sys.Threads, etad.Mac } {
+priv fn start_play(r: etad.xpc.Received, held: std.sync.Shared<etad.Board>, mut plays: Vec<std.sys.Thread<()>>) -> Result<(), str> needs { etad.xpc.Xpc, etad.Codec, std.sys.Fs, std.os.Libc, std.sys.Threads, etad.Mac, etad.Stage, etad.PlayLog, etad.mac.Clock, etad.mac.At, etad.shm.Region } {
     let src = etad.xpc.Xpc.text(r, "source") ?? ""
     let seconds = etad.xpc.Xpc.real(r, "seconds")
     if src == "testsignal" {
@@ -193,7 +211,7 @@ priv fn start_play(r: etad.xpc.Received, board: etad.Board) -> Result<(), str> n
         let rate = etad.xpc.Xpc.number(r, "rate").to_u32()
         let fmt = etad.xpc.Xpc.text(r, "format") ?? ""
         let phys: Option<eta.format.Phys> = if fmt == "S16" { .Some(.S16) } else if fmt == "S24" { .Some(.S24Packed) } else if fmt == "S32" { .Some(.S32) } else { .None }
-        return play_ask(board, .Signal { seed, phys, rate, seconds })
+        return play_ask(held, mut plays, .Signal { seed, phys, rate, seconds })
     }
     let tracks: Vec<etad.Track> = []
     if etad.xpc.Xpc.file(r, "fd") is .Some(fd) {
@@ -210,11 +228,56 @@ priv fn start_play(r: etad.xpc.Received, board: etad.Board) -> Result<(), str> n
     }
     if tracks.is_empty() { return .Err("no files") }
     let start = etad.xpc.Xpc.number(r, "start")
-    play_ask(board, .Songs { tracks, start, seconds })
+    play_ask(held, mut plays, .Songs { tracks, start, seconds })
 }
 
-priv fn play_ask(_board: etad.Board, _ask: etad.Ask) -> Result<(), str> {
-    .Err("eta play isn't started from this etad yet")
+priv fn play_ask(held: std.sync.Shared<etad.Board>, mut plays: Vec<std.sys.Thread<()>>, ask: etad.Ask) -> Result<(), str> needs { etad.Codec, std.sys.Fs, std.os.Libc, std.sys.Threads, etad.Mac, etad.Stage, etad.PlayLog, etad.mac.Clock, etad.mac.At, etad.shm.Region } {
+    match etad.ready(held, ask) {
+        .Ok(plan) => {
+            match move std.sys.Thread.spawn((held.share(), move plan), .{ name: .Some("eta-play") }, { move a =>
+                let (w, p) = move a
+                etad.play_all(w, p)
+                w.release_with { move board => board.close() }
+            }) {
+                .Ok(t) => {
+                    plays.push_linear(move t)
+                    .Ok(())
+                }
+                .Err(e) => {
+                    let std.sys.Thread.SpawnError { arg, .. } = move e
+                    let (w, p) = move arg
+                    w.release_with { move board => board.close() }
+                    if p.signal.is_none() { etad.close_files(p.tracks) }
+                    .Err("can't start the play thread")
+                }
+            }
+        }
+        .Err(why) => {
+            if ask is .Songs { tracks, .. } { etad.close_files(tracks) }
+            .Err(why)
+        }
+    }
+}
+
+priv layer StderrLog: etad.PlayLog needs { std.sys.Fs, std.os.Libc } {
+    fn say(line: str) {
+        let text = std.bytes.of_str("$line\n")
+        let to = std.os.from_raw(2)
+        let _ = (try std.sys.Fs.write_all(to, text)).is_ok()
+        let _ = std.os.into_raw(move to)
+    }
+}
+
+priv layer LiveStage: etad.Stage needs { etad.mac.Clock } {
+    fn dsd_way(word_rate: u32) -> eta.format.DsdWay { .{ way: .Native, phys: .Dsd32, rate: word_rate } }
+    fn up_rate(rate: u32) -> u32 { rate }
+    fn dithers() -> bool { false }
+    fn takes(_phys: eta.format.Phys, _rate: u32) -> bool { true }
+    fn skipped(_rate: u32, _dsd: u32) {}
+    fn wake() {}
+    fn hurry() {}
+    fn clock() -> u64 { etad.mac.now_ticks() }
+    fn nap(us: u64) { let _ = etad.mac.Clock.wait_until(etad.mac.now_ticks() + etad.mac.ticks_of_ns(us * 1000)) }
 }
 
 priv fn arg_after(args: [str], name: str) -> Option<str> {

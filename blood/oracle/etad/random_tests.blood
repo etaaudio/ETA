@@ -179,6 +179,7 @@ priv fn Both.sends(mut t: Both, mut r: std.rand.Rng) needs { etad.Mac, Snd } {
     let _ = Snd.ahead_send(t.now)
     t.w.songs.with { mut s =>
         let _ = s.send(0, t.now)
+        s.flush()
     }
 }
 
