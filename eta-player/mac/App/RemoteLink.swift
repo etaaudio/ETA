@@ -53,6 +53,28 @@ struct Playing: Codable, Equatable {
     var cover = ""        // names the picture; it comes by itself, once
     var song: String?     // which of `songs`
     var toETA: Bool?      // Music's sound goes elsewhere, and could go to ETA
+    var live: Bool?       // a station is on; it has no seek
+}
+/// One row of the right-side output menu.
+struct Output: Codable, Equatable, Identifiable { var id: String, name: String, on: Bool }
+/// Mix as the phone shows it.
+struct MixNow: Codable, Equatable { var mood: String, songs: [Song] }
+/// The radio picture of the session.
+struct RadioNow: Codable, Equatable {
+    var id = "", name = "", title = "", artist = "", note = "", state = ""
+    var live = false
+}
+/// All, crossfeed mode, dither, and DSD mode. Crossfeed detail stays on the larger player.
+struct Dsp: Codable, Equatable {
+    var all = true, crossfeed = "off", dither = "auto", dsd = "auto"
+}
+/// A station the session owner listed, or Radio Browser found.
+struct Station: Codable, Equatable, Identifiable {
+    var id: String, name: String, url: String
+    var place = "", codec = ""
+    var kbits: Int = 0
+    var favicon: String? = nil
+    var source: String? = nil
 }
 /// A playlist of the Music app; `all`: the whole library.
 struct MusicList: Codable, Equatable, Identifiable { var id: String, name: String, all: Bool }
@@ -67,6 +89,10 @@ struct Now: Codable, Equatable {
     var stop: Bool?                                 // there is something to stop; nil: an older ETA Player, which doesn't know Stop
     var volume: Volume?                             // of the Mac's own output; nil: a receiver, which has none, or an older ETA Player
     var removes: Bool?                              // songs can be taken off the list; nil: an older ETA Player. False since ETA makes the list
+    var outputs: [Output]?                          // the right-side menu; nil: an older session
+    var mix: MixNow?
+    var radio: RadioNow?
+    var dsp: Dsp?
 
     struct Volume: Codable, Equatable { var at: Double, fixed: Bool }   // 0 to 100; fixed: DSD plays, which can't be turned down
 
@@ -89,6 +115,9 @@ struct News: Codable {
     var library: Data?, version: String? // see Shelved
     var lists: [MusicList]?              // the Music app's; empty: it is closed, or doesn't let us
     var list: String?, tracks: [Song]?   // the songs of one of them
+    var stations: [Station]?             // starred stations, or what Radio Browser found
+    var pictures: [String]?
+    var said: String?                    // what Siri is told, or why a press was refused
 }
 
 /// The library as it travels: its songs and what their covers look like, packed. The phone keeps it, and says at the next connection which one it has.
@@ -125,7 +154,7 @@ extension Shelf {
 
 /// Phone to Mac. This list is all a phone can do: no pairing, updates, settings or files.
 struct Press: Codable {
-    enum Key: String, Codable { case play, pause, stop, volume, remove, next, previous, seek, song, receiver, mode, library, cover, album, add, lists, list, pick, open, eta }
+    enum Key: String, Codable { case play, pause, stop, volume, remove, next, previous, seek, song, receiver, mode, library, cover, album, add, lists, list, pick, open, eta, output, mix, refresh, search, addall, station, stations, radiosearch, dsp, pictures, named, what }
     var key: Key, source = Source.files
     var at: Double?, id: String?
     var songs: [Int]?   // of the album `id`, for `add`, which plays them since ETA makes the list; none: all of them

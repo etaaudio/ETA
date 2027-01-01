@@ -662,7 +662,15 @@ priv fn Program.serve_session(mut p: Program) needs { std.os.Libc, std.sys.Net, 
 }
 
 priv fn key_path() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("HOME") is .Some(home) { std.path.join(home, "Library/Application Support/ETA/iphoneRemoteKey") } else { "/tmp/eta-iphoneRemoteKey" }
+    if std.os.target() is .MacOs {
+        if std.sys.Env.var("HOME") is .Some(home) { return std.path.join(home, "Library/Application Support/ETA/iphoneRemoteKey") }
+        return "/tmp/eta-iphoneRemoteKey"
+    }
+    std.path.join(folder(), "iphoneRemoteKey")
+}
+
+priv fn owns_session(p: Program) -> bool {
+    p.live_session.is_none() || p.live_session is .Some(s) && s.owner.is_some()
 }
 
 priv fn load_key() -> [u8; 32] needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
@@ -706,9 +714,16 @@ priv fn snapshot(mut p: Program) needs { std.sys.Process } {
         n.files.song = .Some("${t.id}")
         n.files.cover = "f${t.id}"
         n.files.live = if t.station.is_some() { .Some(true) } else { .None }
-        if t.station is .Some(s) {
-            n.radio = .Some(.{ id: s.id.clone(), name: s.name.clone(), title: t.title.clone(), artist: t.artist.clone(), note: t.format.clone(), live: true, state: if p.w.player.plays() { "live" } else { "stopped" } })
-        }
+    }
+    if p.w.player.snapshot is .Some(s) && !s.id.is_empty() {
+        let state = match s.state { .Connecting => "connecting", .Live => "live", .Reconnecting => "reconnecting", .Stopped => "stopped" }
+        n.radio = .Some(.{ id: s.id.clone(), name: s.name.clone(), title: s.main_line(), artist: s.second_line(), note: s.quality(), live: s.state != .Stopped, state: state.clone() })
+        n.files.live = .Some(s.state != .Stopped)
+        n.files.note = if s.state == .Live { "Live" } else { state.clone() }
+        n.files.title = s.main_line()
+        n.files.artist = s.second_line()
+        n.files.album = ""
+        n.stop = .Some(s.state != .Stopped)
     }
     if p.w.player.status.player is .Some(x) {
         n.files.at = x.position_s
@@ -719,16 +734,9 @@ priv fn snapshot(mut p: Program) needs { std.sys.Process } {
     n.trouble = if p.w.player.message is .Some(m) { .Some(m.clone()) } else { p.desk.refused.clone() }
     n.mode = .Some(p.w.player.mood.word())
     let outs: Vec<remote.Output> = []
-    let eta_on = p.w.player.here.is_none()
-    outs.push(.{ id: "eta", name: "ETA output", on: eta_on })
-    if p.w.player.here is .Some(name) {
-        outs.push(.{ id: name.clone(), name: name.clone(), on: true })
-        n.receiver = name.clone()
-    } else {
-        outs.push(.{ id: "direct", name: "Direct output", on: false })
-        n.receiver = "ETA output"
-    }
+    for o in p.w.outputs() { outs.push(.{ id: o.id.clone(), name: o.name.clone(), on: o.on }) }
     n.outputs = .Some(outs)
+    n.receiver = p.w.output_name()
     n.receivers = []
     if p.w.player.here is .Some(_) { n.volume = .Some(.{ at: 100.0, fixed: false }) }
     if remote.music.allowed() { n.music = remote.music.read() }
@@ -741,6 +749,10 @@ priv fn snapshot(mut p: Program) needs { std.sys.Process } {
     p.desk.now = n
     p.desk.songs = songs
     p.desk.stations = []
+    for s in p.w.player.listed_mine() { p.desk.stations.push(s.clone()) }
+    for s in p.w.player.listed_found() {
+        if p.desk.stations.find_index({ x => x.id == s.id }).is_none() { p.desk.stations.push(s.clone()) }
+    }
     p.desk.parts = []
     for a in p.w.shelf.albums {
         let rows: Vec<remote.Song> = []
@@ -803,7 +815,10 @@ priv fn apply(mut p: Program, move act: remote.serve.Act) needs { std.sys.Proces
             if !all.is_empty() { p.w.player.play_songs(all) }
         }
         .AddAll(q) => apply(mut p, .Search(q.clone()))
-        .Station(_) => {}
+        .Station(id) => {
+            if find_station(p, id) is .Some(s) { p.w.player.doing.push(.Station(s.clone())); p.w.player.on_station(s) }
+            else { p.desk.refused = .Some("No station by that name.") }
+        }
         .RadioSearch(q) => {
             p.w.station_words = q.clone()
             p.w.player.look_stations(q)
@@ -916,11 +931,50 @@ priv fn answer(mut p: Program, who: u32, move act: remote.serve.Act) needs { std
             n.tracks = .Some(remote.music.songs(id))
             remote.tell(who, remote.News.line(n))
         }
+        .Stations => {
+            snapshot(mut p)
+            remote.tell(who, remote.News.line(station_news(p)))
+        }
+        .RadioSearch(q) => {
+            apply(mut p, .RadioSearch(q.clone()))
+            snapshot(mut p)
+            remote.tell(who, remote.News.line(station_news(p)))
+        }
         other => apply(mut p, other)
     }
 }
 
+priv fn station_news(p: Program) -> remote.News {
+    let n = remote.News.new()
+    n.stations = .Some(p.desk.stations.clone())
+    n.now = .Some(p.desk.now.clone())
+    if !p.w.player.says.is_empty() { n.said = .Some(p.w.player.says.clone()) }
+    n
+}
+
+priv fn find_station(p: Program, id: str) -> Option<player.Station> {
+    let want = player.text.plain(id)
+    for s in p.w.player.listed_mine() {
+        if s.id == id || player.text.plain(s.name) == want { return .Some(s.clone()) }
+    }
+    for s in p.w.player.listed_found() {
+        if s.id == id || player.text.plain(s.name) == want { return .Some(s.clone()) }
+    }
+    .None
+}
+
 priv fn remote_follow(mut p: Program) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, remote.Wire, remote.shelf.Squeeze, etad.xpc.Xpc, std.os.Libc, web.Web, etad.mac.Sock, std.sys.Net, std.sys.Unix } {
+    if !owns_session(p) {
+        if p.remote_up {
+            remote.stop()
+            remote.bell(false, p.remote_key)
+            p.remote_up = false
+            p.w.remote_phones = 0
+        }
+        p.w.remote_code = ""
+        if p.w.session is .Some(v) && v.snap is .Some(s) { p.w.remote_code = s.pair.clone() }
+        return
+    }
     if p.w.remote {
         if !p.remote_up {
             if remote.listen(p.remote_key) == 0 && remote.wait_port() > 0 {

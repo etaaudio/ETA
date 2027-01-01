@@ -37,6 +37,7 @@ pub enum Act {
     Search(str)
     AddAll(str)
     Station(str)
+    Stations
     RadioSearch(str)
     Dsp { id: str, song: Option<str>, at: Option<f64> }
     Cover { id: str, large: bool }
@@ -145,7 +146,7 @@ pub fn Desk.press(mut d: Desk, who: u32, p: remote.Press) -> Act {
         .Search => if p.id is .Some(id) { .Search(id.clone()) } else { .None }
         .Addall => if p.id is .Some(id) { .AddAll(id.clone()) } else { .None }
         .Station => if p.id is .Some(id) { .Station(id.clone()) } else { .None }
-        .Stations => .None
+        .Stations => .Stations
         .Radiosearch => if p.id is .Some(id) { .RadioSearch(id.clone()) } else { .None }
         .Dsp => if p.id is .Some(id) { .Dsp { id: id.clone(), song: p.song.clone(), at: p.at } } else { .None }
         .Pictures => if p.id is .Some(id) { .Pictures(id.clone()) } else { .None }

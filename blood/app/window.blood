@@ -347,6 +347,7 @@ priv fn Window.publish_from_player(mut w: Window, now: f64) {
     } else if o.snap.transport != .Idle {
         o.snap.transport = .Idle
     }
+    o.snap.pair = if w.remote { w.remote_code.clone() } else { "" }
     w.owner = .Some(o.clone())
     if w.session is .Some(view) {
         let v = view.clone()

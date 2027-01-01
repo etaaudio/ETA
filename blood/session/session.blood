@@ -65,6 +65,8 @@ pub struct Snapshot {
     pub format: str = ""
     pub bit_perfect: bool = true
     pub outage: bool = false
+    /// Pair URL of the session owner's phone remote, while that remote is on. Empty: off, or an older owner.
+    @std.Json(omit_empty: true) pub pair: str = ""
 }
 
 pub fn Snapshot.new(session_id: str, owner: str) -> Snapshot {

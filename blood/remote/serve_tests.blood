@@ -66,6 +66,13 @@ test "a DSP press names the switch, and Music lists decode" {
     assert d.take(1, b"{\"key\":\"list\",\"id\":\"p1\"}") is .List(id) && id == "p1"
 }
 
+test "Radio Browser search and the station list decode" {
+    let d = desk()
+    assert d.take(1, b"{\"key\":\"radiosearch\",\"id\":\"jazz\"}") is .RadioSearch(q) && q == "jazz"
+    assert d.take(1, b"{\"key\":\"stations\"}") is .Stations
+    assert d.take(1, b"{\"key\":\"station\",\"id\":\"kcrw\"}") is .Station(id) && id == "kcrw"
+}
+
 test "a missing source is files, as an older press" {
     let .Some(p) = remote.Press.parse(b"{\"key\":\"stop\"}") else {
         assert false
