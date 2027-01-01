@@ -1,4 +1,5 @@
 /// `etad`: BPF as root, then the control loop, the sender thread and XPC. Normal idle wakes every 100 ms, under the plug-in's 200 ms heartbeat.
+/// A live stream waits the send cycle: sleep to 50 us before the deadline, then spin, the same margin as C etad.
 namespace etad.main
 
 @target(os: "macos")
@@ -148,13 +149,14 @@ priv fn serve(shared: Mutex<etad.mac.Desk>, held: std.sync.Shared<etad.Board>, m
     if plugin is .Err(_) { etad.World.say("etad: com.etaaudio.etad listener: not started by launchd?") }
     let cli = try etad.xpc.Xpc.listen("com.etaaudio.etad.cli")
     if cli is .Err(_) { etad.World.say("etad: com.etaaudio.etad.cli listener: not started by launchd?") }
-    let cycle_ns = held.with { board => board.cycle_us().to_u64() } * 1000
     let deadline = etad.mac.now_ticks()
     let idle = false
     let next_tick = etad.mac.now_ns()
     let plays = Vec.new_linear<std.sys.Thread<()>>()
     loop {
+        // Idle: the full 100 ms. Live, or Priority with no stream: early wake, then spin to the cycle deadline.
         if idle { let _ = etad.mac.Clock.wait_until(deadline) }
+        else { wait_cycle(deadline) }
         let ticks = etad.mac.now_ticks()
         held.with { board =>
             sender.cycle(board, ticks)
@@ -162,6 +164,8 @@ priv fn serve(shared: Mutex<etad.mac.Desk>, held: std.sync.Shared<etad.Board>, m
         }
         let pace = held.with { board => board.pace.load(.Relaxed) }
         idle = pace != 0 && !sender.live()
+        // The live stream's cycle, or 500 us between streams. Not the value from serve start.
+        let cycle_ns = held.with { board => board.cycle_us().to_u64() } * 1000
         // 0 priority: every cycle; 1 normal and 2 standby: 100 ms. The plug-in calls the heartbeat stale after 200 ms.
         deadline = if idle { ticks + etad.mac.ticks_of_ns(100_000_000) } else { deadline + etad.mac.ticks_of_ns(cycle_ns) }
         let now = etad.mac.now_ns()
@@ -188,6 +192,13 @@ priv fn serve(shared: Mutex<etad.mac.Desk>, held: std.sync.Shared<etad.Board>, m
     }
     plays.drain_with { move t => std.sys.Thread.join(move t) }
     0
+}
+
+/// Sleeps to just before `deadline`, then spins: wake-up jitter stays out of the send cycle.
+priv fn wait_cycle(deadline: u64) needs { etad.mac.Clock } {
+    let early = etad.mac.ticks_of_ns(eta.tuning.SEND_EARLY_WAKE_NS)
+    if deadline > early { let _ = etad.mac.Clock.wait_until(deadline - early) }
+    while etad.mac.now_ticks() < deadline {}
 }
 
 priv fn on_plugin(move r: etad.xpc.Received, at: u64) needs { etad.xpc.Xpc, etad.World } {
