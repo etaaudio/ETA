@@ -1,0 +1,63 @@
+/// The phone keeps what it has, builds the same albums, and Siri uses the press path.
+namespace remote.phone
+
+priv fn song(path: str, title: str, artist: str, album: str, track: i64) -> remote.shelf.Song {
+    .{ path: path.clone(), changed: 1.0, title: title.clone(), artist: artist.clone(), album: album.clone(), album_artist: artist.clone(), track: .Some(track), seconds: 100.0 }
+}
+
+test "the code gives the key back, and other codes are refused" {
+    let key: [u8; 32] = [7; 32]
+    let .Some(got) = key_of(remote.link.code(key)) else {
+        assert false
+        return
+    }
+    assert got == key
+    assert key_of("etaremote://pair?key=00").is_none()
+    assert key_of("https://pair?key=${std.enc.hex_str(key)}").is_none()
+}
+
+test "during an outage the last song stays on show" {
+    let h = Held.new()
+    h.now.files.title = "Harbor"
+    h.lost()
+    assert h.away && h.now.files.title == "Harbor"
+}
+
+test "the phone has the same albums, and a library unpacks from stored blocks" {
+    let s = remote.shelf.Shelf {
+        songs: [
+            song("/Music/Atlas/Harbor.flac", "Harbor", "Bright Cartography", "Atlas of Small Rooms", 1)
+            song("/Music/Atlas/Lantern.flac", "Lantern", "Bright Cartography", "Atlas of Small Rooms", 2)
+            song("/Music/Unsorted/Ash.flac", "Ash", "Copper Fable", "", 1)
+        ]
+        looks: Map.new()
+    }
+    let packed = provide { remote.shelf.Squeeze.Stored } { s.pack() }
+    let .Some(raw) = remote.shelf.open_stored(std.enc.base64_decode_vec(std.bytes.of_str(packed.data), .Standard) ?? []) else {
+        assert false
+        return
+    }
+    let .Ok(back) = try std.json.decode_bytes<remote.shelf.Shelf>(raw) else {
+        assert false
+        return
+    }
+    let got = albums(back, true)
+    assert got.albums.any({ a => a.title == "Atlas of Small Rooms" })
+    assert search(back, "harbur").any({ x => x.title == "Harbor" })
+}
+
+test "Siri play pause and what is playing become a press, and Siri does not change the output" {
+    let h = Held.new()
+    h.now.files.title = "Harbor"
+    h.now.files.artist = "Bright Cartography"
+    h.now.files.playing = true
+    h.now.outputs = .Some([.{ id: "eta", name: "ETA output", on: true }])
+    let (p, _) = siri("Play in ETA", h, "")
+    assert p is .Some(x) && x.key == .Play
+    let (q, said) = siri("What is playing in ETA", h, "")
+    assert q is .Some(x) && x.key == .What && said.contains("Harbor")
+    let (r, name) = siri("Which output", h, "")
+    assert r.is_none() && name == "ETA output"
+    let (s, why) = siri("become the receiver", h, "")
+    assert s.is_none() && why.contains("role")
+}

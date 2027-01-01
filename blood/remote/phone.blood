@@ -1,0 +1,143 @@
+/// The phone's side: the key, the library it keeps, the albums it builds, search, and the clock between snapshots.
+namespace remote.phone
+
+pub struct Held {
+    pub now: remote.Now
+    pub songs: Vec<remote.Song>
+    pub shelf: Option<remote.shelf.Shelf>
+    pub version: str
+    pub cover: str
+    pub picture: Option<str>
+    /// The session is not reachable. What is on screen stays.
+    pub away: bool
+}
+
+pub fn Held.new() -> Held {
+    .{ now: remote.Now.new(), songs: [], shelf: .None, version: "", cover: "", picture: .None, away: false }
+}
+
+pub fn key_of(url: str) -> Option<[u8; 32]> { remote.link.parse_code(url) }
+
+/// During a brief outage nothing is removed from view.
+pub fn Held.lost(mut h: Held) { h.away = true }
+
+pub fn Held.heard(mut h: Held, n: remote.News) {
+    h.away = false
+    if n.now is .Some(now) { h.now = now.clone() }
+    if n.songs is .Some(songs) { h.songs = songs.clone() }
+    if n.cover is .Some(c) { h.cover = c.clone() }
+    if n.picture is .Some(p) { h.picture = .Some(p.clone()) }
+    if n.version is .Some(v) { h.version = v.clone() }
+}
+
+pub fn Held.library(mut h: Held, packed: str) needs { remote.Wire } {
+    if remote.shelf.Shelf.open(packed) is .Some(s) { h.shelf = .Some(s) }
+}
+
+/// Progress the phone runs forward, then corrects when the owner sends a new position. A jump of more than about 3 seconds is news.
+pub fn clock(p: remote.Playing, after: f64) -> f64 {
+    if p.live == .Some(true) { return p.at }
+    if p.playing { p.at + after } else { p.at }
+}
+
+pub fn jumped(n: remote.Playing, o: remote.Playing, after: f64) -> bool {
+    std.f64.abs(n.at - clock(o, after)) > 3.0
+}
+
+priv fn album_song(s: remote.shelf.Song) -> player.album.Song {
+    player.album.Song {
+        path: s.path.clone(), changed: s.changed, title: s.title.clone(), artist: s.artist.clone(), album: s.album.clone()
+        album_artist: s.album_artist.clone(), genre: s.genre.clone(), composer: s.composer.clone(), year: s.year, day: s.day
+        track: s.track, seconds: s.seconds, bpm: s.bpm, heard: s.heard
+        format: if s.format is .Some(f) { .Some(library.sound.Sound { kind: f.kind.clone(), rate: f.rate.to_u32(), bits: f.bits.to_u32(), channels: 2 }) } else { .None }
+        key: s.key, kbps: s.kbps
+    }
+}
+
+priv fn album_look(l: remote.shelf.Look) -> player.album.Look {
+    player.album.Look { hue: l.hue, light: l.light, things: l.things.clone(), small: .None }
+}
+
+/// The same albums as the player: editions together unless each is shown alone.
+pub fn albums(shelf: remote.shelf.Shelf, editions: bool) -> player.together.Shelf {
+    let songs = player.album.Songs.of([album_song(s) for s in shelf.songs])
+    let looks: Map<str, player.album.Look> = Map.new()
+    for id in shelf.looks.keys_view() {
+        if shelf.looks.get_cloned(id) is .Some(look) { looks.insert(id.clone(), album_look(look)) }
+    }
+    let parts = player.album.gather(songs, looks)
+    player.together.of(songs, parts, editions, { _a => false })
+}
+
+/// The same search the phone uses: words, `color:`, and a near spelling.
+pub fn search(shelf: remote.shelf.Shelf, query: str) -> Vec<remote.shelf.Song> {
+    let q = player.text.plain(query)
+    if q.is_empty() { return [] }
+    let words = q.split(" ").filter({ w => !w.is_empty() && !w.starts_with("color:") })
+    [s.clone() for s in shelf.songs if words.all({ w =>
+        let t = player.text.plain("${s.title} ${s.artist} ${s.album} ${s.genre}")
+        t.contains(w) || library.search.near(std.bytes.of_str(t), std.bytes.of_str(w), if w.len() > 4 { 2 } else { 1 })
+    })]
+}
+
+pub fn play_search(query: str) -> remote.Press {
+    .{ key: .Search, source: .Files, id: .Some(query.clone()) }
+}
+
+pub fn play_all(query: str) -> remote.Press {
+    .{ key: .Addall, source: .Files, id: .Some(query.clone()) }
+}
+
+/// Siri talks to the same session as the buttons. It does not change the output menu.
+pub fn siri(phrase: str, held: Held, on_screen: str) -> (Option<remote.Press>, str) {
+    let p = player.text.plain(phrase)
+    if p.contains("become the sender") || p.contains("become the receiver") { return (.None, "The phone does not choose a role.") }
+    if p.contains("what is playing") || p.contains("what's playing") { return (.Some(.{ key: .What, source: .Files }), remote.serve.said(held.now)) }
+    if p.contains("which output") || p.contains("what output") { return (.None, remote.serve.output_name(held.now)) }
+    if p.contains("play on eta") { return (.Some(.{ key: .Eta, source: .Music }), "") }
+    if p.contains("play apple music") {
+        return (.Some(.{ key: .Play, source: .Music }), "")
+    }
+    if p.contains("start mix") || p.contains("play mix") {
+        let mood = if p.contains("calm") { "calm" } else if p.contains("energetic") { "energetic" } else if p.contains("shuffle") { "shuffle" } else { "balanced" }
+        return (.Some(.{ key: .Mix, source: .Files, id: .Some(mood) }), "")
+    }
+    if p.contains("play the station") || p.contains("play station") {
+        let name = after(p, "station")
+        return (.Some(.{ key: .Station, source: .Files, id: .Some(name) }), "")
+    }
+    if p.contains("play the search") || p.contains("play search") {
+        let q = after(p, "search")
+        return (.Some(play_search(q)), "")
+    }
+    if p.contains("this album") || p.contains("this artist") || p.contains("this song") {
+        let kind = if p.contains("artist") { "artist" } else if p.contains("song") { "song" } else { "album" }
+        let name = if on_screen.is_empty() { held.now.files.album.clone() } else { on_screen.clone() }
+        return (.Some(.{ key: .Named, source: .Files, id: .Some(kind), song: .Some(name) }), "")
+    }
+    if p.contains("play this album") || p.contains("play album") {
+        return (.Some(.{ key: .Named, source: .Files, id: .Some("album"), song: .Some(after(p, "album")) }), "")
+    }
+    if p.contains("play") && p.contains("artist") {
+        return (.Some(.{ key: .Named, source: .Files, id: .Some("artist"), song: .Some(after(p, "artist")) }), "")
+    }
+    if p.contains("play") && p.contains("song") {
+        return (.Some(.{ key: .Named, source: .Files, id: .Some("song"), song: .Some(after(p, "song")) }), "")
+    }
+    if p == "stop" || p.ends_with(" stop") || p.contains("stop in eta") { return (.Some(.{ key: .Stop, source: .Files }), "") }
+    if p.contains("pause") { return (.Some(.{ key: .Pause, source: .Files }), "") }
+    if p.contains("next") { return (.Some(.{ key: .Next, source: .Files }), "") }
+    if p.contains("previous") { return (.Some(.{ key: .Previous, source: .Files }), "") }
+    if p.contains("play") { return (.Some(.{ key: .Play, source: .Files }), "") }
+    (.None, "Siri does not know that request.")
+}
+
+priv fn after(p: str, word: str) -> str {
+    let .Ok(i) = try p.find(word) else { return "" }
+    p[i + word.len()..].trim().clone()
+}
+
+/// A library the phone has not synced cannot be named.
+pub fn unnamed(held: Held) -> Option<str> {
+    if held.shelf.is_none() { .Some("Open the app on the home network once.") } else { .None }
+}

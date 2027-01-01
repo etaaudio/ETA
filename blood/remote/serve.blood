@@ -1,0 +1,216 @@
+/// The session owner answers phones. A press is applied here; every connected phone then sees the new snapshot.
+namespace remote.serve
+
+pub const PHONES: u64 = 8
+pub const COVERS: u64 = 16
+pub const REMOVE: str = "ETA makes this list, so songs can't be removed. Skip a song, and ETA learns from it."
+pub const APPLE: str = "Apple Music plays on a Mac."
+pub const STORED: str = "Stored is not available."
+
+@derive(Eq, Show)
+pub struct Part {
+    pub id: str
+    pub title: str
+    pub artist: str
+    pub songs: Vec<remote.Song>
+    pub paths: Vec<str>
+}
+
+/// What the owner does with a press. The audio threads do not carry these.
+@derive(Eq, Show)
+pub enum Act {
+    Play(remote.Source)
+    Pause(remote.Source)
+    Stop
+    Next(remote.Source)
+    Previous(remote.Source)
+    Seek { source: remote.Source, at: f64 }
+    Volume(f64)
+    Song(str)
+    Album { id: str, at: u64 }
+    Add { id: str, songs: Option<Vec<i64>> }
+    Output(str)
+    Receiver(str)
+    Mode(str)
+    Mix(str)
+    Refresh
+    Search(str)
+    AddAll(str)
+    Station(str)
+    RadioSearch(str)
+    Dsp { id: str, at: Option<f64> }
+    Named { kind: str, name: str }
+    Pick { id: str, song: str, at: u64 }
+    Open { id: str, song: str }
+    Eta
+    Lists
+    List(str)
+    Pictures(str)
+    What
+    None
+}
+
+pub struct Phone {
+    pub id: u32
+    pub library: str
+    pub covers: u64
+    pub ready: bool
+}
+
+pub struct Desk {
+    pub on: bool
+    pub key: [u8; 32]
+    pub now: remote.Now
+    pub songs: Vec<remote.Song>
+    pub sent: remote.Now
+    pub sent_songs: Vec<remote.Song>
+    pub sent_at: f64
+    pub phones: Vec<Phone>
+    pub parts: Vec<Part>
+    pub packed: Option<remote.shelf.Packed>
+    pub packing_ok: bool
+    pub stations: Vec<player.Station>
+    pub refused: Option<str>
+    pub mac: bool
+    /// The receiver can keep songs sent ahead.
+    pub can_store: bool
+}
+
+pub fn Desk.new(key: [u8; 32], mac: bool) -> Desk {
+    Desk {
+        on: false, key, now: remote.Now.new(), songs: [], sent: remote.Now.new(), sent_songs: [], sent_at: 0.0
+        phones: [], parts: [], packed: .None, packing_ok: true, stations: [], refused: .None, mac, can_store: false
+    }
+}
+
+pub fn Desk.phone(mut d: Desk, id: u32) {
+    if d.phones.len() >= PHONES { return }
+    if d.phones.any({ p => p.id == id }) { return }
+    d.phones.push(.{ id, library: "", covers: 0, ready: true })
+}
+
+pub fn Desk.gone(mut d: Desk, id: u32) {
+    d.phones = d.phones.filter({ p => p.id != id })
+}
+
+priv fn Desk.at(d: Desk, id: u32) -> Option<u64> { d.phones.find_index({ p => p.id == id }) }
+
+/// A line that is not a known press is left alone.
+pub fn Desk.take(mut d: Desk, who: u32, line: [u8]) -> Act {
+    let .Some(p) = remote.Press.parse(line) else { return .None }
+    d.press(who, p)
+}
+
+pub fn Desk.press(mut d: Desk, who: u32, p: remote.Press) -> Act {
+    match p.key {
+        .Library => {
+            if d.at(who) is .Some(i) { d.phones[i].library = p.id.clone() ?? "" }
+            .None
+        }
+        .Cover => {
+            if d.at(who) is .Some(i) {
+                if d.phones[i].covers >= COVERS { return .None }
+                d.phones[i].covers += 1
+            }
+            .None
+        }
+        .Remove => {
+            d.refused = .Some(REMOVE.clone())
+            d.now.trouble = .Some(REMOVE.clone())
+            d.songs = []
+            .None
+        }
+        .Play => .Play(p.source)
+        .Pause => .Pause(p.source)
+        .Stop => .Stop
+        .Next => .Next(p.source)
+        .Previous => .Previous(p.source)
+        .Seek => if p.at is .Some(at) && std.f64.is_finite(at) && at >= 0.0 { .Seek { source: p.source, at } } else { .None }
+        .Volume => if p.at is .Some(at) && std.f64.is_finite(at) { .Volume(std.f64.clamp(at, 0.0, 100.0)) } else { .None }
+        .Song => if p.id is .Some(id) { .Song(id.clone()) } else { .None }
+        .Album => if p.id is .Some(id) { .Album { id: id.clone(), at: if p.at is .Some(n) && n >= 0.0 { n.to_u64() } else { 0 } } } else { .None }
+        .Add => if p.id is .Some(id) { .Add { id: id.clone(), songs: p.songs.clone() } } else { .None }
+        .Output => if p.id is .Some(id) { .Output(id.clone()) } else { .None }
+        .Receiver => if p.id is .Some(id) { .Receiver(id.clone()) } else { .None }
+        .Mode => if p.id is .Some(id) { if id == "Stored" && !d.can_store { d.refused = .Some(STORED.clone()); d.now.trouble = d.refused.clone(); .None } else { .Mode(id.clone()) } } else { .None }
+        .Mix => .Mix(p.id.clone() ?? "balanced")
+        .Refresh => .Refresh
+        .Search => if p.id is .Some(id) { .Search(id.clone()) } else { .None }
+        .Addall => if p.id is .Some(id) { .AddAll(id.clone()) } else { .None }
+        .Station => if p.id is .Some(id) { .Station(id.clone()) } else { .None }
+        .Stations => .None
+        .Radiosearch => if p.id is .Some(id) { .RadioSearch(id.clone()) } else { .None }
+        .Dsp => if p.id is .Some(id) { .Dsp { id: id.clone(), at: p.at } } else { .None }
+        .Pictures => if p.id is .Some(id) { .Pictures(id.clone()) } else { .None }
+        .Named => if p.id is .Some(kind) { .Named { kind: kind.clone(), name: p.song.clone() ?? "" } } else { .None }
+        .Lists => .Lists
+        .List => if p.id is .Some(id) { .List(id.clone()) } else { .None }
+        .Pick => if p.id is .Some(id) && p.song is .Some(song) { .Pick { id: id.clone(), song: song.clone(), at: if p.at is .Some(n) && n >= 0.0 { n.to_u64() } else { 0 } } } else { .None }
+        .Open => .Open { id: p.id.clone() ?? "", song: p.song.clone() ?? "" }
+        .Eta => .Eta
+        .What => .What
+    }
+}
+
+/// Music keys on a machine that is not a Mac.
+pub fn Desk.refuse_music(mut d: Desk, p: remote.Press) -> bool {
+    if d.mac { return false }
+    p.source == .Music || p.key is .Lists | .List | .Pick | .Open | .Eta
+}
+
+pub fn said(n: remote.Now) -> str {
+    let t = if n.music.playing { n.music.clone() } else { n.files.clone() }
+    let state = if n.stop == .Some(false) && !t.playing { "stopped" } else if t.playing { "playing" } else { "paused" }
+    if t.title.is_empty() { "Nothing is playing in ETA, and it is $state." } else { "${t.title}, ${t.artist}, $state." }
+}
+
+pub fn output_name(n: remote.Now) -> str {
+    if n.outputs is .Some(rows) {
+        if rows.find_index({ r => r.on }) is .Some(i) { return rows[i].name.clone() }
+    }
+    n.receiver.clone()
+}
+
+/// Hello: the snapshot and the queue.
+pub fn hello(d: Desk) -> remote.News {
+    let n = remote.News.new()
+    n.now = .Some(d.now.clone())
+    n.songs = .Some(d.songs.clone())
+    n
+}
+
+/// What changed, for a phone that is in front. The clock running on is no message of its own: `now` still goes when anything else did.
+pub fn changed(mut d: Desk, after: f64) -> Option<remote.News> {
+    if d.now == d.sent && d.songs == d.sent_songs { return .None }
+    let n = remote.News.new()
+    n.now = .Some(d.now.clone())
+    if d.songs != d.sent_songs { n.songs = .Some(d.songs.clone()) }
+    d.sent = d.now.clone()
+    d.sent_songs = d.songs.clone()
+    d.sent_at = after
+    .Some(n)
+}
+
+pub fn news_for_sleep(d: Desk, after: f64) -> bool { d.now.is_news(d.sent, after) }
+
+/// A pack only when this phone asked, and only when the version differs. Not while the library is still opening.
+pub fn library_for(mut d: Desk, who: u32) -> Option<remote.News> {
+    let .Some(i) = d.at(who) else { return .None }
+    if d.phones[i].library == "-" { return .None }
+    if !d.packing_ok { return .None }
+    let .Some(p) = d.packed.clone() else { return .None }
+    if d.phones[i].library == p.version { return .None }
+    d.phones[i].library = p.version.clone()
+    let n = remote.News.new()
+    n.library = .Some(p.data.clone())
+    n.version = .Some(p.version.clone())
+    .Some(n)
+}
+
+pub fn Desk.pack_library(mut d: Desk, shelf: remote.shelf.Shelf) needs { remote.shelf.Squeeze } {
+    d.packed = .Some(shelf.pack())
+}
+
+pub fn part(d: Desk, id: str) -> Option<Part> {
+    if d.parts.find_index({ p => p.id == id }) is .Some(i) { .Some(d.parts[i].clone()) } else { .None }
+}

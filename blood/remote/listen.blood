@@ -1,22 +1,59 @@
-/// The Mac listens for the phone. Off until it is switched on. TLS is the Mac's, with the remote's pre-shared key.
+/// The session owner listens for the phone. Off until it is switched on. TLS is the operating system's, or OpenSSL on Linux, with the remote's pre-shared key.
 namespace remote
 
-@target(os: "macos")
 pub shareable extern service Wire {
     fn start(@ptr key: [u8], @ptr name: [u8]) -> i32 = "eta_remote_listen"
     fn port() -> i32 = "eta_remote_port"
     fn stop() = "eta_remote_stop"
+    fn take(mut who: u32, mut buf: [u8]) -> i32 = "eta_remote_take"
+    fn send(who: u32, bytes: [u8]) -> i32 = "eta_remote_send"
+    fn count() -> i32 = "eta_remote_count"
+    fn fresh() -> i32 = "eta_remote_fresh"
+    fn ring() = "eta_remote_ring"
+    fn bell(on: i32, @ptr name: [u8]) = "eta_remote_bell"
+    fn squeeze(input: [u8], mut out: [u8]) -> i32 = "eta_remote_lzfse"
+    fn unsqueeze(input: [u8], mut out: [u8]) -> i32 = "eta_remote_unlzfse"
+    fn probe(port: i32, @ptr key: [u8], @ptr line: [u8], mut out: [u8]) -> i32 = "eta_remote_probe"
+    fn plain(port: i32, @ptr line: [u8]) -> i32 = "eta_remote_plain"
 }
 
-/// Starts the TLS listener. The descriptor that comes back is the read end of the phone's lines, each after a 4-byte length.
+priv fn c_str(s: str) -> Vec<u8> {
+    let b = std.bytes.of_str(s)
+    b.push(0)
+    b
+}
+
+/// Starts the TLS listener. 0: it is up. The Bonjour name is the key's own.
 pub fn listen(key: [u8; 32]) -> i32 needs { Wire } {
-    if !(std.os.target() is .MacOs) { return -1 }
-    let name = remote.link.name(key)
-    let n = std.bytes.of_str(name)
-    n.push(0)
-    Wire.start(key, n)
+    if !(std.os.target() is .MacOs) && !(std.os.target() is .Linux) { return -1 }
+    let name = c_str(remote.link.name(key))
+    Wire.start(key, name)
 }
 
-pub fn listening_port() -> i32 needs { Wire } { if std.os.target() is .MacOs { Wire.port() } else { 0 } }
+pub fn listening_port() -> i32 needs { Wire } { if (std.os.target() is .MacOs) || (std.os.target() is .Linux) { Wire.port() } else { 0 } }
 
-pub fn stop() needs { Wire } { if std.os.target() is .MacOs { Wire.stop() } }
+pub fn stop() needs { Wire } { if (std.os.target() is .MacOs) || (std.os.target() is .Linux) { Wire.stop() } }
+
+/// The next line from a phone. `.Some((who, none))` is a hang-up. `.None`: nothing waiting.
+pub fn take_line() -> Option<(u32, Option<Vec<u8>>)> needs { Wire } {
+    let who: u32 = 0
+    let buf: [u8; 4096] = [0; 4096]
+    let n = Wire.take(mut who, mut buf)
+    if n == 0 { return .None }
+    if n < 0 { return .Some((who, .None)) }
+    .Some((who, .Some(buf[..n.to_u64()].to_vec())))
+}
+
+pub fn tell(who: u32, bytes: [u8]) needs { Wire } { let _ = Wire.send(who, bytes) }
+
+pub fn phones() -> i32 needs { Wire } { Wire.count() }
+
+/// A phone that just finished TLS, or 0.
+pub fn fresh() -> u32 needs { Wire } { let n = Wire.fresh(); if n < 0 { 0 } else { n.to_u32() } }
+
+pub fn ring() needs { Wire } { Wire.ring() }
+
+pub fn bell(on: bool, key: [u8; 32]) needs { Wire } {
+    let name = c_str(remote.link.bell(key))
+    Wire.bell(if on { 1 } else { 0 }, name)
+}

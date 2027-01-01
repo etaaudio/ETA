@@ -21,6 +21,8 @@ pub struct Playing {
     @std.Json(omit_empty: true) pub song: Option<str>
     /// Music's sound goes elsewhere, and could go to ETA.
     @std.Json(omit_empty: true, rename: "toETA") pub to_eta: Option<bool>
+    /// A station is on. It has no seek.
+    @std.Json(omit_empty: true) pub live: Option<bool>
 }
 
 /// A playlist of the Music app; `all`: the whole library.
@@ -29,6 +31,42 @@ pub struct MusicList {
     pub id: str
     pub name: str
     pub all: bool
+}
+
+/// One row of the right-side output menu: ETA output, or a direct output of the machine that owns the session.
+@derive(Eq, Show, std.Json)
+pub struct Output {
+    pub id: str
+    pub name: str
+    pub on: bool
+}
+
+/// Mix as the phone shows it.
+@derive(Eq, Show, std.Json)
+pub struct MixNow {
+    pub mood: str
+    pub songs: Vec<Song>
+}
+
+/// The radio picture of the session.
+@derive(Eq, Show, std.Json)
+pub struct RadioNow {
+    pub id: str = ""
+    pub name: str = ""
+    pub title: str = ""
+    pub artist: str = ""
+    pub note: str = ""
+    pub live: bool = false
+    pub state: str = ""
+}
+
+/// All, crossfeed mode, dither, and DSD mode. Crossfeed detail stays on the larger player.
+@derive(Eq, Show, std.Json)
+pub struct Dsp {
+    pub all: bool = true
+    pub crossfeed: str = "off"
+    pub dither: str = "auto"
+    pub dsd: str = ""
 }
 
 @derive(Eq, Show, std.Json)
@@ -71,11 +109,16 @@ pub struct Now {
     @std.Json(omit_empty: true) pub volume: Option<Volume>
     /// Songs can be taken off the list: not since ETA makes it.
     @std.Json(omit_empty: true) pub removes: Option<bool>
+    /// The right-side menu. Empty on an older session.
+    @std.Json(omit_empty: true) pub outputs: Option<Vec<Output>>
+    @std.Json(omit_empty: true) pub mix: Option<MixNow>
+    @std.Json(omit_empty: true) pub radio: Option<RadioNow>
+    @std.Json(omit_empty: true) pub dsp: Option<Dsp>
 }
 
-pub fn Playing.new() -> Playing { .{ song: .None, to_eta: .None } }
+pub fn Playing.new() -> Playing { .{ song: .None, to_eta: .None, live: .None } }
 pub fn Now.new() -> Now {
-    .{ files: Playing.new(), music: Playing.new(), receiver: "", receivers: [], mode: .None, trouble: .None, stop: .None, volume: .None, removes: .None }
+    .{ files: Playing.new(), music: Playing.new(), receiver: "", receivers: [], mode: .None, trouble: .None, stop: .None, volume: .None, removes: .None, outputs: .None, mix: .None, radio: .None, dsp: .None }
 }
 
 priv fn Playing.changed(n: Playing, o: Playing, after: f64) -> bool {
@@ -107,10 +150,16 @@ pub struct News {
     /// The songs of one of them.
     @std.Json(omit_empty: true) pub list: Option<str>
     @std.Json(omit_empty: true) pub tracks: Option<Vec<Song>>
+    /// Starred stations, or what Radio Browser found.
+    @std.Json(omit_empty: true) pub stations: Option<Vec<player.Station>>
+    /// Every picture of an open album.
+    @std.Json(omit_empty: true) pub pictures: Option<Vec<str>>
+    /// What Siri is told, or why a press was refused.
+    @std.Json(omit_empty: true) pub said: Option<str>
 }
 
 pub fn News.new() -> News {
-    .{ now: .None, songs: .None, cover: .None, picture: .None, album: .None, large: .None, library: .None, version: .None, lists: .None, list: .None, tracks: .None }
+    .{ now: .None, songs: .None, cover: .None, picture: .None, album: .None, large: .None, library: .None, version: .None, lists: .None, list: .None, tracks: .None, stations: .None, pictures: .None, said: .None }
 }
 
 /// With its line's end.
@@ -119,19 +168,19 @@ pub fn News.line(n: News) -> Vec<u8> { std.bytes.of_str("${std.json.encode(n)}\n
 /// All that a phone can do: no pairing, updates, settings or files.
 @derive(Copy, Eq, Show, std.Json)
 @std.Json(rename_all: "lowercase")
-pub enum Key { Play, Pause, Stop, Volume, Remove, Next, Previous, Seek, Song, Receiver, Mode, Library, Cover, Album, Add, Lists, List, Pick, Open, Eta }
+pub enum Key { Play, Pause, Stop, Volume, Remove, Next, Previous, Seek, Song, Receiver, Mode, Library, Cover, Album, Add, Lists, List, Pick, Open, Eta, Output, Mix, Refresh, Search, Addall, Station, Stations, Radiosearch, Dsp, Pictures, Named, What }
 
 /// Phone to Mac.
 @derive(Eq, Show, std.Json)
 pub struct Press {
     pub key: Key
-    pub source: Source
-    pub at: Option<f64>
-    pub id: Option<str>
+    pub source: Source = .Files
+    pub at: Option<f64> = .None
+    pub id: Option<str> = .None
     /// Of the album `id`, for `Add`, which plays them since ETA makes the list; none: all of them.
-    pub songs: Option<Vec<i64>>
+    pub songs: Option<Vec<i64>> = .None
     /// With `Pick`: this one of the Music app's list `id`, at place `at`.
-    pub song: Option<str>
+    pub song: Option<str> = .None
 }
 
 /// None: something that we don't know, from a newer app, or no JSON at all. It is left alone.

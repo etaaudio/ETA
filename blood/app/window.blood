@@ -90,6 +90,8 @@ pub enum Msg {
     Empty
     /// The iPhone remote, on or off.
     Remote
+    /// A new pair key: phones that scanned the old code are out.
+    ForgetPhones
 }
 
 /// What opens out of the bar: one at a time.
@@ -183,6 +185,9 @@ pub struct Window {
     /// Shown once the remote has been switched on or off, as 2.8.1.
     pub remote_used: bool = false
     pub remote: bool = false
+    /// The pair URL, while the remote is on.
+    pub remote_code: str = ""
+    pub remote_phones: u64 = 0
     /// The window's colour: it eases over to that of another cover.
     pub ground: ui.Color
     priv from_ground: ui.Color
@@ -580,6 +585,7 @@ pub fn on(mut w: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             w.remote_used = true
             w.keep(.Remote)
         }
+        .ForgetPhones => {}
         .Listen => w.doing.push(.PauseLog(false))
         .AddMusic => w.doing.push(.AddMusic)
         .Finder(f) => finder(mut w, move f, mut cmds)

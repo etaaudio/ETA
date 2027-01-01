@@ -96,6 +96,17 @@ pub service Squeeze { fn lzfse(data: [u8]) -> Vec<u8>; }
 /// Without making it smaller: one of the format's own blocks holds data as it is. For tests, and where there is no other.
 pub layer Squeeze.Stored: Squeeze { fn lzfse(data: [u8]) -> Vec<u8> { stored(data) } }
 
+/// The Mac's Compression framework, or the stored blocks a Linux owner can write without another library.
+pub layer Squeeze.Live: Squeeze needs { remote.Wire } {
+    fn lzfse(data: [u8]) -> Vec<u8> {
+        let cap = data.len() + 64 + data.len() / 8
+        let buf = Vec.filled(if cap < 64 { 64 } else { cap }, 0u8)
+        let n = remote.Wire.squeeze(data, mut buf)
+        if n <= 0 { return stored(data) }
+        buf[..n.to_u64()].to_vec()
+    }
+}
+
 pub fn stored(data: [u8]) -> Vec<u8> {
     let b = std.bytes.Bytes.with_capacity(data.len() + 12)
     // the length has 32 bits
@@ -123,4 +134,36 @@ pub struct Packed {
 pub fn Shelf.pack(s: Shelf) -> Packed needs { Squeeze } {
     let json = std.bytes.of_str(std.json.encode(s))
     .{ data: std.enc.base64_str(Squeeze.lzfse(json), .Standard), version: std.enc.hex_str(std.crypto.sha256(json)[..8]) }
+}
+
+/// Stored blocks, which tests write. A damaged pack is left alone.
+pub fn open_stored(data: [u8]) -> Option<Vec<u8>> {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at + 4 <= data.len() {
+        if data[at] == 'b' && data[at + 1] == 'v' && data[at + 2] == 'x' && data[at + 3] == '$' { return .Some(out.into_vec()) }
+        if !(data[at] == 'b' && data[at + 1] == 'v' && data[at + 2] == 'x' && data[at + 3] == '-') { return .None }
+        at += 4
+        if at + 4 > data.len() { return .None }
+        let n = data[at].to_u64() | data[at + 1].to_u64() << 8 | data[at + 2].to_u64() << 16 | data[at + 3].to_u64() << 24
+        at += 4
+        if at + n > data.len() { return .None }
+        out.push_bytes(data[at..at + n])
+        at += n
+    }
+    .None
+}
+
+/// The library a phone already has, or a new pack. Real LZFSE is tried first, then stored blocks.
+pub fn unpack(data: [u8]) -> Option<Shelf> needs { remote.Wire } {
+    let buf = Vec.filled(data.len() * 8 + 64, 0u8)
+    let n = remote.Wire.unsqueeze(data, mut buf)
+    let json = if n > 0 { buf[..n.to_u64()].to_vec() } else { open_stored(data) ?? [] }
+    if json.is_empty() { return .None }
+    (try std.json.decode_bytes<Shelf>(json)).ok()
+}
+
+pub fn Shelf.open(packed: str) -> Option<Shelf> needs { remote.Wire } {
+    let .Ok(raw) = try std.enc.base64_decode_vec(std.bytes.of_str(packed), .Standard) else { return .None }
+    unpack(raw)
 }

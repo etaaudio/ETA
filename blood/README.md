@@ -35,7 +35,7 @@ One folder, without submodules or links:
 | `player/` | **unfinished**: ETA Player without its windows: Mix, playlists, the song list, the listening log, sound to the device |
 | `app/`, `app/main/` | **unfinished**: ETA Player's windows |
 | `web/`, `updates/`, `dates/` | what ETA Player asks the internet: updates and release dates. Nothing uses them yet |
-| `remote/` | **unfinished**: the Mac's side of the iPhone remote |
+| `remote/` | the session owner's side of the iPhone remote, and the phone's press rules |
 | `oracle/` | runs 2.8.1's own C and the Blood code on the same inputs. `oracle/c/` is a copy of that C; never change it |
 
 ## Testing

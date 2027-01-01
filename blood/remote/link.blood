@@ -41,6 +41,19 @@ pub fn bell(key: [u8; 32]) -> str {
 /// What the code on the screen says.
 pub fn code(key: [u8; 32]) -> str { "etaremote://pair?key=${std.enc.hex_str(key)}" }
 
+/// The key in a scanned code. A code of any other shape is refused.
+pub fn parse_code(url: str) -> Option<[u8; 32]> {
+    let prefix = "etaremote://pair?key="
+    if !url.starts_with(prefix) { return .None }
+    let hex = url[prefix.len()..].clone()
+    if hex.len() != 64 { return .None }
+    let .Ok(bytes) = try std.enc.hex_decode_vec(hex) else { return .None }
+    if bytes.len() != 32 { return .None }
+    let key: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut key, bytes)
+    .Some(key)
+}
+
 /// A phone's line may have this many bytes: a longer one ends the connection.
 pub const LINE_MAX: u64 = 1 << 12
 

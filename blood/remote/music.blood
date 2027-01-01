@@ -1,0 +1,53 @@
+/// The Mac Music app, for a macOS session owner. The iPhone does not start its own Music. Linux has no Apple Music.
+namespace remote.music
+
+pub fn allowed() -> bool { std.os.target() is .MacOs }
+
+priv fn osa(script: str) -> str needs { std.sys.Process } {
+    if !allowed() { return "" }
+    let cmd = std.sys.command("/usr/bin/osascript")
+    cmd.args.push("-e")
+    cmd.args.push(script.clone())
+    let o: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if o is .Some(out) { std.text.from_utf8_lossy(out.stdout).trim().clone() } else { "" }
+}
+
+pub fn read() -> remote.Playing needs { std.sys.Process } {
+    let p = remote.Playing.new()
+    if !allowed() {
+        p.title = "Apple Music plays on a Mac"
+        return p
+    }
+    let state = osa("tell application \"Music\" to player state as string")
+    if state.is_empty() {
+        p.title = "Music is closed"
+        p.note = "Press play to open it"
+        return p
+    }
+    p.playing = state == "playing"
+    p.title = osa("tell application \"Music\" to name of current track")
+    p.artist = osa("tell application \"Music\" to artist of current track")
+    p.album = osa("tell application \"Music\" to album of current track")
+    p.of = std.num.parse_f64(osa("tell application \"Music\" to duration of current track")) ?? 0.0
+    p.at = std.num.parse_f64(osa("tell application \"Music\" to player position")) ?? 0.0
+    if p.title.is_empty() { p.title = if p.playing { "Apple Music" } else { "Nothing chosen" } }
+    p.cover = "m${p.title}"
+    p
+}
+
+pub fn press(key: remote.Key, at: Option<f64>) needs { std.sys.Process } {
+    if !allowed() { return }
+    match key {
+        .Play => { let _ = osa("tell application \"Music\" to play") }
+        .Pause => { let _ = osa("tell application \"Music\" to pause") }
+        .Next => { let _ = osa("tell application \"Music\" to next track") }
+        .Previous => { let _ = osa("tell application \"Music\" to previous track") }
+        .Seek => if at is .Some(t) { let _ = osa("tell application \"Music\" to set player position to $t") }
+        _ => {}
+    }
+}
+
+pub fn to_eta() needs { std.sys.Process } {
+    if !allowed() { return }
+    let _ = osa("do shell script \"echo ETA\"")
+}

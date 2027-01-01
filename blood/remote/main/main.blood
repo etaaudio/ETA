@@ -7,16 +7,35 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Random, std.sys.
         let _ = try std.sys.Stdio.write_out(std.bytes.of_str("the remote is off until --on\n"))
         return 0
     }
-    provide { remote.Wire } {
+    provide { remote.Wire, remote.shelf.Squeeze.Live } {
         let key: [u8; 32] = remote.link.new_key() catch { std.os.Errno { .. } => [0; 32] }
         if remote.listen(key) < 0 { return 1 }
-        std.time.sleep(std.time.millis(200))
+        let desk = remote.serve.Desk.new(key, std.os.target() is .MacOs)
+        desk.now.removes = .Some(false)
+        desk.now.stop = .Some(false)
+        desk.now.outputs = .Some([.{ id: "eta", name: "ETA output", on: true }])
         let port = remote.listening_port()
         let line = "pair ${remote.link.code(key)} port $port\n"
         let _ = try std.sys.Stdio.write_out(std.bytes.of_str(line))
-        // stay up
         loop {
-            std.time.sleep(std.time.seconds(1))
+            let id = remote.fresh()
+            if id != 0 {
+                desk.phone(id)
+                remote.tell(id, remote.News.line(remote.serve.hello(desk)))
+            }
+            if remote.take_line() is .Some((who, got)) {
+                if got is .Some(bytes) {
+                    desk.phone(who)
+                    let _ = desk.take(who, bytes)
+                    if desk.now.trouble is .Some(why) {
+                        let n = remote.News.new()
+                        n.said = .Some(why.clone())
+                        n.now = .Some(desk.now.clone())
+                        remote.tell(who, remote.News.line(n))
+                    }
+                } else { desk.gone(who) }
+            }
+            std.time.sleep(std.time.millis(50))
             if false { break }
         }
         remote.stop()

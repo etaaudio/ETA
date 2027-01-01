@@ -1,0 +1,57 @@
+/// Promises of the session: unknown keys do nothing, Mix refuses remove, Stored can be refused, Stop and volume decode.
+namespace remote.serve
+
+priv fn desk() -> Desk {
+    let key: [u8; 32] = [7; 32]
+    let d = Desk.new(key, false)
+    d.phone(1)
+    d
+}
+
+test "an unknown key does nothing, and Stop and volume decode" {
+    let d = desk()
+    assert d.take(1, b"{\"key\":\"nope\",\"source\":\"files\"}") is .None
+    assert d.take(1, b"not json") is .None
+    assert d.take(1, b"{\"key\":\"stop\",\"source\":\"files\"}") is .Stop
+    let a = d.take(1, b"{\"key\":\"volume\",\"source\":\"files\",\"at\":35}")
+    assert a is .Volume(v) && v == 35.0
+}
+
+test "Mix refuses a remove, with the reason the phone shows" {
+    let d = desk()
+    d.now.removes = .Some(false)
+    assert d.take(1, b"{\"key\":\"remove\",\"source\":\"files\",\"id\":\"EF56\"}") is .None
+    assert d.now.trouble == .Some(REMOVE)
+    assert d.now.removes == .Some(false)
+}
+
+test "Stored is refused when the receiver cannot store songs" {
+    let d = desk()
+    assert d.take(1, b"{\"key\":\"mode\",\"source\":\"files\",\"id\":\"Stored\"}") is .None
+    assert d.now.trouble == .Some(STORED)
+    d.can_store = true
+    assert d.take(1, b"{\"key\":\"mode\",\"source\":\"files\",\"id\":\"Stored\"}") is .Mode(m) && m == "Stored"
+}
+
+test "the output menu is named, and a sleeping phone is rung only for news" {
+    let d = desk()
+    d.now.outputs = .Some([.{ id: "eta", name: "ETA output", on: true }, .{ id: "direct", name: "Speakers", on: false }])
+    d.now.files.playing = true
+    d.now.files.title = "A"
+    d.now.files.at = 10.0
+    d.now.files.of = 200.0
+    d.sent = d.now.clone()
+    d.now.files.at = 11.0
+    assert !news_for_sleep(d, 1.0)
+    d.now.files.playing = false
+    assert news_for_sleep(d, 1.0)
+    assert output_name(d.now) == "ETA output"
+}
+
+test "a missing source is files, as an older press" {
+    let .Some(p) = remote.Press.parse(b"{\"key\":\"stop\"}") else {
+        assert false
+        return
+    }
+    assert p.key == .Stop && p.source == .Files
+}

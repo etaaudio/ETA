@@ -1,0 +1,48 @@
+/// Only the scanned key connects, plain TCP gets nothing, and a long line hangs up.
+namespace remote
+
+@target(os: "linux")
+test "only the scanned key connects, and plain TCP gets nothing" {
+    provide { remote.Wire } {
+        let key: [u8; 32] = [9; 32]
+        let other: [u8; 32] = [8; 32]
+        assert listen(key) == 0
+        let port = listening_port()
+        assert port > 0
+        let line = std.bytes.of_str("{\"key\":\"play\",\"source\":\"files\"}\n")
+        line.push(0)
+        let out: [u8; 256] = [0; 256]
+        let n = Wire.probe(port, key, line, mut out)
+        let .Some((_, got)) = take_line() else {
+            stop()
+            assert false
+            return
+        }
+        assert got is .Some(bytes) && bytes == b"{\"key\":\"play\",\"source\":\"files\"}"
+        assert n >= 0
+        let bad = Wire.probe(port, other, line, mut out)
+        assert bad < 0
+        let plain = Wire.plain(port, line)
+        assert plain <= 0
+        stop()
+    }
+}
+
+@target(os: "linux")
+test "a line longer than 4096 bytes ends the connection" {
+    provide { remote.Wire } {
+        let key: [u8; 32] = [3; 32]
+        assert listen(key) == 0
+        let port = listening_port()
+        let long = std.bytes.Bytes.with_capacity(5000)
+        for _ in 0..5000 { long.push_byte('A') }
+        long.push_byte('\n')
+        let c = long.into_vec()
+        c.push(0)
+        let out: [u8; 8] = [0; 8]
+        let _ = Wire.probe(port, key, c, mut out)
+        let line = take_line()
+        assert line is .None || line is .Some((_, .None))
+        stop()
+    }
+}
