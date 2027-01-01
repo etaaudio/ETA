@@ -473,6 +473,15 @@ priv fn quality(json: str, song: Option<str> = .None, dithers: bool = true) -> s
     if s.player is .Some(p) { p.quality(move song.clone(), dithers) ?? "none" } else { "bad" }
 }
 
+test "etad status JSON is what the player reads" {
+    let json = "{\"ok\":true,\"live\":true,\"state\":\"DISCOVERING\",\"dither\":\"off\",\"player\":{\"state\":\"playing\",\"track\":\"tone.wav\",\"index\":1,\"count\":1,\"format\":\"S16\",\"rate\":8000,\"dsd_rate\":0,\"dop\":false,\"position_s\":1.2,\"duration_s\":4.0,\"bit_perfect\":true}}"
+    let s = Status.parse(json) ?? Status { player: .None }
+    assert s.state == "DISCOVERING" && s.player is .Some(p) && p.track == "tone.wav" && p.position_s == 1.2 && p.rate == 8000
+    let live = "{\"ok\":true,\"version\":1,\"live\":true,\"role\":\"sender\",\"state\":\"DISCOVERING\",\"interface\":\"\",\"interface_mode\":\"auto\",\"last_error\":null,\"switched_from\":null,\"notice\":null,\"paired\":false,\"peer\":\"00:00:00:00:00:00\",\"peer_id\":null,\"device_id\":\"d8a3935aad0df518e27324b3862a8627\",\"failover\":false,\"dsd\":\"auto\",\"dither\":\"auto\",\"crossfeed\":\"off\",\"album_queue\":true,\"paths\":[],\"receiver\":\"\",\"dac\":\"\",\"device_format\":\"16-bit\",\"rate\":44100,\"sender_mode\":\"normal\",\"auto_switch\":true,\"io_running\":false,\"playing\":true,\"bit_perfect\":true,\"wire_format\":\"\",\"max_packet\":0,\"packets_per_cycle\":0,\"generation\":0,\"ppm\":0.00,\"level_ms\":0.00,\"buffer_ms\":50,\"buffer_min_ms\":10,\"usb_block_ms\":0,\"usb_block_auto\":false,\"usb_block_max_ms\":0,\"cycle_us\":500,\"cycle_setting_us\":500,\"ahead\":false,\"ahead_can\":false,\"ahead_why\":\"no receiver\",\"stored_s\":0.0,\"gaps\":0,\"late_cycles\":0,\"underruns\":0,\"packets\":0,\"overwrites\":0,\"late_io\":0,\"dropped\":0,\"player\":{\"state\":\"playing\",\"track\":\"/tmp/eta-music/tone.wav\",\"index\":1,\"count\":1,\"format\":\"16-bit\",\"rate\":44100,\"dsd_rate\":0,\"dop\":false,\"position_s\":0.0,\"duration_s\":3.0,\"bit_perfect\":true},\"rx_outputs\":[],\"rx_waiting\":[],\"rx_system\":\"\",\"rx_version\":\"\",\"rx_no_way_back\":false,\"update\":null,\"rx_other\":\"\",\"switch\":null,\"group\":null,\"rx\":null}"
+    let full = Status.parse(live) ?? Status { player: .None }
+    assert full.state == "DISCOVERING" && full.player is .Some(p) && p.track == "/tmp/eta-music/tone.wav" && p.duration_s == 3.0 && p.rate == 44100 && p.format == .Some("16-bit")
+}
+
 test "a status counts only if nothing changed since" {
     let w = started(1)
     w.goes(10.0)

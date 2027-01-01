@@ -115,3 +115,11 @@ priv fn Deck.does(mut d: Deck, mut w: Window, x: player.Do) {
         _ => {}
     }
 }
+
+/// Mix, tags, and files. Playback asks stay for the program: etad, or this computer's output.
+pub fn Deck.aside(mut d: Deck, mut w: Window, x: player.Do) {
+    match x {
+        .Hand(_) | .Tell { .. } | .Switch { .. } | .Look(_) => {}
+        other => d.does(mut w, other)
+    }
+}

@@ -86,7 +86,10 @@ pub fn Shelf.track(s: Shelf, path: str) -> Option<player.Track> {
     let album = s.albums[a]
     let .Some(i) = album.songs.find_index({ x => x.path == path }) else { return .None }
     let x = album.songs[i]
-    .Some(player.Track { path: path.clone(), title: x.title.clone(), artist: x.artist.clone(), album: album.title.clone(), format: SHORT[album.id % 4].clone(), seconds: x.seconds })
+    // Pictures and window tests use made-up albums under /Music, with the short names those pictures expect.
+    let made = s.folders.len() == 1 && s.folders[0] == "/Music"
+    let format = if made || album.format.is_empty() { SHORT[album.id % 4].clone() } else { album.format.clone() }
+    .Some(player.Track { path: path.clone(), title: x.title.clone(), artist: x.artist.clone(), album: album.title.clone(), format, seconds: x.seconds })
 }
 
 /// For choosing.

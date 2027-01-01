@@ -326,7 +326,7 @@ pub fn Player.playing(p: Player) -> Option<Track> {
     let .Some(x) = p.status.player else { return .None }
     if x.index >= 1 && x.index <= p.list.given.len() { return .Some(p.list.given[x.index - 1].clone()) }
     // it played on while the app was closed: by the file's name. "01.flac" may be any album's
-    let named = p.list.rows.filter({ r => r.track.file() == x.track })
+    let named = p.list.rows.filter({ r => r.track.file() == x.track || r.track.path == x.track })
     if named.len() == 1 { .Some(named[0].track.clone()) } else { .None }
 }
 

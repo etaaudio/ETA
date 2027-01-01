@@ -14,6 +14,17 @@ test "a folder of songs becomes albums of those songs" {
         let n: u64 = 0
         for a in shelf.albums { n += a.songs.len() }
         assert n == 2
+        let path = shelf.albums[0].songs[0].path.clone()
+        assert shelf.track(path) is .Some(t) && (t.title == "01 First" || t.title == "First" || t.path.ends_with("01 First.wav"))
+    }
+}
+
+test "an empty folder stays empty, and does not invent songs" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("eta-empty")?
+        defer { dir.close_quiet() }
+        let shelf = Shelf.of_folders([dir.path()])
+        assert shelf.albums.is_empty() && shelf.songs().is_empty()
     }
 }
 

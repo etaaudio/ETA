@@ -1,7 +1,7 @@
 /// `eta-player` shows the window. `eta-player --shot FILE [WORDS]` draws it once without a screen and writes it to FILE as a PNG. WORDS say
 /// what it shows, divided by commas: "light", "empty", "stopped", "noart", "small", "log", "more" ...
 ///
-/// Songs come from the folders named after `--music`, or from ~/Music. Made-up songs stay for `--shot` without a folder, and when those folders are empty.
+/// Songs come from the folders named after `--music`, or from ~/Music. Made-up songs stay for `--shot` when those folders are empty.
 namespace app.main
 
 priv struct Program {
@@ -32,6 +32,8 @@ priv struct Program {
     station: StationPlay
     /// Last DSP sent to etad.
     dsp_sent: Option<remote.Dsp>
+    /// Last time the live player asked etad for status.
+    looked_at: f64
 }
 
 pub const W: f32 = 1240.0
@@ -82,7 +84,7 @@ pub fn Program.with_shelf(words: [str], at: f64, move shelf: app.Shelf) -> Progr
     w.h = if has(words, "small") { 560.0 } else { H }
     let key = load_key()
     w.player.mac = std.os.target() is .MacOs
-    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0, asked_at: .None, asked_paused: true, live_session: .None, seat: .None, lan: governor.lan.Lan.new(), device: "", client: .None, holder: .None, listen_fd: -1, hear_fd: -1, remote_key: key, remote_up: false, desk: remote.serve.Desk.new(key, std.os.target() is .MacOs), station: StationPlay.new(), dsp_sent: .None }
+    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0, asked_at: .None, asked_paused: true, live_session: .None, seat: .None, lan: governor.lan.Lan.new(), device: "", client: .None, holder: .None, listen_fd: -1, hear_fd: -1, remote_key: key, remote_up: false, desk: remote.serve.Desk.new(key, std.os.target() is .MacOs), station: StationPlay.new(), dsp_sent: .None, looked_at: 0.0 }
 }
 
 pub fn stamp(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(t).to_i64() * 1_000_000_000 }) }
@@ -114,10 +116,14 @@ priv const LOG: str = "/tmp/eta-listening.jsonl"
 pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, etad.xpc.Xpc, remote.Wire, remote.shelf.Squeeze, std.sys.Net, std.sys.Unix, etad.mac.Sock, std.os.Libc, web.Web } {
     if m is .ForgetPhones { forget_phones(mut p) }
     p.w.player.owner = p.live_session.is_none() || p.live_session is .Some(s) && s.owner.is_some()
+    let tick: Option<f64> = if m is .Tick(now) { .Some(now) } else { .None }
     app.on(mut p.w, move m, mut cmds)
-    p.deck.serve(mut p.w)
+    if p.live && tick is .Some(now) && now - p.looked_at >= 0.9 {
+        p.w.player.look()
+        p.looked_at = now
+    }
+    if p.live { serve_live(mut p) } else { p.deck.serve(mut p.w) }
     serve_radio(mut p)
-    if p.live { follow_play(mut p) }
     if p.live { share_tick(mut p) }
     if p.live { remote_follow(mut p) }
     if p.live { send_dsp(mut p) }
@@ -320,13 +326,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Rand
     let p = if has(words, "empty") { Program.new(words, at) } else {
         let folders = music_folders(args)
         let real = if folders.len() > 0 { app.Shelf.of_folders(folders) } else { app.Shelf.new([], []) }
-        if real.albums.len() > 0 { Program.with_shelf(words, at, move real) } else { Program.new(words, at) }
+        // Pictures may use made-up songs. A live window shows the folders that were read, even when they are empty.
+        if shot && real.albums.is_empty() { Program.new(words, at) } else { Program.with_shelf(words, at, move real) }
     }
     for i in 0..p.w.shelf.albums.len() { p.covers.push(.{ w: 264, h: 264, rgba: cover_of(p.w.shelf.albums[i], i) }) }
     provide { ui.WindowHost, etad.xpc.Mac, remote.Wire, remote.shelf.Squeeze.Live, std.sys.Net.Live, std.sys.Unix.Live, etad.mac.Sock, web.Web.Curl("/usr/bin/curl", web.agent("2.8.1")) } {
         let r = if shot { ui.app.Runner.open_headless<ui.app.Main, app.Msg>() } else { ui.app.Runner.open<ui.app.Main, app.Msg>() }
         defer r.close()
-        p.stage(words)
+        if shot { p.stage(words) }
         if !r.next(mut p, shell, paint, { mut p, move m, mut c => p.on(move m, mut c) }) { return 2 }
         let _ = r.with_window(ui.app.MAIN) { mut w =>
             for i in 0..p.covers.len() { p.w.pictures.insert("album $i", w.upload_image(p.covers[i].rgba, 264, 264)) }
@@ -344,8 +351,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Rand
             return if done { 0 } else { 1 }
         }
         p.live = true
+        if std.os.target() is .MacOs { let _ = remote.music.to_eta() }
         p.open_session()
         start_share(mut p)
+        p.w.player.more()
+        p.w.fit()
         remote_follow(mut p)
         while r.next(mut p, shell, paint, { mut p, move m, mut c =>
             let t = std.sys.Clock.now()
@@ -462,39 +472,89 @@ priv fn share_tick(mut p: Program) needs { std.sys.Fs, std.sys.Net, std.os.Libc 
     p.count()
 }
 
-priv fn follow_play(mut p: Program) needs { std.sys.Fs, etad.xpc.Xpc, std.sys.Net, std.sys.Unix } {
-    if p.station.open { return }
-    if p.deck.paused {
-        if !p.asked_paused && p.asked_at.is_some() { let _ = etad.mac.sock_ask("play pause") }
-        p.asked_paused = true
-        return
+/// Live playback: Mix still uses the stand-in for tags and choosing; songs go to etad, and the bar follows etad's status.
+priv fn serve_live(mut p: Program) needs { std.sys.Fs, etad.xpc.Xpc, std.sys.Net, std.sys.Unix, remote.Wire } {
+    for _ in 0..100u64 {
+        for x in p.w.todo() { if x is .Keep(s) { p.deck.kept.insert(s.key(), p.w.saved(s)) } else { p.deck.asked.push(x.clone()) } }
+        let all = p.w.player.todo()
+        if all.is_empty() { break }
+        for x in all { live_does(mut p, x.clone()) }
     }
-    if p.deck.at.is_some() && (p.asked_paused || p.asked_at != p.deck.at) {
-        ask_play(p)
-        p.asked_at = p.deck.at
-        p.asked_paused = false
+    p.w.fit()
+}
+
+priv fn live_does(mut p: Program, move x: player.Do) needs { std.sys.Fs, etad.xpc.Xpc, std.sys.Net, std.sys.Unix, remote.Wire } {
+    match move x {
+        .Open(way) => { let _ = p.w.player.opened(way.clone()) }
+        .Hand(way) => hand_etad(mut p, move way)
+        .Tell { cmd, .. } => tell_etad(mut p, cmd)
+        .Switch { stop, output } => switch_etad(mut p, stop, output)
+        .Look(t) => look_etad(mut p, t)
+        other => p.deck.aside(mut p.w, other)
     }
 }
 
-priv fn ask_play(p: Program) needs { std.sys.Fs, etad.xpc.Xpc } {
-    let .Some(i) = p.deck.at else { return }
-    if i >= p.deck.songs.len() { return }
+priv fn eta_ready() -> bool needs { remote.Wire } {
+    if !(std.os.target() is .MacOs) { return true }
+    remote.music.to_eta()
+}
+
+priv fn hand_etad(mut p: Program, move way: player.Way) needs { std.sys.Fs, etad.xpc.Xpc, std.sys.Net, std.sys.Unix, remote.Wire } {
+    if p.w.player.here.is_some() {
+        p.w.player.handed(move way, .Some("Choose ETA output to play through ETA."))
+        return
+    }
+    if !eta_ready() {
+        p.w.player.handed(move way, .Some("ETA output is not available"))
+        return
+    }
     let files: Vec<etad.xpc.Message> = []
     let keep = Vec.new_linear<std.os.Fd>()
-    for k in i..p.deck.songs.len() {
-        let path = p.deck.songs[k].path.clone()
+    for k in 0..way.songs.len() {
+        let path = way.songs[k].path.clone()
         if (try std.sys.Fs.open(path, .Read)) is .Ok(fd) {
             files.push(.{ fields: [("fd", .File(fd.borrow().raw_fd())), ("name", .Text(path))] })
             keep.push_linear(move fd)
         }
     }
-    if !files.is_empty() {
-        match try etad.xpc.Xpc.ask("com.etaaudio.etad.cli", .{ fields: [("type", .Text("play_start")), ("source", .Text("file")), ("files", .List(files)), ("start", .Number(0))] }) {
-            .Ok(r) => etad.xpc.Xpc.free(move r)
-            .Err(_) => {}
+    if files.is_empty() {
+        keep.drain_with { move fd => std.sys.close_quiet(move fd) }
+        p.w.player.handed(move way, .Some("The song file couldn't be opened."))
+        return
+    }
+    let error: Option<str> = match try etad.xpc.Xpc.ask("com.etaaudio.etad.cli", .{ fields: [("type", .Text("play_start")), ("source", .Text("file")), ("files", .List(files)), ("start", .Number(way.start))] }) {
+        .Ok(r) => {
+            let err = etad.xpc.Xpc.text(r, "error")
+            etad.xpc.Xpc.free(move r)
+            err
         }
+        .Err(_) => .Some("Can't reach etad. Is ETA installed?")
     }
     keep.drain_with { move fd => std.sys.close_quiet(move fd) }
+    if error.is_none() && way.at > 0.0 { let _ = etad.mac.sock_ask("play seek ${way.at}") }
+    if error.is_none() && way.held { let _ = etad.mac.sock_ask("play pause") }
+    p.w.player.handed(move way, error)
+}
+
+priv fn tell_etad(mut p: Program, cmd: str) needs { std.sys.Net, std.sys.Unix } {
+    match etad.mac.sock_ask(cmd) {
+        .Ok(j) => p.w.player.told(cmd, if j.contains("\"ok\":false") { .Some(j.trim().clone()) } else { .None })
+        .Err(why) => p.w.player.told(cmd, .Some(why))
+    }
+}
+
+priv fn switch_etad(mut p: Program, stop: bool, output: Option<str>) needs { std.sys.Net, std.sys.Unix, remote.Wire } {
+    if stop { let _ = etad.mac.sock_ask("play stop") }
+    if output.is_none() { let _ = eta_ready() }
+    p.w.player.look()
+}
+
+priv fn look_etad(mut p: Program, t: player.Ticket) needs { std.sys.Net, std.sys.Unix } {
+    let service: Option<player.Status> = match etad.mac.sock_ask("status") {
+        .Ok(j) => (try player.Status.parse(std.bytes.of_str(j.trim()))).ok()
+        .Err(_) => .None
+    }
+    p.w.player.answered(t, service, .None)
 }
 
 priv fn device_name() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
@@ -596,7 +656,8 @@ priv fn Program.serve_session(mut p: Program) needs { std.os.Libc, std.sys.Net, 
         }
     }
     p.w.session = .Some(live.view.clone())
-    if live.view.snap is .Some(s) { p.w.heard(s, now()) }
+    // The owner draws from etad. A guest draws the owner's snapshot.
+    if p.w.owner.is_none() && live.view.snap is .Some(s) { p.w.heard(s, now()) }
     p.live_session = .Some(live)
 }
 
@@ -724,7 +785,10 @@ priv fn apply(mut p: Program, move act: remote.serve.Act) needs { std.sys.Proces
                 p.w.player.play_songs([s.path.clone() for s in p.w.shelf.albums[i].songs])
             }
         }
-        .Output(id) => p.w.player.play_to(if id == "eta" { .None } else { .Some(id.clone()) })
+        .Output(id) => {
+            p.w.player.play_to(if id == "eta" { .None } else { .Some(id.clone()) })
+            if id == "eta" { let _ = remote.music.to_eta() }
+        }
         .Receiver(_) => {}
         .Mode(_) => {}
         .Mix(mood) => if player.Mood.parse(mood) is .Some(m) { p.w.player.choose(m) }
@@ -781,7 +845,7 @@ priv fn apply(mut p: Program, move act: remote.serve.Act) needs { std.sys.Proces
         .Cover { .. } => {}
         _ => {}
     }
-    p.deck.serve(mut p.w)
+    if p.live { serve_live(mut p) } else { p.deck.serve(mut p.w) }
     serve_radio(mut p)
 }
 

@@ -212,6 +212,17 @@ test "a brief outage keeps the song on the play bar" {
     assert s.w.output_name() == "ETA output"
 }
 
+test "the right-side menu chooses ETA output or a direct output" {
+    let s = app.stage.new(4)
+    assert s.w.output_name() == "ETA output"
+    s.tell(.Over(.Outputs))
+    assert s.w.over == .Some(.Outputs)
+    s.tell(.ChooseOutput("direct"))
+    assert s.w.player.here == .Some("direct") && s.w.output_name() == "Direct output"
+    s.tell(.ChooseOutput("eta"))
+    assert s.w.player.here.is_none() && s.w.output_name() == "ETA output"
+}
+
 test "DSP on the player window applies All, dither, and DSD" {
     let s = app.stage.new(4)
     s.click(app.stage.bar().child("buttons").child("dsp"))
