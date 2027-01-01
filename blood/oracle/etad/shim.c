@@ -79,7 +79,11 @@ int c_offers(const uint8_t *formats, size_t n, const uint32_t *rates, size_t rn,
 /* ---- the whole service, one for the process: a pretend network, clock and songs, as in 2.8.1's tests/test_group_mac.c ---- */
 static uint64_t T = 1000000000000ull;
 uint64_t mac_now(void) { return T; }
+#ifdef __APPLE__
+pthread_mutex_t mac_queue = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
+#else
 pthread_mutex_t mac_queue = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+#endif
 const uint8_t etad_broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 
 /* What it says and sends, for the test to take: a text, and packets as interface, address, length (2 bytes) and bytes */
@@ -290,14 +294,45 @@ uint32_t c_up_rate(uint32_t rate, const uint8_t *formats, size_t n, const uint32
 }
 
 /* ---- etad as it is when it starts: every variable of its files as in the program (begin.h put them in these sections) ---- */
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
+#include <mach-o/loader.h>
+__attribute__((section("__DATA,kept"))) static char *kept_ = NULL;
+static char *mac_sect(const char *name, unsigned long *n)
+{
+    uint32_t i, count = _dyld_image_count();
+    for (i = 0; i < count; i++) {
+        const struct mach_header_64 *h = (const struct mach_header_64 *)_dyld_get_image_header(i);
+        char *p;
+        if (!h || h->magic != MH_MAGIC_64) continue;
+        p = (char *)getsectiondata(h, "__DATA", name, n);
+        if (p && *n) return p;
+    }
+    *n = 0;
+    return NULL;
+}
+#else
 extern char __start_etad_data[], __stop_etad_data[], __start_etad_bss[], __stop_etad_bss[];
 __attribute__((section("kept"))) static char *kept_ = NULL;
+#endif
 void c_reset(uint64_t shm)
 {
+#ifdef __APPLE__
+    unsigned long n = 0, nb = 0;
+    char *data = mac_sect("etad_data", &n);
+    char *bss = mac_sect("etad_bss", &nb);
+    if (data && n) {
+        if (!kept_) { kept_ = malloc(n); memcpy(kept_, data, n); }
+        memcpy(data, kept_, n);
+    }
+    if (bss && nb) memset(bss, 0, nb);
+#else
     size_t n = (size_t)(__stop_etad_data - __start_etad_data);
     if (!kept_) { kept_ = malloc(n); memcpy(kept_, __start_etad_data, n); }
     memcpy(__start_etad_data, kept_, n);
     memset(__start_etad_bss, 0, (size_t)(__stop_etad_bss - __start_etad_bss));
+#endif
     out_.code = -1;
     W.shm = (eta_shm *)(uintptr_t)shm;
     W.shm_size = sizeof(eta_shm);

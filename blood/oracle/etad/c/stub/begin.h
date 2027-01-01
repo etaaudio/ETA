@@ -32,5 +32,10 @@ int c_host_id(uint8_t *id);
 #define eta_state_load c_state_load
 #define eta_device_id c_device_id
 #define eta_host_id c_host_id
+#if defined(__APPLE__)
+/* Mach-O wants a segment and a section. shim.c reads them back with getsectiondata. */
+#pragma clang section bss="__DATA,etad_bss" data="__DATA,etad_data"
+#else
 #pragma clang section bss="etad_bss" data="etad_data"
+#endif
 #endif

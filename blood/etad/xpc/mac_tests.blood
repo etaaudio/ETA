@@ -1,0 +1,35 @@
+/// The real XPC on a Mac. launchd has to name a listener; without that, XPC says the connection is invalid.
+namespace etad.xpc
+
+@target(os: "macos")
+test "on a Mac, asking a service that isn't there is no service" {
+    provide { Mac } {
+        let gone = false
+        match try Xpc.ask("com.etaaudio.blood.none", .{ fields: [("type", .Text("attach"))] }) {
+            .Ok(r) => Xpc.free(move r)
+            .Err(_) => gone = true
+        }
+        assert gone
+    }
+}
+
+@target(os: "macos")
+test "on a Mac, listening without launchd is refused in XPC's words" {
+    provide { Mac } {
+        let l = Xpc.listen("com.etaaudio.blood.probe")?
+        let why = ""
+        match try Xpc.next(l) {
+            .Ok(r) => Xpc.free(move r)
+            .Err(e) => why = e.why.clone()
+        }
+        assert why.len() > 0
+    }
+}
+
+@target(os: "macos")
+test "on a Mac, membership is what the directory says" {
+    provide { Mac } {
+        // nobody is in a group that isn't there
+        assert !Xpc.is_member(0, 4_000_000_000)
+    }
+}

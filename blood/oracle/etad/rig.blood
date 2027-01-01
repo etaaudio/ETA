@@ -78,7 +78,9 @@ pub layer Mock(d: view Mutex<Desk>): etad.World {
     }
     fn announced() -> Vec<etad.Announced> { d.with { mut t => t.announced.clone() } }
     fn computer() -> str { "studio" }
-    fn why(errno: i32) -> str { if errno == 6 { "No such device or address" } else { "Input/output error" } }
+    fn why(errno: i32) -> str {
+        if errno == 6 { if std.os.target() is .MacOs { "Device not configured" } else { "No such device or address" } } else { "Input/output error" }
+    }
     fn load(name: str) -> Vec<u8> { d.with { mut t => t.files.lookup(name) ?? [] } }
     fn save(name: str, b: [u8]) -> bool {
         d.with { mut t =>

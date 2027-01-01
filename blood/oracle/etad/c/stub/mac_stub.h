@@ -17,7 +17,9 @@ uint64_t mac_now(void);   /* ns; also the Mac's ticks */
 typedef pthread_mutex_t *dispatch_queue_t;
 typedef int dispatch_source_t;
 extern pthread_mutex_t mac_queue;
+#ifndef __block
 #define __block
+#endif
 enum { DISPATCH_SOURCE_TYPE_READ, DISPATCH_SOURCE_TYPE_TIMER };
 #define DISPATCH_QUEUE_SERIAL 0
 #define DISPATCH_TIME_NOW 0
@@ -38,8 +40,25 @@ enum { DISPATCH_SOURCE_TYPE_READ, DISPATCH_SOURCE_TYPE_TIMER };
 typedef struct { uint32_t numer, denom; } mach_timebase_info_data_t;
 typedef struct { uint32_t period, computation, constraint, preemptible; } thread_time_constraint_policy_data_t;
 typedef void *thread_policy_t;
+#ifdef __APPLE__
+/* pthread.h already brought in the Mac's own qos and clock names. */
+#ifndef KERN_SUCCESS
+#define KERN_SUCCESS 0
+#endif
+#ifndef THREAD_TIME_CONSTRAINT_POLICY
+#define THREAD_TIME_CONSTRAINT_POLICY 2
+#endif
+#ifndef THREAD_TIME_CONSTRAINT_POLICY_COUNT
+#define THREAD_TIME_CONSTRAINT_POLICY_COUNT 4
+#endif
+#ifdef CLOCK_UPTIME_RAW
+#undef CLOCK_UPTIME_RAW
+#endif
+#define CLOCK_UPTIME_RAW 0
+#else
 enum { KERN_SUCCESS, THREAD_TIME_CONSTRAINT_POLICY, THREAD_TIME_CONSTRAINT_POLICY_COUNT, QOS_CLASS_USER_INTERACTIVE };
 #define CLOCK_UPTIME_RAW 0
+#endif
 #define clock_gettime_nsec_np(clock) mac_now()
 #define mach_absolute_time() mac_now()
 #define mach_timebase_info(tb) (*(tb) = (mach_timebase_info_data_t){ 1, 1 })

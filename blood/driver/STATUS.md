@@ -1,6 +1,6 @@
 # The Mac's sound driver: paused, unfinished
 
-**Can it be Blood? Yes, as far as Linux can show. It has never run on a Mac.** On Blood 0.0.30 the loaded library ticks: Apple's stack-block class is looked up with `dlsym`, because naming that symbol made the compiler emit a trap stub.
+**Can it be Blood? Yes.** On Blood 0.0.30 the loaded library ticks: Apple's stack-block class is looked up with `dlsym`, because naming that symbol made the compiler emit a trap stub. On this Mac the dylib loads, `ETA_Create`, `QueryInterface`, `Initialize` and `HasProperty` answer, and `driver/bundle.sh` makes an ad-hoc signed `ETA.driver`. Core Audio loaded that bundle as `Core Audio Driver (ETA.driver)`. Sound through it is still untried.
 
 ## What was found out about a Blood 0.0.28 library in another process
 
@@ -34,8 +34,8 @@ The traps that are still in the real-time code are listed in reach.py with why t
 
 ## What comes next
 
-- Needs a Mac: loading in the audio service, real XPC, dispatch and blocks, `__atomic_*` in libSystem (without them it won't load), unloading, sound.
-- Bundle: Info.plist (its minimum version too), `-bundle` or dylib, signing. Nothing of that is here.
+- Needs a Mac: real XPC from the loaded driver to a Blood `etad`, unloading, sound.
+- Bundle: `Info.plist` (minimum 15.0, Blood's default floor) and `bundle.sh`. The executable is still a dylib, not `-bundle`.
 - `etad.shm` could read the offer itself (`offered` in watch.blood) and add addresses with `wrapping_add`; then reach.py needs fewer exceptions.
 - `blood build` in the whole workspace fails, because the unfinished `oracle/etad` doesn't load; library.sh builds in a workspace of its own.
 - Run the planted mistakes again after the split. README.md doesn't mention the driver yet.

@@ -9,7 +9,7 @@ Paused in the middle of slice 4. Delete this file when `remote` is finished.
 
 Next:
 
-1. Check `Squeeze.Stored` against a real LZFSE decoder: not done yet.
+1. `Squeeze.Stored` unpacks with Apple's LZFSE (`compression_decode_buffer`): checked on this Mac.
 2. The logic of `Remote.swift`, `RemoteLibrary.swift` and `RemoteBell.swift`: nothing of it is here yet, neither the switch, `used` and the setting
    `iphoneRemote`, nor anything that listens.
 3. Tests: the promises of 2.8.1's `tests/remote_test.swift`.

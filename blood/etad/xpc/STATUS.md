@@ -6,7 +6,7 @@ PAUSED on 31 December at the user's wish. No planted mistake is left, no program
 
 WHERE XPC IS
 - service.blood: the types and the service `Xpc`, both ends: ask, call/heard/hang_up; listen/next/caller/is_member/answer/refuse; text/number/real/flag/file/memory/item/free. Nearly settled; not yet told to `etad` or the driver's machine.
-- mac.blood: the real one, all Blood, no C and no Objective-C: a block is laid out by hand (`Block`) and its function is a `@c_fn`; what XPC says goes through a pipe. It passed `blood check` on Linux and has NEVER RUN, neither on a Mac nor against a made-up libxpc. To be proved first: that XPC's own threads may call a `@c_fn`, and that the finalizer closes the pipe only after the last event.
+- mac.blood: the real one, all Blood, no C and no Objective-C: a block is laid out by hand (`Block`) and its function is a `@c_fn`; what XPC says goes through a pipe. On this Mac, `mac_tests.blood` asked a missing service and listened without launchd: XPC's threads called the `@c_fn`, and the answer was Connection invalid. A made-up libxpc under oracle/ is still unwritten.
 - pretend.blood: another side made up by a test. `Vec.remove` now handles `std.NotFound`. `blood check` passes on Blood 0.0.30, and `etad/xpc` is in the workspace. `pretend_tests.blood` asks, answers, and checks membership.
 - mac.blood looks up Apple's stack-block class with `dlsym`: Blood 0.0.30 emits a trap stub if a library names that symbol.
 
