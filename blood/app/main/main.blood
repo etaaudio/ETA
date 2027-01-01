@@ -667,7 +667,10 @@ priv fn apply(mut p: Program, move act: remote.serve.Act) needs { std.sys.Proces
             let line = remote.serve.said(p.desk.now)
             p.desk.refused = .Some(line)
         }
-        .Eta => remote.music.to_eta()
+        .Eta => {
+            if remote.music.to_eta() { p.desk.refused = .None }
+            else { p.desk.refused = .Some("ETA output is not available") }
+        }
         .Lists | .List(_) | .Pick { .. } | .Open { .. } => {}
         _ => {}
     }

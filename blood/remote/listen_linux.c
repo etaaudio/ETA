@@ -418,7 +418,7 @@ int eta_remote_count(void)
 
 void eta_remote_ring(void) {}
 void eta_remote_bell(int on, const char *name) { (void)on; (void)name; }
-void eta_remote_to_eta(void) {}
+int eta_remote_to_eta(void) { return -1; }
 
 int eta_remote_lzfse(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t cap)
 {

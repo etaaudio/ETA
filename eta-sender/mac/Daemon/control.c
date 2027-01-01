@@ -1146,6 +1146,23 @@ static void publish_caps(void)
     fprintf(stderr, "etad: device \"%s\": %u formats\n", name, n);
 }
 
+/* Until a receiver answers, the Mac still has the device: 16- and 24-bit and float at 44.1 and 48 kHz.
+ * The plug-in lists com.etaaudio.device only after etad offers formats. Attach alone does not. */
+static void publish_until(void)
+{
+    if (c.caps.n || ng > 1) return;
+    eta_shm_format f[8];
+    uint32_t n = 0;
+    static const uint32_t rates[] = { 44100, 48000 };
+    static const uint8_t phys[] = { ETA_SHM_PHYS_S16, ETA_SHM_PHYS_S24_3, ETA_SHM_PHYS_S32, ETA_SHM_PHYS_F32 };
+    for (int r = 0; r < 2; r++)
+        for (int p = 0; p < 4; p++)
+            f[n++] = (eta_shm_format){ .phys = phys[p], .rate = rates[r] };
+    const char *name = atomic_load(&smode) == SENDER_STANDBY ? "ETA (standby)" : "ETA";
+    caps_publish(W.shm, f, n, name);
+    fprintf(stderr, "etad: device \"%s\": %u formats\n", name, n);
+}
+
 static void load_caps_cache(void)
 {
     uint8_t b[64 + 64 + 4 + ETA_CAPS_MAX * 5];
@@ -2838,6 +2855,7 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
         if (n >= 0) apply_group(gs, n, etad_now_ns());
         else fprintf(stderr, "etad: ignoring the saved group in %s\n", p);
     }
+    publish_until();
     go(DISCOVERING);
     for (int k = 0; k < 2 * nifs; k++) {   /* raw, then UDP: bpf_recv reads both */
         int ifi = k / 2, fd = k % 2 ? ifs[ifi].ufd : ifs[ifi].fd;

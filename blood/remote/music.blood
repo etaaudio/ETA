@@ -47,7 +47,8 @@ pub fn press(key: remote.Key, at: Option<f64>) needs { std.sys.Process } {
     }
 }
 
-pub fn to_eta() needs { remote.Wire } {
-    if !allowed() { return }
-    remote.Wire.to_eta()
+/// True when Core Audio's default output is ETA. False when that device is not listed.
+pub fn to_eta() -> bool needs { remote.Wire } {
+    if !allowed() { return false }
+    remote.Wire.to_eta() == 0
 }

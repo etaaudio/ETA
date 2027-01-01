@@ -73,7 +73,12 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Random, std.sys.
             if remote.take_line() is .Some((who, got)) {
                 if got is .Some(bytes) {
                     desk.phone(who)
-                    play.apply(desk.take(who, bytes), now)
+                    desk.now.trouble = .None
+                    let act = desk.take(who, bytes)
+                    if act is .Eta {
+                        if remote.music.to_eta() { desk.now.trouble = .None }
+                        else { desk.now.trouble = .Some("ETA output is not available") }
+                    } else { play.apply(act, now) }
                     fill(mut desk, play)
                     let n = remote.News.new()
                     n.now = .Some(desk.now.clone())

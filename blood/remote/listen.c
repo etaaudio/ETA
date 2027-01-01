@@ -315,21 +315,74 @@ int eta_remote_plain(int port, const char *line)
     return -1;
 }
 
-void eta_remote_to_eta(void)
+/* The HAL object whose UID is com.etaaudio.device, or 0. TranslateUID can miss a device that is already listed. */
+static AudioObjectID eta_output(void)
 {
     AudioObjectPropertyAddress translate = {
         kAudioHardwarePropertyTranslateUIDToDevice,
         kAudioObjectPropertyScopeGlobal,
         kAudioObjectPropertyElementMain
     };
-    CFStringRef uid = CFSTR("com.etaaudio.device");
+    CFStringRef want = CFSTR("com.etaaudio.device");
     AudioObjectID device = 0;
     UInt32 n = sizeof device;
-    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &translate, sizeof uid, &uid, &n, &device) != noErr || device == 0) return;
-    AudioObjectPropertyAddress out = {
-        kAudioHardwarePropertyDefaultOutputDevice,
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &translate, sizeof want, &want, &n, &device) == noErr && device != 0)
+        return device;
+
+    AudioObjectPropertyAddress list = {
+        kAudioHardwarePropertyDevices,
         kAudioObjectPropertyScopeGlobal,
         kAudioObjectPropertyElementMain
     };
-    AudioObjectSetPropertyData(kAudioObjectSystemObject, &out, 0, NULL, sizeof device, &device);
+    UInt32 bytes = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &list, 0, NULL, &bytes) != noErr || bytes < sizeof(AudioObjectID))
+        return 0;
+    AudioObjectID *ids = malloc(bytes);
+    if (!ids) return 0;
+    AudioObjectID found = 0;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &list, 0, NULL, &bytes, ids) == noErr) {
+        UInt32 count = bytes / (UInt32)sizeof(AudioObjectID);
+        for (UInt32 i = 0; i < count && found == 0; i++) {
+            AudioObjectPropertyAddress uid_at = {
+                kAudioDevicePropertyDeviceUID,
+                kAudioObjectPropertyScopeGlobal,
+                kAudioObjectPropertyElementMain
+            };
+            CFStringRef uid = NULL;
+            UInt32 size = sizeof uid;
+            if (AudioObjectGetPropertyData(ids[i], &uid_at, 0, NULL, &size, &uid) != noErr || !uid) continue;
+            if (CFStringCompare(uid, want, 0) == kCFCompareEqualTo) found = ids[i];
+            CFRelease(uid);
+        }
+    }
+    free(ids);
+    return found;
+}
+
+static int set_output(AudioObjectPropertySelector which, AudioObjectID device)
+{
+    AudioObjectPropertyAddress out = { which, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    return AudioObjectSetPropertyData(kAudioObjectSystemObject, &out, 0, NULL, sizeof device, &device) == noErr ? 0 : -1;
+}
+
+static int output_is(AudioObjectPropertySelector which, AudioObjectID device)
+{
+    AudioObjectPropertyAddress out = { which, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    AudioObjectID now = 0;
+    UInt32 n = sizeof now;
+    return AudioObjectGetPropertyData(kAudioObjectSystemObject, &out, 0, NULL, &n, &now) == noErr && now == device ? 0 : -1;
+}
+
+/* 0: the default output is ETA. -1: Core Audio has no com.etaaudio.device, or the switch failed. */
+int eta_remote_to_eta(void)
+{
+    for (int i = 0; i < 20; i++) {
+        AudioObjectID device = eta_output();
+        if (device != 0 && set_output(kAudioHardwarePropertyDefaultOutputDevice, device) == 0) {
+            (void)set_output(kAudioHardwarePropertyDefaultSystemOutputDevice, device);
+            if (output_is(kAudioHardwarePropertyDefaultOutputDevice, device) == 0) return 0;
+        }
+        usleep(50 * 1000);
+    }
+    return -1;
 }

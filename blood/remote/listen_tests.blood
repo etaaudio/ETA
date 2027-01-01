@@ -29,6 +29,13 @@ test "only the scanned key connects, and plain TCP gets nothing" {
 }
 
 @target(os: "linux")
+test "Play on ETA fails when the device is missing" {
+    provide { remote.Wire } {
+        assert Wire.to_eta() != 0
+    }
+}
+
+@target(os: "linux")
 test "a line longer than 4096 bytes ends the connection" {
     provide { remote.Wire } {
         let key: [u8; 32] = [3; 32]
