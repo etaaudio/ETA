@@ -3,14 +3,18 @@ namespace remote
 
 @target(os: "macos")
 pub shareable extern service Wire {
-    fn start(@ptr key: [u8]) -> i32 = "eta_remote_listen"
+    fn start(@ptr key: [u8], @ptr name: [u8]) -> i32 = "eta_remote_listen"
     fn port() -> i32 = "eta_remote_port"
     fn stop() = "eta_remote_stop"
 }
 
 /// Starts the TLS listener. The descriptor that comes back is the read end of the phone's lines, each after a 4-byte length.
 pub fn listen(key: [u8; 32]) -> i32 needs { Wire } {
-    if std.os.target() is .MacOs { Wire.start(key) } else { -1 }
+    if !(std.os.target() is .MacOs) { return -1 }
+    let name = remote.link.name(key)
+    let n = std.bytes.of_str(name)
+    n.push(0)
+    Wire.start(key, n)
 }
 
 pub fn listening_port() -> i32 needs { Wire } { if std.os.target() is .MacOs { Wire.port() } else { 0 } }

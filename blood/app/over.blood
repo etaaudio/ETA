@@ -70,6 +70,7 @@ pub fn more(w: Window) -> Vec<Item> {
     out.push(item("Refresh Mix", .Refresh, !w.player.list.renews() && !w.player.list.rows.is_empty()))
     out.push(item("Go to Where This Plays From", .Origin, w.player.shown().is_some()))
     out.push(switch("Show Album Art", w.art, .Art))
+    if w.remote_used { out.push(switch("iPhone Remote", w.remote, .Remote)) }
     if w.log is .Some(l) {
         out.push(.{ text: "Listening Log", msg: .None, head: true, apart: true })
         out.push(switch("Pause", l.paused, .PauseLog(!l.paused)))

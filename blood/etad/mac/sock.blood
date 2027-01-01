@@ -1,0 +1,83 @@
+/// The status socket `/var/run/eta/etad.sock`: one command line in, one JSON line out. Opened as root before dropping to `_eta`.
+namespace etad.mac
+
+pub const SOCK_DIR: str = "/var/run/eta"
+pub const SOCK_PATH: str = "/var/run/eta/etad.sock"
+
+@target(os: "macos")
+pub shareable extern service Sock {
+    fn chown(@ptr path: [u8], uid: u32, gid: u32) -> i32 = "chown"
+    fn chmod(@ptr path: [u8], mode: u32) -> i32 = "chmod"
+}
+
+priv fn c_path(s: str) -> Vec<u8> {
+    let b = std.bytes.of_str(s)
+    b.push(0)
+    b
+}
+
+/// The listening descriptor, or `-1`.
+pub fn sock_open() -> i32 needs { Sock, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    let _ = (try std.sys.Fs.create_dir_mode(SOCK_DIR, 0o750)).is_ok()
+    if std.os.target() is .MacOs {
+        let _ = Sock.chown(c_path(SOCK_DIR), 0, 80)
+        let _ = Sock.chmod(c_path(SOCK_DIR), 0o750)
+    }
+    let _ = (try std.sys.Fs.remove(SOCK_PATH)).is_ok()
+    match try std.sys.Unix.listen(SOCK_PATH, 8) {
+        .Ok(fd) => {
+            if std.os.target() is .MacOs {
+                let _ = Sock.chown(c_path(SOCK_PATH), 0, 80)
+                let _ = Sock.chmod(c_path(SOCK_PATH), 0o660)
+            }
+            let _ = try std.sys.Net.set_nonblocking(fd, true)
+            std.os.into_raw(move fd)
+        }
+        .Err(_) => -1
+    }
+}
+
+/// One waiting client and its command, or `.None`.
+pub fn sock_take(listen: i32) -> Option<(std.os.Fd, Vec<u8>)> needs { std.sys.Net, std.os.Libc } {
+    if listen < 0 { return .None }
+    let listener = std.os.from_raw(listen)
+    let .Ok(c) = try std.sys.Net.accept(listener) else {
+        let _ = std.os.into_raw(move listener)
+        return .None
+    }
+    let _ = std.os.into_raw(move listener)
+    let line = std.bytes.Bytes.with_capacity(640)
+    while line.len() < 639 {
+        let n = (try std.sys.Net.recv_upto(c, mut line, 639 - line.len())).ok() ?? 0
+        if n == 0 { break }
+        if std.bytes.find_byte(line, 0, line.len(), '\n') < line.len() { break }
+    }
+    .Some((move c, line.into_vec()))
+}
+
+pub fn sock_answer(move c: std.os.Fd, reply: str) needs { std.sys.Net } {
+    let _ = (try std.sys.Net.send(c, std.bytes.of_str(reply))).is_ok()
+    let _ = (try std.sys.Net.shutdown_write(c)).is_ok()
+    std.sys.Net.close_quiet(move c)
+}
+
+/// Asks etad one command. Or why not.
+pub fn sock_ask(cmd: str) -> Result<str, str> needs { std.sys.Unix, std.sys.Net } {
+    match try std.sys.Unix.connect(SOCK_PATH) {
+        .Ok(c) => {
+            let line = "$cmd\n"
+            if (try std.sys.Net.send(c, std.bytes.of_str(line))).is_err() {
+                std.sys.Net.close_quiet(move c)
+                return .Err("can't reach etad")
+            }
+            let out = std.bytes.Bytes.with_capacity(8192)
+            while out.len() < 65536 {
+                let n = (try std.sys.Net.recv_upto(c, mut out, 4096)).ok() ?? 0
+                if n == 0 { break }
+            }
+            std.sys.Net.close_quiet(move c)
+            .Ok(out.to_str() ?? "")
+        }
+        .Err(_) => .Err("can't reach /var/run/eta/etad.sock (is etad running?)")
+    }
+}

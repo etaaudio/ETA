@@ -13,7 +13,7 @@ Package {
         Dep { name: "etad.xpc", allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["getuid", "geteuid", "setuid", "setgid", "getpwnam"]
+        symbols: ["getuid", "geteuid", "setuid", "setgid", "setgroups", "getpwnam"]
         links: [Link { target: "macos" }]
     }
 }

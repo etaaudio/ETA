@@ -49,12 +49,13 @@ pub fn picture(hue: Option<f64>, side: u64, seed: u64) -> Vec<u8> {
     out
 }
 
-pub fn Program.new(words: [str], at: f64) -> Program { Program.with_shelf(words, at, if has(words, "empty") { app.Shelf.new([], []) } else { app.Shelf.new(app.made_up(60), ["/Music"]) }) }
+pub fn Program.new(words: [str], at: f64) -> Program needs { std.sys.Env, std.sys.Fs } { Program.with_shelf(words, at, if has(words, "empty") { app.Shelf.new([], []) } else { app.Shelf.new(app.made_up(60), ["/Music"]) }) }
 
-pub fn Program.with_shelf(words: [str], at: f64, move shelf: app.Shelf) -> Program {
+pub fn Program.with_shelf(words: [str], at: f64, move shelf: app.Shelf) -> Program needs { std.sys.Env, std.sys.Fs } {
     let p = player.Player.new({ _k => .None }, move std.rand.seeded(7))
     p.watched = true
-    let w = app.Window.new(move p, move shelf, time.TimeZone.utc(), at, { _s => .None })
+    let kept = read_settings()
+    let w = app.Window.new(move p, move shelf, time.TimeZone.utc(), at, { s => kept.lookup(s.key()) })
     w.dark = !has(words, "light")
     w.art = !has(words, "noart")
     w.w = W
@@ -86,11 +87,14 @@ pub fn Program.count(mut p: Program) {
     p.w.numbers = if p.w.log is .Some(l) && l.speaks() { .Some(player.insights.of(l, p.w.shelf.songs(), p.w.now, p.w.zone, 1)) } else { .None }
 }
 
-priv const LOG: str = "/listening.jsonl"
+priv const LOG: str = "/tmp/eta-listening.jsonl"
 
-pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs } {
+pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Random, etad.xpc.Xpc, remote.Wire } {
+    let play = m is .PlayPause
     app.on(mut p.w, move m, mut cmds)
     p.deck.serve(mut p.w)
+    if play && p.live { ask_play(p) }
+    if p.live { remote_follow(p.w.remote) }
     for d in move std.mem.replace(mut p.deck.asked, move []) {
         match d {
             .PauseLog(on) => {
@@ -109,6 +113,7 @@ pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) n
                 }
                 p.count()
             }
+            .Keep(s) => keep_setting(s, p.w.saved(s))
             _ => {}
         }
     }
@@ -133,6 +138,72 @@ priv fn music_folders(args: [str]) -> Vec<str> needs { std.sys.Env, std.sys.Fs }
     out
 }
 
+/// The album's own picture, scaled to 264, or a made-up one.
+priv fn cover_of(a: app.Album, i: u64) -> Vec<u8> needs { std.sys.Fs } {
+    if a.songs.len() > 0 {
+        if (try library.tags.read(a.songs[0].path, true)) is .Ok(t) && !t.picture.is_empty() {
+            if scaled(t.picture, 264) is .Some(rgba) { return rgba }
+        }
+    }
+    picture(a.hue, 264, i)
+}
+
+priv fn scaled(bytes: [u8], side: u64) -> Option<Vec<u8>> {
+    match try image.decode(bytes, image.Caps.default()) {
+        .Ok(im) => {
+            if im.w == 0 || im.h == 0 { return .None }
+            let px = im.w.to_u64() * im.h.to_u64()
+            let bpp = if im.pixels.len() >= px * 4 { 4 } else if im.pixels.len() >= px * 3 { 3 } else { return .None }
+            let out: Vec<u8> = Vec.with_capacity(side * side * 4)
+            for y in 0..side {
+                for x in 0..side {
+                    let sx = x * im.w.to_u64() / side
+                    let sy = y * im.h.to_u64() / side
+                    let at = (sy * im.w.to_u64() + sx) * bpp
+                    out.push(im.pixels[at])
+                    out.push(im.pixels[at + 1])
+                    out.push(im.pixels[at + 2])
+                    out.push(if bpp == 4 { im.pixels[at + 3] } else { 255 })
+                }
+            }
+            .Some(out)
+        }
+        .Err(_) => .None
+    }
+}
+
+priv fn settings_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) { std.path.join(home, "Library/Application Support/ETA/player.conf") } else { "/tmp/eta-player.conf" }
+}
+
+priv fn read_settings() -> Map<str, str> needs { std.sys.Env, std.sys.Fs } {
+    let out = Map.new<str, str>()
+    let text = (try std.sys.Fs.read_text(settings_path())).ok() ?? ""
+    for line in text.lines() {
+        let parts = line.split("=")
+        if parts.len() == 2 { out.insert(parts[0].clone(), parts[1].clone()) }
+    }
+    out
+}
+
+priv fn keep_setting(s: app.Setting, value: str) needs { std.sys.Env, std.sys.Fs } {
+    let path = settings_path()
+    let dir = std.path.parent(path) ?? "/tmp"
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
+    let out = ""
+    let seen = false
+    for line in text.lines() {
+        let parts = line.split("=")
+        if parts.len() == 2 && parts[0] == s.key() {
+            out.push("${s.key()}=$value\n")
+            seen = true
+        } else if !line.is_empty() { out.push("$line\n") }
+    }
+    if !seen { out.push("${s.key()}=$value\n") }
+    let _ = try std.sys.write_text(path, out)
+}
+
 /// Makes the pictures that the row needs, at most so many of those that stay. True: there are new ones to show.
 pub fn Program.prepare(mut p: Program, mut sh: ui.Window, most: u64) -> bool needs { ui.WindowHost } {
     let new = false
@@ -155,7 +226,7 @@ pub fn Program.prepare(mut p: Program, mut sh: ui.Window, most: u64) -> bool nee
 }
 
 /// What the picture is to show, one step after the other.
-pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs } {
+pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Random, etad.xpc.Xpc, remote.Wire } {
     if has(words, "log") {
         let _ = try std.sys.Fs.write(LOG, std.bytes.of_str(made_up_log(p.w.shelf, p.w.now)))
         p.w.log = .Some(player.log.open(LOG, has(words, "nolog")))
@@ -198,7 +269,7 @@ pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs } {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random } {
     let args = std.os.args()
     let shot = args.len() >= 2 && args[0] == "--shot"
     let words = if shot && args.len() > 2 { args[2].split(",") } else { [] }
@@ -208,12 +279,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs } {
         let real = if folders.len() > 0 { app.Shelf.of_folders(folders) } else { app.Shelf.new([], []) }
         if real.albums.len() > 0 { Program.with_shelf(words, at, move real) } else { Program.new(words, at) }
     }
-    provide { ui.WindowHost, std.sys.MemFs } {
+    for i in 0..p.w.shelf.albums.len() { p.covers.push(.{ w: 264, h: 264, rgba: cover_of(p.w.shelf.albums[i], i) }) }
+    provide { ui.WindowHost, etad.xpc.Mac, remote.Wire } {
         let r = if shot { ui.app.Runner.open_headless<ui.app.Main, app.Msg>() } else { ui.app.Runner.open<ui.app.Main, app.Msg>() }
         defer r.close()
         p.stage(words)
         if !r.next(mut p, shell, paint, { mut p, move m, mut c => p.on(move m, mut c) }) { return 2 }
-        for i in 0..p.w.shelf.albums.len() { p.covers.push(.{ w: 264, h: 264, rgba: picture(p.w.shelf.albums[i].hue, 264, i) }) }
         let _ = r.with_window(ui.app.MAIN) { mut w =>
             for i in 0..p.covers.len() { p.w.pictures.insert("album $i", w.upload_image(p.covers[i].rgba, 264, 264)) }
         }
@@ -241,5 +312,27 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs } {
             if new { r.invalidate_all() }
         }
         if r.open_error_count() > 0 { 2 } else { 0 }
+    }
+}
+
+priv fn ask_play(p: Program) needs { std.sys.Fs, etad.xpc.Xpc } {
+    let .Some(i) = p.deck.at else { return }
+    if i >= p.deck.songs.len() { return }
+    let path = p.deck.songs[i].path.clone()
+    let .Ok(fd) = try std.sys.Fs.open(path, .Read) else { return }
+    let raw = fd.borrow().raw_fd()
+    match try etad.xpc.Xpc.ask("com.etaaudio.etad.cli", .{ fields: [("type", .Text("play_start")), ("source", .Text("file")), ("fd", .File(raw)), ("name", .Text(path.clone()))] }) {
+        .Ok(r) => etad.xpc.Xpc.free(move r)
+        .Err(_) => {}
+    }
+    std.sys.close_quiet(move fd)
+}
+
+priv fn remote_follow(on: bool) needs { std.sys.Random, remote.Wire } {
+    if on {
+        let key: [u8; 32] = remote.link.new_key() catch { std.os.Errno { .. } => [0; 32] }
+        let _ = remote.listen(key)
+    } else {
+        remote.stop()
     }
 }

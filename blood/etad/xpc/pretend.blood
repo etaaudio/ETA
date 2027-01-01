@@ -87,6 +87,14 @@ pub layer Pretend: Xpc, Other needs { std.os.Libc } {
         }
     }
 
+    fn try_next(_l: Listener) -> Option<Received> {
+        script.with_mutex() { mut s =>
+            if s.asks.is_empty() { return .None }
+            let (from, m) = s.asks.remove(0) catch { std.NotFound {} => return .None }
+            .Some(s.receive(from, move m))
+        }
+    }
+
     fn caller(r: Received) -> Caller { script.with_mutex() { mut s => s.received[r.raw].0 } }
     fn is_member(user: u32, group: u32) -> bool { script.with_mutex() { mut s => s.members.contains((user, group)) } }
 

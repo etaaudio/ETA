@@ -1,0 +1,38 @@
+/// DNS-SD of `_eta._udp`, polled from the control loop. The table is in `dnssd.c`.
+namespace etad.mac
+
+@target(os: "macos")
+pub shareable extern service Dnssd {
+    fn start() -> i32 = "etad_dnssd_start"
+    fn poll() = "etad_dnssd_poll"
+    fn stop() = "etad_dnssd_stop"
+    fn used(i: i32) -> i32 = "etad_dnssd_used"
+    fn id(i: i32, @ptr mut out: [u8]) = "etad_dnssd_id"
+    fn name(i: i32) -> std.ffi.CStr = "etad_dnssd_name"
+    fn raw(i: i32) -> i32 = "etad_dnssd_raw"
+    fn ifname(i: i32) -> std.ffi.CStr = "etad_dnssd_ifname"
+    fn mac(i: i32, @ptr mut out: [u8]) -> i32 = "etad_dnssd_mac"
+    fn last(i: i32) -> u64 = "etad_dnssd_last"
+}
+
+/// Starts the browse. `-1`: mDNSResponder isn't there.
+pub fn dnssd_start() -> i32 needs { Dnssd } { if std.os.target() is .MacOs { Dnssd.start() } else { -1 } }
+
+pub fn dnssd_announced() -> Vec<etad.Announced> needs { Dnssd } {
+    let out: Vec<etad.Announced> = []
+    if !(std.os.target() is .MacOs) { return out }
+    Dnssd.poll()
+    for n in 0..16 {
+        let i = n.to_i32()
+        if Dnssd.used(i) == 0 { continue }
+        let id: [u8; 16] = [0; 16]
+        Dnssd.id(i, mut id)
+        let macb: [u8; 6] = [0; 6]
+        let have = Dnssd.mac(i, mut macb) != 0
+        out.push(.{
+            id, name: Dnssd.name(i).to_str() ?? "", raw: Dnssd.raw(i) != 0, interface: Dnssd.ifname(i).to_str() ?? ""
+            mac: if have { .Some(macb) } else { .None }, last: Dnssd.last(i)
+        })
+    }
+    out
+}

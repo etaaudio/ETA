@@ -45,7 +45,7 @@ static void take(nw_connection_t c)
     });
 }
 
-int eta_remote_listen(const uint8_t *key)
+int eta_remote_listen(const uint8_t *key, const char *name)
 {
     int ends[2];
     if (pipe(ends)) return -1;
@@ -68,6 +68,10 @@ int eta_remote_listen(const uint8_t *key)
     listener = nw_listener_create(params);
     nw_listener_set_queue(listener, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0));
     nw_listener_set_new_connection_handler(listener, ^(nw_connection_t c) { take(c); });
+    if (name && name[0]) {
+        nw_advertise_descriptor_t ad = nw_advertise_descriptor_create_bonjour_service(name, "_eta-remote._tcp", NULL);
+        nw_listener_set_advertise_descriptor(listener, ad);
+    }
     nw_listener_start(listener);
     return pipe_in;
 }

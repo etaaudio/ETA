@@ -82,6 +82,7 @@ pub shareable extern service Lib {
     fn pipe(@ptr mut ends: [i32]) -> i32 fails { std.os.Errno } = "pipe"
     fn write(file: i32, @ptr b: [u64], bytes: u64) -> i64 = "write"
     fn fcntl(file: i32, what: i32, ...v: i32) -> i32 = "fcntl"
+    fn poll(@ptr mut fds: [u8], n: u64, ms: i32) -> i32 = "poll"
 }
 
 /// What to provide.
@@ -145,28 +146,22 @@ pub layer Real: Xpc needs { Lib, std.os.Libc } {
 
     fn listen(service: str) -> Listener fails { std.os.Errno } {
         let l = open_pipe(layout, service, LISTENER)?
+        let _ = try std.os.fcntl_nonblocking(l.inbox, true)
         Listener { raw: l.raw, inbox: l.inbox, outbox: l.outbox }
     }
 
     fn next(l: Listener) -> Received fails { Unheard } {
-        while next_object(l.inbox) is .Some((from, o)) {
-            if from == SECOND {
-                if is_message(o) { return Received { raw: o } }
-                // a caller hung up
-                Lib.release(o)
-                continue
+        loop {
+            match take_one(layout, l) {
+                .Got(r) => return r
+                .Failed(why) => fail Unheard { why }
+                .Empty => wait_inbox(l.inbox)
             }
-            if Lib.kind(o).raw() != Lib.a_connection().raw() {
-                let text = Lib.describe(o)
-                defer Lib.free(text)
-                fail Unheard { why: text.to_str() ?? "" }
-            }
-            // a caller: XPC keeps the connection for as long as it is open
-            Lib.on_event(o, to_pipe(layout, l.outbox, SECOND))
-            Lib.resume(o)
-            Lib.release(o)
         }
-        fail Unheard { why: "the pipe was closed" }
+    }
+
+    fn try_next(l: Listener) -> Option<Received> {
+        match take_one(layout, l) { .Got(r) => .Some(move r), .Empty | .Failed(_) => .None }
     }
 
     fn caller(r: Received) -> Caller {
@@ -312,6 +307,37 @@ pub fn said(b: Block, o: u64) needs { Lib } {
     if b.outbox == NOWHERE.to_u64() { return }
     let _ = Lib.retain(o)
     let _ = Lib.write(b.outbox.to_i32(), [b.from, o], 16)
+}
+
+priv enum Taken { Got(Received), Empty, Failed(str) }
+
+/// One message, or a caller to hang a handler on.
+priv fn take_one(layout: u64, l: Listener) -> Taken needs { Lib, std.os.Libc } {
+    while next_object(l.inbox) is .Some((from, o)) {
+        if from == SECOND {
+            if is_message(o) { return .Got(Received { raw: o }) }
+            Lib.release(o)
+            continue
+        }
+        if Lib.kind(o).raw() != Lib.a_connection().raw() {
+            let text = Lib.describe(o)
+            defer Lib.free(text)
+            Lib.release(o)
+            return .Failed(text.to_str() ?? "")
+        }
+        Lib.on_event(o, to_pipe(layout, l.outbox, SECOND))
+        Lib.resume(o)
+        Lib.release(o)
+    }
+    .Empty
+}
+
+/// Waits until the pipe has something, or a little while.
+priv fn wait_inbox(inbox: i32) needs { Lib } {
+    let p: [u8; 8] = [0; 8]
+    std.bytes.store_u32_le_slice(mut p, 0, inbox.to_u32())
+    p[4] = 1
+    let _ = Lib.poll(mut p, 1, 50)
 }
 
 /// The next object in the pipe, and which block put it there. None: nothing is there now.

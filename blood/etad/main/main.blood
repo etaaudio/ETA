@@ -5,19 +5,23 @@ namespace etad.main
 priv shareable extern service Ids {
     fn uid() -> u32 = "getuid"
     fn euid() -> u32 = "geteuid"
+    fn setuid(u: u32) -> i32 = "setuid"
+    fn setgid(g: u32) -> i32 = "setgid"
+    fn setgroups(n: i32, @ptr g: [u32]) -> i32 = "setgroups"
+    fn pwnam(@ptr name: [u8]) -> u64 = "getpwnam"
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Signals } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.Unix, std.sys.Net } {
     if !(std.os.target() is .MacOs) {
         let _ = try std.sys.Stdio.write_out(std.bytes.of_str("etad is the Mac's sender\n"))
         return 2
     }
-    provide { etad.mac.Kernel, etad.mac.Names, etad.mac.Clock, etad.shm.Region, etad.xpc.Mac, std.sys.Poll.Live, std.sys.Net.Live, Ids } {
+    provide { etad.mac.Kernel, etad.mac.Names, etad.mac.Clock, etad.shm.Region, etad.xpc.Mac, std.sys.Poll.Live, std.sys.Net.Live, std.sys.Unix.Live, Ids, etad.mac.Dnssd, etad.mac.At, etad.mac.Sock } {
         run()
     }
 }
 
-priv fn run() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Signals, etad.mac.Kernel, etad.mac.Names, etad.mac.Clock, std.os.Libc, etad.shm.Region, etad.xpc.Xpc, Ids } {
+priv fn run() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Process, std.sys.Signals, etad.mac.Kernel, etad.mac.Names, etad.mac.Clock, std.os.Libc, etad.shm.Region, etad.xpc.Xpc, Ids, etad.mac.Dnssd, etad.mac.At, etad.mac.Sock } {
     let args = std.os.args()
     let dir = arg_after(args, "--state-dir") ?? "/Library/Application Support/ETA"
     let iface = arg_after(args, "--interface") ?? "auto"
@@ -51,11 +55,15 @@ priv fn run() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, std.s
         epoch: 1, gen: 1
     }
     let board = etad.Board.new(shm, .{ numer: tb.numer, denom: tb.denom })
+    let sock = etad.mac.sock_open()
+    if sock < 0 { log.say("etad: warning: no status socket (eta interfaces won't work)") }
+    if etad.mac.dnssd_start() != 0 { log.say("etad: DNS-SD browse didn't start") }
+    drop_eta(log)
     let shared = Mutex.new(desk)
-    provide { etad.mac.Live(shared), etad.mac.WireLive(shared) } {
+    provide { etad.mac.Live(shared), etad.mac.WireLive(shared), etad.mac.Apple } {
         let now = etad.mac.now_ns()
         let control = etad.start(board, start, now)
-        let _ = serve(shared, board, mut control, shm)
+        let _ = serve(shared, board, mut control, shm, sock)
         board.close()
         let _ = Mutex.into_inner(move shared)
     }
@@ -63,10 +71,32 @@ priv fn run() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, std.s
     0
 }
 
-priv fn serve(shared: Mutex<etad.mac.Desk>, board: etad.Board, mut control: etad.Control, shm: etad.shm.Shm) -> u8 needs { std.sys.Threads, std.sys.Clock, etad.mac.Kernel, etad.mac.Clock, std.os.Libc, etad.shm.Region, etad.xpc.Xpc, etad.Mac } {
+priv fn drop_eta(log: etad.mac.Log) needs { Ids, etad.mac.Kernel, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    if Ids.euid() != 0 { return }
+    let name: [u8; 5] = b"_eta\0"
+    let p = Ids.pwnam(name)
+    if p == 0 {
+        log.say("etad: no _eta user")
+        return
+    }
+    let b: [u8; 24] = [0; 24]
+    let _ = etad.mac.Kernel.take(mut b, p, 24)
+    let uid = std.bytes.load_u32_le(b, 16)
+    let gid = std.bytes.load_u32_le(b, 20)
+    let g: [u32; 1] = [gid]
+    if Ids.setgroups(1, g) != 0 || Ids.setgid(gid) != 0 || Ids.setuid(uid) != 0 {
+        log.say("etad: dropping to _eta failed")
+        return
+    }
+    log.say("etad: running as _eta")
+}
+
+priv fn serve(shared: Mutex<etad.mac.Desk>, board: etad.Board, mut control: etad.Control, shm: etad.shm.Shm, sock: i32) -> u8 needs { std.sys.Threads, std.sys.Clock, std.sys.Fs, etad.mac.Kernel, etad.mac.Clock, std.os.Libc, etad.shm.Region, etad.xpc.Xpc, etad.Mac, etad.World, std.sys.Net, etad.mac.At, etad.Codec, etad.mac.Sock } {
     let sender = etad.Sender.new()
-    let listening = try etad.xpc.Xpc.listen("com.etaaudio.etad")
-    if listening is .Err(_) { etad.World.say("etad: com.etaaudio.etad listener: not started by launchd?") }
+    let plugin = try etad.xpc.Xpc.listen("com.etaaudio.etad")
+    if plugin is .Err(_) { etad.World.say("etad: com.etaaudio.etad listener: not started by launchd?") }
+    let cli = try etad.xpc.Xpc.listen("com.etaaudio.etad.cli")
+    if cli is .Err(_) { etad.World.say("etad: com.etaaudio.etad.cli listener: not started by launchd?") }
     let cycle_ns = (board.cycle_us().to_u64()) * 1000
     let deadline = etad.mac.now_ticks()
     let idle = false
@@ -85,26 +115,21 @@ priv fn serve(shared: Mutex<etad.mac.Desk>, board: etad.Board, mut control: etad
             control.tick(board, now)
             next_tick = now + control.period() * etad.MS
         }
+        if plugin is .Ok(l) {
+            if etad.xpc.Xpc.try_next(l) is .Some(r) { on_plugin(move r, shm.address()) }
+        }
+        if cli is .Ok(l) {
+            if etad.xpc.Xpc.try_next(l) is .Some(r) { on_cli(move r, mut control, board, now) }
+        }
+        if etad.mac.sock_take(sock) is .Some((c, line)) {
+            etad.mac.sock_answer(move c, control.reply(board, line, now))
+        }
         if false { break }
     }
     0
 }
 
-priv fn plugin_loop(stop: std.sync.Shared<std.sync.Atomic<bool>>, at: u64) needs { etad.xpc.Xpc, std.os.Libc } {
-    let listener = match try etad.xpc.Xpc.listen("com.etaaudio.etad") {
-        .Ok(l) => l
-        .Err(_) => return
-    }
-    loop {
-        if (stop.with { s => s.load(.Acquire) }) { return }
-        match try etad.xpc.Xpc.next(listener) {
-            .Ok(r) => on_plugin(move r, at)
-            .Err(_) => return
-        }
-    }
-}
-
-priv fn on_plugin(move r: etad.xpc.Received, at: u64) needs { etad.xpc.Xpc } {
+priv fn on_plugin(move r: etad.xpc.Received, at: u64) needs { etad.xpc.Xpc, etad.World } {
     let who = etad.xpc.Xpc.caller(r)
     // root and the audio service; uid 202 is _coreaudiod on this Mac, and 0 is root
     if who.user != 0 && who.user != 202 {
@@ -117,6 +142,79 @@ priv fn on_plugin(move r: etad.xpc.Received, at: u64) needs { etad.xpc.Xpc } {
         return
     }
     etad.xpc.Xpc.answer(move r, .{ fields: [("shmem", .Memory(.{ at, size: etad.shm.SHARED })), ("layout_version", .Number(etad.shm.LAYOUT.to_u64()))] })
+    etad.World.say("etad: plug-in attached (pid ${who.process})")
+}
+
+priv fn on_cli(move r: etad.xpc.Received, mut control: etad.Control, board: etad.Board, now: u64) needs { etad.xpc.Xpc, etad.Mac, etad.Codec, std.sys.Fs, std.os.Libc, std.sys.Threads } {
+    let who = etad.xpc.Xpc.caller(r)
+    let kind = etad.xpc.Xpc.text(r, "type") ?? ""
+    if kind.is_empty() {
+        etad.xpc.Xpc.answer(move r, .{ fields: [("error", .Text("no type"))] })
+        return
+    }
+    if kind == "status" {
+        etad.xpc.Xpc.answer(move r, .{ fields: [("json", .Text(control.status_json(board, now)))] })
+        return
+    }
+    if kind == "histo_dump" {
+        etad.xpc.Xpc.answer(move r, .{ fields: [("csv", .Text(etad.histo_csv(board)))] })
+        return
+    }
+    if who.user != 0 && !etad.xpc.Xpc.is_member(who.user, 80) {
+        etad.xpc.Xpc.answer(move r, .{ fields: [("error", .Text("needs an administrator (try sudo)"))] })
+        return
+    }
+    if kind == "play_stop" {
+        board.play.stop()
+        etad.xpc.Xpc.answer(move r, .{ fields: [] })
+        return
+    }
+    if kind == "pair_reset" {
+        let e = control.reply(board, std.bytes.of_str("unpair\n"), now)
+        if e.contains("\"ok\":true") { etad.xpc.Xpc.answer(move r, .{ fields: [] }) }
+        else { etad.xpc.Xpc.answer(move r, .{ fields: [("error", .Text("could not remove the pairing file"))] }) }
+        return
+    }
+    if kind == "play_start" {
+        match start_play(r, board) {
+            .Ok(_) => etad.xpc.Xpc.answer(move r, .{ fields: [] })
+            .Err(why) => etad.xpc.Xpc.answer(move r, .{ fields: [("error", .Text(why))] })
+        }
+        return
+    }
+    etad.xpc.Xpc.answer(move r, .{ fields: [("error", .Text("unknown request"))] })
+}
+
+priv fn start_play(r: etad.xpc.Received, board: etad.Board) -> Result<(), str> needs { etad.xpc.Xpc, etad.Codec, std.sys.Fs, std.os.Libc, std.sys.Threads, etad.Mac } {
+    let src = etad.xpc.Xpc.text(r, "source") ?? ""
+    let seconds = etad.xpc.Xpc.real(r, "seconds")
+    if src == "testsignal" {
+        let seed = etad.xpc.Xpc.number(r, "seed")
+        let rate = etad.xpc.Xpc.number(r, "rate").to_u32()
+        let fmt = etad.xpc.Xpc.text(r, "format") ?? ""
+        let phys: Option<eta.format.Phys> = if fmt == "S16" { .Some(.S16) } else if fmt == "S24" { .Some(.S24Packed) } else if fmt == "S32" { .Some(.S32) } else { .None }
+        return play_ask(board, .Signal { seed, phys, rate, seconds })
+    }
+    let tracks: Vec<etad.Track> = []
+    if etad.xpc.Xpc.file(r, "fd") is .Some(fd) {
+        tracks.push(.{ name: etad.xpc.Xpc.text(r, "name") ?? "song", file: .Some(std.os.into_raw(move fd)) })
+    }
+    let i: u64 = 0
+    while etad.xpc.Xpc.item(r, "files", i) is .Some(one) {
+        let name = etad.xpc.Xpc.text(one, "name") ?? "song"
+        let file: Option<i32> = if etad.xpc.Xpc.file(one, "fd") is .Some(fd) { .Some(std.os.into_raw(move fd)) } else { .None }
+        tracks.push(.{ name, file })
+        etad.xpc.Xpc.free(move one)
+        i += 1
+        if i >= 200 { break }
+    }
+    if tracks.is_empty() { return .Err("no files") }
+    let start = etad.xpc.Xpc.number(r, "start")
+    play_ask(board, .Songs { tracks, start, seconds })
+}
+
+priv fn play_ask(_board: etad.Board, _ask: etad.Ask) -> Result<(), str> {
+    .Err("eta play isn't started from this etad yet")
 }
 
 priv fn arg_after(args: [str], name: str) -> Option<str> {

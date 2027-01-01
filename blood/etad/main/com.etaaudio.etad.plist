@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.etaaudio.etad</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/tmp/etad-blood</string>
+		<string>--state-dir</string>
+		<string>/tmp/etad-blood-state</string>
+		<string>--interface</string>
+		<string>en0</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.etaaudio.etad</key>
+		<true/>
+		<key>com.etaaudio.etad.cli</key>
+		<true/>
+	</dict>
+	<key>UserName</key>
+	<string>root</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/tmp/etad-blood.log</string>
+</dict>
+</plist>

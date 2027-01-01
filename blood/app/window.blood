@@ -34,10 +34,10 @@ pub enum Do {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Setting { Art, Cards, Library, Radio, Order, Editions }
+pub enum Setting { Art, Cards, Library, Radio, Order, Editions, Remote }
 /// As 2.8.1 saves it.
 pub fn Setting.key(s: Setting) -> str {
-    match s { .Art => "albumArt", .Cards => "mixCards", .Library => "showsLibrary", .Radio => "showsRadio", .Order => "libraryOrder", .Editions => "libraryEditions" }
+    match s { .Art => "albumArt", .Cards => "mixCards", .Library => "showsLibrary", .Radio => "showsRadio", .Order => "libraryOrder", .Editions => "libraryEditions", .Remote => "iphoneRemote" }
 }
 
 pub enum Msg {
@@ -86,6 +86,8 @@ pub enum Msg {
     AddFolder
     AddMusic
     Empty
+    /// The iPhone remote, on or off.
+    Remote
 }
 
 /// What opens out of the bar: one at a time.
@@ -174,6 +176,9 @@ pub struct Window {
     pub plain: bool = false
     pub art: bool = true
     pub cards: bool = true
+    /// Shown once the remote has been switched on or off, as 2.8.1.
+    pub remote_used: bool = false
+    pub remote: bool = false
     /// The window's colour: it eases over to that of another cover.
     pub ground: ui.Color
     priv from_ground: ui.Color
@@ -240,6 +245,8 @@ pub fn Window.new(move p: player.Player, move shelf: Shelf, zone: time.TimeZone,
     if kept(.Art) == .Some("false") { w.art = false }
     if kept(.Cards) == .Some("false") { w.cards = false }
     if kept(.Editions) == .Some("false") { w.editions = false }
+    if kept(.Remote).is_some() { w.remote_used = true }
+    if kept(.Remote) == .Some("true") { w.remote = true }
     for o in [Order.Colour, .Tempo, .Key, .Genre, .Format, .Both, .Artist, .Date] { if kept(.Order) == .Some(o.saved()) { w.order = o } }
     if kept(.Radio) == .Some("true") { w.page = .Radio }
     // as 2.8.1: with a song to go back to, the window opens with the covers
@@ -256,7 +263,7 @@ pub fn Window.new(move p: player.Player, move shelf: Shelf, zone: time.TimeZone,
 pub fn Order.saved(o: Order) -> str { if o == .Date { "Date" } else { o.label() } }
 
 pub fn Window.saved(w: Window, s: Setting) -> str {
-    let on = match s { .Order => return w.order.saved(), .Art => w.art, .Cards => w.cards, .Library => w.page == .Library, .Radio => w.page == .Radio, .Editions => w.editions }
+    let on = match s { .Order => return w.order.saved(), .Art => w.art, .Cards => w.cards, .Library => w.page == .Library, .Radio => w.page == .Radio, .Editions => w.editions, .Remote => w.remote }
     "$on"
 }
 /// What there is to do since this was called last.
@@ -403,6 +410,11 @@ pub fn on(mut w: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Art => {
             w.art = !w.art
             w.keep(.Art)
+        }
+        .Remote => {
+            w.remote = !w.remote
+            w.remote_used = true
+            w.keep(.Remote)
         }
         .Listen => w.doing.push(.PauseLog(false))
         .AddMusic => w.doing.push(.AddMusic)

@@ -1,0 +1,98 @@
+/// `eta`: status over XPC, other commands over `/var/run/eta/etad.sock`.
+namespace etad.cli
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Unix } {
+    let args = std.os.args()
+    if args.len() < 1 { return usage() }
+    provide { etad.xpc.Mac, std.sys.Net.Live, std.sys.Unix.Live, etad.mac.Sock } {
+        run(args)
+    }
+}
+
+priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, etad.xpc.Xpc, std.sys.Net, std.sys.Unix, etad.mac.Sock } {
+    let cmd = args[0]
+    if cmd == "status" && args.len() == 1 { return status() }
+    if cmd == "interfaces" && args.len() == 1 { return sock("interfaces") }
+    if cmd == "peers" && args.len() == 1 { return sock("peers") }
+    if cmd == "interface" && args.len() == 2 { return sock("interface ${args[1]}") }
+    if cmd == "pair" && args.len() == 2 && args[1] != "--reset" { return sock("pair ${args[1]}") }
+    if cmd == "unpair" || cmd == "pair" && args.len() == 2 && args[1] == "--reset" { return sock("unpair") }
+    if cmd is "pause" | "resume" | "next" | "prev" | "stop" { return sock("play $cmd") }
+    if cmd == "play" && args.len() >= 2 { return play(args) }
+    usage()
+}
+
+priv fn status() -> u8 needs { std.sys.Stdio, etad.xpc.Xpc, std.sys.Net, std.sys.Unix } {
+    match try etad.xpc.Xpc.ask("com.etaaudio.etad.cli", .{ fields: [("type", .Text("status"))] }) {
+        .Ok(r) => {
+            let json = etad.xpc.Xpc.text(r, "json") ?? ""
+            let err = etad.xpc.Xpc.text(r, "error")
+            etad.xpc.Xpc.free(move r)
+            if err is .Some(e) {
+                let _ = try std.sys.Stdio.write_out(std.bytes.of_str("eta: $e\n"))
+                return 1
+            }
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$json\n"))
+            0
+        }
+        .Err(_) => sock("status")
+    }
+}
+
+priv fn sock(cmd: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Unix } {
+    match etad.mac.sock_ask(cmd) {
+        .Ok(j) => {
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str(j))
+            if j.contains("\"ok\":false") { 1 } else { 0 }
+        }
+        .Err(why) => {
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str("eta: $why\n"))
+            1
+        }
+    }
+}
+
+priv fn play(args: [str]) -> u8 needs { std.sys.Stdio, etad.xpc.Xpc, std.sys.Fs } {
+    let files: Vec<etad.xpc.Message> = []
+    let keep = Vec.new_linear<std.os.Fd>()
+    for i in 1..args.len() {
+        match try std.sys.Fs.open(args[i], .Read) {
+            .Ok(fd) => {
+                let raw = fd.borrow().raw_fd()
+                files.push(.{ fields: [("fd", .File(raw)), ("name", .Text(args[i].clone()))] })
+                keep.push_linear(move fd)
+            }
+            .Err(_) => {
+                let _ = try std.sys.Stdio.write_out(std.bytes.of_str("eta: can't open ${args[i]}\n"))
+            }
+        }
+    }
+    if files.is_empty() {
+        keep.drain_with({ move fd => std.sys.close_quiet(move fd) })
+        return 1
+    }
+    let code = match try etad.xpc.Xpc.ask("com.etaaudio.etad.cli", .{ fields: [("type", .Text("play_start")), ("source", .Text("file")), ("files", .List(files))] }) {
+        .Ok(r) => {
+            let err = etad.xpc.Xpc.text(r, "error")
+            etad.xpc.Xpc.free(move r)
+            if err is .Some(e) {
+                let _ = try std.sys.Stdio.write_out(std.bytes.of_str("eta: $e\n"))
+                1
+            } else {
+                let _ = try std.sys.Stdio.write_out(std.bytes.of_str("playing\n"))
+                0
+            }
+        }
+        .Err(_) => {
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str("eta: can't reach etad (is it installed?)\n"))
+            1
+        }
+    }
+    keep.drain_with({ move fd => std.sys.close_quiet(move fd) })
+    code
+}
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("usage: eta status | interfaces | peers | pause | resume | next | prev | stop | play <files>\n"))
+    2
+}

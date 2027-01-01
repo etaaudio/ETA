@@ -78,6 +78,8 @@ pub shareable service Xpc {
     fn listen(service: str) -> Listener fails { std.os.Errno }
     /// Waits for the next message, from anyone. For one thread at a time.
     fn next(l: Listener) -> Received fails { Unheard }
+    /// The next message if one is already there. `.None`: nothing now.
+    fn try_next(l: Listener) -> Option<Received>
     fn caller(r: Received) -> Caller
     /// Whether `user` is in `group`, also by way of other groups.
     fn is_member(user: u32, group: u32) -> bool

@@ -53,7 +53,7 @@ pub fn ports_of(d: Desk) -> Vec<etad.Port> {
     out
 }
 
-pub layer Live(d: view Mutex<Desk>): etad.World needs { Clock, Files, Kernel, Names, std.os.Libc } {
+pub layer Live(d: view Mutex<Desk>): etad.World needs { Clock, Files, Kernel, Names, std.os.Libc, Dnssd } {
     fn say(line: str) {
         let text = std.bytes.of_str("${stamp()} $line\n")
         let to = std.os.from_raw(2)
@@ -67,7 +67,7 @@ pub layer Live(d: view Mutex<Desk>): etad.World needs { Clock, Files, Kernel, Na
     }
     fn link(name: str) -> etad.Link { link(name) }
     fn cards() -> Vec<etad.Card> { cards() }
-    fn announced() -> Vec<etad.Announced> { [] }
+    fn announced() -> Vec<etad.Announced> { dnssd_announced() }
     fn computer() -> str {
         let b: [u8; 64] = [0; 64]
         if Clock.hostname(mut b, 64) != 0 { return "" }

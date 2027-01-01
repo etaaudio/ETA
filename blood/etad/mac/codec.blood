@@ -1,0 +1,33 @@
+/// The Mac's AudioToolbox, for what `eta.decode` doesn't take.
+namespace etad.mac
+
+@target(os: "macos")
+pub shareable extern service At {
+    fn open(@ptr ram: [u8], n: u64, mut phys: u32, mut rate: u32, mut frames: u64, mut exact: i32, mut lossy: i32) -> i32 = "etad_at_open"
+    fn read(h: i32, mut out: [u8], frames: u32) -> u32 = "etad_at_read"
+    fn seek(h: i32, frame: u64) -> i32 = "etad_at_seek"
+    fn close(h: i32) = "etad_at_close"
+    fn why() -> std.ffi.CStr = "etad_at_why"
+}
+
+priv fn phys_of(n: u32) -> eta.format.Phys {
+    match n { 0 => .S16, 1 => .S24Packed, 3 => .S32, _ => .S24Packed }
+}
+
+pub layer Apple: etad.Codec needs { At } {
+    fn open(move file: Vec<u8>) -> Result<etad.Coded, str> {
+        if !(std.os.target() is .MacOs) { return .Err("not an audio file macOS can read") }
+        let phys: u32 = 0
+        let rate: u32 = 0
+        let frames: u64 = 0
+        let exact: i32 = 0
+        let lossy: i32 = 0
+        let h = At.open(file, file.len(), mut phys, mut rate, mut frames, mut exact, mut lossy)
+        if h < 0 { return .Err(At.why().to_str() ?? "not an audio file macOS can read") }
+        .Ok(.{ handle: h.to_u64(), phys: phys_of(phys), rate, frames, exact: exact != 0, lossy: lossy != 0 })
+    }
+    fn read(handle: u64, mut out: [u8], frames: u32) -> u32 { if std.os.target() is .MacOs { At.read(handle.to_i32(), mut out, frames) } else { 0 } }
+    fn seek(handle: u64, frame: u64) -> bool { std.os.target() is .MacOs && At.seek(handle.to_i32(), frame) == 0 }
+    fn close(handle: u64) { if std.os.target() is .MacOs { At.close(handle.to_i32()) } }
+    fn room() -> u64 { 1 << 40 }
+}

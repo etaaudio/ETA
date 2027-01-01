@@ -14,9 +14,14 @@ Package {
             "getifaddrs", "freeifaddrs", "if_nametoindex", "if_indextoname", "memcpy", "memset", "strlcpy"
             "bind", "sendto", "recvfrom", "SCNetworkInterface*", "CFArray*", "CFString*", "CFRelease", "strerror_r"
             "mach_absolute_time", "mach_wait_until", "mach_timebase_info", "gethostname"
+            "chown", "chmod", "etad_dnssd_*", "etad_at_*"
         ]
         links: [
-            Link { target: "macos", frameworks: ["CoreFoundation", "SystemConfiguration"] }
+            Link {
+                target: "macos"
+                c_sources: ["dnssd.c", "codec.c"]
+                frameworks: ["CoreFoundation", "SystemConfiguration", "AudioToolbox"]
+            }
         ]
     }
 }
