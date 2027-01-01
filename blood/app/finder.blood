@@ -22,7 +22,7 @@ priv fn search_bar(w: Window, k: Look, mut v: ui.View<Msg>) {
         for i in 0..boxed.len() { box(mut v, i, boxed[i], p) }
         if open {
             // some room to type stays
-            v.field("field", if boxed.is_empty() { "Songs, artists, colors…" } else { "Search" }, text, ui.FieldSpec { h: .Fixed(28.0), style: v.style(ui.Style { color: .Some(p.text()), bg: .Some(ground), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }) }) { move s => Msg.Finder(.Type(move s)) }
+            v.field("field", if boxed.is_empty() { "Songs, artists, colors…" } else { "Search" }, text, ui.FieldSpec { h: .Fixed(28.0), style: v.style(ui.Style { color: .Some(p.text()), bg: .Some(ground), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }) }) { move s => .Finder(.Type(move s)) }
             v.on_key(.Escape, ui.Mods {}, .Close)
             if text.is_empty() && !boxed.is_empty() { v.on_key(.Backspace, ui.Mods {}, .Finder(.Delete)) }
         } else if !text.is_empty() {
@@ -163,7 +163,7 @@ priv fn colour_wheel(w: Window, p: Look, mut v: ui.View<Msg>) {
         }
         v.describe_label("Cover color")
         v.describe(0, says)
-        v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(Msg.Finder(.Wheel { x: (e.x - e.rect.x) / (WHEEL / 2.0) - 1.0, y: (e.y - e.rect.y) / (WHEEL / 2.0) - 1.0, done: e.kind is .End })) } }
+        v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(.Finder(.Wheel { x: (e.x - e.rect.x) / (WHEEL / 2.0) - 1.0, y: (e.y - e.rect.y) / (WHEEL / 2.0) - 1.0, done: e.kind is .End })) } }
         v.on_key(.Right, ui.Mods {}, .Finder(.Colour(w.beside(true))))
         v.on_key(.Left, ui.Mods {}, .Finder(.Colour(w.beside(false))))
         v.row("foot", ui.Box { h: .Fixed(40.0), align: .Center }) { mut v =>

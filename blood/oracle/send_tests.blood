@@ -93,7 +93,7 @@ priv fn bit(b: bool) -> u8 { if b { 1 } else { 0 } }
 priv fn coin(mut r: std.rand.Rng, n: u64) -> bool { r.below(n) == 0 }
 
 /// Its number in C.
-priv fn kind(t: send.switch.Trial) -> i32 { match t { .Off => 0, .Watch => 1, .Want => 2, .On { .. } => 3, .Undo { .. } => 4 } }
+priv fn kind(t: send.switch.Trial) -> i32 { match t { .Off => 0, .Watch => 1, .Want => 2, .On => 3, .Undo => 4 } }
 
 /// One of a few ids, now and then none.
 priv fn an_id(mut r: std.rand.Rng, n: u64) -> [u8; 16] {

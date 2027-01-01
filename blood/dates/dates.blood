@@ -84,7 +84,7 @@ pub struct Dates {
     /// What it was told and didn't end yet.
     priv orders: Vec<str>
     priv coming: Vec<Row>
-    priv todo: Vec<i64>
+    priv todo: std.VecDeque<i64>
     /// Those where a service was busy: they had their second turn.
     priv again: Set<i64>
     /// Busy in a row.
@@ -113,7 +113,7 @@ pub fn Dates.new(file: str) -> Dates needs { std.sys.Fs, std.sys.Clock } {
     .{
         state: .Off, count: "", note: "", bad: false, rows: [], have: 0, cannot: 0, job: .None, at: .None, stopping: false
         progress: .{ done: 0, of: 0, left: "" }, saves: [], cut: false, changed: [], kept: read(file), file: file.clone(), stored: t, open: false, folder: ""
-        orders: [], coming: [], todo: [], again: Set.new(), busy: 0, began: t, asked: 0, why: "", undone: 0, wrote: 0, not: 0, written: [], failed: 0
+        orders: [], coming: [], todo: std.VecDeque.new(), again: Set.new(), busy: 0, began: t, asked: 0, why: "", undone: 0, wrote: 0, not: 0, written: [], failed: 0
     }
 }
 
@@ -142,7 +142,7 @@ pub fn Dates.close(mut d: Dates) needs { Engine, std.sys.Fs, std.sys.Clock } {
     d.orders = []
     d.rows = []
     d.coming = []
-    d.todo = []
+    d.todo.clear()
     d.saves = []
     d.job = .None
     d.at = .None
@@ -177,8 +177,11 @@ pub fn Dates.search_for(mut d: Dates, id: i64, artist: str, title: str) needs { 
         d.begin(.Search, [id])
         return
     }
-    let rest: Vec<i64> = [id]
-    for t in d.todo { if t != id { rest.push(t) } }
+    let rest = std.VecDeque.new()
+    rest.push_back(id)
+    for i in 0..d.todo.len() {
+        if d.todo.get(i) is .Some(t) && t != id { rest.push_back(t) }
+    }
     d.todo = rest
     d.progress.of = std.num.max(d.progress.of, d.progress.done + 1 + d.todo.len())
 }
@@ -220,7 +223,8 @@ pub fn Dates.stop(mut d: Dates) needs { Engine } {
 priv fn Dates.begin(mut d: Dates, j: Job, move ids: Vec<i64>) needs { Engine, std.sys.Fs, std.sys.Clock } {
     d.progress = .{ done: 0, of: ids.len(), left: "" }
     d.job = .Some(j)
-    d.todo = ids
+    d.todo.clear()
+    for id in ids { d.todo.push_back(id) }
     d.again = Set.new()
     d.busy = 0
     d.asked = 0
@@ -240,7 +244,7 @@ priv fn Dates.next(mut d: Dates) needs { Engine, std.sys.Fs, std.sys.Clock } {
         let pace = if d.asked < 3 { PACE } else { (now() - d.began) / d.asked.to_f64() }
         let n = d.todo.len()
         d.progress = .{ done: d.progress.of.saturating_sub(n), of: d.progress.of, left: if job == .Search { time(pace * n.to_f64()) } else { "" } }
-        let id = d.todo.remove(0) ?? -1
+        let id = d.todo.pop_front() ?? -1
         d.at = .Some(id)
         d.why = ""
         d.undone = 0
@@ -272,7 +276,7 @@ priv fn Dates.over(mut d: Dates, j: Job, wrong: str) needs { Engine, std.sys.Fs,
     d.job = .None
     d.at = .None
     d.stopping = false
-    d.todo = []
+    d.todo.clear()
     match j {
         .Search => {
             let late: u64 = 0
@@ -463,7 +467,7 @@ priv fn Dates.looked(mut d: Dates, id: i64, wrong: str) -> bool needs { Engine, 
         d.over(.Search, "MusicBrainz or Discogs is busy, or there is no internet. What was found stays. Try again later.")
         return false
     }
-    if first { d.todo.push(id) }
+    if first { d.todo.push_back(id) }
     true
 }
 

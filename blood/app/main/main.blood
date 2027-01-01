@@ -25,7 +25,7 @@ priv fn shell(p: Program, mut sh: ui.app.Shell<ui.app.Main, app.Msg>) {
         motion: if p.w.still { .Reduced } else { .Full }
         capacity: 1024
     })
-    sh.on_change { i => app.Msg.Sized { w: i.w, h: i.h } }
+    sh.on_change { i => .Sized { w: i.w, h: i.h } }
     if p.live { sh.every("tick", std.time.millis(1000), .Tick(0.0)) }
     if p.live && p.w.moves() { sh.every("glide", std.time.millis(8), .Browse(.Frame(0.0))) }
 }

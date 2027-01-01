@@ -8,7 +8,7 @@ pub fn over(w: Window, k: Look, mut v: ui.View<Msg>) {
     let .Some(o) = w.over else { return }
     v.key(.Escape, ui.Mods {}, .Close)
     v.col("beside", ui.Box.fill()) { mut v => v.space() }
-    v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(Msg.Close) }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(.Close) }
     let p = k.panel()
     let right = match o { .Search => end(), .Moods => end() - 40.0, .More => end() }
     v.row("over", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, right: right, top: TOP + 6.0, bottom: FOOT + 6.0 } }) { mut v =>

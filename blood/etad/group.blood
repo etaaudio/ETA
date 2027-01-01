@@ -570,7 +570,7 @@ pub fn Control.apply_group(mut c: Control, w: Board, list: [str], now: u64) need
                 found = .Some(e.clone())
             }
         }
-        if found is .Some(p) { c.pair_with(w, p.clone(), key, now) } else { let _ = c.unpair(w, now) }
+        if found is .Some(p) { c.pair_with(w, p, key, now) } else { let _ = c.unpair(w, now) }
         if played { c.trial = .Off }
     }
     // never in a group [SPEC 11.7]

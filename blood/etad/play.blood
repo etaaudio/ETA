@@ -138,7 +138,7 @@ priv fn Next.take(move n: Next, w: Board, i: u64) -> Opened needs { Studio } {
     let Next { index, quit, thread, got } = move n
     quit.release_atomic()
     thread.drain_with { move t => put_away(w, t.join()) }
-    let song = got.pop_linear() catch { NotFound {} => Opened.Not }
+    let song = got.pop_linear() catch { NotFound {} => .Not }
     got.drain_with { move o => put_away(w, move o) }
     if index == i { return song }
     put_away(w, move song)
@@ -221,8 +221,8 @@ priv fn Reel.fetch(mut r: Reel, w: Board, i: u64) -> Opened needs { Studio } {
     }
     let file = r.tracks[i].file
     match move open_song(file, w.play.queue.load(.Relaxed), { => w.play.is_stopping() }) {
-        .Yes(m) => Opened.Yes(move m)
-        .No(why) => Opened.No(why)
+        .Yes(m) => .Yes(move m)
+        .No(why) => .No(why)
         .Live | .Not => open_live(file, { => w.play.is_stopping() })
     }
 }

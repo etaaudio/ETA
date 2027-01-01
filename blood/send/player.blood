@@ -184,7 +184,7 @@ priv fn Player.up_goes(mut p: Player, a: UpAs) {
 /// The track being read has ended: does the next one go on through the same filter?
 priv fn Player.up_goes_on(p: Player, n: Now) -> bool {
     let i = p.cur + 1
-    if i >= p.q.len_linear() || p.q[i].state is .None | .Loading | .Failed { .. } | .Taken || !p.q[i].lossy { return false }
+    if i >= p.q.len_linear() || p.q[i].state is .None | .Loading | .Failed | .Taken || !p.q[i].lossy { return false }
     let .Some(a) = p.up_as else { return false }
     let rate = p.q[i].rate()
     rate.saturating_mul(n.times) == n.rate && a.from == rate && a.to == n.rate

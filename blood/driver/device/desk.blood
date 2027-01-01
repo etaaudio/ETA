@@ -4,7 +4,7 @@ namespace driver.device
 pub const FORMATS: u64 = etad.shm.FORMATS
 pub const NAME_BYTES: u64 = 64
 
-/// What etad offers: the formats of the receiver's DAC, and its name with C's NUL at the end.
+/// What etad offers: the formats of the receiver's DAC, and its name with C's NUL at the end. Copied with `memcpy`, so it stays `Copy`.
 @repr(C)
 @derive(Copy)
 pub struct Offer {
@@ -44,6 +44,7 @@ pub fn Offer.best(o: Offer, rate: u32, phys: u32) -> Option<Format> {
     .Some(o.at(0))
 }
 
+/// Copied into the driver's own memory with `memcpy`, so it stays `Copy`.
 @repr(C)
 @derive(Copy)
 pub struct Desk {

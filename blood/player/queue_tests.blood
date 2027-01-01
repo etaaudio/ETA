@@ -953,7 +953,7 @@ test "four moods in a row don't start four searches" {
         w.rest(0.01)
     }
     w.quiet()
-    assert [r.mood for r in w.asked] == [Mood.Calm, .Balanced] && w.p.list.rows[1].mood() == .Some(.Balanced)
+    assert [r.mood for r in w.asked] == [.Calm, .Balanced] && w.p.list.rows[1].mood() == .Some(.Balanced)
     // one that has its answer from the shuffle isn't asked again
     w.p.choose(.Calm)
     w.p.choose(.Energetic)

@@ -1,0 +1,27 @@
+/// Names from a key, and lines from a phone.
+namespace remote.link
+
+test "the same key always gives the same name, bell and code" {
+    let key: [u8; 32] = [7; 32]
+    assert name(key) == name(key)
+    assert name(key).starts_with("ETA ")
+    assert bell(key).len() == 36
+    assert code(key).starts_with("etaremote://pair?key=")
+}
+
+test "whole lines come out, and a line that is too long ends the connection" {
+    let lines = Lines.new()
+    let .Some(got) = lines.take(b"one\ntwo\nthr") else {
+        assert false
+        return
+    }
+    assert got.len() == 2 && got[0] == b"one" && got[1] == b"two"
+    let .Some(more) = lines.take(b"ee\n") else {
+        assert false
+        return
+    }
+    assert more.len() == 1 && more[0] == b"three"
+    let long = std.bytes.Bytes.with_capacity(LINE_MAX + 2)
+    for _ in 0..(LINE_MAX + 1) { long.push_byte('x') }
+    assert lines.take(long.view_of()).is_none()
+}

@@ -159,7 +159,7 @@ priv fn Both.plays_soon(mut t: Both, d: Mutex<Desk>, i: u64) needs { etad.Mac, S
     while !t.plays(i) && t.now - from < 60 * etad.SECOND { t.run(d, 0.1) }
     assert t.now - from < 6 * etad.SECOND && t.to() == t.rx[i].name
 }
-priv fn Both.wait(mut t: Both, d: Mutex<Desk>, what: (Both) -> bool) needs { etad.Mac, Snd, Ctl } {
+priv fn Both.wait(mut t: Both, d: Mutex<Desk>, what: Both -> bool) needs { etad.Mac, Snd, Ctl } {
     let from = t.now
     while !what(t) && t.now - from < 20 * etad.SECOND { t.run(d, 0.1) }
     assert what(t)

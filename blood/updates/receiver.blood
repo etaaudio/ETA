@@ -246,7 +246,7 @@ pub fn ReceiverUpdate.row(u: ReceiverUpdate) -> Option<Row> {
         let note = match f {
             .NoFile(v) => "$v is available, but you can't install it from here. Write it to the receiver's card on your computer."
             .Failed(why) => why.clone()
-            .UpToDate | .New { .. } => UP_TO_DATE
+            .UpToDate | .New => UP_TO_DATE
         }
         return .Some(.{ title, note, button: check })
     }

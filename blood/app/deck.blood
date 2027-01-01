@@ -84,7 +84,7 @@ priv fn Deck.does(mut d: Deck, mut w: Window, x: player.Do) {
             d.tell(cmd, now)
             w.player.told(cmd, .None)
         }
-        .Switch { .. } => w.player.look()
+        .Switch => w.player.look()
         .Look(t) => {
             let s = d.status(now)
             w.player.answered(t, .Some(s), .None)

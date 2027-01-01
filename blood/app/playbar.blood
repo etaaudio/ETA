@@ -27,7 +27,7 @@ priv fn player_bar(w: Window, k: Look, mut v: ui.View<Msg>) {
                     v.on_click(.Origin)
                     v.describe_label("Cover")
                     // with the pointer it takes a double-click
-                    v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Left, clicks } { if clicks == 2 { .Send(Msg.Origin) } else { .Take } } else { .Pass } }
+                    v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Left, clicks } { if clicks == 2 { .Send(.Origin) } else { .Take } } else { .Pass } }
                 }
             }
             v.col("what", ui.Box { gap: 1.0 }) { mut v =>
@@ -89,7 +89,7 @@ priv fn line_of(w: Window, k: Look, wide: f32, mut v: ui.View<Msg>) {
     v.describe(if can { 0 } else { ui.DISABLED }, "${mmss(at)} of ${mmss(long)}")
     if !can { return }
     v.describe_range(at.to_f32(), 0.0, long.to_f32(), true, true)
-    v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(Msg.Seek { at: e.ratio_x().to_f64() * long, done: e.kind is .End }) } }
+    v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(.Seek { at: e.ratio_x().to_f64() * long, done: e.kind is .End }) } }
     v.on_key(.Right, ui.Mods {}, .Seek { at: std.f64.min(at + 10.0, long), done: true })
     v.on_key(.Left, ui.Mods {}, .Seek { at: std.f64.max(at - 10.0, 0.0), done: true })
 }

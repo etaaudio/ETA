@@ -122,7 +122,7 @@ pub fn Sender.auto_interface(mut s: Sender, now: u64) needs { World, Board } {
             match World.recv(cable, mut src, mut s.list) {
                 .Packet { len } => ours = ours || s.ours_on_cable(s.list[..len])
                 .Nothing => break
-                .Failed { .. } => {
+                .Failed => {
                     failed = true
                     break
                 }

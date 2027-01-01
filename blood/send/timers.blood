@@ -97,7 +97,7 @@ priv fn Sender.ready_timers(mut s: Sender, i: u64, now: u64, want: bool) needs {
         return
     }
     if s.g.len() == 1 {
-        if s.trial is .Want | .Undo { .. } {
+        if s.trial is .Want | .Undo {
             s.change_settings(i, now)
             return
         }

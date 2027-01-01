@@ -43,7 +43,7 @@ pub fn compared(today: str, more: Option<f64>, say: f64 -> str) -> str {
     if m == 0.0 { "$today, as many as before" } else { "$today, ${say(m.abs())}${if m > 0.0 { "more" } else { "less" }} than the 30 days before" }
 }
 
-priv fn card(mut v: ui.View<Msg>, title: str, c: Look, wide: f32, body: |mut ui.View<Msg>| -> ()) {
+priv fn card(mut v: ui.View<Msg>, title: str, c: Look, wide: f32, body: (mut ui.View<Msg>) -> ()) {
     v.col(title, ui.Box { w: .Fixed(wide), h: .Fill, gap: 8.0, pad: ui.Insets.all(14.0), style: v.style(ui.Style { radius: 20.0, squircle: true, bg: .Some(c.ground) }) }) { mut v =>
         words(mut v, "title", title, .Fill, 12.0, ui.FACE_BOLD, c.text())
         v.describe_heading()

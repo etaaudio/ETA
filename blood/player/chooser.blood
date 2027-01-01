@@ -154,6 +154,6 @@ pub fn shuffled(s: Search, library: [Song], chance: () -> f64, playable: [str] -
         from.retain({ x => !gone.contains(x.path) })
         if gone.is_empty() || all.len() >= MANY || late() { break }
     }
-    if all.is_empty() { fail if library.len() == 1 { NoSongs.Nothing } else { NoSongs.Library } }
+    if all.is_empty() { fail if library.len() == 1 { .Nothing } else { .Library } }
     all
 }

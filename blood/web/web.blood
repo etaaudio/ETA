@@ -75,8 +75,8 @@ pub fn read(a: Answer, limit: Limit, take: [u8] -> () from { take } fails E) nee
         if piece.is_empty() { break }
         got += piece.len()
         if got > limit.bytes { fail TooLarge {} }
-        if std.sys.Clock.now() > limit.until { fail Broken.NoAnswer }
+        if std.sys.Clock.now() > limit.until { fail .NoAnswer }
         take(piece)?
     }
-    if a.head.length is .Some(n) && n != got { fail Broken.NoInternet }
+    if a.head.length is .Some(n) && n != got { fail .NoInternet }
 }

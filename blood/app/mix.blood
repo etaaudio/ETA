@@ -31,7 +31,7 @@ pub fn mix(w: Window, k: Look, mut v: ui.View<Msg>) {
             if r == 0 { top(w, k, mut v) } else if r + 1 == at.count { v.row_ix(r, ui.Box { h: .Fixed(FOOT) }) { mut v => v.space() } } else { song(w, r, w.player.list.rows[first + r - 1], k, mut v) }
         }
     }
-    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => if e.kind is .Wheel { dy, .. } { .Send(Msg.Scroll(dy)) } else { .Pass } }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => if e.kind is .Wheel { dy, .. } { .Send(.Scroll(dy)) } else { .Pass } }
 }
 
 // ---- with no songs ----
@@ -72,7 +72,7 @@ pub fn top(w: Window, k: Look, mut v: ui.View<Msg>) {
         numbers(w, k, mut v)
     }
     // a click beside what is there leads to the library. VoiceOver has the button in the bar for that
-    v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Left, clicks: 1 } { .Send(Msg.Empty) } else { .Pass } }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Left, clicks: 1 } { .Send(.Empty) } else { .Pass } }
 }
 
 priv fn header(w: Window, t: player.Track, k: Look, mut v: ui.View<Msg>) {
@@ -128,7 +128,7 @@ pub fn moods(w: Window, k: Look, mut v: ui.View<Msg>) {
         v.on_click(.Refresh)
         v.describe_label("Refresh Mix")
         v.describe(0, if busy { "Picking songs" } else { "" })
-        v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Left, clicks } { if clicks == 2 { .Send(Msg.Refresh) } else { .Take } } else { .Pass } }
+        v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Left, clicks } { if clicks == 2 { .Send(.Refresh) } else { .Take } } else { .Pass } }
         for i in 0..player.MOODS.len() {
             let m = player.MOODS[i]
             let on = m == w.player.mood

@@ -13,7 +13,7 @@ pub enum Addr {
     Udp { ip: [u8; 16], scope: u32, port: u16 }
 }
 
-pub fn Addr.is_udp(a: Addr) -> bool { a is .Udp { .. } }
+pub fn Addr.is_udp(a: Addr) -> bool { a is .Udp }
 
 /// The same peer, whatever its port.
 pub fn Addr.same(a: Addr, b: Addr) -> bool {

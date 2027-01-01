@@ -1,6 +1,7 @@
 /// What the queue does every 100 ms: it finds etad, reads what etad offers, and notices when etad or the receiver is gone.
 namespace driver
 
+/// Copied into the driver's own memory with `memcpy`, so it stays `Copy`.
 @repr(C)
 @derive(Copy)
 pub struct Watch {

@@ -45,44 +45,44 @@ test "published answers for Ed25519 and SHA-256" {
 test "the right file; the wrong system or board; older, the same, newer; too large" {
     let f = made(1, "1.3.0")?
     assert receive(f, RECEIVER, "pi4", "1.2.0").is_none()
-    assert receive(f, "lyte-os", "pi4", "1.2.0") is .Some(Refusal.System)
-    assert receive(f, RECEIVER, "pi5", "1.2.0") is .Some(Refusal.Board)
-    for running in ["1.3.0", "1.3.1-beta.1", "?"] { assert receive(f, RECEIVER, "pi4", running) is .Some(Refusal.Older) }
+    assert receive(f, "lyte-os", "pi4", "1.2.0") is .Some(.System)
+    assert receive(f, RECEIVER, "pi5", "1.2.0") is .Some(.Board)
+    for running in ["1.3.0", "1.3.1-beta.1", "?"] { assert receive(f, RECEIVER, "pi4", running) is .Some(.Older) }
     assert receive(f, RECEIVER, "pi4", "1.3.0-beta.10").is_none()
     let u = Update.parse(f[..HEADER])?
     assert u.board == "pi4" && u.version == "1.3.0" && u.length == 500
     u.allowed(RECEIVER, .Some("pi4"), "1.2.0", .Some(500))?
-    assert (try u.allowed(RECEIVER, .Some("pi4"), "1.2.0", .Some(499))).err() is .Some(Refusal.Size)
+    assert (try u.allowed(RECEIVER, .Some("pi4"), "1.2.0", .Some(499))).err() is .Some(.Size)
     u.allowed(RECEIVER, .None, "1.2.0", .None)?
 }
 
 test "cut short, lengthened, or one bit wrong anywhere" {
     let f = made(1, "1.3.0")?
-    for n in 0..f.len() { assert receive(f[..n], RECEIVER, "pi4", "1.2.0") is .Some(why) && why == (if n < HEADER { Refusal.Header } else { .Data }) }
+    for n in 0..f.len() { assert receive(f[..n], RECEIVER, "pi4", "1.2.0") is .Some(why) && why == (if n < HEADER { .Header } else { .Data }) }
     for i in 0..HEADER * 8 {
         f[i / 8] ^= 1u8 << (i % 8).to_u8()
         let why = receive(f, RECEIVER, "pi4", "1.2.0")
-        assert why is .Some(Refusal.Header | Refusal.Key | Refusal.Signature)
-        assert i / 8 < SIGNED || why is .Some(Refusal.Signature)
+        assert why is .Some(.Header | .Key | .Signature)
+        assert i / 8 < SIGNED || why is .Some(.Signature)
         f[i / 8] ^= 1u8 << (i % 8).to_u8()
     }
     f.push(0)
-    assert receive(f, RECEIVER, "pi4", "1.2.0") is .Some(Refusal.Data)
+    assert receive(f, RECEIVER, "pi4", "1.2.0") is .Some(.Data)
 }
 
 test "keys: the second one; an unknown one, also under a known one's name; an empty slot" {
     assert receive(made(2, "1.3.0")?, RECEIVER, "pi4", "1.2.0").is_none()
     let f = made(3, "1.3.0")?
-    assert receive(f, RECEIVER, "pi4", "1.2.0") is .Some(Refusal.Key)
+    assert receive(f, RECEIVER, "pi4", "1.2.0") is .Some(.Key)
     let _ = std.slice.copy_bytes(mut f[AT_KEY..SIGNED], public(1)[..8])
     sign(3, mut f)
-    assert receive(f, RECEIVER, "pi4", "1.2.0") is .Some(Refusal.Signature)
+    assert receive(f, RECEIVER, "pi4", "1.2.0") is .Some(.Signature)
     // anyone can forge for a key of zeros: R is the neutral point, S is 0
     for i in AT_KEY..HEADER { f[i] = 0 }
     f[SIGNED] = 1
     for i in 1u32..100 {
         std.bytes.store_u32_le_slice(mut f, AT_LENGTH, i)
-        assert (try Update.verify(f[..HEADER], [[0u8; 32]])).err() is .Some(Refusal.Key)
+        assert (try Update.verify(f[..HEADER], [[0u8; 32]])).err() is .Some(.Key)
     }
 }
 

@@ -120,7 +120,7 @@ test "epochs, known and gone receivers, the trial of the defaults, sync and fail
                     _ => etad.switch.path_step(mut was, wifi, mut set, min)
                 }
                 assert set.cycle_us == raw[0] && set.buffer_us == raw[1] && changed == (c & 1 != 0)
-                assert (match trial { .Off => 0i32, .Watch => 1, .Want => 2, .On { .. } => 3, .Undo { .. } => 4 }) == c >> 1
+                assert (match trial { .Off => 0i32, .Watch => 1, .Want => 2, .On => 3, .Undo => 4 }) == c >> 1
 
                 let fresh = d.below(5) != 0
                 let off = if d.below(5) == 0 { 3_000_000i64 } else { 900_000 }

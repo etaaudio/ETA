@@ -1,0 +1,33 @@
+/// The library as it travels, and the stored LZFSE stand-in.
+namespace remote.shelf
+
+priv fn song(path: str) -> Song {
+    .{ path: path.clone(), changed: 1.0, title: path.clone() }
+}
+
+priv fn look(light: f64) -> Look { .{ hue: .None, light, things: .None } }
+
+test "an album's parts share its look, and a loose song keeps its own" {
+    let album = Album { id: "a", look: .Some(look(0.2)), paths: ["Music/A/1.flac"] }
+    let parts: Vec<Part> = [
+        .{ id: "p1", songs: [song("Music/A/1.flac")], look: .Some(look(0.9)), home: .Some("a") }
+        .{ id: "loose", songs: [song("Music/Unsorted/x.flac")], look: .Some(look(0.4)), home: .Some("a") }
+        .{ id: "bare", songs: [song("Music/B/1.flac")], look: .None, home: .None }
+    ]
+    let s = Shelf.of(move parts, [album])
+    assert s.songs.len() == 3
+    assert s.looks.get_cloned("p1") is .Some(l) && l.light == 0.2
+    assert s.looks.get_cloned("loose") is .Some(l) && l.light == 0.4
+    assert s.looks.get_cloned("bare").is_none()
+}
+
+test "the packed library is the stored LZFSE of its JSON, in base64" {
+    let s = Shelf { songs: [song("Music/A/1.flac")], looks: Map.new() }
+    let packed = provide { Squeeze.Stored } { s.pack() }
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(packed.data), .Standard)?
+    let stored = stored(std.bytes.of_str(std.json.encode(s)))
+    assert raw == stored
+    assert packed.version.len() == 16
+    let again = provide { Squeeze.Stored } { s.pack() }
+    assert again.version == packed.version && again.data == packed.data
+}

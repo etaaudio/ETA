@@ -5,7 +5,7 @@ namespace rx
 /// Packets in a transfer, at most.
 priv const MAX_PACKS: u64 = 32
 
-/// usb.c's etarx_reaped: a finished transfer.
+/// usb.c's etarx_reaped: a finished transfer. C layout, so it stays `Copy`.
 @repr(C) @derive(Copy)
 pub struct Reaped {
     pub which: u32

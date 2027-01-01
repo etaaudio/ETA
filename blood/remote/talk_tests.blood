@@ -1,0 +1,21 @@
+/// What a phone may press, and when the Mac must tell it.
+namespace remote
+
+test "a press the phone knows is read, and nonsense is left alone" {
+    let .Some(p) = Press.parse(b"{\"key\":\"play\",\"source\":\"files\"}") else {
+        assert false
+        return
+    }
+    assert p.key == .Play && p.source == .Files
+    assert Press.parse(b"not json").is_none()
+    assert Press.parse(b"{\"key\":\"nope\",\"source\":\"files\"}").is_none()
+}
+
+test "a paused song that is stopped is still news" {
+    let now = Now.new()
+    now.stop = .Some(false)
+    let was = Now.new()
+    was.stop = .Some(true)
+    assert now.is_news(was, 0.0)
+    assert !now.is_news(now, 0.0)
+}

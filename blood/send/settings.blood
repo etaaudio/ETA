@@ -104,7 +104,7 @@ pub fn Sender.path_settings(mut s: Sender, i: u64, now: u64) -> bool needs { Wor
 
 /// The first stream to a new receiver failed: ETA's defaults for the next one, or back from them.
 pub fn Sender.change_settings(mut s: Sender, i: u64, now: u64) needs { World } {
-    let undo = s.trial is .Undo { .. }
+    let undo = s.trial is .Undo
     let was = s.g[i].buffer_us
     let set = send.switch.Setting { cycle_us: s.cfg.cycle_us, buffer_us: was }
     if !s.trial.step(s.wifi, mut set, s.g[i].buffer_min_us) { return }
@@ -121,7 +121,7 @@ pub fn Sender.change_settings(mut s: Sender, i: u64, now: u64) needs { World } {
 
 /// After FIRST_OK of a first stream: does the DAC play?
 pub fn Sender.first_stream(mut s: Sender, i: u64, now: u64) needs { World } {
-    let trying = s.trial is .On { .. }
+    let trying = s.trial is .On
     if !(trying || s.trial == .Watch) || since(now, s.g[i].join_at) < send.switch.FIRST_OK { return }
     if !s.g[i].rx_running {
         World.line("eta-send: the receiver doesn't play the stream")

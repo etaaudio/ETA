@@ -263,7 +263,7 @@ priv fn Control.path_settings(mut c: Control, w: Board, now: u64) -> bool needs 
 
 /// The first stream to a new receiver failed: ETA's defaults for the next one, or back from them.
 priv fn Control.change_settings(mut c: Control, now: u64) needs { Mac } {
-    let undo = c.trial is .Undo { .. }
+    let undo = c.trial is .Undo
     let set = etad.switch.Setting { cycle_us: c.cycle, buffer_us: c.m[0].buffer }
     let had = set.buffer_us
     if !c.trial.step(c.on_wifi(0), mut set, c.m[0].least) { return }
@@ -280,7 +280,7 @@ priv fn Control.change_settings(mut c: Control, now: u64) needs { Mac } {
 
 /// After FIRST_OK of a first stream: does the DAC play? True if not, and the stream was closed.
 priv fn Control.first_failed(mut c: Control, w: Board, now: u64) -> bool needs { Mac } {
-    let trying = c.trial is .On { .. }
+    let trying = c.trial is .On
     if (!trying && c.trial != .Watch) || since(now, c.m[0].joined_at) < etad.switch.FIRST_OK { return false }
     if !c.reported || !c.m[0].runs {
         World.say("etad: the receiver doesn't play the stream")
@@ -528,7 +528,7 @@ priv fn Control.first_ready(mut c: Control, w: Board, open: bool, now: u64) need
     // it came back; the user turns it on again [SPEC 11.6]
     if c.m[0].off { return }
     if !c.group() {
-        if c.trial is .Want | .Undo { .. } {
+        if c.trial is .Want | .Undo {
             c.change_settings(now)
             return
         }

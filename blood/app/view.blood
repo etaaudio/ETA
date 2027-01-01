@@ -16,7 +16,7 @@ pub fn draw(w: Window, mut v: ui.View<Msg>) {
         // the second click of a double-click on a cover, wherever that is by now
         if w.again.is_some() {
             v.col("again", ui.Box.fill()) { mut v => v.space() }
-            v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(Msg.Browse(.Again)) }
+            v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(.Browse(.Again)) }
         }
     }
 }
@@ -81,7 +81,7 @@ pub fn orders(w: Window, k: Look, mut v: ui.View<Msg>) {
 }
 
 /// One part of a switch. The second click of a double-click says so; the first one was a click already.
-pub fn tab(mut v: ui.View<Msg>, i: u64, name: str, wide: f32, high: f32, radius: f32, on: bool, k: Look, send: |bool| -> Msg) {
+pub fn tab(mut v: ui.View<Msg>, i: u64, name: str, wide: f32, high: f32, radius: f32, on: bool, k: Look, send: bool -> Msg) {
     let style = ui.Style { radius }
     if on { style = ui.Style { bg: .Some(k.knob), border_w: 0.5, border: .Some(k.on(0.2)), shadow_blur: 5.0, shadow_dy: 1.5, shadow_alpha: 0.2, ..style } }
     v.row_ix(i, ui.Box { w: .Fixed(wide), h: .Fixed(high), align: .Center, justify: .Center, style: v.style(style) }) { mut v =>

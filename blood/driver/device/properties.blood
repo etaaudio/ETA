@@ -9,7 +9,7 @@ priv const MAKER: str = "ETA"
 pub const DEVICE_ID: str = "com.etaaudio.device"
 priv const MODEL_ID: str = "com.etaaudio.model"
 
-/// The driver at one moment.
+/// The driver at one moment. Built from the locked desk each time the host asks, so it stays `Copy`.
 @derive(Copy)
 pub struct Seen {
     pub offer: Offer
@@ -48,7 +48,7 @@ pub enum Answer {
 /// The bytes of each in a list. 0: it isn't one.
 pub fn Answer.each(a: Answer) -> u64 {
     match a {
-        .Words { .. } => 4
+        .Words => 4
         .Rates => 16
         .Formats => RANGED
         _ => 0
@@ -63,7 +63,7 @@ priv fn flag(on: bool) -> Answer { .Word(if on { 1 } else { 0 }) }
 
 pub fn Seen.answer(s: Seen, object: u32, what: u32, scope: u32) -> Answer fails { Refused } {
     if object == PLUG_IN { return s.of_plug_in(what)? }
-    if object < PLUG_IN || object > VOLUME || !s.published { fail Refused.BadObject }
+    if object < PLUG_IN || object > VOLUME || !s.published { fail .BadObject }
     match object {
         DEVICE => s.of_device(what, scope != SCOPE_INPUT)?
         STREAM => s.of_stream(what)?
@@ -80,7 +80,7 @@ priv fn Seen.of_plug_in(s: Seen, what: u32) -> Answer fails { Refused } {
         OWNED | DEVICES => if s.published { one(DEVICE) } else { none() }
         DEVICE_OF_UID => .IsThisDevice
         RESOURCES => .Text("")
-        _ => fail Refused.UnknownProperty
+        _ => fail .UnknownProperty
     }
 }
 
@@ -110,7 +110,7 @@ priv fn Seen.of_device(s: Seen, what: u32, output: bool) -> Answer fails { Refus
         RATES => .Rates
         STEREO_CHANNELS => .Words { of: [1, 2], count: 2 }
         LAP_FRAMES => .Word(s.lap_frames)
-        _ => fail Refused.UnknownProperty
+        _ => fail .UnknownProperty
     }
 }
 
@@ -128,7 +128,7 @@ priv fn Seen.of_stream(s: Seen, what: u32) -> Answer fails { Refused } {
         FIRST_CHANNEL => .Word(1)
         VIRTUAL_FORMAT | PHYSICAL_FORMAT => .Playing
         VIRTUAL_FORMATS | PHYSICAL_FORMATS => .Formats
-        _ => fail Refused.UnknownProperty
+        _ => fail .UnknownProperty
     }
 }
 
@@ -145,7 +145,7 @@ priv fn Seen.of_volume(s: Seen, what: u32) -> Answer fails { Refused } {
         DECIBEL_RANGE => .Range { low: LOWEST.to_f64(), high: 0.0 }
         LEVEL_TO_DECIBELS => .ToDecibels
         DECIBELS_TO_LEVEL => .ToLevel
-        _ => fail Refused.UnknownProperty
+        _ => fail .UnknownProperty
     }
 }
 

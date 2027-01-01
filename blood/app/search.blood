@@ -212,7 +212,7 @@ pub fn Shelf.hints(s: Shelf, q: str) -> Vec<Hint> {
         }
         let .Some((label, value)) = v else { continue }
         if !player.text.lower(label).contains(typed) && !value.starts_with(typed) { continue }
-        let n = if values.get_cloned(label) is .Some(x) { x.1 } else { 0 }
+        let n = if values.get_view(label) is .Some(x) { x.1 } else { 0 }
         values.insert(label, (value, n + 1))
     }
     let out: Vec<Hint> = []

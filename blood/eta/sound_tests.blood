@@ -23,9 +23,9 @@ test "what would lose bits is refused" {
     let b = Vec.filled(64, 0u8)
     let out = Vec.filled(64, 0u8)
     for (p, w) in [(eta.format.Phys.S24, eta.proto.Format.S16), (.S32, .S24), (.S16, .DsdBe), (.Dsd32, .S32), (.F32, .DsdLe)] {
-        assert (try eta.format.convert(p, w, b, mut out, 4)).err() is .Some(eta.proto.Bad.Format)
+        assert (try eta.format.convert(p, w, b, mut out, 4)).err() is .Some(.Format)
         let d = eta.format.Dither.new()
-        assert (try eta.format.convert_dithered(mut d, p, w, b, mut out, 4)).err() is .Some(eta.proto.Bad.Format)
+        assert (try eta.format.convert_dithered(mut d, p, w, b, mut out, 4)).err() is .Some(.Format)
     }
 }
 

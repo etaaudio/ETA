@@ -285,14 +285,14 @@ priv fn Driver.set_rate(d: Driver, rate: u32) -> i32 needs { etad.shm.Region, Ra
     let desk = d.desk()
     match desk.now.best(rate, desk.phys) {
         .Some(f) if f.rate() == rate => d.request(f.phys(), rate)?
-        _ => fail device.Refused.Illegal
+        _ => fail .Illegal
     }
 }
 
 /// Another format goes by the host, which stops the sound first.
 priv fn Driver.request(d: Driver, phys: u32, rate: u32) -> i32 needs { etad.shm.Region, Raw, Lock, Host } fails { device.Refused } {
     let desk = d.desk()
-    if !desk.now.lists(phys, rate) { fail device.Refused.BadFormat }
+    if !desk.now.lists(phys, rate) { fail .BadFormat }
     if phys == desk.phys && rate == desk.rate { 0 } else { d.ask(.Play { phys, rate }) }
 }
 

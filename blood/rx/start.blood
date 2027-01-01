@@ -253,7 +253,7 @@ priv fn begin_with(o: Options) -> u8 needs { Machine, Works } {
         return 1
     } }
     for n in notes { std.sys.Stdio.eprintln("${o.config}:${n.line}: ${n.fault.message()}") }
-    if notes.any({ n => n.fault is .ValueLong { .. } }) {
+    if notes.any({ n => n.fault is .ValueLong }) {
         log("config ${o.config}: invalid")
         return 1
     }

@@ -67,9 +67,9 @@ test "file: chosen, asked, started, done" {
     r.update = updating("failed").update.clone()
     assert w.panel(r) == .Failed("It went back.")
     // a new window doesn't show how it ended, but one that is under way
-    assert updates.FileWindow.new().panel(r) is .Choose { .. }
+    assert updates.FileWindow.new().panel(r) is .Choose
     r.update = updating("sending").update.clone()
-    assert updates.FileWindow.new().panel(r) is .Runs { .. }
+    assert updates.FileWindow.new().panel(r) is .Runs
 }
 
 test "file: refused, by its look or at the start" {

@@ -363,6 +363,7 @@ pub fn Helper.serve(mut h: Helper, rx: Rx, listener: std.os.Fd) needs { Works, s
         let reply = h.command(rx, until_nul(first_line(text)))
         if reply.len() > REPLY_MAX { reply = refused("reply too large") }
         // the client may be gone
+        // the client may be gone
         let _ = try std.sys.Net.send(fd, reply)
     }
 }

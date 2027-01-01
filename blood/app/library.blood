@@ -28,7 +28,7 @@ pub fn library(w: Window, k: Look, mut v: ui.View<Msg>) {
                 words(mut v, "name", name, .Fill, 28.0, ui.FACE_SEMIBOLD, k.text(), .Center)
                 v.describe_heading()
             }
-            v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(Msg.Browse(.Back)) }
+            v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(.Browse(.Back)) }
         }
         covers(w, s, k, mut v)
         about(w, a, k, mut v)
@@ -52,7 +52,7 @@ pub fn empty(w: Window, k: Look, mut v: ui.View<Msg>) {
             words(mut v, "say", d, .Fill, 13.0, ui.FACE_REGULAR, k.second(), .Center)
         } else { page(mut v, k, "square.stack", "No music found", ["The library can show FLAC, ALAC, WAV, AIFF, CAF, DSF and DFF files."]) }
     }
-    v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(Msg.Browse(.Back)) }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(.Browse(.Back)) }
 }
 
 // ---- the covers ----
@@ -78,7 +78,7 @@ pub fn covers(w: Window, s: Sizes, k: Look, mut v: ui.View<Msg>) {
     v.describe_label("Albums")
     v.describe(0, "${album.title}, ${album.artist}, ${shelf(w.order, album)}, ${w.middle() + 1} of ${w.shown.len()}")
     v.describe_range(w.middle().to_f32(), 0.0, w.shown.len().saturating_sub(1).to_f32(), true)
-    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => if e.kind is .Wheel { dx, dy, precise } { .Send(Msg.Browse(.Wheel { by: if dx.abs() > dy.abs() { dx } else { dy }, fine: precise })) } else { .Pass } }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => if e.kind is .Wheel { dx, dy, precise } { .Send(.Browse(.Wheel { by: if dx.abs() > dy.abs() { dx } else { dy }, fine: precise })) } else { .Pass } }
 }
 
 priv fn one(w: Window, i: u64, s: Sizes, wide: f32, mut v: ui.View<Msg>) {
@@ -112,8 +112,8 @@ priv fn one(w: Window, i: u64, s: Sizes, wide: f32, mut v: ui.View<Msg>) {
                 let by = (-e.dx / (s.side * 0.3)).to_f64()
                 let moved = e.dx.abs() >= 4.0
                 match e.kind {
-                    .Move => if moved { .Some(Msg.Browse(.Drag { by, done: false })) } else { .None }
-                    .End => .Some(Msg.Browse(if moved { .Drag { by, done: true } } else { .Cover(i) }))
+                    .Move => if moved { .Some(.Browse(.Drag { by, done: false })) } else { .None }
+                    .End => .Some(.Browse(if moved { .Drag { by, done: true } } else { .Cover(i) }))
                     _ => .None
                 }
             }
@@ -189,8 +189,8 @@ pub fn strip(w: Window, k: Look, mut v: ui.View<Msg>) {
         }
         v.decorative()
     }
-    v.on_drag { e => .Some(Msg.Browse(.Bar(e))) }
-    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => if e.kind is .Wheel { dx, dy, precise } { .Send(Msg.Browse(.Wheel { by: if dx.abs() > dy.abs() { dx } else { dy }, fine: precise })) } else { .Pass } }
+    v.on_drag { e => .Some(.Browse(.Bar(e))) }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => if e.kind is .Wheel { dx, dy, precise } { .Send(.Browse(.Wheel { by: if dx.abs() > dy.abs() { dx } else { dy }, fine: precise })) } else { .Pass } }
 }
 /// A drop of glass in this colour.
 pub fn drop(mut v: ui.View<Msg>, key: str, c: ui.Color, side: f32) {
@@ -238,11 +238,11 @@ pub fn songs(w: Window, a: Album, large: bool, k: Look, mut v: ui.View<Msg>) {
             } else {
                 let minutes = std.f64.floor(a.songs.fold(0.0f64, { sum, s => sum + s.seconds }) / 60.0).to_u64()
                 v.row_ix(r, ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v => words(mut v, "sum", "${many(a.songs.len(), "song")}, $minutes minutes", .Hug, 13.0, ui.FACE_REGULAR, k.second()) }
-                v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(Msg.Browse(.Back)) }
+                v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(.Browse(.Back)) }
             }
         }
     }
-    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => if e.kind is .Wheel { dy, .. } { .Send(Msg.Browse(.Turn(dy))) } else { .Pass } }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => if e.kind is .Wheel { dy, .. } { .Send(.Browse(.Turn(dy))) } else { .Pass } }
 }
 
 priv fn song_line(w: Window, r: u64, i: u64, a: Album, s: Song, large: bool, now: bool, fit: bool, k: Look, mut v: ui.View<Msg>) {
@@ -271,7 +271,7 @@ priv fn song_line(w: Window, r: u64, i: u64, a: Album, s: Song, large: bool, now
     let state = if now { if w.player.paused() { "Paused" } else { "Playing" } } else { "" }
     v.describe_label(std.text.join([x.clone() for x in [state, "${s.track}", s.title.clone(), if s.artist != a.artist { s.artist.clone() } else { "" }, bpm, time] if !x.is_empty()], ", "))
     v.describe(if picked { ui.SELECTED } else { 0 }, "")
-    v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Left, clicks: 2 } { .Send(Msg.Browse(.PlayFrom(i))) } else { .Pass } }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: .Left, clicks: 2 } { .Send(.Browse(.PlayFrom(i))) } else { .Pass } }
 }
 
 /// An open album: its cover, its names, what is known of it, and Play. A click beside them goes back to the covers.
@@ -294,7 +294,7 @@ priv fn album_head(w: Window, a: Album, k: Look, mut v: ui.View<Msg>) {
             play_button(mut v, k, "Play", "play.fill", .Browse(.PlayFrom(0)))
         }
     }
-    v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(Msg.Browse(.Back)) }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(.Browse(.Back)) }
 }
 
 /// By tempo or key its key, then its sample rate and its cover, each with its colour; then genre, tempo and year.

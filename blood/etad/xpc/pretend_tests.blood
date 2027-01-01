@@ -1,0 +1,50 @@
+/// The made-up other side of XPC.
+namespace etad.xpc
+
+priv fn text(name: str, value: str) -> Message { .{ fields: [(name.clone(), .Text(value.clone()))] } }
+
+test "an ask hears the next answer, and with none left there is no service" {
+    provide { Pretend } {
+        Other.answers(text("ok", "yes"))
+        let r = Xpc.ask("etad", text("type", "attach"))?
+        assert Xpc.text(r, "ok") == .Some("yes")
+        Xpc.free(move r)
+        match try Xpc.ask("etad", text("type", "attach")) {
+            .Ok(r) => {
+                Xpc.free(move r)
+                assert false
+            }
+            .Err(.NoService) => ()
+            .Err(.Interrupted) => assert false
+        }
+        let said = Other.told()
+        assert said.len() == 2 && said[0] is .Asked { service: "etad", .. }
+    }
+}
+
+test "a caller is heard, answered, and then nobody is left" {
+    provide { Pretend } {
+        Other.asks(.{ user: 501, process: 9 }, text("type", "ping"))
+        let r = Xpc.next(Xpc.listen("etad")?)?
+        assert Xpc.caller(r) == .{ user: 501, process: 9 }
+        assert Xpc.text(r, "type") == .Some("ping")
+        Xpc.answer(move r, text("ok", "pong"))
+        let empty = try Xpc.next(Xpc.listen("etad")?)
+        match empty {
+            .Ok(r) => {
+                Xpc.free(move r)
+                assert false
+            }
+            .Err(Unheard { why }) => assert why == "nobody is left"
+        }
+        assert Other.told()[0] is .Answered(_)
+    }
+}
+
+test "membership is what the other side joined" {
+    provide { Pretend } {
+        Other.joins(501, 12)
+        assert Xpc.is_member(501, 12)
+        assert !Xpc.is_member(501, 13)
+    }
+}

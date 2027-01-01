@@ -172,9 +172,9 @@ test "a long list spans repeated TLVs, and nothing is written past the buffer" {
     let small = Vec.filled(12, 0u8)
     begin(mut small, eta.msg.CLOSE, SND)?
     add_u16(mut small, eta.tag.GENERATION, 1)?
-    assert (try add_u16(mut small, eta.tag.GENERATION, 1)).err() is .Some(Bad.Space)
+    assert (try add_u16(mut small, eta.tag.GENERATION, 1)).err() is .Some(.Space)
     assert packet_len(small) == 12
-    assert (try add_zeros(mut b, eta.tag.PAD, 256)).err() is .Some(Bad.Space)
+    assert (try add_zeros(mut b, eta.tag.PAD, 256)).err() is .Some(.Space)
 }
 
 test "Ethernet's padding, and what isn't right [2.3, 3, 4.3, 6.2]" {
@@ -182,34 +182,34 @@ test "Ethernet's padding, and what isn't right [2.3, 3, 4.3, 6.2]" {
     assert p.len() == 23
     p.append_cloned(Vec.filled(41, 0))
     assert check(p[..46], 0)? == 23
-    assert why(p[..22], 0) is .Some(Bad.Short)
+    assert why(p[..22], 0) is .Some(.Short)
     p[0] = 'X'
-    assert why(p[..46], 0) is .Some(Bad.Magic)
+    assert why(p[..46], 0) is .Some(.Magic)
     p[0] = MAGIC[0]
     p[2] = 2
-    assert why(p[..46], 0) is .Some(Bad.Version)
+    assert why(p[..46], 0) is .Some(.Version)
     p[2] = 1
     for kind in [0x00u8, 0x22, 0x42] {
         p[3] = kind
-        assert why(p[..46], 0) is .Some(Bad.Type)
+        assert why(p[..46], 0) is .Some(.Type)
     }
     p[3] = eta.msg.HELLO
-    assert why(p[..3], 0) is .Some(Bad.Magic)
+    assert why(p[..3], 0) is .Some(.Magic)
     // NAME claims 11 bytes; 10 are left
     p[12] = 0x0b
-    assert why(p[..46], 0) is .Some(Bad.Tlv)
+    assert why(p[..46], 0) is .Some(.Tlv)
 }
 
 test "an audio packet that claims more samples than arrived" {
     let p = Vec.filled(64, 0u8)
     let h = Audio { generation: GEN, frames: 23, seq: 0, flags: 0, pos: 0 }
     h.write(mut p)
-    assert why(p, 8) is .Some(Bad.Short)
+    assert why(p, 8) is .Some(.Short)
     Audio { frames: 4, ..h }.write(mut p)
     assert check(p, 8)? == 56
     Audio { frames: 0, ..h }.write(mut p)
     assert check(p[..46], 8)? == 24
-    assert why(p[..23], 8) is .Some(Bad.Short)
+    assert why(p[..23], 8) is .Some(.Short)
 }
 
 test "formats: their codes, sizes and silence" {
@@ -237,10 +237,10 @@ test "each tag's last value, and a list whole" {
     assert t.has(eta.tag.TAKEOVER) && t.get(b, eta.tag.TAKEOVER).is_empty()
     let out: [u8; 8] = [0; 8]
     assert join(b[..n], eta.tag.VERSIONS, mut out)? == 3 && out[..3].eq(b"\x01\x02\x03")
-    assert (try join(b[..n], eta.tag.VERSIONS, mut out[..2])).err() is .Some(Bad.Space)
+    assert (try join(b[..n], eta.tag.VERSIONS, mut out[..2])).err() is .Some(.Space)
     assert join(b[..n], eta.tag.FORMATS, mut out)? == 0
     b[CONTROL_HEADER + 1] = 200
-    assert (try Tlvs.read(b[..n])).err() is .Some(Bad.Tlv)
+    assert (try Tlvs.read(b[..n])).err() is .Some(.Tlv)
 }
 
 test "UTF-8 characters: kept when valid; not when stray, cut off, overlong or a surrogate" {

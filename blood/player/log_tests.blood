@@ -199,7 +199,7 @@ test "ETA's choices" {
         let d = desk()
         let all = [("Paper Harbor", player.Heard.Listen, true), ("Stairs at Nine", .Skip(3.5), true), ("Tin Orchard", .Skip(40.0), true), ("Moth Parade", .Listen, false)]
         for x in all { d.l.chose(.{ path: "/Demo Music/${x.0}.flac", kind: x.1 }, .{ track: song(x.0), from: if x.2 { .Mix(.Calm) } else { .Picked } }, d.t) }
-        assert d.l.speaks() && d.l.plays.is_empty() && [c.end for c in d.l.choices] == [player.Heard.Listen, .Skip(3.5), .Skip(40.0)]
+        assert d.l.speaks() && d.l.plays.is_empty() && [c.end for c in d.l.choices] == [.Listen, .Skip(3.5), .Skip(40.0)]
         assert std.sys.Fs.read_text(FILE)?.split("\n")[1..3] == [
             r#"{"choice":"heard","path":"/Demo Music/Paper Harbor.flac","title":"Paper Harbor","artist":"Bright Cartography","album":"Atlas of Small Rooms","mood":"calm","time":"2026-05-27T16:00:00Z"}"#
             r#"{"choice":"skipped","path":"/Demo Music/Stairs at Nine.flac","title":"Stairs at Nine","artist":"Bright Cartography","album":"Atlas of Small Rooms","mood":"calm","time":"2026-05-27T16:00:00Z","seconds":3.5}"#

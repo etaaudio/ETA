@@ -84,7 +84,7 @@ priv fn frame(mut t: Tags, id: [u8], b: [u8], picture: bool) {
     // some programs write version 2's shorter names into later ones
     let name = std.text.from_utf8_lossy(id)
     if id[0] == 'T' {
-        let s = text(b[1..], match b[0] & 3 { 0 => Letters.Latin1, 1 => .Marked, 2 => .Big, _ => .Utf8 })
+        let s = text(b[1..], match b[0] & 3 { 0 => .Latin1, 1 => .Marked, 2 => .Big, _ => .Utf8 })
         match name {
             "TIT2" | "TT2" => set(mut t.title, s)
             "TPE1" | "TP1" => set(mut t.artist, s)

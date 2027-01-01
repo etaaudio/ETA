@@ -46,7 +46,7 @@ test "the glow's second colour" {
     ]
     for (patches, main, then, want) in all {
         for side in [24u64, 48, 240] {
-            for order in [Pixels.RedFirst, Pixels.BlueFirst] {
+            for order in [Pixels.RedFirst, .BlueFirst] {
                 let (hue, colour) = second(picture(patches, side, order), side, side * 4, order, main)
                 assert std.f64.abs(hue - then) < 0.01 && colour.is_some() == want.is_some()
                 if colour is .Some(c) && want is .Some(w) { assert is_tone(c, w) }
@@ -65,7 +65,7 @@ test "the glow stands out from what is behind it" {
 }
 
 test "what a cover looks like" {
-    for order in [Pixels.RedFirst, Pixels.BlueFirst] {
+    for order in [Pixels.RedFirst, .BlueFirst] {
         let all: [(u32, str); 6] = [(0xC02020, "Red"), (0x2040C0, "Blue"), (0x30B040, "Green"), (0xFFFFFF, "White"), (0x101010, "Black"), (0x808080, "Grey")]
         for (colour, name) in all {
             let seen = look(picture([Patch { x0: 0, y0: 0, x1: 24, y1: 24, colour }], 24, order), order)

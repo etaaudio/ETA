@@ -68,7 +68,7 @@ test "in pieces: as the whole file, from anywhere, and silence for what isn't th
                 for way in 0u64..3 {
                     let all = sound_of(file, way)
                     let d = part_of("$dir/long")?
-                    assert d.kind == (if form == 0 { Kind.Dsf } else { Kind.Dff }) && d.phys == .Dsd32 && d.rate == 88200 && d.frames == 88200 * 8
+                    assert d.kind == (if form == 0 { .Dsf } else { .Dff }) && d.phys == .Dsd32 && d.rate == 88200 && d.frames == 88200 * 8
                     set(mut d, way)
                     let (n, size) = (d.frames, d.phys.frame_bytes())
                     assert follow(mut d, all, 0, n) == n

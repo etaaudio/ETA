@@ -144,7 +144,7 @@ test "check: no answer isn't \"not found\"" {
                 all.push(sums(B3))
                 if cut { all[i].end = .Breaks(b) } else { all[i].dead = .Some(b) }
                 // of the first two only the head is read
-                assert check(move all, B2).found == (if cut && i < 2 { new(B10) } else { updates.Found.Failed(text.clone()) })
+                assert check(move all, B2).found == (if cut && i < 2 { new(B10) } else { .Failed(text.clone()) })
             }
         }
     }

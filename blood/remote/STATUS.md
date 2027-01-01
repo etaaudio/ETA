@@ -4,8 +4,8 @@ Paused in the middle of slice 4. Delete this file when `remote` is finished.
 
 **Finished, with tests in `oracle/player_net`:** `web`, `updates` (updates of the app and of a receiver) and `dates` (release dates).
 
-**`remote` is unfinished and has no tests.** `blood check` passes on Blood 0.0.30: `player` is granted `.Process`, `Shelf.of` types its `.None`, and
-`std.enc.base64_str` is given `.Standard`. `link.blood` (key, names, lines) and `talk.blood` (messages) are written.
+**`remote` is unfinished.** `blood check` passes on Blood 0.0.30: `player` is granted `.Process`, `Shelf.of` types its `.None`, and
+`std.enc.base64_str` is given `.Standard`. `link.blood` (key, names, lines) and `talk.blood` (messages) are written. Its own tests cover the packed library, the stored LZFSE stand-in, names from a key, lines, and a press.
 
 Next:
 
