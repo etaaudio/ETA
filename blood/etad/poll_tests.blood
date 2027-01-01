@@ -153,3 +153,34 @@ test "an idle cycle sends no audio, and the heartbeat still moves" {
         let _ = Mutex.into_inner(move n)
     }
 }
+
+test "the daemon heartbeat moves inside 200 ms, and not on every 500 us cycle" {
+    provide { etad.shm.Region } {
+        let shm = etad.shm.Shm.new()?
+        shm.set(.Numer, 1)
+        shm.set(.Denom, 1)
+        let n = Mutex.new(0u64)
+        provide { Count(n) } {
+            let w = Board.new(shm, .{ numer: 1, denom: 1 })
+            let s = Sender.new()
+            let now = 1_000_000_000_000u64
+            // 50 ms of 500 us cycles
+            for _ in 0..100 {
+                s.cycle(w, now)
+                now += 500_000
+            }
+            let beat = shm.get(.DaemonHeartbeat)
+            assert beat >= 5 && beat <= 8
+            assert beat < 100
+            assert heartbeat_fresh(HEARTBEAT_EVERY_NS)
+            // a gap longer than 200 ms still moves the count on the next cycle
+            let before = beat
+            now += 250_000_000
+            s.cycle(w, now)
+            assert shm.get(.DaemonHeartbeat) == before + 1
+            w.close()
+            shm.free()
+        }
+        let _ = Mutex.into_inner(move n)
+    }
+}

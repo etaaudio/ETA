@@ -7,6 +7,8 @@ namespace etad
 pub const FADE_MS: u32 = 5
 /// Packets in a cycle.
 priv const PACKETS_MAX: u64 = 255
+/// The plug-in calls the daemon gone after 200 ms. The count still moves well inside that.
+pub const HEARTBEAT_EVERY_NS: u64 = 10_000_000
 
 
 pub struct Sender {
@@ -36,6 +38,8 @@ pub struct Sender {
     pub packet: Vec<u8>
     /// Frames in each member's packets.
     pub frames: Vec<u32>
+    /// When the daemon heartbeat last moved, in ns of the shared timebase.
+    pub last_beat: u64
 }
 
 pub fn Sender.new() -> Sender {
@@ -43,6 +47,7 @@ pub fn Sender.new() -> Sender {
         stream: Stream.new(), seen: 0, epoch: 0, started: false, read_pos: 0, wire_pos: 0, last_send: 0, lead: 0, cycles: 0, joined: [false; 8], gen: [0; 8]
         seq: [0; 8], base: [0; 8], shape: eta.feed.Shape.new(), shaped: false, phys: Vec.filled(PACKETS_MAX * eta.proto.MAX_PACKET * 2, 0u8)
         wire: Vec.filled(PACKETS_MAX * eta.proto.MAX_PACKET, 0u8), packet: Vec.filled(eta.proto.MAX_PACKET, 0u8), frames: Vec.filled(MEMBERS * PACKETS_MAX, 0u32)
+        last_beat: 0
     }
 }
 
@@ -112,7 +117,12 @@ priv fn Sender.held(mut s: Sender, shm: etad.shm.Shm, ring: u64, n: u64) needs {
 /// One cycle. `now`: the Mac's ticks.
 pub fn Sender.cycle(mut s: Sender, w: Board, now: u64) needs { etad.shm.Region, Wire } {
     let shm = w.shm
-    shm.count(.DaemonHeartbeat)
+    let tb = shm.timebase()
+    let beat_ns = now.wrapping_mul(std.num.max(tb.numer, 1).to_u64()) / std.num.max(tb.denom, 1).to_u64()
+    if s.last_beat == 0 || beat_ns.wrapping_sub(s.last_beat) >= HEARTBEAT_EVERY_NS {
+        shm.count(.DaemonHeartbeat)
+        s.last_beat = beat_ns
+    }
     s.look(w)
     let p = s.stream
     if !p.live { return }

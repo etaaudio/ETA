@@ -1,5 +1,5 @@
 /// `etad`: BPF as root, then the control loop, the sender thread and XPC. Normal idle wakes every 100 ms, under the plug-in's 200 ms heartbeat.
-/// A live stream waits the send cycle: sleep to 50 us before the deadline, then spin, the same margin as C etad.
+/// A live stream waits the send cycle. Buffers of 10 ms and more wait the deadline; shorter buffers sleep to 50 us before it, then spin.
 namespace etad.main
 
 @target(os: "macos")
@@ -154,13 +154,16 @@ priv fn serve(shared: Mutex<etad.mac.Desk>, held: std.sync.Shared<etad.Board>, m
     let next_tick = etad.mac.now_ns()
     let plays = Vec.new_linear<std.sys.Thread<()>>()
     loop {
-        // Idle: the full 100 ms. Live, or Priority with no stream: early wake, then spin to the cycle deadline.
+        // Idle: the full 100 ms. Live, or Priority with no stream: wait the cycle deadline.
         if idle { let _ = etad.mac.Clock.wait_until(deadline) }
-        else { wait_cycle(deadline) }
+        else {
+            let buffer_ms = held.with { board => board.shm.get(.BufferMs) }
+            wait_cycle(deadline, buffer_ms != 0 && buffer_ms < eta.tuning.BUFFER_MIN_MS.to_u64())
+        }
         let ticks = etad.mac.now_ticks()
         held.with { board =>
             sender.cycle(board, ticks)
-            board.songs.with { mut s => s.flush() }
+            board.songs.with { mut s => if !s.waiting.is_empty() { s.flush() } }
         }
         let pace = held.with { board => board.pace.load(.Relaxed) }
         idle = pace != 0 && !sender.live()
@@ -177,16 +180,17 @@ priv fn serve(shared: Mutex<etad.mac.Desk>, held: std.sync.Shared<etad.Board>, m
                 control.tick(board, now)
             }
             next_tick = now + control.period() * etad.MS
-        }
-        if plugin is .Ok(l) {
-            if etad.xpc.Xpc.try_next(l) is .Some(r) { on_plugin(move r, shm.address()) }
-        }
-        if cli is .Ok(l) {
-            if etad.xpc.Xpc.try_next(l) is .Some(r) { on_cli(move r, mut control, held, mut plays, now) }
-        }
-        if etad.mac.sock_take(sock) is .Some((c, line)) {
-            let reply = held.with { board => control.reply(board, line, now) }
-            etad.mac.sock_answer(move c, reply)
+            // XPC and the status socket: on the tick, not every send. Live that is 2 ms. A play or status command delayed by that does not move the DAC.
+            if plugin is .Ok(l) {
+                while etad.xpc.Xpc.try_next(l) is .Some(r) { on_plugin(move r, shm.address()) }
+            }
+            if cli is .Ok(l) {
+                while etad.xpc.Xpc.try_next(l) is .Some(r) { on_cli(move r, mut control, held, mut plays, now) }
+            }
+            while etad.mac.sock_take(sock) is .Some((c, line)) {
+                let reply = held.with { board => control.reply(board, line, now) }
+                etad.mac.sock_answer(move c, reply)
+            }
         }
         if false { break }
     }
@@ -194,8 +198,12 @@ priv fn serve(shared: Mutex<etad.mac.Desk>, held: std.sync.Shared<etad.Board>, m
     0
 }
 
-/// Sleeps to just before `deadline`, then spins: wake-up jitter stays out of the send cycle.
-priv fn wait_cycle(deadline: u64) needs { etad.mac.Clock } {
+/// Sleeps to the deadline. `spin`: buffers under 10 ms still take the 50 us early wake, then spin, so wake jitter stays out of the cycle.
+priv fn wait_cycle(deadline: u64, spin: bool) needs { etad.mac.Clock } {
+    if !spin {
+        let _ = etad.mac.Clock.wait_until(deadline)
+        return
+    }
     let early = etad.mac.ticks_of_ns(eta.tuning.SEND_EARLY_WAKE_NS)
     if deadline > early { let _ = etad.mac.Clock.wait_until(deadline - early) }
     while etad.mac.now_ticks() < deadline {}

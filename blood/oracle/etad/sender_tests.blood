@@ -190,7 +190,9 @@ test "the sender: every packet, position and count is the C's, over pauses, drop
                     w.packets.load(.Relaxed)
                 ] == told[..7]
                 for i in 0..8 { assert w.joined[i].load(.Relaxed).to_u64() == told[7 + i] && w.base[i].load(.Relaxed) == told[15 + i] }
-                for f in [etad.shm.Field.ReadPos, .StreamBase, .DaemonHeartbeat] { assert t.a.get(f) == t.b.get(f) }
+                for f in [etad.shm.Field.ReadPos, .StreamBase] { assert t.a.get(f) == t.b.get(f) }
+                // Blood bumps the daemon heartbeat every 10 ms; C still bumps it every cycle. Both stay inside the plug-in's 200 ms.
+                assert t.a.get(.DaemonHeartbeat) > 0 && t.a.get(.DaemonHeartbeat) <= t.b.get(.DaemonHeartbeat)
                 if p.hold && n > 0 { held += 1 }
             }
             packets += w.packets.load(.Relaxed)

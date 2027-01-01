@@ -303,12 +303,17 @@ pub fn Both.same(mut t: Both, d: Mutex<Desk>, what: str) needs { Snd, Ctl, etad.
     if ours != code { dbg("$what: ended $ours, C's $code") }
     assert ours == code
     if ours >= 0 { t.ended = true }
-    for f in [etad.shm.Field.LinkState, .RateOffset, .BufferMs, .ReadPos, .StreamBase, .DaemonHeartbeat, .CapsGeneration] {
+    for f in [etad.shm.Field.LinkState, .RateOffset, .BufferMs, .ReadPos, .StreamBase, .CapsGeneration] {
         let x = t.a.get(f)
         let y = t.b.get(f)
         if x != y { dbg("$what: shared memory $x, C's $y") }
         assert x == y
     }
+    // Blood moves the daemon heartbeat every 10 ms; C still moves it every cycle. The plug-in only needs the count to move inside 200 ms.
+    let beat = t.a.get(.DaemonHeartbeat)
+    let his = t.b.get(.DaemonHeartbeat)
+    if beat != his && !(his > 0 && beat > 0 && beat <= his) { dbg("$what: shared memory $beat, C's $his") }
+    assert beat == his || his > 0 && beat > 0 && beat <= his
 }
 
 priv fn Both.hears(mut t: Both, on: u64, to: [u8], b: [u8]) {

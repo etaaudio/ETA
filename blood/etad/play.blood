@@ -580,7 +580,14 @@ priv fn Run.stream(mut t: Run, held: std.sync.Shared<Board>) -> Why needs { Stud
             }
         }
         if ends && sent >= end { break }
-        Stage.nap(1000)
+        // 1 ms when the ring is near the 20 ms buffer; longer while it still has slack. The sender keeps frames either way.
+        let slack = end.saturating_sub(sent)
+        let nap_us: u64 = 1000
+        if t.rate != 0 {
+            let ahead_us = slack.saturating_mul(1_000_000) / t.rate.to_u64()
+            if ahead_us > 24_000 { nap_us = std.num.min(4000, ahead_us - 20_000) }
+        }
+        Stage.nap(nap_us)
     }
     let heard = if why == .End { end } else { t.fade_out(held, end) }
     // before the file is looked up, which can take a while on a busy Mac

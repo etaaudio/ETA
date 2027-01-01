@@ -27,7 +27,7 @@ pub const RING: u64 = 1280
 pub enum Field {
     // the service's: the link and the clock
     LinkState
-    /// One more every cycle; the driver takes the service for gone after 200 ms.
+    /// Moves at least every 10 ms while the sender cycles; the driver takes the service for gone after 200 ms.
     DaemonHeartbeat
     /// ppb the timeline should be faster.
     RateOffset
