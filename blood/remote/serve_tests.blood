@@ -48,6 +48,24 @@ test "the output menu is named, and a sleeping phone is rung only for news" {
     assert output_name(d.now) == "ETA output"
 }
 
+test "a cover ask is counted, and a seventeenth waits" {
+    let d = desk()
+    assert d.take(1, b"{\"key\":\"cover\",\"id\":\"12\"}") is .Cover { id, large } && id == "12" && !large
+    assert d.take(1, b"{\"key\":\"cover\",\"id\":\"12\",\"at\":240}") is .Cover { id, large } && id == "12" && large
+    for _ in 0..14u64 { let _ = d.take(1, b"{\"key\":\"cover\",\"id\":\"12\"}") }
+    assert d.take(1, b"{\"key\":\"cover\",\"id\":\"12\"}") is .None
+    d.cover_done(1)
+    assert d.take(1, b"{\"key\":\"cover\",\"id\":\"12\"}") is .Cover { .. }
+}
+
+test "a DSP press names the switch, and Music lists decode" {
+    let d = desk()
+    let a = d.take(1, b"{\"key\":\"dsp\",\"id\":\"dither\",\"song\":\"off\"}")
+    assert a is .Dsp { id, song, .. } && id == "dither" && song == .Some("off")
+    assert d.take(1, b"{\"key\":\"lists\"}") is .Lists
+    assert d.take(1, b"{\"key\":\"list\",\"id\":\"p1\"}") is .List(id) && id == "p1"
+}
+
 test "a missing source is files, as an older press" {
     let .Some(p) = remote.Press.parse(b"{\"key\":\"stop\"}") else {
         assert false

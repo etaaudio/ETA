@@ -31,8 +31,9 @@ pub fn read() -> remote.Playing needs { std.sys.Process } {
     p.album = osa("tell application \"Music\" to album of current track")
     p.of = std.num.parse_f64(osa("tell application \"Music\" to duration of current track")) ?? 0.0
     p.at = std.num.parse_f64(osa("tell application \"Music\" to player position")) ?? 0.0
+    let pid = osa("tell application \"Music\" to persistent ID of current track")
     if p.title.is_empty() { p.title = if p.playing { "Apple Music" } else { "Nothing chosen" } }
-    p.cover = "m${p.title}"
+    p.cover = "m${pid}${p.title}"
     p
 }
 
@@ -52,4 +53,137 @@ pub fn press(key: remote.Key, at: Option<f64>) needs { std.sys.Process } {
 pub fn to_eta() -> bool needs { remote.Wire } {
     if !allowed() { return false }
     remote.Wire.to_eta() == 0
+}
+
+priv fn tab_row(line: str) -> Vec<str> { line.split("\t") }
+
+/// id, name, kind. The whole library first, then the playlists. Folders stay out.
+pub fn parse_lists(text: str) -> Vec<remote.MusicList> {
+    let all: Vec<remote.MusicList> = []
+    let rest: Vec<remote.MusicList> = []
+    for line in text.lines() {
+        let f = tab_row(line)
+        if f.len() < 3 { continue }
+        let kind = std.text.ascii_lower_str(f[2].clone())
+        if kind.contains("folder") { continue }
+        let whole = kind.contains("library") || kind == "music"
+        let row = remote.MusicList { id: f[0].clone(), name: f[1].clone(), all: whole }
+        if whole { all.push(row) } else { rest.push(row) }
+    }
+    for r in rest { all.push(r.clone()) }
+    all
+}
+
+/// persistent ID, name, artist, album, duration.
+pub fn parse_songs(text: str) -> Vec<remote.Song> {
+    let out: Vec<remote.Song> = []
+    for line in text.lines() {
+        let f = tab_row(line)
+        if f.len() < 5 { continue }
+        out.push(.{ id: f[0].clone(), title: f[1].clone(), artist: f[2].clone(), format: f[3].clone(), seconds: std.num.parse_f64(f[4]) ?? 0.0, playable: !f[0].is_empty() })
+    }
+    out
+}
+
+/// The Music app's playlists. Empty: Music is closed, or this is not a Mac.
+pub fn lists() -> Vec<remote.MusicList> needs { std.sys.Process } {
+    if !allowed() { return [] }
+    parse_lists(osa("""
+tell application "Music"
+  set r to ""
+  repeat with p in playlists
+    try
+      set k to special kind of p as string
+      if k is not "folder" then set r to r & persistent ID of p & tab & name of p & tab & k & linefeed
+    end try
+  end repeat
+  return r
+end tell
+"""))
+}
+
+pub fn songs(list: str) -> Vec<remote.Song> needs { std.sys.Process } {
+    if !allowed() || list.is_empty() { return [] }
+    parse_songs(osa("tell application \"Music\"
+  set r to \"\"
+  try
+    set p to first playlist whose persistent ID is \"$list\"
+    repeat with t in tracks of p
+      set r to r & persistent ID of t & tab & name of t & tab & artist of t & tab & album of t & tab & (duration of t as string) & linefeed
+    end repeat
+  end try
+  return r
+end tell"))
+}
+
+/// This song of the list. Music goes on with the ones after it. `at`: its place, for a song that is in the list twice.
+pub fn play(list: str, song: str, at: u64) needs { std.sys.Process } {
+    if !allowed() || list.is_empty() || song.is_empty() { return }
+    let _ = osa("tell application \"Music\"
+  try
+    set p to first playlist whose persistent ID is \"$list\"
+    set ts to tracks of p
+    set n to $at + 1
+    if n > 0 and n ≤ (count of ts) then
+      set t to item n of ts
+      if persistent ID of t is \"$song\" then
+        play t
+        return
+      end if
+    end if
+    play (first track of p whose persistent ID is \"$song\")
+  end try
+end tell")
+}
+
+/// A catalog song Music does not have: its page on that Mac. The person presses play there.
+pub fn page(number: str, country: str) -> Option<str> {
+    if number.len() >= 20 || country.len() != 2 { return .None }
+    let n: Option<u64> = try std.num.parse_u64(number)
+    if n.is_none() { return .None }
+    for c in country.chars() {
+        let u: u32 = c
+        if !(u >= 'A' && u <= 'Z' || u >= 'a' && u <= 'z') { return .None }
+    }
+    .Some("music://music.apple.com/${std.text.ascii_lower_str(country)}/song/$number")
+}
+
+pub fn open_page(number: str, country: str) needs { std.sys.Process } {
+    if !allowed() { return }
+    let .Some(url) = page(number, country) else { return }
+    let cmd = std.sys.command("/usr/bin/open")
+    cmd.args.push(url)
+    let _: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+}
+
+/// Artwork of what Music plays, written to a file the owner then reads.
+pub fn cover_bytes() -> Option<Vec<u8>> needs { std.sys.Process, std.sys.Fs } {
+    if !allowed() { return .None }
+    let path = "/tmp/eta-music-cover"
+    let got = osa("set outPath to \"$path\"
+tell application \"Music\"
+  try
+    set d to raw data of artwork 1 of current track
+  on error
+    try
+      set d to data of artwork 1 of current track
+    on error
+      return \"\"
+    end try
+  end try
+end tell
+try
+  set f to open for access (POSIX file outPath) with write permission
+  set eof of f to 0
+  write d to f
+  close access f
+  return \"ok\"
+on error
+  try
+    close access (POSIX file outPath)
+  end try
+  return \"\"
+end try")
+    if got != "ok" { return .None }
+    (try std.sys.Fs.read(path)).ok()
 }

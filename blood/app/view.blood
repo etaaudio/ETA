@@ -46,6 +46,7 @@ pub fn buttons(w: Window, k: Look, mut v: ui.View<Msg>) {
             rings(w, k, mut v, 20.0)
         }
         if w.player.loading > 0 || w.page == .Library && w.shelf.doing.is_some() { ui.kit.spinner(mut v, "busy", 14.0, k.second()) }
+        symbol_button(mut v, "dsp", "waveform", "DSP", 28.0, 28.0, 14.0, if w.dsp_all { k.text() } else { k.second() }, .Over(.Dsp))
         symbol_button(mut v, "more", "ellipsis", "More", 28.0, 28.0, 14.0, k.text(), .Over(.More))
     }
     v.row("way", ui.Box { w: .Fixed(WAY), h: .Fixed(28.0), align: .Center, justify: .End }) { mut v =>

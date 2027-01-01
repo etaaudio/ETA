@@ -1,0 +1,28 @@
+/// Playlist browse keeps Music's order: the whole library first, then the other lists. Folders stay out.
+namespace remote.music
+
+test "the whole library comes first, and a folder is left out" {
+    let got = parse_lists("lib\tLibrary\tlibrary\nfold\tFolder\tfolder\np1\tRoad\tnone\n")
+    assert got.len() == 2
+    assert got[0].id == "lib" && got[0].all
+    assert got[1].id == "p1" && got[1].name == "Road" && !got[1].all
+}
+
+test "a list's songs keep Music's ids, and a catalog page needs a song number and a country" {
+    let songs = parse_songs("s1\tHarbor\tBright Cartography\tAtlas\t201.5\n")
+    assert songs.len() == 1 && songs[0].title == "Harbor" && songs[0].seconds == 201.5 && songs[0].playable
+    assert page("12345", "us") == .Some("music://music.apple.com/us/song/12345")
+    assert page("nope", "us").is_none() && page("12345", "usa").is_none()
+}
+
+test "on this machine Music lists are empty unless this is a Mac" {
+    provide { std.sys.Host } {
+        assert allowed() == (std.os.target() is .MacOs)
+        if !allowed() {
+            assert lists().is_empty()
+            assert songs("p1").is_empty()
+        } else {
+            assert lists().len() >= 0
+        }
+    }
+}

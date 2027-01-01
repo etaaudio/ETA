@@ -3,8 +3,8 @@ Package {
     name: "remote"
     version: "2.8.1"
     caps: [.Fs, .Process, .Random]
-    test_caps: [.Clock, .Stdio]
-    deps: [Dep { name: "player", caps: [.Fs, .Process] }, Dep { name: "library", caps: [.Fs] }]
+    test_caps: [.Clock, .Stdio, .Process, .Fs]
+    deps: [Dep { name: "player", caps: [.Fs, .Process] }, Dep { name: "library", caps: [.Fs] }, Dep { name: "image", source: .Blood }]
     ffi: Ffi {
         symbols: ["eta_remote_*"]
         links: [

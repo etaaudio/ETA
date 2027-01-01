@@ -1,0 +1,64 @@
+/// JPEG bytes of a cover. The phone is sent a JPEG, once per cover name, and when it asks for an album's.
+namespace remote.cover
+
+pub const NOW: u64 = 700
+pub const SMALL: u64 = 264
+pub const LARGE: u64 = 700
+pub const QUALITY: u32 = 80
+
+pub fn is_jpeg(b: [u8]) -> bool { b.len() >= 2 && b[0] == 0xFF && b[1] == 0xD8 }
+
+/// A JPEG no larger than `most` on its long side. None: the bytes are not a picture.
+pub fn jpeg(bytes: [u8], most: u64) -> Option<Vec<u8>> {
+    if bytes.is_empty() { return .None }
+    match try image.decode(bytes, image.Caps.default()) {
+        .Ok(im) => of_image(im, most)
+        .Err(_) => if is_jpeg(bytes) { .Some(bytes.to_vec()) } else { .None }
+    }
+}
+
+priv fn of_image(move im: image.Image, most: u64) -> Option<Vec<u8>> {
+    if im.w == 0 || im.h == 0 { return .None }
+    let side = std.num.max(im.w, im.h).to_u64()
+    let src = if most > 0 && side > most {
+        let scale = most.to_f64() / side.to_f64()
+        let nw = std.num.max(1, (im.w.to_f64() * scale).to_u32())
+        let nh = std.num.max(1, (im.h.to_f64() * scale).to_u32())
+        match try image.resize(im, nw, nh) {
+            .Ok(small) => small
+            .Err(_) => return .None
+        }
+    } else { im }
+    match try image.jpeg_encode(src, QUALITY) {
+        .Ok(j) => .Some(j)
+        .Err(_) => .None
+    }
+}
+
+pub fn b64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .Standard) }
+
+/// Now playing: the name, and the JPEG when there is one. Without a picture, that song has none.
+pub fn playing(name: str, move bytes: Option<Vec<u8>>) -> remote.News {
+    let n = remote.News.new()
+    n.cover = .Some(name.clone())
+    if bytes is .Some(b) { n.picture = .Some(b64(b)) }
+    n
+}
+
+/// An album's cover, as the phone asked. Without a picture, the album still is named.
+pub fn album(id: str, large: bool, move bytes: Option<Vec<u8>>) -> remote.News {
+    let n = remote.News.new()
+    n.album = .Some(id.clone())
+    n.large = .Some(large)
+    if bytes is .Some(b) { n.picture = .Some(b64(b)) }
+    n
+}
+
+/// The cover of a song file, as a JPEG. None: that file has none.
+pub fn of_file(path: str, most: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let t = (try library.tags.read(path, true)).ok() ?? return .None
+    if t.picture.is_empty() { return .None }
+    jpeg(t.picture, most)
+}
+
+pub fn most_of(large: bool) -> u64 { if large { LARGE } else { SMALL } }

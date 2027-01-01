@@ -1,0 +1,22 @@
+/// The phone shows All, crossfeed mode, dither, and DSD mode. The owner applies them.
+namespace remote.dsp
+
+test "All off turns crossfeed and dither off, and All on brings medium and auto back" {
+    let d = now()
+    apply(mut d, "all", .Some("off"), .None)
+    assert !d.all && d.crossfeed == "off" && d.dither == "off"
+    assert cmds(d) == ["play feed off", "dither off"]
+    apply(mut d, "all", .Some("on"), .None)
+    assert d.all && d.crossfeed == "medium" && d.dither == "auto"
+}
+
+test "a dither or crossfeed mode is kept, and an unknown mode is left alone" {
+    let d = now()
+    apply(mut d, "dither", .Some("on"), .None)
+    apply(mut d, "crossfeed", .Some("low"), .None)
+    apply(mut d, "dsd", .Some("dop"), .None)
+    assert d.dither == "on" && d.crossfeed == "low" && d.dsd == "dop"
+    apply(mut d, "dither", .Some("loud"), .None)
+    assert d.dither == "on"
+    assert cmds(d).contains("play feed 9.5 700 280") && cmds(d).contains("dither on") && cmds(d).contains("dsd dop")
+}

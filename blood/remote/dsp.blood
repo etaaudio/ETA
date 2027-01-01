@@ -1,0 +1,59 @@
+/// All, crossfeed mode, dither, and DSD mode. Crossfeed detail stays on the larger player.
+namespace remote.dsp
+
+pub fn now() -> remote.Dsp { .{ all: true, crossfeed: "off", dither: "auto", dsd: "auto" } }
+
+pub fn feed(mode: str) -> str {
+    match mode {
+        "low" => "play feed 9.5 700 280"
+        "medium" => "play feed 6 700 280"
+        "strong" => "play feed 4.5 700 280"
+        _ => "play feed off"
+    }
+}
+
+pub fn known_cross(mode: str) -> bool { mode is "off" | "low" | "medium" | "strong" }
+pub fn known_dither(mode: str) -> bool { mode is "auto" | "on" | "off" }
+pub fn known_dsd(mode: str) -> bool { mode is "auto" | "native" | "dop" | "pcm" }
+
+/// Apply one phone or window press. `song` is the mode; none: All toggles.
+pub fn apply(mut d: remote.Dsp, id: str, song: Option<str>, at: Option<f64>) {
+    let value = song.clone() ?? ""
+    match id {
+        "all" => {
+            let on = if value == "on" || at == .Some(1.0) { true } else if value == "off" || at == .Some(0.0) { false } else { !d.all }
+            d.all = on
+            if !on {
+                d.crossfeed = "off"
+                d.dither = "off"
+            } else {
+                if d.crossfeed == "off" { d.crossfeed = "medium" }
+                if d.dither == "off" { d.dither = "auto" }
+            }
+        }
+        "crossfeed" => if known_cross(value) {
+            d.crossfeed = value.clone()
+            if value != "off" { d.all = true }
+        }
+        "dither" => if known_dither(value) {
+            d.dither = value.clone()
+            if value != "off" { d.all = true }
+        }
+        "dsd" => if known_dsd(value) { d.dsd = value.clone() }
+        _ => {}
+    }
+}
+
+/// Commands the session owner sends so the output follows the window.
+pub fn cmds(d: remote.Dsp) -> Vec<str> {
+    let out: Vec<str> = []
+    if !d.all {
+        out.push("play feed off")
+        out.push("dither off")
+        return out
+    }
+    out.push(feed(d.crossfeed))
+    out.push("dither ${d.dither}")
+    if !d.dsd.is_empty() { out.push("dsd ${d.dsd}") }
+    out
+}

@@ -38,7 +38,8 @@ pub enum Act {
     AddAll(str)
     Station(str)
     RadioSearch(str)
-    Dsp { id: str, at: Option<f64> }
+    Dsp { id: str, song: Option<str>, at: Option<f64> }
+    Cover { id: str, large: bool }
     Named { kind: str, name: str }
     Pick { id: str, song: str, at: u64 }
     Open { id: str, song: str }
@@ -93,6 +94,11 @@ pub fn Desk.gone(mut d: Desk, id: u32) {
     d.phones = d.phones.filter({ p => p.id != id })
 }
 
+/// A cover answer has gone out: this phone may ask for another.
+pub fn Desk.cover_done(mut d: Desk, who: u32) {
+    if d.at(who) is .Some(i) && d.phones[i].covers > 0 { d.phones[i].covers -= 1 }
+}
+
 priv fn Desk.at(d: Desk, id: u32) -> Option<u64> { d.phones.find_index({ p => p.id == id }) }
 
 /// A line that is not a known press is left alone.
@@ -108,11 +114,12 @@ pub fn Desk.press(mut d: Desk, who: u32, p: remote.Press) -> Act {
             .None
         }
         .Cover => {
+            let .Some(id) = p.id.clone() else { return .None }
             if d.at(who) is .Some(i) {
                 if d.phones[i].covers >= COVERS { return .None }
                 d.phones[i].covers += 1
             }
-            .None
+            .Cover { id, large: p.at is .Some(n) && n > 200.0 }
         }
         .Remove => {
             d.refused = .Some(REMOVE.clone())
@@ -140,7 +147,7 @@ pub fn Desk.press(mut d: Desk, who: u32, p: remote.Press) -> Act {
         .Station => if p.id is .Some(id) { .Station(id.clone()) } else { .None }
         .Stations => .None
         .Radiosearch => if p.id is .Some(id) { .RadioSearch(id.clone()) } else { .None }
-        .Dsp => if p.id is .Some(id) { .Dsp { id: id.clone(), at: p.at } } else { .None }
+        .Dsp => if p.id is .Some(id) { .Dsp { id: id.clone(), song: p.song.clone(), at: p.at } } else { .None }
         .Pictures => if p.id is .Some(id) { .Pictures(id.clone()) } else { .None }
         .Named => if p.id is .Some(kind) { .Named { kind: kind.clone(), name: p.song.clone() ?? "" } } else { .None }
         .Lists => .Lists

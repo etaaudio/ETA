@@ -212,6 +212,18 @@ test "a brief outage keeps the song on the play bar" {
     assert s.w.output_name() == "ETA output"
 }
 
+test "DSP on the player window applies All, dither, and DSD" {
+    let s = app.stage.new(4)
+    s.click(app.stage.bar().child("buttons").child("dsp"))
+    assert s.w.over == .Some(.Dsp)
+    s.tell(.Dsp { what: "dither", value: "off" })
+    assert s.w.dsp_dither == "off" && s.w.dsp_all
+    s.tell(.Dsp { what: "dsd", value: "dop" })
+    assert s.w.dsp_dsd == "dop"
+    s.tell(.Dsp { what: "all", value: "off" })
+    assert !s.w.dsp_all && s.w.dsp_cross == "off" && s.w.dsp_dither == "off"
+}
+
 test "the settings of 2.8.1 are read" {
     let make = [("albumArt", "false"), ("libraryOrder", "Genre + Format"), ("showsRadio", "true")]
     let p = player.Player.new({ _k => .None }, move std.rand.seeded(1))

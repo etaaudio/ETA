@@ -1,0 +1,32 @@
+/// A cover travels as a JPEG.
+namespace remote.cover
+
+priv fn ppm() -> Vec<u8> {
+    let b = std.bytes.of_str("P6\n8 8\n255\n")
+    for _ in 0..64 {
+        b.push(200)
+        b.push(40)
+        b.push(40)
+    }
+    b
+}
+
+test "a picture becomes a JPEG, and those bytes stay a JPEG" {
+    let .Some(got) = jpeg(ppm(), NOW) else {
+        assert false
+        return
+    }
+    assert is_jpeg(got)
+    let back = std.enc.base64_decode_vec(std.bytes.of_str(b64(got)), .Standard) ?? []
+    assert back == got
+}
+
+test "now playing names the cover, and an album ask names the album" {
+    let n = playing("f12", .Some([0xFF, 0xD8, 0xFF]))
+    assert n.cover == .Some("f12") && n.picture.is_some()
+    let empty = playing("f12", .None)
+    assert empty.cover == .Some("f12") && empty.picture.is_none()
+    let a = album("12", true, .None)
+    assert a.album == .Some("12") && a.large == .Some(true) && a.picture.is_none()
+    assert most_of(false) == SMALL && most_of(true) == LARGE
+}

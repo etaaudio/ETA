@@ -10,11 +10,12 @@ pub fn over(w: Window, k: Look, mut v: ui.View<Msg>) {
     v.col("beside", ui.Box.fill()) { mut v => v.space() }
     v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(.Close) }
     let p = k.panel()
-    let right = match o { .Search => end(), .Moods => end() - 40.0, .More => end(), .Outputs => 12.0 }
+    let right = match o { .Search => end(), .Moods => end() - 40.0, .Dsp => end() - 36.0, .More => end(), .Outputs => 12.0 }
     v.row("over", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, right: right, top: TOP + 6.0, bottom: FOOT + 6.0 } }) { mut v =>
         match o {
             .Search => finds(w, p, mut v)
             .Moods => mood_menu(w, p, mut v)
+            .Dsp => menu(dsp_menu(w), p, w.h - TOP - FOOT - 12.0, mut v)
             .More => menu(more(w), p, w.h - TOP - FOOT - 12.0, mut v)
             .Outputs => menu(outputs(w), p, w.h - TOP - FOOT - 12.0, mut v)
         }
@@ -50,6 +51,20 @@ pub fn outputs(w: Window) -> Vec<Item> {
     let out: Vec<Item> = []
     out.push(.{ text: "Output", msg: .None, head: true })
     for o in w.outputs() { out.push(switch(o.name, o.on, .ChooseOutput(o.id.clone()))) }
+    out
+}
+
+/// All, crossfeed mode, dither, and DSD mode. Crossfeed detail stays off this window.
+pub fn dsp_menu(w: Window) -> Vec<Item> {
+    let out: Vec<Item> = []
+    out.push(.{ text: "DSP", msg: .None, head: true })
+    out.push(switch("All", w.dsp_all, .Dsp { what: "all", value: if w.dsp_all { "off" } else { "on" } }))
+    out.push(.{ text: "Crossfeed", msg: .None, head: true, apart: true })
+    for m in ["off", "low", "medium", "strong"] { out.push(switch(m.clone(), w.dsp_cross == m, .Dsp { what: "crossfeed", value: m.clone() })) }
+    out.push(.{ text: "Dither", msg: .None, head: true, apart: true })
+    for m in ["auto", "on", "off"] { out.push(switch(m.clone(), w.dsp_dither == m, .Dsp { what: "dither", value: m.clone() })) }
+    out.push(.{ text: "DSD", msg: .None, head: true, apart: true })
+    for m in ["auto", "native", "dop", "pcm"] { out.push(switch(m.clone(), w.dsp_dsd == m, .Dsp { what: "dsd", value: m.clone() })) }
     out
 }
 

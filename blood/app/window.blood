@@ -94,6 +94,8 @@ pub enum Msg {
     ForgetPhones
     /// Radio page: search words, play, star, pick a stream.
     Radio(Radio)
+    /// All, crossfeed mode, dither, or DSD mode. Crossfeed detail stays off this window.
+    Dsp { what: str, value: str }
 }
 
 @derive(Eq, Show)
@@ -107,7 +109,7 @@ pub enum Radio {
 
 /// What opens out of the bar: one at a time.
 @derive(Copy, Eq, Show)
-pub enum Over { Search, Moods, More, Outputs }
+pub enum Over { Search, Moods, Dsp, More, Outputs }
 
 @derive(Copy, Eq, Show)
 pub enum Question { ClearLog }
@@ -203,6 +205,11 @@ pub struct Window {
     pub station_words: str = ""
     /// Apple Music stations list only on a Mac.
     pub mac: bool = false
+    /// All, crossfeed mode, dither, and DSD mode. The phone shows the same.
+    pub dsp_all: bool = true
+    pub dsp_cross: str = "off"
+    pub dsp_dither: str = "auto"
+    pub dsp_dsd: str = "auto"
     /// The window's colour: it eases over to that of another cover.
     pub ground: ui.Color
     priv from_ground: ui.Color
@@ -626,6 +633,7 @@ pub fn on(mut w: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AddFolder => w.doing.push(.AddFolder)
         .Browse(b) => browse(mut w, move b, mut cmds)
         .Radio(r) => w.radio(move r)
+        .Dsp { what, value } => w.set_dsp(what, value)
         // a click on empty space leads to the covers
         .Empty => if w.page != .Library { w.show(.Library) }
     }
@@ -634,6 +642,36 @@ pub fn on(mut w: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         w.player.message = .None
     }
     w.fit()
+}
+
+/// All, crossfeed mode, dither, and DSD mode. The phone sends the same presses.
+pub fn Window.set_dsp(mut w: Window, what: str, value: str) {
+    match what {
+        "all" => {
+            let on = if value == "on" { true } else if value == "off" { false } else { !w.dsp_all }
+            w.dsp_all = on
+            if !on {
+                w.dsp_cross = "off"
+                w.dsp_dither = "off"
+            } else {
+                if w.dsp_cross == "off" { w.dsp_cross = "medium" }
+                if w.dsp_dither == "off" { w.dsp_dither = "auto" }
+            }
+        }
+        "crossfeed" => if value is "off" | "low" | "medium" | "strong" {
+            w.dsp_cross = value.clone()
+            if value != "off" { w.dsp_all = true }
+        }
+        "dither" => if value is "auto" | "on" | "off" {
+            w.dsp_dither = value.clone()
+            if value != "off" { w.dsp_all = true }
+        }
+        "dsd" => if value is "auto" | "native" | "dop" | "pcm" { w.dsp_dsd = value.clone() }
+        _ => {}
+    }
+    w.player.run(if !w.dsp_all || w.dsp_cross == "off" { "play feed off" } else if w.dsp_cross == "low" { "play feed 9.5 700 280" } else if w.dsp_cross == "strong" { "play feed 4.5 700 280" } else if w.dsp_cross == "medium" { "play feed 6 700 280" } else { "play feed off" })
+    w.player.run(if w.dsp_all { "dither ${w.dsp_dither}" } else { "dither off" })
+    w.player.run("dsd ${w.dsp_dsd}")
 }
 
 pub fn Window.show(mut w: Window, page: Page) {
