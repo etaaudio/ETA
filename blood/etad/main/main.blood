@@ -23,11 +23,15 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, std.s
 
 priv fn run() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Process, std.sys.Signals, etad.mac.Kernel, etad.mac.Names, etad.mac.Clock, std.os.Libc, etad.shm.Region, etad.xpc.Xpc, Ids, etad.mac.Dnssd, etad.mac.At, etad.mac.Sock } {
     let args = std.os.args()
-    let dir = arg_after(args, "--state-dir") ?? "/Library/Application Support/ETA"
+    // C etad keeps pairing and DEVICE_ID in .../ETA/state, which the installer gives to _eta. The parent is root's.
+    let given = arg_after(args, "--state-dir")
+    let installed = given is .None
+    let dir = given ?? "/Library/Application Support/ETA/state"
     let iface = arg_after(args, "--interface") ?? "auto"
     let _ = try std.sys.Fs.make_dir_all(dir)
     let log = etad.mac.Log.new(2, .None)
     log.say("etad: starting")
+    if installed { take_from_parent(dir, log) }
     let desk = etad.mac.Desk.open(dir, log)
     if desk.nics.is_empty() {
         log.say("etad: no usable network interface")
@@ -50,6 +54,7 @@ priv fn run() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, std.s
     shm.set(.Numer, tb.numer.to_u64())
     shm.set(.Denom, tb.denom.to_u64())
     let id = eta.disk.device_id("$dir/device_id") catch { std.os.Errno { .. } => .{ id: [0; 16], unsaved: .None } }
+    own_state(dir, log)
     let start = etad.Start {
         dir: dir.clone(), ports: etad.mac.ports_of(desk), interface: iface, id: id.id, id_lost: id.unsaved.is_some(), host: .None
         epoch: 1, gen: 1
@@ -74,6 +79,47 @@ priv fn run() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, std.s
     }
     log.end()
     0
+}
+
+/// Files an earlier Blood etad wrote in the parent, which _eta cannot write after the drop.
+priv fn take_from_parent(dir: str, log: etad.mac.Log) needs { std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let .Ok(parent) = try std.path.parent(dir) else { return }
+    let names: [str] = ["device_id", "peer", "on_wifi", "interface", "known", "taken_out", "caps", "cycle_us", "group", "sender_mode", "auto_switch", "album_queue", "ahead", "dsd", "crossfeed", "dither", "failover"]
+    for name in names { take_one(parent, dir, name, log) }
+    let .Ok(entries) = try std.sys.Fs.list(parent) else { return }
+    for e in entries { if e.name.starts_with("clock-") { take_one(parent, dir, e.name, log) } }
+}
+
+priv fn take_one(parent: str, dir: str, name: str, log: etad.mac.Log) needs { std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let from = std.path.join(parent, name)
+    let to = std.path.join(dir, name)
+    if !((try std.sys.Fs.exists(from)).ok() ?? false) { return }
+    if (try std.sys.Fs.exists(to)).ok() ?? false { return }
+    if (try std.sys.Fs.rename(from, to)).is_ok() { log.say("etad: moved $name into the state directory") }
+}
+
+/// The state directory and what is in it belong to _eta, so saves after the drop succeed.
+priv fn own_state(dir: str, log: etad.mac.Log) needs { Ids, etad.mac.Kernel, etad.mac.Sock, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    if Ids.euid() != 0 { return }
+    let name: [u8; 5] = b"_eta\0"
+    let p = Ids.pwnam(name)
+    if p == 0 { return }
+    let b: [u8; 24] = [0; 24]
+    let _ = etad.mac.Kernel.take(mut b, p, 24)
+    let uid = std.bytes.load_u32_le(b, 16)
+    let gid = std.bytes.load_u32_le(b, 20)
+    let _ = etad.mac.Sock.chown(c_path(dir), uid, gid)
+    let .Ok(entries) = try std.sys.Fs.list(dir) else { return }
+    for e in entries {
+        if e.name.starts_with(".") { continue }
+        if etad.mac.Sock.chown(c_path(std.path.join(dir, e.name)), uid, gid) != 0 { log.say("etad: could not give ${e.name} to _eta") }
+    }
+}
+
+priv fn c_path(s: str) -> Vec<u8> {
+    let b = std.bytes.of_str(s)
+    b.push(0)
+    b
 }
 
 priv fn drop_eta(log: etad.mac.Log) needs { Ids, etad.mac.Kernel, std.os.Libc, std.sys.Clock, std.sys.Fs } {
