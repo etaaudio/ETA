@@ -166,8 +166,10 @@ priv fn serve(shared: Mutex<etad.mac.Desk>, held: std.sync.Shared<etad.Board>, m
         deadline = if idle { ticks + etad.mac.ticks_of_ns(100_000_000) } else { deadline + etad.mac.ticks_of_ns(cycle_ns) }
         let now = etad.mac.now_ns()
         if now >= next_tick {
+            // Read under the desk lock, answer after: a reply's send and World.hear take that lock again.
+            let heard = shared.with { t => t.take() }
             held.with { board =>
-                shared.with { t => t.drain(mut control, board, now) }
+                for h in heard { control.packet(board, h.on, h.b, h.from, now) }
                 control.tick(board, now)
             }
             next_tick = now + control.period() * etad.MS

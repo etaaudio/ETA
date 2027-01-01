@@ -94,17 +94,30 @@ pub layer WireLive(d: view Mutex<Desk>): etad.Wire needs { Clock, Kernel, std.os
     }
 }
 
-/// Drain every card into the control state.
-pub fn Desk.drain(d: Desk, mut c: etad.Control, w: etad.Board, now: u64) needs { etad.Mac, Kernel, std.os.Libc } {
+/// One packet read off a card. Control answers it after the desk lock is free: answering sends, and send takes that same lock.
+pub struct Incoming {
+    pub on: u64
+    pub from: [u8; 6]
+    pub b: Vec<u8>
+}
+
+/// Every card's waiting packets. Does not answer them: the caller holds the desk only while this reads.
+pub fn Desk.take(d: Desk) -> Vec<Incoming> needs { Kernel, std.os.Libc } {
+    let out: Vec<Incoming> = []
     let packet: [u8; 2048] = [0; 2048]
     for i in 0..d.nics.len() {
         let inbox = Inbox.new()
         loop {
             match inbox.next(d.nics[i], mut packet) {
-                .Packet(n, from) => c.packet(w, i, packet[..n], from, now)
+                .Packet(n, from) => {
+                    let b: Vec<u8> = []
+                    for k in 0..n { b.push(packet[k]) }
+                    out.push(.{ on: i, from, b })
+                }
                 .Nothing => break
                 .Lost(_) => break
             }
         }
     }
+    out
 }
