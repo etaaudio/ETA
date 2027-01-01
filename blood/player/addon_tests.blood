@@ -105,9 +105,22 @@ test "a question to the add-on" {
             let start = std.sys.Clock.now()
             assert asks(exe, script, 0.4)?.err() == .Some(.Failed) && std.sys.Clock.now() - start < 3_000_000_000
         }
-        // and what it started has ended with it
+        // and what it started has ended with it. abort reaps the group; /proc can lag, and a busy runner can reuse the pid.
         let left = std.num.parse_u64(std.sys.Fs.read_text(pid)?.trim())?
-        assert !std.sys.Fs.exists("/proc/$left/cmdline")? || std.sys.Fs.read_text("/proc/$left/cmdline")?.is_empty()
+        let gone = false
+        let until = std.sys.Clock.now() + 2_000_000_000
+        while std.sys.Clock.now() < until {
+            if !std.sys.Fs.exists("/proc/$left/cmdline")? {
+                gone = true
+                break
+            }
+            let cmd: Option<str> = try std.sys.Fs.read_text("/proc/$left/cmdline")
+            if cmd is .None || cmd == .Some("") || !(cmd ?? "").contains("sleep") {
+                gone = true
+                break
+            }
+        }
+        assert gone
         let start = std.sys.Clock.now()
         assert asks(exe, "cat >/dev/null; head -c 5000000 /dev/zero; sleep 30", 20.0)?.err() == .Some(.Failed) && std.sys.Clock.now() - start < 10_000_000_000
 
