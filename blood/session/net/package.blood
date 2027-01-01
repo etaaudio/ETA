@@ -1,0 +1,9 @@
+/// LAN TCP for the session plane: JSON lines, open attach on the home network. Tests use loopback.
+Package {
+    name: "session.net"
+    version: "2.8.1"
+    caps: [.Net]
+    test_caps: [.Net]
+    deps: [Dep { name: "session" }]
+    ffi: Ffi {}
+}

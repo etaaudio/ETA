@@ -1,0 +1,6 @@
+/// Session control on the home network: one owner holds the queue and the playhead, and every player asks that owner. No files, no network.
+Package {
+    name: "session"
+    version: "2.8.1"
+    caps: []
+}

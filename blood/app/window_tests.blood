@@ -197,6 +197,21 @@ test "words for days, times and numbers" {
     assert app.many(1, "song") == "1 song" && app.many(12_045, "album") == "12,045 albums" && app.hours(7500.0) == "2 h 5 min" && app.hours(59.0) == "0 min"
 }
 
+test "a brief outage keeps the song on the play bar" {
+    let s = app.stage.new(4)
+    let o = session.Owner.new("s1", "owner-a", s.w.now)
+    o.load([.{ id: "t1", title: "North Window", artist: "Copper Fable", album: "Ultramarine", duration_s: 80.0 }], 0, s.w.now)
+    s.w.session = .Some(session.View.new("c1"))
+    s.w.heard(o.snap, s.w.now)
+    s.show()
+    assert s.w.player.shown() is .Some(t) && t.title == "North Window"
+    s.w.lost(s.w.now + 1.0)
+    s.show()
+    assert s.w.quality() == "A server outage is occurring"
+    assert s.w.player.shown() is .Some(t) && t.title == "North Window"
+    assert s.w.output_name() == "ETA output"
+}
+
 test "the settings of 2.8.1 are read" {
     let make = [("albumArt", "false"), ("libraryOrder", "Genre + Format"), ("showsRadio", "true")]
     let p = player.Player.new({ _k => .None }, move std.rand.seeded(1))

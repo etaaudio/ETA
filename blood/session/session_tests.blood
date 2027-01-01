@@ -1,0 +1,129 @@
+/// Short checks for shared control and progress. No audio hardware, no long waits.
+namespace session
+
+priv fn song(id: str, title: str, seconds: f64) -> Row {
+    .{ id: id.clone(), title: title.clone(), artist: "Copper Fable", album: "Ultramarine", duration_s: seconds }
+}
+
+priv fn ready() -> Owner {
+    let o = Owner.new("s1", "owner-a", 10.0)
+    o.load([song("t1", "North Window", 120.0), song("t2", "Paper Moonrise", 90.0)], 0, 10.0)
+    o.rate = 44_100
+    o
+}
+
+test "PLAYED_POS becomes seconds of the current track" {
+    assert position_of(0, 0, 44_100) == 0.0
+    assert (position_of(44_100, 0, 44_100) - 1.0).abs() < 1.0e-9
+    assert (position_of(88_200, 44_100, 44_100) - 1.0).abs() < 1.0e-9
+    assert position_of(10, 20, 44_100) == 0.0
+}
+
+test "two clients pausing produce one paused session" {
+    let o = ready()
+    assert o.snap.transport == .Playing
+    let a = Command.new("c1", 1, "s1", o.snap.generation, .Toggle)
+    let ra = o.apply(a, 10.1)
+    assert ra.ok && ra.snapshot.transport == .Paused
+    // a second Pause key stays paused
+    let p1 = Command.new("c1", 2, "s1", ra.snapshot.generation, .Pause)
+    let p2 = Command.new("c2", 2, "s1", ra.snapshot.generation, .Pause)
+    let r1 = o.apply(p1, 10.2)
+    let r2 = o.apply(p2, 10.3)
+    assert r1.ok && r2.ok && o.snap.transport == .Paused
+}
+
+test "a stale play is refused, a stale pause still applies" {
+    let o = ready()
+    let gen = o.snap.generation
+    let _ = o.apply(Command.new("c1", 1, "s1", gen, .Next), 11.0)
+    let play = Command.new("c2", 1, "s1", gen, .Play)
+    play.index = .Some(0)
+    play.track_id = .Some("t1")
+    let bad = o.apply(play, 11.1)
+    assert !bad.ok && bad.snapshot.track_id == "t2"
+    let pause = Command.new("c2", 2, "s1", gen, .Pause)
+    let ok = o.apply(pause, 11.2)
+    assert ok.ok && ok.snapshot.transport == .Paused
+}
+
+test "a retry of the same request does not apply twice" {
+    let o = ready()
+    let c = Command.new("c1", 1, "s1", o.snap.generation, .Next)
+    let _ = o.apply(c.clone(), 11.0)
+    assert o.snap.track_id == "t2"
+    let again = o.apply(c, 11.1)
+    assert again.ok && o.snap.track_id == "t2"
+}
+
+test "seek shows the target at once, then follows the DAC" {
+    let o = ready()
+    let c = Command.new("c1", 1, "s1", o.snap.generation, .Seek)
+    c.at = .Some(40.0)
+    let r = o.apply(c, 12.0)
+    assert r.snapshot.position_s == 40.0
+    o.heard(44_100, 12.1)
+    // DAC still at 1 s: the seek target stays
+    assert o.snap.position_s == 40.0
+    o.heard(40 * 44_100, 12.2)
+    assert (o.snap.position_s - 40.0).abs() < 0.01
+}
+
+test "a dropped connection leaves the last song on screen" {
+    let o = ready()
+    let v = View.new("c1")
+    assert v.take(o.snap, 10.0)
+    v.miss(10.2)
+    assert !v.outage && v.holds()
+    v.miss(10.5)
+    assert v.outage && v.holds()
+    assert v.snap is .Some(s) && s.title == "North Window" && s.rows.len() == 2
+    // the playhead freezes
+    let frozen = v.shown(12.0)
+    assert (frozen - o.snap.position_s).abs() < 0.01
+    let .None = v.ask(.Pause, 10.6) else { assert false; return }
+    assert v.pending.len() == 1
+    assert !v.absent(12.0)
+    assert v.absent(10.5 + GRACE_S)
+    let waiting = v.back(o.snap, 13.0)
+    assert waiting.len() == 1 && !v.outage && v.holds()
+}
+
+test "a playing client may advance the displayed time, then a snapshot corrects it" {
+    let o = ready()
+    let v = View.new("c1")
+    let _ = v.take(o.snap, 10.0)
+    let at = v.shown(10.2)
+    assert at > 0.15 && at < 0.25
+    o.heard(44_100, 11.0)
+    let _ = v.take(o.snap, 11.0)
+    assert (v.shown(11.0) - 1.0).abs() < 0.01
+}
+
+test "an older generation is ignored" {
+    let o = ready()
+    let v = View.new("c1")
+    let first = o.snap.clone()
+    let _ = o.apply(Command.new("c1", 1, "s1", first.generation, .Pause), 10.5)
+    assert v.take(o.snap, 10.5)
+    assert !v.take(first, 10.6)
+    assert v.snap is .Some(s) && s.transport == .Paused
+}
+
+test "a dedicated server is preferred, else a player that can read and send" {
+    let servers = [Server { id: "pi", can_read: true, wired: true }]
+    let peers = [Peer { id: "mac-b", can_send: true, can_read: true, wired: false, owns: false }, Peer { id: "mac-a", can_send: true, can_read: true, wired: true, owns: false }]
+    assert elect(servers, peers) == .Some("pi")
+    assert elect([], peers) == .Some("mac-a")
+    let only = [Peer { id: "mac-b", can_send: true, can_read: false, wired: true, owns: false }]
+    assert elect([], only).is_none()
+}
+
+test "a JSON line of a command round-trips, and nonsense is left alone" {
+    let c = Command.new("c1", 3, "s1", 4, .Seek)
+    c.at = .Some(12.5)
+    let line = Line.of_command(c).encode()
+    let .Some(got) = Line.parse(std.bytes.of_str(line.trim())) else { assert false; return }
+    assert got.kind == "command" && got.command is .Some(x) && x.action == .Seek && x.at == .Some(12.5)
+    assert Line.parse(b"not json").is_none()
+}

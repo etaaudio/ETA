@@ -1,0 +1,180 @@
+/// The session owner is the only writer of session state. It applies requests in order. A later click supersedes an earlier one that has not
+/// finished only in the sense that each request carries its own number; the owner still applies every request it has not already applied.
+namespace session
+
+pub struct Owner {
+    pub snap: Snapshot
+    pub now: f64
+    /// PLAYED_POS of the current track, when the endpoint has reported it.
+    pub played_pos: u64 = 0
+    pub track_start: u64 = 0
+    pub rate: u32 = 0
+    /// Last request_id applied for each client, so a retry does not apply twice.
+    priv seen: Map<str, u64>
+    /// Seek shows the target at once, then follows the DAC.
+    priv seeking: Option<f64> = .None
+}
+
+pub fn Owner.new(session_id: str, owner: str, now: f64) -> Owner {
+    Owner { snap: Snapshot.new(session_id, owner), now, seen: Map.new() }
+}
+
+pub fn Owner.bump(mut o: Owner) {
+    o.snap.generation += 1
+    o.snap.sampled_at = o.now
+    o.snap.outage = false
+}
+
+/// The endpoint reported how far the DAC has played. Shared progress is that position, in seconds of the current track.
+pub fn Owner.heard(mut o: Owner, played_pos: u64, now: f64) {
+    o.played_pos = played_pos
+    o.now = now
+    let dac = position_of(played_pos, o.track_start, o.rate)
+    if o.seeking is .Some(target) {
+        // until the DAC arrives at the target, the seek target stays on show
+        if std.f64.abs(dac - target) < 0.25 || dac > target { o.seeking = .None }
+    }
+    if o.seeking is .Some(target) { o.snap.position_s = target } else { o.snap.position_s = dac }
+    o.snap.sampled_at = now
+}
+
+pub fn Owner.tick(mut o: Owner, now: f64) {
+    let dt = now - o.now
+    o.now = now
+    if o.snap.transport == .Playing && o.seeking.is_none() && o.rate == 0 {
+        o.snap.position_s += dt
+        if o.snap.duration_s > 0.0 && o.snap.position_s > o.snap.duration_s { o.snap.position_s = o.snap.duration_s }
+        o.snap.sampled_at = now
+    }
+}
+
+pub fn Owner.load(mut o: Owner, rows: [Row], index: u64, now: f64) {
+    o.snap.rows = rows.to_vec()
+    o.snap.list_revision += 1
+    o.now = now
+    if index < o.snap.rows.len() { o.start(index, now) } else { o.snap.transport = .Idle }
+}
+
+priv fn Owner.start(mut o: Owner, index: u64, now: f64) {
+    o.snap.index = index
+    let r = o.snap.rows[index].clone()
+    o.snap.track_id = r.id.clone()
+    o.snap.title = r.title.clone()
+    o.snap.artist = r.artist.clone()
+    o.snap.album = r.album.clone()
+    o.snap.duration_s = r.duration_s
+    o.snap.position_s = 0.0
+    o.snap.transport = .Playing
+    o.played_pos = 0
+    o.track_start = 0
+    o.seeking = .None
+    o.now = now
+    o.bump()
+}
+
+/// Apply one request. The reply carries the snapshot after the command.
+pub fn Owner.apply(mut o: Owner, c: Command, now: f64) -> Result {
+    o.tick(now)
+    if c.session_id != o.snap.session_id { return .{ ok: false, error: .Some("that session is gone"), snapshot: o.snap.clone() } }
+    if o.seen.lookup(c.client_id) is .Some(n) && c.request_id <= n {
+        return .{ ok: true, error: .None, snapshot: o.snap.clone() }
+    }
+    o.seen.insert(c.client_id.clone(), c.request_id)
+    let stale = c.generation < o.snap.generation
+    if stale && !c.action.safe() {
+        return .{ ok: false, error: .Some("the session moved"), snapshot: o.snap.clone() }
+    }
+    let err = o.act(c, now)
+    .{ ok: err.is_none(), error: err, snapshot: o.snap.clone() }
+}
+
+priv fn Owner.act(mut o: Owner, c: Command, now: f64) -> Option<str> {
+    match c.action {
+        .Play => {
+            let i = c.index ?? 0
+            if i >= o.snap.rows.len() { return .Some("that song is not in the list") }
+            if c.track_id is .Some(id) && o.snap.rows[i].id != id { return .Some("the session no longer has that song") }
+            o.start(i, now)
+            .None
+        }
+        .Pause => {
+            if o.snap.transport == .Playing {
+                o.snap.transport = .Paused
+                o.bump()
+            }
+            .None
+        }
+        .Resume => {
+            if o.snap.transport == .Paused {
+                o.snap.transport = .Playing
+                o.bump()
+            }
+            .None
+        }
+        .Toggle => {
+            // resolved against the owner's current transport: two clients pressing once pause once
+            if o.snap.transport == .Playing { o.snap.transport = .Paused; o.bump() }
+            else if o.snap.transport == .Paused { o.snap.transport = .Playing; o.bump() }
+            else if o.snap.transport == .Idle && !o.snap.rows.is_empty() { o.start(if o.snap.index < o.snap.rows.len() { o.snap.index } else { 0 }, now) }
+            .None
+        }
+        .Stop => {
+            if o.snap.transport != .Idle {
+                o.snap.transport = .Idle
+                o.seeking = .None
+                o.bump()
+            }
+            .None
+        }
+        .Next => {
+            if o.snap.index + 1 < o.snap.rows.len() { o.start(o.snap.index + 1, now) }
+            else { o.snap.transport = .Idle; o.bump() }
+            .None
+        }
+        .Previous => {
+            if o.snap.position_s > PREV_S {
+                o.snap.position_s = 0.0
+                o.seeking = .Some(0.0)
+                o.bump()
+            } else if o.snap.index > 0 { o.start(o.snap.index - 1, now) }
+            else {
+                o.snap.position_s = 0.0
+                o.bump()
+            }
+            .None
+        }
+        .Seek => {
+            let .Some(at) = c.at else { return .Some("seek needs a place") }
+            let t = if o.snap.duration_s > 0.0 { std.f64.clamp(at, 0.0, o.snap.duration_s) } else { std.f64.max(at, 0.0) }
+            o.snap.position_s = t
+            o.seeking = .Some(t)
+            o.bump()
+            .None
+        }
+        .Output => {
+            let .Some(id) = c.output.clone() else { return .Some("choose an output") }
+            o.snap.output = id.clone()
+            for i in 0..o.snap.outputs.len() { o.snap.outputs[i].on = o.snap.outputs[i].id == id }
+            o.bump()
+            .None
+        }
+        .Group => {
+            let g = c.group.clone() ?? []
+            if g.len() > 8 { return .Some("a group holds eight receivers") }
+            o.snap.group = g
+            o.bump()
+            .None
+        }
+        .Mood | .Refresh => {
+            o.snap.list_revision += 1
+            o.bump()
+            .None
+        }
+    }
+}
+
+pub fn Owner.offer(mut o: Owner, outputs: [Output], current: str) {
+    o.snap.outputs = outputs.to_vec()
+    o.snap.output = current.clone()
+    for i in 0..o.snap.outputs.len() { o.snap.outputs[i].on = o.snap.outputs[i].id == current }
+}

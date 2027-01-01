@@ -10,12 +10,13 @@ pub fn over(w: Window, k: Look, mut v: ui.View<Msg>) {
     v.col("beside", ui.Box.fill()) { mut v => v.space() }
     v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(.Close) }
     let p = k.panel()
-    let right = match o { .Search => end(), .Moods => end() - 40.0, .More => end() }
+    let right = match o { .Search => end(), .Moods => end() - 40.0, .More => end(), .Outputs => 12.0 }
     v.row("over", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, right: right, top: TOP + 6.0, bottom: FOOT + 6.0 } }) { mut v =>
         match o {
             .Search => finds(w, p, mut v)
             .Moods => mood_menu(w, p, mut v)
             .More => menu(more(w), p, w.h - TOP - FOOT - 12.0, mut v)
+            .Outputs => menu(outputs(w), p, w.h - TOP - FOOT - 12.0, mut v)
         }
     }
 }
@@ -43,6 +44,14 @@ pub struct Item {
 }
 pub fn item(text: str, move msg: Msg, can: bool = true) -> Item { Item { text: text.clone(), msg: if can { .Some(move msg) } else { .None } } }
 pub fn switch(text: str, on: bool, move msg: Msg) -> Item { Item { text: text.clone(), msg: .Some(move msg), on: .Some(on) } }
+
+/// The right-side output menu: ETA output or a direct output. There is no sender or receiver role to pick.
+pub fn outputs(w: Window) -> Vec<Item> {
+    let out: Vec<Item> = []
+    out.push(.{ text: "Output", msg: .None, head: true })
+    for o in w.outputs() { out.push(switch(o.name, o.on, .ChooseOutput(o.id.clone()))) }
+    out
+}
 
 /// The More menu. Over the library it starts with the folders.
 pub fn more(w: Window) -> Vec<Item> {

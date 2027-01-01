@@ -5,6 +5,7 @@ pub fn Window.wide(w: Window) -> f32 { std.f32.min(w.w - 2.0 * SIDE, if w.player
 
 /// Where the song is, and how long it is.
 pub fn Window.where_at(w: Window) -> (f64, f64) {
+    if w.session is .Some(v) && v.snap is .Some(s) { return (if w.scrub is .Some(x) { x } else { v.shown(w.now) }, s.duration_s) }
     if w.player.status.player is .Some(p) { return (p.position_s, p.duration_s) }
     if w.player.shown() is .Some(t) { (w.player.starts_at(t), t.seconds) } else { (0.0, 0.0) }
 }
@@ -57,6 +58,7 @@ priv fn names(w: Window, t: Option<player.Track>, k: Look, mut v: ui.View<Msg>) 
 
 /// What stands below the time: the quality, or why there is no sound.
 pub fn Window.quality(w: Window) -> str {
+    if w.session is .Some(v) && v.outage { return "A server outage is occurring" }
     let p = w.player
     if p.status.player is .Some(x) && x.state == "pausing" { return "Pausing…" }
     if p.quality() is .Some(q) { return q }

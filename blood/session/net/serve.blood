@@ -1,0 +1,137 @@
+/// A live session on this machine: the owner listens, and a player that finds that port already taken attaches as a thin client.
+namespace session.net
+
+pub const PORT: u16 = 18766
+
+pub struct Live {
+    pub owner: Option<session.Owner>
+    pub view: session.View
+    pub listener: i32 = -1
+    pub link: i32 = -1
+    pub clients: Vec<i32>
+    pub lines: Lines
+    pub incoming: Vec<Lines>
+}
+
+pub fn Live.alone(id: str, now: f64) -> Live {
+    let o = session.Owner.new("home", id, now)
+    o.offer([session.Output { id: "eta", name: "ETA output", on: true }, session.Output { id: "direct", name: "Direct output", direct: true }], "eta")
+    let v = session.View.new(id)
+    let _ = v.take(o.snap, now)
+    .{ owner: .Some(o), view: v, clients: [], lines: Lines.new(), incoming: [] }
+}
+
+priv fn wrap(n: i32) -> std.os.Fd needs { std.os.Libc } { std.os.from_raw(n) }
+
+/// Listen if the port is free; else connect as a client of whoever already owns it.
+pub fn Live.open(mut l: Live) needs { std.os.Libc, std.sys.Net } {
+    match try listen(PORT) {
+        .Ok(fd) => {
+            let _ = try std.sys.Net.set_nonblocking(fd, true)
+            l.listener = std.os.into_raw(move fd)
+        }
+        .Err(_) => {
+            match try connect_local(PORT) {
+                .Ok(fd) => {
+                    let _ = try std.sys.Net.set_nonblocking(fd, true)
+                    l.owner = .None
+                    let hello = session.Hello { client_id: l.view.client_id.clone() }
+                    let _ = try send_line(fd, session.Line.of_hello(hello))
+                    let _ = try send_line(fd, session.Line { kind: "snapshot", hello: .None, welcome: .None, snapshot: .None, command: .None, result: .None })
+                    l.link = std.os.into_raw(move fd)
+                }
+                .Err(_) => {}
+            }
+        }
+    }
+}
+
+pub fn Live.tick(mut l: Live, now: f64, asks: [session.Command]) needs { std.sys.Net, std.os.Libc } {
+    if l.owner is .Some(held) {
+        let o = held.clone()
+        o.tick(now)
+        for c in asks { let _ = o.apply(c, now) }
+        l.owner = .Some(o.clone())
+        let _ = l.view.take(o.snap, now)
+        l.accept_clients()
+        l.serve_clients(now)
+        return
+    }
+    if l.link >= 0 {
+        let fd = wrap(l.link)
+        for c in asks { let _ = try send_line(fd, session.Line.of_command(c)) }
+        let _ = std.os.into_raw(move fd)
+        l.read_owner(now)
+    } else {
+        l.view.miss(now)
+    }
+}
+
+priv fn Live.accept_clients(mut l: Live) needs { std.sys.Net, std.os.Libc } {
+    if l.listener < 0 { return }
+    let listener = wrap(l.listener)
+    loop {
+        match try std.sys.Net.accept(listener) {
+            .Ok(fd) => {
+                let _ = try std.sys.Net.set_nonblocking(fd, true)
+                l.clients.push(std.os.into_raw(move fd))
+                l.incoming.push(Lines.new())
+            }
+            .Err(_) => { break }
+        }
+    }
+    let _ = std.os.into_raw(move listener)
+}
+
+priv fn Live.serve_clients(mut l: Live, now: f64) needs { std.sys.Net, std.os.Libc } {
+    let .Some(held) = l.owner else { return }
+    let o = held.clone()
+    let i: u64 = 0
+    while i < l.clients.len() {
+        let fd = wrap(l.clients[i])
+        let buf = std.bytes.Bytes.new()
+        let n = (try std.sys.Net.recv_upto(fd, mut buf, 4096)).ok() ?? 0
+        if n > 0 {
+            let lines = l.incoming[i].clone()
+            if lines.take(buf.view_of()[..n]) is .Some(got) {
+                for line in got {
+                    if session.Line.parse(line) is .Some(msg) {
+                        if msg.hello.is_some() {
+                            let w = session.Welcome { session_id: o.snap.session_id.clone(), owner: o.snap.owner.clone(), generation: o.snap.generation }
+                            let _ = try send_line(fd, session.Line.of_welcome(w))
+                            let _ = try send_line(fd, session.Line.of_snapshot(o.snap))
+                        } else if msg.command is .Some(c) {
+                            let r = o.apply(c, now)
+                            let _ = try send_line(fd, session.Line.of_result(r))
+                        } else {
+                            let _ = try send_line(fd, session.Line.of_snapshot(o.snap))
+                        }
+                    }
+                }
+            }
+            l.incoming[i] = lines
+        }
+        let _ = std.os.into_raw(move fd)
+        i += 1
+    }
+    l.owner = .Some(o)
+}
+
+priv fn Live.read_owner(mut l: Live, now: f64) needs { std.sys.Net, std.os.Libc } {
+    if l.link < 0 { return }
+    let fd = wrap(l.link)
+    let buf = std.bytes.Bytes.new()
+    let n = (try std.sys.Net.recv_upto(fd, mut buf, 8192)).ok() ?? 0
+    let _ = std.os.into_raw(move fd)
+    if n == 0 {
+        l.view.miss(now)
+        return
+    }
+    let .Some(got) = l.lines.take(buf.view_of()[..n]) else { return }
+    for line in got {
+        if session.Line.parse(line) is .Some(msg) {
+            if msg.snapshot is .Some(s) { let _ = l.view.take(s, now) }
+            else if msg.result is .Some(r) { let _ = l.view.take(r.snapshot, now) }
+        }
+    }
+}

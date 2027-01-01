@@ -78,6 +78,8 @@ pub enum Msg {
     Close
     /// A line of a menu, which closes.
     Chosen(Box<Msg>)
+    /// An output of the right-side menu: ETA output, or a direct output.
+    ChooseOutput(str)
     PauseLog(bool)
     Ask(Question)
     Answer { to: Question, yes: bool }
@@ -92,7 +94,7 @@ pub enum Msg {
 
 /// What opens out of the bar: one at a time.
 @derive(Copy, Eq, Show)
-pub enum Over { Search, Moods, More }
+pub enum Over { Search, Moods, More, Outputs }
 
 @derive(Copy, Eq, Show)
 pub enum Question { ClearLog }
@@ -225,6 +227,12 @@ pub struct Window {
     pub told: Option<str> = .None
     /// While the line is dragged, and until the player says the new place.
     pub scrub: Option<f64> = .None
+    /// A thin client of the session owner. None: this window still talks to its local player.
+    pub session: Option<session.View> = .None
+    /// This window's process owns the session.
+    pub owner: Option<session.Owner> = .None
+    /// Commands the program still has to send to the owner.
+    pub asks: Vec<session.Command> = []
     /// Mix: its head, a row for each song, and room for the player at the end.
     pub list: ui.VList
     /// What `list` was made for.
@@ -258,6 +266,159 @@ pub fn Window.new(move p: player.Player, move shelf: Shelf, zone: time.TimeZone,
     w.fit()
     w.ground = w.colour()
     w
+}
+
+/// True: this window is a thin client of another machine's session.
+pub fn Window.guest(w: Window) -> bool { w.session.is_some() && w.owner.is_none() }
+
+/// Keep the last snapshot on screen. A thin client draws that snapshot. The owner publishes from its local player.
+pub fn Window.follow_session(mut w: Window, now: f64) {
+    if w.owner is .Some(held) {
+        let o = held.clone()
+        o.tick(now)
+        w.owner = .Some(o.clone())
+        if w.session is .Some(view) {
+            let v = view.clone()
+            let _ = v.take(o.snap, now)
+            w.session = .Some(v)
+        }
+        w.publish_from_player(now)
+        return
+    }
+    if w.session is .Some(view) {
+        let v = view.clone()
+        v.now = now
+        if now - v.last_heard >= session.MISS_S { v.miss(now) }
+        w.session = .Some(v)
+        w.draw_session(now)
+        return
+    }
+    w.player.look()
+}
+
+priv fn Window.publish_from_player(mut w: Window, now: f64) {
+    let .Some(held) = w.owner else { return }
+    let o = held.clone()
+    if w.player.status.player is .Some(p) {
+        o.snap.transport = if p.state == "paused" || p.state == "pausing" { .Paused } else if p.state == "loading" { .Loading } else { .Playing }
+        o.snap.position_s = p.position_s
+        o.snap.duration_s = p.duration_s
+        o.snap.sampled_at = now
+        if w.player.shown() is .Some(t) {
+            o.snap.title = t.title.clone()
+            o.snap.artist = t.artist.clone()
+            o.snap.album = t.album.clone()
+            o.snap.track_id = t.path.clone()
+        }
+    } else if o.snap.transport != .Idle {
+        o.snap.transport = .Idle
+    }
+    w.owner = .Some(o.clone())
+    if w.session is .Some(view) {
+        let v = view.clone()
+        let _ = v.take(o.snap, now)
+        w.session = .Some(v)
+    }
+}
+
+priv fn Window.draw_session(mut w: Window, now: f64) {
+    let .Some(v) = w.session else { return }
+    let .Some(s) = v.snap.clone() else { return }
+    let t = player.Track { path: if s.track_id.is_empty() { s.title.clone() } else { s.track_id.clone() }, title: s.title.clone(), artist: s.artist.clone(), album: s.album.clone(), seconds: s.duration_s }
+    w.player.last = .Some(t.clone())
+    if !s.rows.is_empty() {
+        let given: Vec<player.Track> = []
+        for r in s.rows { given.push(.{ path: if r.path.is_empty() { r.id.clone() } else { r.path.clone() }, title: r.title.clone(), artist: r.artist.clone(), album: r.album.clone(), seconds: r.duration_s }) }
+        w.player.list.given = given
+    } else if !s.title.is_empty() {
+        w.player.list.given = [t.clone()]
+    }
+    if s.transport == .Idle {
+        w.player.status.player = .None
+        return
+    }
+    let state = match s.transport { .Playing => "playing", .Paused => "paused", .Loading => "loading", .Stopping => "pausing", .Idle => "paused" }
+    w.player.status.player = .Some(player.Plays {
+        state: state.clone(), index: if w.player.list.given.is_empty() { 0 } else { s.index + 1 }, track: t.file(), position_s: v.shown(now), duration_s: s.duration_s
+        format: if s.format.is_empty() { .None } else { .Some(s.format.clone()) }, bit_perfect: s.bit_perfect
+    })
+}
+
+priv fn Window.press(mut w: Window, action: session.Action) {
+    let .Some(view) = w.session else { return }
+    let v = view.clone()
+    if v.ask(action, w.now) is .Some(c) { w.asks.push(c.clone()) }
+    w.session = .Some(v)
+}
+
+priv fn Window.seek_session(mut w: Window, at: f64) {
+    let .Some(view) = w.session else { return }
+    let v = view.clone()
+    if v.seek(at) is .Some(c) { w.asks.push(c.clone()) }
+    w.session = .Some(v)
+}
+
+priv fn Window.play_row(mut w: Window, id: u64) {
+    let .Some(row) = w.player.list.row(id) else { return }
+    let .Some(view) = w.session else { return }
+    let v = view.clone()
+    if v.ask(.Play, w.now) is .Some(c) {
+        let cmd = c
+        cmd.index = .Some(row)
+        w.asks.push(cmd)
+    }
+    w.session = .Some(v)
+}
+
+priv fn Window.choose_output(mut w: Window, id: str) {
+    w.over = .None
+    if w.guest() {
+        let .Some(view) = w.session else { return }
+        let v = view.clone()
+        if v.ask(.Output, w.now) is .Some(c) {
+            let cmd = c
+            cmd.output = .Some(id.clone())
+            w.asks.push(cmd)
+        }
+        w.session = .Some(v)
+        return
+    }
+    // none: ETA output. A direct output is this computer's own speakers.
+    let direct = w.outputs().find_index({ o => o.id == id && o.direct }).is_some()
+    w.player.play_to(if direct { .Some(id.clone()) } else { .None })
+}
+
+/// The right-side menu: ETA output or a direct output. The session's assignments fill the list.
+pub fn Window.outputs(w: Window) -> Vec<session.Output> {
+    if w.session is .Some(v) && v.snap is .Some(s) && !s.outputs.is_empty() { return s.outputs.clone() }
+    if w.owner is .Some(o) && !o.snap.outputs.is_empty() { return o.snap.outputs.clone() }
+    [session.Output { id: "eta", name: "ETA output", direct: false, on: w.player.here.is_none() }, session.Output { id: "direct", name: "Direct output", direct: true, on: w.player.here.is_some() }]
+}
+
+pub fn Window.output_name(w: Window) -> str {
+    for o in w.outputs() { if o.on { return o.name.clone() } }
+    "ETA output"
+}
+
+/// The owner connection dropped. Music stays on screen.
+pub fn Window.lost(mut w: Window, now: f64) {
+    if w.session is .Some(view) {
+        let v = view.clone()
+        v.miss(now)
+        w.session = .Some(v)
+    }
+    w.draw_session(now)
+}
+
+/// A snapshot arrived from the owner.
+pub fn Window.heard(mut w: Window, s: session.Snapshot, now: f64) {
+    if w.session is .Some(view) {
+        let v = view.clone()
+        let waiting = v.back(s, now)
+        for c in waiting { w.asks.push(c.clone()) }
+        w.session = .Some(v)
+    }
+    w.draw_session(now)
 }
 /// The order as the settings have it: "Date" shows as Decade.
 pub fn Order.saved(o: Order) -> str { if o == .Date { "Date" } else { o.label() } }
@@ -346,7 +507,7 @@ pub fn on(mut w: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Tick(now) => {
             w.now = now
-            w.player.look()
+            w.follow_session(now)
         }
         .Mac { dark, still, plain } => {
             w.dark = dark
@@ -385,19 +546,20 @@ pub fn on(mut w: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 w.show(.Library)
             }
         }
-        .Song(id) => if w.player.list.row(id) is .Some(row) { w.player.play(row) }
-        .PlayPause => w.player.play_pause()
-        .Previous => w.player.run("play prev")
-        .Next => w.player.run("play next")
-        .Stop => w.player.stop()
+        .Song(id) => if w.guest() { w.play_row(id) } else if w.player.list.row(id) is .Some(row) { w.player.play(row) }
+        .PlayPause => if w.guest() { w.press(.Toggle) } else { w.player.play_pause() }
+        .Previous => if w.guest() { w.press(.Previous) } else { w.player.run("play prev") }
+        .Next => if w.guest() { w.press(.Next) } else { w.player.run("play next") }
+        .Stop => if w.guest() { w.press(.Stop) } else { w.player.stop() }
         .Seek { at, done } => {
             w.scrub = .Some(at)
             if done {
-                w.player.run("play seek $at")
+                if w.guest() { w.seek_session(at) } else { w.player.run("play seek $at") }
                 // until the new position arrives
                 cmds.after(std.time.millis(1000), .Sought(at))
             }
         }
+        .ChooseOutput(id) => w.choose_output(id)
         .Sought(at) => if w.scrub == .Some(at) { w.scrub = .None }
         .Mood(m) => w.player.choose(m)
         .Refresh => w.player.refresh()

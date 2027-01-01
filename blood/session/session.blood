@@ -1,0 +1,207 @@
+/// What a control client and the session owner say to each other, and the snapshot every player draws.
+namespace session
+
+pub const VERSION: u64 = 1
+/// DNS-SD type for the session owner. Receivers keep `_eta._udp`. The phone keeps `_eta-remote._tcp`.
+pub const SERVICE: str = "_eta-session._tcp"
+/// A brief outage lasts a few seconds, longer than the receiver's T_IDLE of 2 s.
+pub const GRACE_S: f64 = 4.0
+/// Snapshots that stop for longer than a Wi-Fi hiccup, shorter than the grace, count as a brief miss.
+pub const MISS_S: f64 = 0.4
+/// Progress stays near the receiver STATUS interval.
+pub const PROGRESS_S: f64 = 0.1
+/// Previous restarts the track after more than this many seconds.
+pub const PREV_S: f64 = 3.0
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Transport { Idle, Loading, Playing, Paused, Stopping }
+
+pub fn Transport.word(t: Transport) -> str {
+    match t { .Idle => "idle", .Loading => "loading", .Playing => "playing", .Paused => "paused", .Stopping => "stopping" }
+}
+
+/// One row of the visible queue or Mix list. Names, not a file the client must open.
+@derive(Eq, Show, std.Json)
+pub struct Row {
+    pub id: str
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub duration_s: f64 = 0.0
+    @std.Json(omit_empty: true) pub path: str = ""
+}
+
+/// An output the right-side menu can offer: ETA output, or a direct output of the owner.
+@derive(Eq, Show, std.Json)
+pub struct Output {
+    pub id: str
+    pub name: str
+    /// True: this computer's own speakers. False: an ETA receiver.
+    pub direct: bool = false
+    pub on: bool = false
+}
+
+/// What every attached player draws. The owner publishes it. `outage` is a client-side state; the owner leaves it false.
+@derive(Eq, Show, std.Json)
+pub struct Snapshot {
+    pub session_id: str
+    pub owner: str
+    pub generation: u64 = 0
+    pub transport: Transport = .Idle
+    pub track_id: str = ""
+    pub index: u64 = 0
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub duration_s: f64 = 0.0
+    pub position_s: f64 = 0.0
+    pub sampled_at: f64 = 0.0
+    pub list_revision: u64 = 0
+    pub rows: Vec<Row> = []
+    pub output: str = ""
+    pub outputs: Vec<Output> = []
+    pub group: Vec<str> = []
+    pub format: str = ""
+    pub bit_perfect: bool = true
+    pub outage: bool = false
+}
+
+pub fn Snapshot.new(session_id: str, owner: str) -> Snapshot {
+    .{ session_id: session_id.clone(), owner: owner.clone(), rows: [], outputs: [], group: [] }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Action {
+    Play
+    Pause
+    Resume
+    Toggle
+    Stop
+    Next
+    Previous
+    Seek
+    Output
+    Group
+    Mood
+    Refresh
+}
+
+/// A client asks. `generation` is the last snapshot that client saw.
+@derive(Eq, Show, std.Json)
+pub struct Command {
+    pub client_id: str
+    pub request_id: u64
+    pub session_id: str
+    pub generation: u64
+    pub action: Action
+    @std.Json(omit_empty: true) pub at: Option<f64>
+    @std.Json(omit_empty: true) pub index: Option<u64>
+    @std.Json(omit_empty: true) pub output: Option<str>
+    @std.Json(omit_empty: true) pub group: Option<Vec<str>>
+    @std.Json(omit_empty: true) pub mood: Option<str>
+    @std.Json(omit_empty: true) pub track_id: Option<str>
+}
+
+pub fn Command.new(client_id: str, request_id: u64, session_id: str, generation: u64, action: Action) -> Command {
+    .{ client_id: client_id.clone(), request_id, session_id: session_id.clone(), generation, action, at: .None, index: .None, output: .None, group: .None, mood: .None, track_id: .None }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Result {
+    pub ok: bool
+    @std.Json(omit_empty: true) pub error: Option<str>
+    pub snapshot: Snapshot
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Hello {
+    pub client_id: str
+    pub version: u64 = VERSION
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Welcome {
+    pub session_id: str
+    pub owner: str
+    pub generation: u64
+    pub version: u64 = VERSION
+}
+
+/// One JSON line. Unknown kinds from a newer peer are left alone.
+@derive(Eq, Show, std.Json)
+pub struct Line {
+    pub kind: str
+    @std.Json(omit_empty: true) pub hello: Option<Hello>
+    @std.Json(omit_empty: true) pub welcome: Option<Welcome>
+    @std.Json(omit_empty: true) pub snapshot: Option<Snapshot>
+    @std.Json(omit_empty: true) pub command: Option<Command>
+    @std.Json(omit_empty: true) pub result: Option<Result>
+}
+
+pub fn Line.of_hello(h: Hello) -> Line { .{ kind: "hello", hello: .Some(h.clone()), welcome: .None, snapshot: .None, command: .None, result: .None } }
+pub fn Line.of_welcome(w: Welcome) -> Line { .{ kind: "welcome", hello: .None, welcome: .Some(w.clone()), snapshot: .None, command: .None, result: .None } }
+pub fn Line.of_snapshot(s: Snapshot) -> Line { .{ kind: "snapshot", hello: .None, welcome: .None, snapshot: .Some(s.clone()), command: .None, result: .None } }
+pub fn Line.of_command(c: Command) -> Line { .{ kind: "command", hello: .None, welcome: .None, snapshot: .None, command: .Some(c.clone()), result: .None } }
+pub fn Line.of_result(r: Result) -> Line { .{ kind: "command_result", hello: .None, welcome: .None, snapshot: .None, command: .None, result: .Some(r.clone()) } }
+
+pub fn Line.encode(l: Line) -> str { "${std.json.encode(l)}\n" }
+pub fn Line.parse(text: [u8]) -> Option<Line> { (try std.json.decode_bytes<Line>(text)).ok() }
+
+/// True: pause, next, seek, and the other transport keys that are safe on the current session even when `generation` is stale.
+pub fn Action.safe(a: Action) -> bool {
+    match a { .Pause | .Resume | .Toggle | .Stop | .Next | .Previous | .Seek | .Output => true, .Play | .Group | .Mood | .Refresh => false }
+}
+
+/// The DAC's play position, in seconds of the current track. `played_pos` and `track_start` are frames on the stream timeline.
+pub fn position_of(played_pos: u64, track_start: u64, rate: u32) -> f64 {
+    if rate == 0 || played_pos < track_start { return 0.0 }
+    (played_pos - track_start).to_f64() / rate.to_f64()
+}
+
+/// A player the session can elect when no dedicated server answers.
+@derive(Eq, Show)
+pub struct Peer {
+    pub id: str
+    pub can_send: bool
+    pub can_read: bool
+    pub wired: bool
+    pub owns: bool
+}
+
+@derive(Eq, Show)
+pub struct Server {
+    pub id: str
+    pub can_read: bool
+    pub wired: bool
+}
+
+/// Prefer a dedicated server. Else a player that can read the music and send, then a wired path, then a stable device-id.
+pub fn elect(servers: [Server], peers: [Peer]) -> Option<str> {
+    if !servers.is_empty() {
+        let best = servers[0].clone()
+        for s in servers[1..] {
+            if better_server(s, best) { best = s.clone() }
+        }
+        return .Some(best.id)
+    }
+    let pick: Option<Peer> = .None
+    for p in peers {
+        if !p.can_send || !p.can_read { continue }
+        if pick is .Some(b) { if better_peer(p, b) { pick = .Some(p.clone()) } } else { pick = .Some(p.clone()) }
+    }
+    pick.map({ move p => p.id.clone() })
+}
+
+priv fn better_server(a: Server, b: Server) -> bool {
+    if a.can_read != b.can_read { return a.can_read }
+    if a.wired != b.wired { return a.wired }
+    std.text.cmp(a.id, b.id) == .Less
+}
+
+priv fn better_peer(a: Peer, b: Peer) -> bool {
+    if a.can_read != b.can_read { return a.can_read }
+    if a.wired != b.wired { return a.wired }
+    std.text.cmp(a.id, b.id) == .Less
+}

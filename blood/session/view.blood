@@ -1,0 +1,122 @@
+/// A control client's view of the session. It replaces its picture from the snapshot, keeps the last picture through a brief outage, and
+/// interpolates the playhead between progress ticks.
+namespace session
+
+pub struct View {
+    pub client_id: str
+    pub snap: Option<Snapshot>
+    pub generation: u64 = 0
+    pub request_id: u64 = 0
+    pub outage: bool = false
+    /// Presses during the outage wait until the owner returns or the grace ends.
+    pub pending: Vec<Command>
+    pub last_heard: f64 = 0.0
+    pub lost_at: Option<f64> = .None
+    /// Local clock used to advance the displayed time between snapshots.
+    pub now: f64 = 0.0
+}
+
+pub fn View.new(client_id: str) -> View {
+    View { client_id: client_id.clone(), snap: .None, pending: [] }
+}
+
+/// Take a snapshot from the owner. An older generation is ignored.
+pub fn View.take(mut v: View, s: Snapshot, now: f64) -> bool {
+    if v.snap is .Some(old) && s.generation < old.generation { return false }
+    v.snap = .Some(s.clone())
+    v.generation = s.generation
+    v.last_heard = now
+    v.now = now
+    v.outage = false
+    v.lost_at = .None
+    true
+}
+
+/// The session connection dropped, or snapshots stopped.
+pub fn View.miss(mut v: View, now: f64) {
+    v.now = now
+    if v.snap.is_none() { return }
+    if now - v.last_heard < MISS_S { return }
+    v.outage = true
+    if v.lost_at.is_none() { v.lost_at = .Some(now) }
+    if v.snap is .Some(s) {
+        let held = s.clone()
+        held.outage = true
+        v.snap = .Some(held)
+    }
+}
+
+/// After the grace the owner is treated as absent. The last music stays on screen.
+pub fn View.absent(v: View, now: f64) -> bool {
+    if v.lost_at is .Some(t) { now - t >= GRACE_S } else { false }
+}
+
+/// The playhead the window draws. Pause and a brief outage freeze it. A playing client may advance with its local clock.
+pub fn View.shown(v: View, now: f64) -> f64 {
+    let .Some(s) = v.snap.clone() else { return 0.0 }
+    if v.outage || s.transport != .Playing { return s.position_s }
+    let at = s.position_s + (now - s.sampled_at)
+    if s.duration_s > 0.0 { std.f64.min(at, s.duration_s) } else { at }
+}
+
+/// Build the next command. During an outage the press is queued and the view stays.
+pub fn View.ask(mut v: View, action: Action, now: f64) -> Option<Command> {
+    let .Some(s) = v.snap.clone() else { return .None }
+    v.request_id += 1
+    let c = Command.new(v.client_id, v.request_id, s.session_id, s.generation, action)
+    if v.outage {
+        v.pending.push(c.clone())
+        v.now = now
+        return .None
+    }
+    .Some(c)
+}
+
+pub fn View.seek(mut v: View, at: f64) -> Option<Command> {
+    let .Some(c0) = v.ask(.Seek, v.now) else {
+        // queued: still show the target at once
+        if v.snap is .Some(s) {
+            let held = s.clone()
+            held.position_s = at
+            v.snap = .Some(held)
+        }
+        return .None
+    }
+    let c = c0
+    c.at = .Some(at)
+    if v.snap is .Some(s) {
+        let held = s.clone()
+        held.position_s = at
+        v.snap = .Some(held)
+    }
+    .Some(c)
+}
+
+/// The owner returned: drop the outage, take a fresh snapshot, and hand back the presses that waited.
+pub fn View.back(mut v: View, s: Snapshot, now: f64) -> Vec<Command> {
+    let _ = v.take(s, now)
+    std.mem.replace(mut v.pending, move [])
+}
+
+/// True: the last song, cover names, and list stay. Nothing is cleared because the owner is gone.
+pub fn View.holds(v: View) -> bool { v.snap is .Some(s) && (!s.title.is_empty() || !s.rows.is_empty()) }
+
+/// Map the snapshot onto the player's status, so the window can keep its current drawing.
+pub fn View.plays(v: View, now: f64) -> Option<player_plays> {
+    let .Some(s) = v.snap.clone() else { return .None }
+    if s.transport == .Idle && s.title.is_empty() { return .None }
+    let state = match s.transport { .Playing => "playing", .Paused => "paused", .Loading => "loading", .Stopping => "paused", .Idle => "paused" }
+    .Some(.{ state: state.clone(), index: s.index + 1, track: s.title.clone(), position_s: v.shown(now), duration_s: s.duration_s, format: if s.format.is_empty() { .None } else { .Some(s.format.clone()) }, bit_perfect: s.bit_perfect })
+}
+
+/// A small record the player status already knows. Kept here so `session` does not depend on `player`.
+@derive(Eq, Show)
+pub struct player_plays {
+    pub state: str
+    pub index: u64
+    pub track: str
+    pub position_s: f64
+    pub duration_s: f64
+    pub format: Option<str>
+    pub bit_perfect: bool
+}

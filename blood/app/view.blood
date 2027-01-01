@@ -48,7 +48,11 @@ pub fn buttons(w: Window, k: Look, mut v: ui.View<Msg>) {
         if w.player.loading > 0 || w.page == .Library && w.shelf.doing.is_some() { ui.kit.spinner(mut v, "busy", 14.0, k.second()) }
         symbol_button(mut v, "more", "ellipsis", "More", 28.0, 28.0, 14.0, k.text(), .Over(.More))
     }
-    v.spacer("way", .Fixed(WAY), .Fixed(1.0))
+    v.row("way", ui.Box { w: .Fixed(WAY), h: .Fixed(28.0), align: .Center, justify: .End }) { mut v =>
+        words(mut v, "output", w.output_name(), .Hug, 11.0, ui.FACE_REGULAR, k.second(), .Right)
+        v.on_click(.Over(.Outputs))
+        v.describe_label(w.output_name())
+    }
 }
 /// The room of the way to the DAC in the bar.
 pub const WAY: f32 = 140.0

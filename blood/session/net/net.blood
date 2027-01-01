@@ -1,0 +1,41 @@
+/// JSON lines on a long-lived LAN connection. Open attach on the home network. A line longer than 64 KiB ends the connection.
+namespace session.net
+
+pub const LINE_MAX: u64 = 1 << 16
+pub const BACKLOG: i32 = 8
+
+pub struct Lines { priv rest: std.bytes.Bytes }
+pub fn Lines.new() -> Lines { .{ rest: std.bytes.Bytes.new() } }
+
+/// Whole lines, without their ends. None: end the connection.
+pub fn Lines.take(mut l: Lines, bytes: [u8]) -> Option<Vec<Vec<u8>>> {
+    let seen = l.rest.len()
+    l.rest.push_bytes(bytes)
+    let out: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    loop (at: u64 = seen) {
+        let end = std.bytes.find_byte(l.rest, at, l.rest.len(), '\n')
+        if end == l.rest.len() { break }
+        out.push(l.rest.view_of()[from..end].to_vec())
+        from = end + 1
+        continue(end + 1)
+    }
+    l.rest.consume(from)
+    if l.rest.len() > LINE_MAX { .None } else { .Some(out) }
+}
+
+/// Listen on this port of every local address. Port 0 asks the system for a free port; this helper uses the port given.
+pub fn listen(port: u16) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.tcp_listen(0, port, BACKLOG)?
+}
+
+pub fn connect_local(port: u16) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.tcp_connect(0x7f000001, port, .None)?
+}
+
+pub fn send_line(fd: std.os.Fd, line: session.Line) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(fd, std.bytes.of_str(line.encode()))?
+}
+
+/// Tests listen on this port of 127.0.0.1. The owner of a home network picks its own.
+pub const TEST_PORT: u16 = 18765

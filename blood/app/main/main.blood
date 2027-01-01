@@ -16,6 +16,8 @@ priv struct Program {
     /// What etad was last asked to play.
     asked_at: Option<u64>
     asked_paused: bool
+    /// The home session: owner if this process holds it, else a thin client.
+    pub live_session: Option<session.net.Live>
 }
 
 pub const W: f32 = 1240.0
@@ -63,7 +65,7 @@ pub fn Program.with_shelf(words: [str], at: f64, move shelf: app.Shelf) -> Progr
     w.art = !has(words, "noart")
     w.w = W
     w.h = if has(words, "small") { 560.0 } else { H }
-    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0, asked_at: .None, asked_paused: true }
+    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0, asked_at: .None, asked_paused: true, live_session: .None }
 }
 
 pub fn stamp(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(t).to_i64() * 1_000_000_000 }) }
@@ -303,10 +305,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Rand
             return if done { 0 } else { 1 }
         }
         p.live = true
+        p.open_session()
         while r.next(mut p, shell, paint, { mut p, move m, mut c =>
             let t = std.sys.Clock.now()
             let m = if m is .Tick(_) { app.Msg.Tick(now()) } else if m is .Browse(.Frame(_)) { app.Msg.Browse(.Frame(if p.frame == 0 { 0.008 } else { (t - p.frame).to_f64() / 1.0e9 })) } else { move m }
             p.on(move m, mut c)
+            p.serve_session()
             p.frame = if !p.w.moves() { 0 } else { t }
         }) {
             let new = false
@@ -349,6 +353,29 @@ priv fn ask_play(p: Program) needs { std.sys.Fs, etad.xpc.Xpc } {
         }
     }
     keep.drain_with { move fd => std.sys.close_quiet(move fd) }
+}
+
+priv fn Program.open_session(mut p: Program) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
+    let live = session.net.Live.alone("player", now())
+    live.open()
+    if live.owner is .Some(o) {
+        p.w.owner = .Some(o.clone())
+        p.w.session = .Some(live.view.clone())
+    } else {
+        p.w.session = .Some(live.view.clone())
+    }
+    p.live_session = .Some(live)
+}
+
+priv fn Program.serve_session(mut p: Program) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
+    let held = std.mem.replace(mut p.live_session, move .None)
+    let .Some(live) = held else { return }
+    let asks = std.mem.replace(mut p.w.asks, move [])
+    live.tick(now(), asks)
+    if live.owner is .Some(o) { p.w.owner = .Some(o.clone()) } else { p.w.owner = .None }
+    p.w.session = .Some(live.view.clone())
+    if live.view.snap is .Some(s) { p.w.heard(s, now()) }
+    p.live_session = .Some(live)
 }
 
 priv fn remote_follow(on: bool) needs { std.sys.Random, remote.Wire } {

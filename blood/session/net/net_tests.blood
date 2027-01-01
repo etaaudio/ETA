@@ -1,0 +1,50 @@
+namespace session.net
+
+test "bytes become JSON lines, and a long leftover ends the connection" {
+    let l = Lines.new()
+    let .Some(got) = l.take(b"{\"kind\":\"hello\"}\n{\"kind\":\"snap") else { assert false; return }
+    assert got.len() == 1
+    let .Some(more) = l.take(b"shot\"}\n") else { assert false; return }
+    assert more.len() == 1
+    let long = std.bytes.Bytes.new()
+    for _ in 0..LINE_MAX + 2 { long.push_byte('x') }
+    assert l.take(long.view_of()).is_none()
+}
+
+test "two clients on loopback pause the owner once" {
+    provide { std.os.Libc, std.sys.Net.Live } {
+        let listener = listen(TEST_PORT) catch { std.os.Errno { .. } => { assert false; return } }
+        defer { std.sys.Net.close_quiet(move listener) }
+        let port = TEST_PORT
+        let owner = session.Owner.new("s1", "owner-a", 1.0)
+        owner.load([.{ id: "t1", title: "North Window", duration_s: 30.0 }], 0, 1.0)
+        let a = connect_local(port) catch { std.os.Errno { .. } => { assert false; return } }
+        let b = connect_local(port) catch { std.os.Errno { .. } => { assert false; return } }
+        defer { std.sys.Net.close_quiet(move a); std.sys.Net.close_quiet(move b) }
+        let ca = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => { assert false; return } }
+        let cb = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => { assert false; return } }
+        defer { std.sys.Net.close_quiet(move ca); std.sys.Net.close_quiet(move cb) }
+        let pa = session.Command.new("c1", 1, "s1", owner.snap.generation, .Pause)
+        let pb = session.Command.new("c2", 1, "s1", owner.snap.generation, .Pause)
+        send_line(a, session.Line.of_command(pa)) catch { std.sys.IoError { .. } => { assert false; return } }
+        send_line(b, session.Line.of_command(pb)) catch { std.sys.IoError { .. } => { assert false; return } }
+        let la = Lines.new()
+        let lb = Lines.new()
+        let buf = std.bytes.Bytes.new()
+        let n = std.sys.Net.recv_upto(ca, mut buf, 4096) catch { std.sys.IoError { .. } => { assert false; return } }
+        let .Some(lines_a) = la.take(buf.view_of()[..n]) else { assert false; return }
+        buf.clear()
+        let m = std.sys.Net.recv_upto(cb, mut buf, 4096) catch { std.sys.IoError { .. } => { assert false; return } }
+        let .Some(lines_b) = lb.take(buf.view_of()[..m]) else { assert false; return }
+        assert lines_a.len() == 1 && lines_b.len() == 1
+        let .Some(cmd_a) = session.Line.parse(lines_a[0]) else { assert false; return }
+        let .Some(cmd_b) = session.Line.parse(lines_b[0]) else { assert false; return }
+        let .Some(c1) = cmd_a.command.clone() else { assert false; return }
+        let .Some(c2) = cmd_b.command.clone() else { assert false; return }
+        let r1 = owner.apply(c1, 1.1)
+        let r2 = owner.apply(c2, 1.2)
+        assert r1.ok && r2.ok && owner.snap.transport == .Paused
+        send_line(ca, session.Line.of_result(r1)) catch { std.sys.IoError { .. } => { assert false; return } }
+        send_line(cb, session.Line.of_result(r2)) catch { std.sys.IoError { .. } => { assert false; return } }
+    }
+}

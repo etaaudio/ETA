@@ -8,6 +8,8 @@ Package {
         Dep { name: "app", caps: [.Fs, .Process] }
         Dep { name: "library", caps: [.Fs] }
         Dep { name: "player", caps: [.Fs, .Process] }
+        Dep { name: "session" }
+        Dep { name: "session.net", caps: [.Net], allow_ffi: true }
         Dep { name: "time", source: .Blood, caps: [.Fs] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
@@ -17,5 +19,5 @@ Package {
         Dep { name: "etad.xpc", allow_ffi: true }
         Dep { name: "etad.mac", caps: [.Fs, .Stdio, .Random, .Env, .Scheduler, .Clock, .Net, .Process], allow_ffi: true }
     ]
-    ffi: Ffi { symbols: ["eta_remote_*", "xpc_*", "_xpc_*", "mbr_*", "dlsym", "etad_xpc_said", "calloc", "memcpy", "free", "pipe", "fcntl", "write", "close", "poll", "chown", "chmod", "etad_dnssd_*", "etad_at_*"] }
+    ffi: Ffi {}
 }
