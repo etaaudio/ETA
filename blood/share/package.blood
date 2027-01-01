@@ -1,0 +1,12 @@
+/// Played-music files shared on the home network: merge, the Mix file, and the holder that clients talk to.
+Package {
+    name: "share"
+    version: "2.8.1"
+    caps: [.Fs, .Net, .Process, .Random]
+    test_caps: [.Env, .Clock]
+    deps: [
+        Dep { name: "player", caps: [.Fs, .Process] }
+        Dep { name: "eta.disk", caps: [.Fs, .Random] }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+    ]
+}

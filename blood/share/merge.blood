@@ -1,0 +1,207 @@
+/// Merge of two listening logs and two Mix lists. Pure: no files and no network.
+namespace share
+
+/// Plays closer than this, same song and same device, are one play.
+pub const SKEW: f64 = 2.0
+
+priv fn song_key(path: str, title: str, artist: str, album: str) -> str { player.log.key(path, title, artist, album) }
+
+priv fn device_of(a: str, b: str) -> bool {
+    // a line without a device still meets another such line, and a tagged line of the same song
+    a.is_empty() || b.is_empty() || a == b
+}
+
+/// Same play: same song, same device (or an older line without one), start times closer than 2 seconds.
+pub fn same_play(a: player.log.Play, b: player.log.Play) -> bool {
+    player.text.exact(a.key) == player.text.exact(b.key) && device_of(a.device, b.device) && std.f64.abs(a.start - b.start) < SKEW
+}
+
+pub fn same_choice(a: player.log.Choice, b: player.log.Choice) -> bool {
+    a.path == b.path && a.time == b.time && a.mood == b.mood && a.end == b.end
+}
+
+priv fn keep_play(a: player.log.Play, b: player.log.Play) -> player.log.Play {
+    let x = if b.seconds > a.seconds { b.clone() } else { a.clone() }
+    if x.device.is_empty() { x.device = if a.device.is_empty() { b.device.clone() } else { a.device.clone() } }
+    x
+}
+
+/// Union of plays and choices. A play keeps the greater seconds. A bad line never entered these lists.
+pub fn logs(a: player.log.Log, b: player.log.Log) -> player.log.Log {
+    let plays: Vec<player.log.Play> = []
+    for p in a.plays { plays.push(p.clone()) }
+    for p in b.plays {
+        let found = false
+        for i in 0..plays.len() {
+            if same_play(plays[i], p) {
+                plays[i] = keep_play(plays[i], p)
+                found = true
+                break
+            }
+        }
+        if !found { plays.push(p.clone()) }
+    }
+    plays.sort_by({ x, y =>
+        if x.start < y.start { .Less } else if x.start > y.start { .Greater } else { std.text.cmp(x.device, y.device).then(std.text.cmp(x.key, y.key)) }
+    })
+    let choices: Vec<player.log.Choice> = []
+    for c in a.choices { choices.push(c.clone()) }
+    for c in b.choices {
+        if !choices.any({ o => same_choice(o, c) }) { choices.push(c.clone()) }
+    }
+    choices.sort_by({ x, y => if x.time < y.time { .Less } else if x.time > y.time { .Greater } else { .Equal } })
+    let l = player.log.parse([], false, "", a.device.clone())
+    l.plays = plays
+    l.choices = choices
+    l.recount()
+    l
+}
+
+/// After a home-wide clear: drop every play and choice from before that generation's time.
+pub fn after_clear(l: player.log.Log, at: f64) -> player.log.Log {
+    if at <= 0.0 { return l.clone() }
+    let out = l.clone()
+    out.plays = [p.clone() for p in l.plays if p.start >= at]
+    out.choices = [c.clone() for c in l.choices if c.time >= at]
+    out.recount()
+    out
+}
+
+/// Last 100 choices in time order: what Taste and the add-on use.
+pub fn learnt(l: player.log.Log) -> Vec<player.Outcome> { l.learnt() }
+
+/// Rewrite a foreign path when this library has the same song.
+pub fn local_path(path: str, title: str, artist: str, album: str, library: [player.Song]) -> str {
+    if library.any({ s => s.path == path }) { return path.clone() }
+    if !artist.is_empty() || !album.is_empty() {
+        let want = player.text.exact(song_key(path, title, artist, album))
+        let hit: Vec<str> = []
+        for s in library {
+            if player.text.exact(song_key(s.path, s.title, s.artist, s.album)) == want { hit.push(s.path.clone()) }
+        }
+        if hit.len() == 1 { return hit[0].clone() }
+        return path.clone()
+    }
+    let name = path[(if std.bytes.rfind_byte(path, '/') is .Some(i) { i + 1 } else { 0 })..]
+    let hit: Vec<str> = []
+    for s in library {
+        if s.artist.is_empty() && s.album.is_empty() {
+            let n = s.path[(if std.bytes.rfind_byte(s.path, '/') is .Some(i) { i + 1 } else { 0 })..]
+            if n == name { hit.push(s.path.clone()) }
+        }
+    }
+    if hit.len() == 1 { hit[0].clone() } else { path.clone() }
+}
+
+pub fn rewrite_log(mut l: player.log.Log, library: [player.Song]) {
+    for c in mut l.choices { c.path = local_path(c.path, c.title, c.artist, c.album, library) }
+}
+
+pub fn rewrite_list(mut list: player.List, library: [player.Song]) {
+    for r in mut list.rows {
+        let t = r.track.clone()
+        r.track.path = local_path(t.path, t.title, t.artist, t.album, library)
+    }
+}
+
+/// A Mix list as the files keep it, with the revision it was saved at.
+pub struct Mix {
+    pub list: player.List
+    pub rev: u64
+    /// This side still has a song playing.
+    pub playing: bool
+}
+
+priv fn row_key(r: player.Row) -> str { song_key(r.track.path, r.track.title, r.track.artist, r.track.album) }
+
+priv fn start_of(log: player.log.Log, r: player.Row) -> f64 {
+    let k = player.text.exact(row_key(r))
+    let t = 0.0
+    for p in log.plays { if player.text.exact(p.key) == k { t = p.start } }
+    t
+}
+
+priv fn prefix(list: player.List) -> Vec<player.Row> {
+    let .Some(at) = list.at() else { return [r.clone() for r in list.rows] }
+    [r.clone() for r in list.rows[..=at]]
+}
+
+priv fn ahead_own(list: player.List) -> Vec<player.Row> {
+    let from = list.next()
+    [r.clone() for r in list.rows[from..] if r.mood().is_none()]
+}
+
+priv fn ahead_mix(list: player.List) -> Vec<player.Row> {
+    let from = list.next()
+    [r.clone() for r in list.rows[from..] if r.mood().is_some()]
+}
+
+priv fn trim_played(move rows: Vec<player.Row>, now: Option<u64>) -> Vec<player.Row> {
+    let .Some(id) = now else { return rows }
+    let .Some(i) = rows.find_index({ r => r.track.id == id }) else { return rows }
+    if i > player.MOST { rows[i - player.MOST..].to_vec() } else { rows }
+}
+
+priv fn load_rows(rows: Vec<player.Row>, dice: i64, now_path: Option<str>, unfinished: bool) -> player.List {
+    let tmp = player.List.new(dice)
+    let kept: Vec<player.Kept> = []
+    let at: Option<i64> = .None
+    for r in rows {
+        let now = now_path is .Some(p) && r.track.path == p && at.is_none()
+        if now { at = .Some(kept.len().to_i64()) }
+        let t = r.track.clone()
+        kept.push(player.Kept {
+            path: t.path, title: t.title, artist: t.artist, album: t.album, format: t.format, seconds: t.seconds
+            mood: r.mood().map({ move m => m.word() })
+            whole: if r.from == .Album { .Some(true) } else { .None }
+            why: if r.why.is_empty() { .None } else { .Some(r.why.map({ w => w.word() })) }
+        })
+    }
+    let text = std.json.encode(player.Saved { rows: kept, dice: .Some(dice), renews: if unfinished { .Some(true) } else { .None }, at })
+    let list = player.List.load(text, dice) ?? tmp
+    list
+}
+
+/// Both lists changed from `seen`. `live` is the list that is still playing.
+priv fn reconcile(live: Mix, other: Mix, log: player.log.Log) -> Mix {
+    let played_rows = prefix(live.list)
+    let have: Set<str> = Set.new()
+    for r in played_rows { let _ = have.insert(player.text.exact(row_key(r))) }
+    let extra: Vec<(f64, player.Row)> = []
+    for r in prefix(other.list) {
+        let k = player.text.exact(row_key(r))
+        if have.insert(k) { extra.push((start_of(log, r), r.clone())) }
+    }
+    extra.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    for x in extra { played_rows.push(x.1.clone()) }
+    let now_id = live.list.now
+    let played = trim_played(move played_rows, now_id)
+    let kept: Set<str> = Set.new()
+    for r in played { let _ = kept.insert(player.text.exact(row_key(r))) }
+    let rows = [r.clone() for r in played]
+    for r in ahead_own(live.list) {
+        if kept.insert(player.text.exact(row_key(r))) { rows.push(r.clone()) }
+    }
+    for r in ahead_own(other.list) {
+        if kept.insert(player.text.exact(row_key(r))) { rows.push(r.clone()) }
+    }
+    for r in ahead_mix(live.list) { rows.push(r.clone()) }
+    let now_path: Option<str> = if live.list.at() is .Some(i) { .Some(live.list.rows[i].track.path.clone()) } else { .None }
+    let list = load_rows(rows, live.list.dice, now_path, live.list.unfinished)
+    Mix { list, rev: std.num.max(live.rev, other.rev) + 1, playing: live.playing }
+}
+
+/// Merge two Mix lists. `seen` is the last revision the client had from the holder.
+pub fn lists(a: Mix, b: Mix, seen: u64, log: player.log.Log) -> Mix {
+    if a.rev == seen && b.rev == seen { return if b.rev >= a.rev { b.clone() } else { a.clone() } }
+    if a.rev == seen { return Mix { list: b.list.clone(), rev: b.rev, playing: a.playing || b.playing } }
+    if b.rev == seen { return Mix { list: a.list.clone(), rev: a.rev, playing: a.playing || b.playing } }
+    if !a.playing && !b.playing {
+        let newer = if a.rev > b.rev { a.clone() } else if b.rev > a.rev { b.clone() } else { a.clone() }
+        let older = if newer.rev == a.rev && newer.list.save() == a.list.save() { b.clone() } else { a.clone() }
+        return reconcile(Mix { list: newer.list.clone(), rev: newer.rev, playing: false }, older, log)
+    }
+    let live = if a.playing { a.clone() } else { b.clone() }
+    let other = if a.playing { b.clone() } else { a.clone() }
+    reconcile(live, other, log)
+}

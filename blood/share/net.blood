@@ -1,0 +1,74 @@
+/// LAN TCP for the holder and the client. One JSON line in, one JSON line out.
+namespace share
+
+priv fn read_line(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.new()
+    while buf.len() < 1 << 20 && std.bytes.find_byte(buf, 0, buf.len(), '\n') == buf.len() {
+        let n = (try std.sys.Net.recv_upto(fd, mut buf, 4096)).ok() ?? 0
+        if n == 0 { break }
+    }
+    let end = std.bytes.find_byte(buf, 0, buf.len(), '\n')
+    std.text.from_utf8_lossy(buf.view_of()[..end])
+}
+
+priv fn write_line(fd: std.os.Fd, line: str) needs { std.sys.Net } {
+    let _ = try std.sys.Net.send(fd, "$line\n")
+}
+
+pub fn listen(port: u16) -> Option<std.os.Fd> needs { std.sys.Net } {
+    (try std.sys.Net.listen(std.sys.SocketAddr.unspecified(port), std.sys.ListenOptions {})).ok()
+}
+
+pub fn serve_one(mut h: Holder, listener: std.os.Fd) needs { std.sys.Net, std.sys.Fs } {
+    let .Ok(c) = try std.sys.Net.accept(listener) else { return }
+    defer { std.sys.Net.close_quiet(move c) }
+    let line = read_line(c)
+    let .Ok(ask) = try std.json.decode<Ask>(line) else {
+        write_line(c, std.json.encode(h.pair()))
+        return
+    }
+    write_line(c, std.json.encode(h.answer(ask)))
+}
+
+pub fn ask(host: str, port: u16, body: Ask) -> Option<Answer> needs { std.sys.Net } {
+    let .Ok(addr) = try std.sys.SocketAddr.parse_ip(host, port) else { return .None }
+    let .Ok(fd) = try std.sys.Net.connect(addr, .None) else { return .None }
+    defer { std.sys.Net.close_quiet(move fd) }
+    write_line(fd, std.json.encode(body))
+    let _ = try std.sys.Net.shutdown_write(fd)
+    let line = read_line(fd)
+    (try std.json.decode<Answer>(line)).ok()
+}
+
+pub fn announce(id: str, port: u16, server: bool) needs { std.sys.Net } {
+    let .Ok(fd) = try std.sys.Net.socket(.V4, .Datagram) else { return }
+    defer { std.sys.Net.close_quiet(move fd) }
+    let _ = try std.sys.Net.set_broadcast(fd, true)
+    let msg = std.json.encode(Seen { id: id.clone(), host: "", port, server })
+    let _ = try std.sys.Net.send_to(fd, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255, 255, 255, 255]), ANNOUNCE), msg)
+}
+
+@derive(std.Json)
+priv struct SeenWire {
+    pub id: str
+    pub host: str = ""
+    pub port: u16
+    pub server: bool = false
+}
+
+pub fn hear(fd: std.os.Fd) -> Option<(Seen, str)> needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.new()
+    let .Ok(info) = try std.sys.Net.recv_from(fd, mut buf, 2048) else { return .None }
+    let .Ok(w) = try std.json.decode_bytes<SeenWire>(buf) else { return .None }
+    let host = match info.addr.ip() { .V4(ip) => ip.text(), .V6(_) => "" }
+    .Some((Seen { id: w.id, host: host.clone(), port: w.port, server: w.server }, host))
+}
+
+pub fn announce_socket() -> Option<std.os.Fd> needs { std.sys.Net } {
+    let .Ok(fd) = try std.sys.Net.socket(.V4, .Datagram) else { return .None }
+    if (try std.sys.Net.bind(fd, std.sys.SocketAddr.unspecified(ANNOUNCE))).is_err() {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    .Some(move fd)
+}

@@ -1,4 +1,4 @@
-/// The cards of Mix: the listener's own numbers ([[player.insights]]), from the listening log on this Mac.
+/// The cards of Mix: the listener's own numbers ([[player.insights]]), from the shared listening log.
 namespace app
 
 /// Told apart with any kind of colour blindness (Okabe and Ito's), and on both grounds. The names and numbers say the same.

@@ -1,0 +1,175 @@
+namespace share
+
+priv fn play(key: str, start: f64, seconds: f64, device: str = "") -> player.log.Play {
+    player.log.Play { key: key.clone(), title: key.clone(), artist: "A", album: "B", start, seconds, device: device.clone() }
+}
+priv fn choice(path: str, time: f64, skip: bool) -> player.log.Choice {
+    player.log.Choice { path: path.clone(), title: "t", artist: "A", album: "B", mood: .Calm, time, end: if skip { .Skip(3.0) } else { .Listen } }
+}
+priv fn log_of(move plays: Vec<player.log.Play>, move choices: Vec<player.log.Choice> = []) -> player.log.Log {
+    let l = player.log.parse([], false, "", "")
+    l.plays = plays
+    l.choices = choices
+    l.recount()
+    l
+}
+priv fn row(path: str, mix: bool) -> player.Row {
+    player.Row { track: player.Track { path: path.clone(), title: path.clone(), artist: "A", album: "B" }, from: if mix { .Mix(.Calm) } else { .Picked } }
+}
+priv fn list_of(paths: [str], now: u64, dice: i64, mix_from: u64) -> player.List {
+    let l = player.List.new(dice)
+    let rows = [row(paths[i], i >= mix_from) for i in 0..paths.len()]
+    // ids through load
+    let kept = [player.Kept { path: r.track.path.clone(), title: r.track.title.clone(), artist: r.track.artist.clone(), album: r.track.album.clone(), format: "", seconds: 0.0, mood: r.mood().map({ move m => m.word() }), whole: .None, why: .None } for r in rows]
+    let at: Option<i64> = if paths.len() > 0 { .Some(now.to_i64()) } else { .None }
+    player.List.load(std.json.encode(player.Saved { rows: kept, dice: .Some(dice), renews: .None, at }), dice) ?? l
+}
+priv fn song(path: str, title: str, artist: str, album: str, genre: str = "Jazz", bpm: f64 = 100.0) -> player.Song {
+    player.Song { path: path.clone(), title: title.clone(), artist: artist.clone(), album: album.clone(), genre: genre.clone(), bpm: .Some(bpm) }
+}
+
+test "two logs: union, greater seconds, two devices stay two plays" {
+    let a = log_of([play("k", 100.0, 40.0, "aa"), play("m", 200.0, 30.0, "aa")], [choice("/a", 110.0, true)])
+    let b = log_of([play("k", 100.0, 70.0, "aa"), play("k", 100.0, 35.0, "bb")], [choice("/b", 210.0, false)])
+    let m = logs(a, b)
+    assert m.plays.len() == 3
+    assert m.plays.any({ p => p.key == "k" && p.device == "aa" && p.seconds == 70.0 })
+    assert m.plays.any({ p => p.key == "k" && p.device == "bb" && p.seconds == 35.0 })
+    assert m.choices.len() == 2
+}
+
+test "clock skew under 2 seconds on the same device is one play" {
+    let a = log_of([play("k", 100.0, 40.0, "aa")])
+    let b = log_of([play("k", 101.5, 55.0, "aa")])
+    let m = logs(a, b)
+    assert m.plays.len() == 1 && m.plays[0].seconds == 55.0
+}
+
+test "two Mix lists: the playing side keeps its Mix songs and die" {
+    let live = Mix { list: list_of(["/p", "/n", "/m1"], 1, 11, 2), rev: 2, playing: true }
+    let other = Mix { list: list_of(["/p", "/q", "/m2"], 0, 22, 2), rev: 3, playing: false }
+    let log = log_of([play(player.log.key("/p", "/p", "A", "B"), 10.0, 40.0), play(player.log.key("/q", "/q", "A", "B"), 20.0, 40.0)])
+    let m = lists(live, other, 1, log)
+    assert m.list.dice == 11
+    assert m.list.rows.any({ r => r.track.path == "/m1" })
+    assert !m.list.rows.any({ r => r.track.path == "/m2" })
+    assert m.list.rows.any({ r => r.track.path == "/q" })
+}
+
+test "clear generation drops older lines and keeps later ones" {
+    let l = log_of([play("old", 10.0, 40.0), play("new", 50.0, 40.0)], [choice("/old", 11.0, true), choice("/new", 51.0, false)])
+    let c = after_clear(l, 40.0)
+    assert c.plays.len() == 1 && c.plays[0].key == "new"
+    assert c.choices.len() == 1 && c.choices[0].path == "/new"
+}
+
+test "outage: local appends merge when the holder returns" {
+    let holder = log_of([play("h", 10.0, 40.0, "s")])
+    let local = log_of([play("h", 10.0, 40.0, "s")])
+    let extra = log_of([play("e", 80.0, 33.0, "c")], [choice("/e", 81.0, true)])
+    let m = outage_merge(local, holder, extra, 0.0)
+    assert m.plays.len() == 2 && m.choices.len() == 1
+    assert m.learnt().len() == 1
+}
+
+test "merged log: Taste, insights, last 100, and a duplicate line" {
+    provide { std.sys.MemFs } {
+        let a = log_of([], [])
+        let b = log_of([], [])
+        for i in 0u64..12 {
+            a.choices.push(choice("/j", 100.0 + i.to_f64(), i < 6))
+            b.choices.push(choice("/j", 100.0 + i.to_f64(), i < 6))
+        }
+        a.plays.push(play(player.log.key("/j", "j", "A", "B"), 50.0, 40.0, "aa"))
+        b.plays.push(play(player.log.key("/j", "j", "A", "B"), 50.0, 40.0, "aa"))
+        a.recount()
+        b.recount()
+        let one = log_of(a.plays.clone(), a.choices.clone())
+        let merged = logs(a, b)
+        let dup = logs(merged, merged)
+        let songs = Map.new<str, player.Song>()
+        songs.insert("/j", song("/j", "j", "A", "B"))
+        let t1 = player.Taste.new(one.learnt(), songs)
+        let t2 = player.Taste.new(dup.learnt(), songs)
+        let s = song("/j", "j", "A", "B")
+        assert t1.weight(s) == t2.weight(s)
+        assert one.played(player.Track { path: "/j", title: "j", artist: "A", album: "B" }) == dup.played(player.Track { path: "/j", title: "j", artist: "A", album: "B" })
+        let lib = [s.clone()]
+        let i1 = player.insights.of(one, lib, 200.0, time.TimeZone.utc(), 1)
+        let i2 = player.insights.of(dup, lib, 200.0, time.TimeZone.utc(), 1)
+        assert i1.ended == i2.ended && i1.heard == i2.heard && i1.gauge() == i2.gauge()
+        assert dup.learnt().len() == 12
+        // a line the reader skips stays skipped
+        assert !player.log.readable(std.bytes.of_str("{\"key\":\"cut"))
+        assert !player.log.readable(std.bytes.of_str(r#"{"key":"k","title":"t","artist":"A","album":"B","start":"2026-12-01T20:15:30.5Z","seconds":61}"#))
+    }
+}
+
+test "path rewrite: unique library match, else the foreign path stays" {
+    let lib = [song("/mac/j.flac", "j", "A", "B"), song("/mac/x.flac", "x", "A", "B")]
+    assert local_path("/win/j.flac", "j", "A", "B", lib) == "/mac/j.flac"
+    assert local_path("/win/z.flac", "z", "A", "B", lib) == "/win/z.flac"
+    let bare = [song("/mac/01.flac", "01", "", ""), song("/mac/other/02.flac", "02", "", "")]
+    assert local_path("/win/01.flac", "01", "", "", bare) == "/mac/01.flac"
+}
+
+test "import mix.txt and etaList, then mix.json is the copy" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home")?
+        let txt = "ETA list 1\nD\t9\t0\nN\t2\tcalm\t1\t/m/a.flac\tA\tArt\tAlb\t0\t10\tFLAC\t44100\t16\t2\nR\t0\tshuffle\t0\t/m/b.flac\tB\tArt\tAlb\t0\t11\tFLAC\t44100\t16\t2\nend\n"
+        let (from_txt, _) = import_mix("/home", 3, .None, .Some(txt))
+        assert from_txt.dice == 9 && from_txt.rows.len() == 2 && from_txt.at() == .Some(0)
+        assert (try std.sys.Fs.exists("/home/mix.json"))?
+        let json = r#"{"rows":[{"path":"/m/c.flac","title":"C","artist":"","album":"","format":"","seconds":1}],"dice":4}"#
+        std.sys.Fs.make_dir_all("/mac")?
+        let (from_json, rev) = import_mix("/mac", 1, .Some(json), .None)
+        assert from_json.rows.len() == 1 && from_json.dice == 4 && rev == 1
+        write_mix("/mac", from_json, 2)?
+        let (again, r2) = read_mix("/mac", 1)
+        assert again.rows[0].track.path == "/m/c.flac" && r2 == 2
+    }
+}
+
+test "mix.json is written for this user only" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("eta") { dir =>
+            let list = player.List.new(1)
+            write_mix(dir, list, 1)?
+            assert std.sys.Fs.lstat("$dir/mix.json")?.mode & 0o777 == 0o600
+        }?
+    }
+}
+
+test "holder: retry of a line does not add a second play; stale list is refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h")?
+        let h = Holder.open("/h", "dev", true, 1)
+        let line = player.log.play_line(play("k", 10.0, 40.0, "dev"))
+        assert h.take_lines([line.clone()]) && h.take_lines([line.clone()])
+        assert h.log.plays.len() == 1
+        let saved = list_of(["/a"], 0, 1, 1).save()
+        assert h.take_list(saved.clone(), h.rev, false)
+        let rev = h.rev
+        assert !h.take_list(list_of(["/b"], 0, 1, 1).save(), 0, false)
+        assert h.rev >= rev
+        h.clear_log(100.0)
+        assert h.log.plays.is_empty() && h.clear == 1
+        let old = player.log.play_line(play("k", 10.0, 40.0, "dev"))
+        let _ = h.take_lines([old])
+        assert h.log.plays.is_empty()
+    }
+}
+
+test "holder pick prefers a server; another subnet is absent" {
+    let a = Seen { id: "p", host: "10.0.0.2", port: PORT, server: false }
+    let b = Seen { id: "s", host: "10.0.0.3", port: PORT, server: true }
+    assert pick([a, b]) is .Some(s) && s.server
+    assert pick([]).is_none()
+    assert on_lan("10.0.0.8", ["10.0.0.2"]) && !on_lan("10.0.1.8", ["10.0.0.2"]) && on_lan("127.0.0.1", [])
+}
+
+test "older lines without a device still read" {
+    let line = r#"{"key":"k","title":"t","artist":"A","album":"B","start":"2026-12-01T20:15:30Z","seconds":61}"#
+    let l = player.log.parse(std.bytes.of_str(line), false, "", "dev")
+    assert l.plays.len() == 1 && l.plays[0].device.is_empty() && l.plays[0].seconds == 61.0
+}

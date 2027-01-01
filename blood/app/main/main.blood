@@ -18,6 +18,10 @@ priv struct Program {
     asked_paused: bool
     /// The home session: owner if this process holds it, else a thin client.
     pub live_session: Option<session.net.Live>
+    client: Option<share.Client>
+    holder: Option<share.Holder>
+    listen_fd: i32
+    hear_fd: i32
 }
 
 pub const W: f32 = 1240.0
@@ -65,7 +69,7 @@ pub fn Program.with_shelf(words: [str], at: f64, move shelf: app.Shelf) -> Progr
     w.art = !has(words, "noart")
     w.w = W
     w.h = if has(words, "small") { 560.0 } else { H }
-    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0, asked_at: .None, asked_paused: true, live_session: .None }
+    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0, asked_at: .None, asked_paused: true, live_session: .None, client: .None, holder: .None, listen_fd: -1, hear_fd: -1 }
 }
 
 pub fn stamp(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(t).to_i64() * 1_000_000_000 }) }
@@ -94,10 +98,11 @@ pub fn Program.count(mut p: Program) {
 
 priv const LOG: str = "/tmp/eta-listening.jsonl"
 
-pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Random, etad.xpc.Xpc, remote.Wire, std.sys.Net, std.sys.Unix, etad.mac.Sock } {
+pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Random, etad.xpc.Xpc, remote.Wire, std.sys.Net, std.sys.Unix, etad.mac.Sock, std.os.Libc } {
     app.on(mut p.w, move m, mut cmds)
     p.deck.serve(mut p.w)
     if p.live { follow_play(mut p) }
+    if p.live { share_tick(mut p) }
     if p.live { remote_follow(p.w.remote) }
     for d in move std.mem.replace(mut p.deck.asked, move []) {
         match d {
@@ -107,13 +112,30 @@ pub fn Program.on(mut p: Program, move m: app.Msg, mut cmds: ui.Cmds<app.Msg>) n
                     l.pause(on)
                     p.w.log = .Some(l)
                 }
+                let client = std.mem.take(mut p.client)
+                if move client is .Some(c) {
+                    c.log.pause(on)
+                    p.client = .Some(c)
+                }
                 p.count()
             }
             .ClearLog => {
-                let log = std.mem.take(mut p.w.log)
-                if move log is .Some(l) {
-                    if !l.clear() { p.w.player.message = .Some("The listening log couldn't be deleted.") }
-                    p.w.log = .Some(l)
+                let client = std.mem.take(mut p.client)
+                if move client is .Some(c) {
+                    c.clear_home(p.w.now)
+                    p.w.log = .Some(c.log.clone())
+                    p.client = .Some(c)
+                } else {
+                    let log = std.mem.take(mut p.w.log)
+                    if move log is .Some(l) {
+                        if !l.clear() { p.w.player.message = .Some("The listening log couldn't be deleted.") }
+                        p.w.log = .Some(l)
+                    }
+                }
+                let holder = std.mem.take(mut p.holder)
+                if move holder is .Some(h) {
+                    h.clear_log(p.w.now)
+                    p.holder = .Some(h)
                 }
                 p.count()
             }
@@ -230,7 +252,7 @@ pub fn Program.prepare(mut p: Program, mut sh: ui.Window, most: u64) -> bool nee
 }
 
 /// What the picture is to show, one step after the other.
-pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Random, etad.xpc.Xpc, remote.Wire, std.sys.Net, std.sys.Unix, etad.mac.Sock } {
+pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Random, etad.xpc.Xpc, remote.Wire, std.sys.Net, std.sys.Unix, etad.mac.Sock, std.os.Libc } {
     if has(words, "log") {
         let _ = try std.sys.Fs.write(LOG, std.bytes.of_str(made_up_log(p.w.shelf, p.w.now)))
         p.w.log = .Some(player.log.open(LOG, has(words, "nolog")))
@@ -273,7 +295,7 @@ pub fn Program.stage(mut p: Program, words: [str]) needs { std.sys.Fs, std.sys.E
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.os.Libc } {
     let args = std.os.args()
     let shot = args.len() >= 2 && args[0] == "--shot"
     let words = if shot && args.len() > 2 { args[2].split(",") } else { [] }
@@ -306,6 +328,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Rand
         }
         p.live = true
         p.open_session()
+        start_share(mut p)
         while r.next(mut p, shell, paint, { mut p, move m, mut c =>
             let t = std.sys.Clock.now()
             let m = if m is .Tick(_) { app.Msg.Tick(now()) } else if m is .Browse(.Frame(_)) { app.Msg.Browse(.Frame(if p.frame == 0 { 0.008 } else { (t - p.frame).to_f64() / 1.0e9 })) } else { move m }
@@ -319,6 +342,99 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Rand
         }
         if r.open_error_count() > 0 { 2 } else { 0 }
     }
+}
+
+priv fn folder() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let local = std.sys.Env.var("LOCALAPPDATA") ?? home.clone()
+    let os = if std.os.target() is .MacOs { "macos" } else if std.os.target() is .Windows { "windows" } else { "linux" }
+    share.folder_for(home, os, local)
+}
+
+priv fn start_share(mut p: Program) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Net, std.os.Libc } {
+    let dir = folder()
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let id = eta.disk.device_id(std.path.join(dir, share.DEVICE)) catch { std.os.Errno { .. } => .{ id: [0; 16], unsaved: .None } }
+    let device = std.enc.hex_str(id.id)
+    let kept = read_settings()
+    let c = share.Client.open(dir, device, 1, kept.lookup("etaList"))
+    p.w.player.list = c.list.clone()
+    p.w.log = .Some(c.log.clone())
+    // the session owner holds the two files when no server is on the network
+    let owns = p.live_session is .Some(s) && s.owner.is_some()
+    if owns || p.live_session.is_none() {
+        p.holder = .Some(share.Holder.open(dir, device, false, 1))
+        if share.listen(share.PORT) is .Some(fd) {
+            let _ = try std.sys.Net.set_nonblocking(fd, true)
+            p.listen_fd = std.os.into_raw(move fd)
+        }
+        c.holder = .Some(share.Seen { id: device.clone(), host: "127.0.0.1", port: share.PORT, server: false })
+    } else {
+        c.holder = .Some(share.Seen { id: "", host: "127.0.0.1", port: share.PORT, server: false })
+    }
+    p.client = .Some(c)
+    if share.announce_socket() is .Some(fd) {
+        let _ = try std.sys.Net.set_nonblocking(fd, true)
+        p.hear_fd = std.os.into_raw(move fd)
+    }
+    p.count()
+}
+
+priv fn save_mix(mut p: Program) needs { std.sys.Fs } {
+    let client = std.mem.take(mut p.client)
+    if move client is .Some(c) {
+        c.list = p.w.player.list.clone()
+        let _ = try share.write_mix(c.folder, c.list, c.rev)
+        p.client = .Some(c)
+    }
+}
+
+priv fn share_tick(mut p: Program) needs { std.sys.Fs, std.sys.Net, std.os.Libc } {
+    let log = std.mem.take(mut p.w.log)
+    if move log is .Some(l) {
+        l.follow(p.w.player, p.w.now, p.w.zone)
+        p.w.log = .Some(l)
+    }
+    save_mix(mut p)
+    let seen: Vec<share.Seen> = []
+    if p.hear_fd >= 0 {
+        let fd = std.os.from_raw(p.hear_fd)
+        if share.hear(fd) is .Some(pair) {
+            if share.on_lan(pair.0.host, share.local_hosts()) { seen.push(pair.0) }
+        }
+        p.hear_fd = std.os.into_raw(move fd)
+        if p.holder.is_some() {
+            let id = if p.client is .Some(c) { c.device.clone() } else { "" }
+            share.announce(id, share.PORT, false)
+        }
+    }
+    if p.listen_fd >= 0 {
+        let holder = std.mem.take(mut p.holder)
+        if move holder is .Some(h) {
+            let fd = std.os.from_raw(p.listen_fd)
+            share.serve_one(mut h, fd)
+            p.holder = .Some(h)
+            p.listen_fd = std.os.into_raw(move fd)
+        }
+    }
+    let client = std.mem.take(mut p.client)
+    if move client is .Some(c) {
+        c.playing = p.w.player.plays()
+        c.library = p.w.shelf.songs()
+        c.list = p.w.player.list.clone()
+        if share.pick(seen) is .Some(h) { c.holder = .Some(h) }
+        else if c.holder.is_none() {
+            // session owner, or this player alone, holds the files
+            c.holder = .Some(share.Seen { id: c.device.clone(), host: "127.0.0.1", port: share.PORT, server: false })
+        }
+        if c.holder.is_some() { let _ = c.push() } else { c.away() }
+        p.w.outage = c.outage
+        // rows on screen are replaced only by the merged list, never cleared first
+        if !c.outage { p.w.player.list = c.list.clone() }
+        p.w.log = .Some(c.log.clone())
+        p.client = .Some(c)
+    }
+    p.count()
 }
 
 priv fn follow_play(mut p: Program) needs { std.sys.Fs, etad.xpc.Xpc, std.sys.Net, std.sys.Unix } {

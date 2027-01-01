@@ -1,0 +1,115 @@
+/// The two played-music files, import of 2.8.1's Mix list, and the folder they share.
+namespace share
+
+pub const LOG: str = "listening.jsonl"
+pub const MIX: str = "mix.json"
+pub const STATE: str = "share.json"
+pub const DEVICE: str = "device_id"
+
+@derive(std.Json)
+pub struct State {
+    pub rev: u64 = 0
+    pub seen: u64 = 0
+    pub clear: u64 = 0
+    pub at: f64 = 0.0
+    pub acked: u64 = 0
+}
+
+@derive(std.Json)
+priv struct MixHead {
+    @std.Json(omit_empty: true) pub rev: Option<u64>
+}
+
+pub fn log_path(folder: str) -> str { std.path.join(folder, LOG) }
+pub fn mix_path(folder: str) -> str { std.path.join(folder, MIX) }
+pub fn state_path(folder: str) -> str { std.path.join(folder, STATE) }
+
+pub fn read_state(folder: str) -> State needs { std.sys.Fs } {
+    let text = std.sys.Fs.read(state_path(folder)) ?? []
+    (try std.json.decode_bytes<State>(text)).ok() ?? State {}
+}
+
+pub fn write_state(folder: str, s: State) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let _ = try eta.disk.save(state_path(folder), std.json.encode(s))
+}
+
+/// mix.json: the same JSON as `List.save`, with `rev`. Mode 0600.
+pub fn write_mix(folder: str, list: player.List, rev: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    let saved = list.save()
+    // List.save writes `{...}`; put rev first so a reader of 2.8.1's shape still loads the rows.
+    let body = if saved.starts_with("{") { "{\"rev\":$rev,${saved[1..]}" } else { saved.clone() }
+    eta.disk.save(mix_path(folder), body)?
+}
+
+pub fn read_mix(folder: str, dice: i64) -> (player.List, u64) needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(mix_path(folder)) ?? []
+    if bytes.is_empty() { return (player.List.new(dice), 0) }
+    let rev = if (try std.json.decode_bytes<MixHead>(bytes)) is .Ok(h) { h.rev ?? 0 } else { 0 }
+    (player.List.load(bytes, dice) ?? player.List.new(dice), rev)
+}
+
+pub fn write_log(folder: str, l: player.log.Log) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    eta.disk.save(log_path(folder), l.text())?
+}
+
+/// Windows `mix.txt`: first line `ETA list 1`, then tab-separated rows.
+pub fn from_mix_txt(text: str, dice: i64) -> Option<player.List> {
+    let lines = text.lines()
+    if lines.is_empty() || !lines[0].starts_with("ETA list 1") { return .None }
+    let list = player.List.new(dice)
+    let rows: Vec<player.Row> = []
+    let now: Option<u64> = .None
+    let whole = false
+    for line in lines[1..] {
+        if line == "end" { whole = true; break }
+        let v = line.split("\t")
+        if v.len() == 3 && v[0] == "D" {
+            list.dice = (try std.num.parse_i64(v[1])).ok() ?? dice
+            list.unfinished = v[2] != "0"
+        } else if v.len() == 14 && (v[0] == "R" || v[0] == "N") {
+            let from_n = (try std.num.parse_i64(v[1])).ok() ?? 0
+            let mood = player.Mood.parse(v[2]) ?? .Shuffle
+            let why_n = (try std.num.parse_u64(v[3])).ok() ?? 0
+            let why: Vec<player.Why> = []
+            if why_n & 1 != 0 { why.push(.Genre) }
+            if why_n & 2 != 0 { why.push(.Tempo) }
+            if why_n & 4 != 0 { why.push(.Mood) }
+            let from: player.From = if from_n == 2 { .Mix(mood) } else if from_n == 1 { .Album } else { .Picked }
+            let seconds = (try std.num.parse_f64(v[9])).ok() ?? 0.0
+            rows.push(player.Row { track: player.Track { path: v[4].clone(), title: v[5].clone(), artist: v[6].clone(), album: v[7].clone(), format: v[10].clone(), seconds }, from, why })
+            if v[0] == "N" { now = .Some(rows.len()) }
+        } else { return .None }
+    }
+    if !whole { return .None }
+    let json_rows: Vec<player.Kept> = []
+    let at: Option<i64> = if now is .Some(n) && n > 0 { .Some((n - 1).to_i64()) } else { .None }
+    for r in rows {
+        let t = r.track.clone()
+        json_rows.push(player.Kept {
+            path: t.path, title: t.title, artist: t.artist, album: t.album, format: t.format, seconds: t.seconds
+            mood: r.mood().map({ move m => m.word() }), whole: if r.from == .Album { .Some(true) } else { .None }
+            why: if r.why.is_empty() { .None } else { .Some(r.why.map({ w => w.word() })) }
+        })
+    }
+    let saved = std.json.encode(player.Saved { rows: json_rows, dice: .Some(list.dice), renews: if list.unfinished { .Some(true) } else { .None }, at })
+    .Some(player.List.load(saved, dice) ?? player.List.new(dice))
+}
+
+/// First start: mix.json, else Windows mix.txt, else the Mac `etaList` value. After that the sync copy is mix.json.
+pub fn import_mix(folder: str, dice: i64, eta_list: Option<str>, mix_txt: Option<str>) -> (player.List, u64) needs { std.sys.Fs } {
+    if (try std.sys.Fs.exists(mix_path(folder))).ok() ?? false { return read_mix(folder, dice) }
+    let list = player.List.new(dice)
+    if mix_txt is .Some(t) && from_mix_txt(t, dice) is .Some(l) { list = l.clone() }
+    else if eta_list is .Some(j) { list = player.List.load(j, dice) ?? player.List.new(dice) }
+    let _ = try write_mix(folder, list, 1)
+    (list, 1)
+}
+
+pub fn folder_for(home: str, os: str, local: str) -> str {
+    if os == "macos" { std.path.join(home, "Library/Application Support/ETA Player") }
+    else if os == "windows" { std.path.join(local, "ETA") }
+    else { std.path.join(home, ".local/share/ETA") }
+}

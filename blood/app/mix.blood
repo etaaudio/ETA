@@ -168,11 +168,14 @@ priv fn draw_rings(mut v: ui.View<Msg>, side: f32, width: f32, ink: ui.Color, tu
 
 pub fn numbers(w: Window, k: Look, mut v: ui.View<Msg>) {
     v.row("numbers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        if w.outage {
+            words(mut v, "outage", "The home holder isn't answering. Music and the Mix list stay on this player.", .Fill, 12.0, ui.FACE_REGULAR, k.second())
+        }
         if w.log is .Some(l) && l.paused {
             words(mut v, "say", "The listening log is paused, so there are no numbers.", .Hug, 12.0, ui.FACE_REGULAR, k.second())
             link(mut v, "resume", "Resume", k, .Listen)
         } else if !w.numbers_show() {
-            words(mut v, "say", "No numbers yet: the listening log is empty. Play a song, and it counts. The log stays on this Mac.", .Fill, 12.0, ui.FACE_REGULAR, k.second())
+            words(mut v, "say", "No numbers yet: the listening log is empty. Play a song, and it counts. The log is shared on this home network.", .Fill, 12.0, ui.FACE_REGULAR, k.second())
         } else if w.numbers is .Some(i) {
             let open = w.cards && w.roomy()
             words(mut v, "span", if open { player.insights.SPAN } else { "${player.insights.SPAN}: ${many(i.span.songs, "song")}, ${hours(i.span.seconds)}" }, .Hug, 12.0, ui.FACE_SEMIBOLD, k.second())

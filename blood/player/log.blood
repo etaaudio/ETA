@@ -1,12 +1,11 @@
-/// The listening log: which songs were played on this computer, when and for how long. It stays there, in one file (listening.jsonl), with a
-/// JSON object a line:
+/// The listening log: which songs were played, when and for how long. It stays in one file (listening.jsonl), with a JSON object a line:
 ///
 /// - `{"key":..,"title":..,"artist":..,"album":..,"start":"2026-12-01T20:15:30Z","seconds":61}`. A play that went on after it was saved has
-///   several, and the last one counts.
+///   several, and the last one counts. A new line carries `device` when this player has an id.
 /// - `{"choice":"skipped","path":..,"title":..,"artist":..,"album":..,"mood":"calm","time":..,"seconds":3}`: what became of one of ETA's
 ///   choices. A version that doesn't know it passes over it.
 ///
-/// Times are seconds since 1970.
+/// Times are seconds since 1970. Lines without `device` still read.
 namespace player.log
 
 /// The setting that keeps [[Log.paused]].
@@ -21,6 +20,8 @@ pub struct Play {
     pub album: str
     pub start: f64
     pub seconds: f64 = 0.0
+    /// Empty: a line from before device ids, or a log opened without one.
+    pub device: str = ""
 }
 
 /// What became of one of ETA's choices.
@@ -33,6 +34,7 @@ pub struct Choice {
     pub mood: player.Mood
     pub time: f64
     pub end: player.Heard
+    pub device: str = ""
 }
 
 /// The song that plays or played last. It is in `plays`, as the last one, once enough of it was heard.
@@ -56,7 +58,9 @@ pub struct Log {
     /// Of each song, by its key: how often, and when last. A list asks for many.
     priv times: Map<str, (u64, f64)>
     priv now: Option<Now>
-    priv file: str
+    pub file: str
+    /// Written on each new line. Empty: lines stay as 2.8.1 wrote them.
+    pub device: str = ""
 }
 
 /// The same after a restart, and for another file with the same tags. Without an artist and an album it is the file's path: "Track 01" may be
@@ -76,6 +80,7 @@ priv struct PlayLine {
     pub album: str
     pub start: str
     pub seconds: f64
+    @std.Json(omit_empty: true) pub device: Option<str>
 }
 
 @derive(std.Json)
@@ -88,6 +93,7 @@ priv struct ChoiceLine {
     pub mood: str
     pub time: str
     @std.Json(omit_empty: true) pub seconds: Option<f64>
+    @std.Json(omit_empty: true) pub device: Option<str>
 }
 
 priv fn stamp(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(t).to_i64() * 1_000_000_000 }) }
@@ -98,37 +104,77 @@ priv fn moment(s: str) -> Option<f64> {
 }
 
 // ponytail: all plays are read at the start and stay in memory, about 250 bytes each. Add up old years if that gets slow
-pub fn open(file: str, paused: bool) -> Log needs { std.sys.Fs } {
-    let l = Log { plays: [], choices: [], paused, changes: 0, failed: false, times: Map.new(), now: .None, file: file.clone() }
-    let all = std.sys.Fs.read(file) ?? []
+pub fn open(file: str, paused: bool, device: str = "") -> Log needs { std.sys.Fs } {
+    parse(std.sys.Fs.read(file) ?? [], paused, file, device)
+}
+
+/// The same as [[open]], from bytes already read. A line the reader would skip stays skipped.
+pub fn parse(all: [u8], paused: bool, file: str, device: str = "") -> Log {
+    let l = Log { plays: [], choices: [], paused, changes: 0, failed: false, times: Map.new(), now: .None, file: file.clone(), device: device.clone() }
     let from: u64 = 0
     while from < all.len() {
         let end = std.bytes.find_byte(all, from, all.len(), '\n')
         l.read_line(all[from..end])
         from = end + 1
     }
+    l.recount()
+    l
+}
+
+/// Play counts from the plays that are there. Used after a merge.
+pub fn Log.recount(mut l: Log) {
+    l.times = Map.new()
     for p in l.plays { count(mut l.times, p) }
     // the player goes on with its last song after a restart, and that is no new play
     if !l.plays.is_empty() {
         let p = l.plays[l.plays.len() - 1].clone()
         l.now = .Some(Now { saved: p.seconds, play: p, at: std.f64.INFINITY, seen: .None, counts: true })
-    }
-    l
+    } else { l.now = .None }
+}
+
+/// The file as it is written: plays and choices, oldest start or time first.
+pub fn Log.text(l: Log) -> str {
+    let items: Vec<(f64, str)> = []
+    for p in l.plays { items.push((p.start, play_line(p))) }
+    for c in l.choices { items.push((c.time, choice_line(c))) }
+    items.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    let out = ""
+    for x in items { out.push("${x.1}\n") }
+    out
+}
+
+pub fn play_line(p: Play) -> str {
+    std.json.encode(PlayLine { key: p.key.clone(), title: p.title.clone(), artist: p.artist.clone(), album: p.album.clone(), start: stamp(p.start), seconds: p.seconds, device: if p.device.is_empty() { .None } else { .Some(p.device.clone()) } })
+}
+pub fn choice_line(c: Choice) -> str {
+    let seconds: Option<f64> = if c.end is .Skip(s) { .Some(s) } else { .None }
+    std.json.encode(ChoiceLine {
+        choice: if seconds.is_some() { "skipped" } else { "heard" }, path: c.path.clone(), title: c.title.clone(), artist: c.artist.clone(), album: c.album.clone()
+        mood: c.mood.word(), time: stamp(c.time), seconds, device: if c.device.is_empty() { .None } else { .Some(c.device.clone()) }
+    })
+}
+
+/// True: this player would read the line as a play or a choice.
+pub fn readable(line: [u8]) -> bool {
+    let l = parse(line, false, "", "")
+    !l.plays.is_empty() || !l.choices.is_empty()
 }
 
 /// What isn't as expected is passed over.
 priv fn Log.read_line(mut l: Log, line: [u8]) {
     if (try std.json.decode_bytes<PlayLine>(line)) is .Ok(p) {
         let .Some(start) = moment(p.start) else { return }
-        let new = Play { key: p.key.clone(), title: p.title.clone(), artist: p.artist.clone(), album: p.album.clone(), start, seconds: p.seconds }
+        let device = p.device ?? ""
+        let new = Play { key: p.key.clone(), title: p.title.clone(), artist: p.artist.clone(), album: p.album.clone(), start, seconds: p.seconds, device: device.clone() }
         let n = l.plays.len()
-        if n > 0 && l.plays[n - 1].start == start && l.plays[n - 1].key == new.key { l.plays[n - 1] = new } else { l.plays.push(new) }
+        // same song, same start, same device: a continuation. Two devices at the same second stay two plays.
+        if n > 0 && l.plays[n - 1].start == start && l.plays[n - 1].key == new.key && l.plays[n - 1].device == device { l.plays[n - 1] = new } else { l.plays.push(new) }
         return
     }
     let .Ok(c) = try std.json.decode_bytes<ChoiceLine>(line) else { return }
     let end: player.Heard = match c.choice { "heard" => .Listen, "skipped" => .Skip(c.seconds ?? 0.0), _ => return }
     let (.Some(mood), .Some(time)) = (player.Mood.parse(c.mood), moment(c.time)) else { return }
-    l.choices.push(.{ path: c.path.clone(), title: c.title.clone(), artist: c.artist.clone(), album: c.album.clone(), mood, time, end })
+    l.choices.push(.{ path: c.path.clone(), title: c.title.clone(), artist: c.artist.clone(), album: c.album.clone(), mood, time, end, device: c.device ?? "" })
 }
 
 /// Its end comes first: a line that was cut off spoils no other. Only this user can read the file.
@@ -147,7 +193,7 @@ priv fn Log.save(mut l: Log) needs { std.sys.Fs } {
     let .Some(n) = l.now else { return }
     if !n.counts || n.play.seconds == n.saved { return }
     let p = n.play.clone()
-    let line = std.json.encode(PlayLine { key: p.key, title: p.title, artist: p.artist, album: p.album, start: stamp(p.start), seconds: p.seconds })
+    let line = play_line(p)
     if l.add(line) {
         let new = n.clone()
         new.saved = n.play.seconds
@@ -174,7 +220,7 @@ priv fn goes_on(n: Now, key: str, at: f64, time: f64, zone: time.TimeZone) -> bo
 pub fn Log.hear(mut l: Log, song: player.Track, at: f64, long: f64, time: f64, zone: time.TimeZone) needs { std.sys.Fs } {
     if l.paused { return }
     let key = key_of(song)
-    let new = Now { play: Play { key, title: song.title.clone(), artist: song.artist.clone(), album: song.album.clone(), start: time }, at, seen: .Some(time), counts: false, saved: 0.0 }
+    let new = Now { play: Play { key, title: song.title.clone(), artist: song.artist.clone(), album: song.album.clone(), start: time, device: l.device.clone() }, at, seen: .Some(time), counts: false, saved: 0.0 }
     if l.now is .Some(n) && goes_on(n, new.play.key, at, time, zone) {
         new.play = n.play.clone()
         new.counts = n.counts
@@ -224,12 +270,9 @@ pub fn Log.chose(mut l: Log, h: player.Outcome, row: player.Row, time: f64) need
     if l.paused { return }
     let .Some(mood) = row.mood() else { return }
     let t = row.track.clone()
-    let seconds: Option<f64> = if h.kind is .Skip(s) { .Some(s) } else { .None }
-    let _ = l.add(std.json.encode(ChoiceLine {
-        choice: if seconds.is_some() { "skipped" } else { "heard" }, path: h.path.clone(), title: t.title.clone(), artist: t.artist.clone(), album: t.album.clone()
-        mood: mood.word(), time: stamp(time), seconds
-    }))
-    l.choices.push(.{ path: h.path.clone(), title: t.title, artist: t.artist, album: t.album, mood, time, end: h.kind })
+    let choice = Choice { path: h.path.clone(), title: t.title.clone(), artist: t.artist.clone(), album: t.album.clone(), mood, time, end: h.kind, device: l.device.clone() }
+    let _ = l.add(choice_line(choice))
+    l.choices.push(choice)
     l.changes += 1
 }
 

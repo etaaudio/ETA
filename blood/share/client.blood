@@ -1,0 +1,129 @@
+/// One player: local copies, an outage, and the holder when it answers.
+namespace share
+
+pub const OUTAGE: str = "The home holder isn't answering. Music and the Mix list stay on this player."
+
+pub struct Client {
+    pub folder: str
+    pub device: str
+    pub log: player.log.Log
+    pub list: player.List
+    pub rev: u64
+    pub seen: u64
+    pub clear: u64
+    pub at: f64
+    pub outage: bool
+    pub holder: Option<Seen>
+    pub library: Vec<player.Song>
+    pub playing: bool
+    pub dice: i64
+}
+
+pub fn Client.open(folder: str, device: str, dice: i64, eta_list: Option<str>) -> Client needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let txt = (try std.sys.Fs.read_text(std.path.join(folder, "mix.txt"))).ok()
+    let (list, rev) = import_mix(folder, dice, eta_list, txt)
+    let state = read_state(folder)
+    let log = player.log.open(log_path(folder), false, device)
+    let log = after_clear(log, state.at)
+    Client {
+        folder: folder.clone(), device: device.clone(), log, list, rev, seen: state.seen, clear: state.clear, at: state.at
+        outage: false, holder: .None, library: [], playing: false, dice
+    }
+}
+
+priv fn Client.keep(mut c: Client) needs { std.sys.Fs } {
+    rewrite_log(mut c.log, c.library)
+    rewrite_list(mut c.list, c.library)
+    let _ = try write_log(c.folder, c.log)
+    let _ = try write_mix(c.folder, c.list, c.rev)
+    write_state(c.folder, State { rev: c.rev, seen: c.seen, clear: c.clear, at: c.at, acked: 0 })
+}
+
+/// Holder absent: keep local copies. The screen is not cleared.
+pub fn Client.away(mut c: Client) { c.outage = true; c.holder = .None }
+
+/// Apply a reconciled pair in place.
+pub fn Client.take_pair(mut c: Client, a: Answer) needs { std.sys.Fs } {
+    if a.clear > c.clear || a.at > c.at {
+        c.clear = a.clear
+        c.at = a.at
+        c.log = after_clear(c.log, c.at)
+    }
+    let paused = c.log.paused
+    let remote = player.log.parse(std.bytes.of_str(a.log), paused, log_path(c.folder), c.device)
+    c.log = logs(after_clear(c.log, c.at), after_clear(remote, c.at))
+    c.log.paused = paused
+    if (try player.List.load(a.list, c.dice)) is .Ok(remote_list) {
+        let merged = lists(
+            Mix { list: c.list.clone(), rev: c.rev, playing: c.playing }
+            Mix { list: remote_list, rev: a.rev, playing: false }
+            c.seen
+            c.log
+        )
+        c.list = merged.list
+        c.rev = a.rev
+        c.seen = a.rev
+    }
+    c.outage = false
+    c.keep()
+}
+
+/// Lines appended since the last acknowledged write.
+priv fn pending(c: Client) -> Vec<str> needs { std.sys.Fs } {
+    let text = (try std.sys.Fs.read_text(log_path(c.folder))).ok() ?? ""
+    [line.clone() for line in text.lines() if !line.is_empty() && player.log.readable(std.bytes.of_str(line))]
+}
+
+pub fn Client.push(mut c: Client) -> bool needs { std.sys.Fs, std.sys.Net } {
+    let .Some(h) = c.holder.clone() else { c.away(); return false }
+    if !on_lan(h.host, local_hosts()) { c.away(); return false }
+    let lines = pending(c)
+    let .Some(got) = ask(h.host, h.port, Ask { op: "lines", device: .Some(c.device.clone()), lines: .Some(lines), list: .None, rev: .None, playing: .None, at: .None }) else {
+        c.away()
+        return false
+    }
+    let .Some(listed) = ask(h.host, h.port, Ask { op: "list", device: .Some(c.device.clone()), lines: .None, list: .Some(c.list.save()), rev: .Some(c.seen), playing: .Some(c.playing), at: .None }) else {
+        c.away()
+        return false
+    }
+    c.take_pair(got)
+    if !listed.ok { c.take_pair(listed) } else { c.take_pair(listed) }
+    true
+}
+
+pub fn Client.pull(mut c: Client) -> bool needs { std.sys.Fs, std.sys.Net } {
+    let .Some(h) = c.holder.clone() else { c.away(); return false }
+    if !on_lan(h.host, local_hosts()) { c.away(); return false }
+    let .Some(got) = ask(h.host, h.port, Ask { op: "pull", device: .Some(c.device.clone()), lines: .None, list: .None, rev: .None, playing: .None, at: .None }) else {
+        c.away()
+        return false
+    }
+    c.take_pair(got)
+    true
+}
+
+/// After a local play or choice: write is already on disk; send when the holder is there.
+pub fn Client.changed(mut c: Client) needs { std.sys.Fs, std.sys.Net } {
+    c.log = player.log.open(log_path(c.folder), c.log.paused, c.device)
+    c.log = after_clear(c.log, c.at)
+    if c.holder.is_some() { let _ = c.push() } else { c.away() }
+}
+
+pub fn Client.clear_home(mut c: Client, at: f64) needs { std.sys.Fs, std.sys.Net } {
+    c.clear += 1
+    c.at = at
+    c.log = after_clear(c.log, at)
+    c.log.plays = []
+    c.log.choices = []
+    c.log.recount()
+    c.keep()
+    if c.holder is .Some(h) {
+        let _ = ask(h.host, h.port, Ask { op: "clear", device: .Some(c.device.clone()), lines: .None, list: .None, rev: .None, playing: .None, at: .Some(at) })
+    }
+}
+
+/// In-memory merge used while the holder is away, then when it returns.
+pub fn outage_merge(local: player.log.Log, holder: player.log.Log, extra: player.log.Log, clear_at: f64) -> player.log.Log {
+    logs(after_clear(logs(local, extra), clear_at), after_clear(holder, clear_at))
+}

@@ -99,7 +99,7 @@ pub enum Over { Search, Moods, More, Outputs }
 @derive(Copy, Eq, Show)
 pub enum Question { ClearLog }
 pub fn Question.title(q: Question) -> str { match q { .ClearLog => "Clear the listening log?" } }
-pub fn Question.text(q: Question) -> str { match q { .ClearLog => "This deletes the list of songs you played, which is only on this Mac. Your music stays as it is." } }
+pub fn Question.text(q: Question) -> str { match q { .ClearLog => "This deletes the listening log, which is shared on this home network. Your music stays as it is." } }
 pub fn Question.yes(q: Question) -> str { match q { .ClearLog => "Clear" } }
 
 /// What is typed and clicked in the search.
@@ -162,6 +162,8 @@ pub enum Browse {
 pub struct Window {
     pub player: player.Player
     pub log: Option<player.log.Log>
+    /// The holder stopped answering. Music and the Mix list stay on screen.
+    pub outage: bool = false
     pub shelf: Shelf
     pub zone: time.TimeZone
     pub now: f64

@@ -1,0 +1,155 @@
+/// The holder of the two files: a home server, or the player that owns the session.
+namespace share
+
+pub const PORT: u16 = 18740
+pub const ANNOUNCE: u16 = 18741
+
+@derive(Eq, Show, std.Json)
+pub struct Seen {
+    pub id: str
+    pub host: str
+    pub port: u16
+    pub server: bool
+}
+
+/// Prefer a server. Among equals, the first announcement. Empty: holder absent.
+pub fn pick(seen: [Seen]) -> Option<Seen> {
+    let servers = [s.clone() for s in seen if s.server]
+    if !servers.is_empty() { return .Some(servers[0].clone()) }
+    if seen.is_empty() { .None } else { .Some(seen[0].clone()) }
+}
+
+/// Same IPv4 /24 as a local address, or loopback. Another subnet is holder absent.
+pub fn on_lan(host: str, local: [str]) -> bool {
+    if host == "127.0.0.1" || host.starts_with("127.") { return true }
+    let .Ok(ip) = try std.sys.Ipv4Addr.parse(host) else { return false }
+    let a = ip.octets()
+    for h in local {
+        let .Ok(here) = try std.sys.Ipv4Addr.parse(h) else { continue }
+        let b = here.octets()
+        if a[0] == b[0] && a[1] == b[1] && a[2] == b[2] { return true }
+    }
+    false
+}
+
+pub struct Holder {
+    pub folder: str
+    pub device: str
+    pub server: bool
+    pub log: player.log.Log
+    pub list: player.List
+    pub rev: u64
+    pub clear: u64
+    pub at: f64
+    pub library: Vec<player.Song>
+}
+
+pub fn Holder.open(folder: str, device: str, server: bool, dice: i64) -> Holder needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let state = read_state(folder)
+    let log = player.log.open(log_path(folder), false, device)
+    let (list, rev) = import_mix(folder, dice, .None, mix_txt(folder))
+    Holder { folder: folder.clone(), device: device.clone(), server, log, list, rev: if rev == 0 { state.rev } else { rev }, clear: state.clear, at: state.at, library: [] }
+}
+
+priv fn mix_txt(folder: str) -> Option<str> needs { std.sys.Fs } {
+    (try std.sys.Fs.read_text(std.path.join(folder, "mix.txt"))).ok()
+}
+
+priv fn Holder.store(mut h: Holder) needs { std.sys.Fs } {
+    rewrite_log(mut h.log, h.library)
+    rewrite_list(mut h.list, h.library)
+    let _ = try write_log(h.folder, h.log)
+    let _ = try write_mix(h.folder, h.list, h.rev)
+    write_state(h.folder, State { rev: h.rev, seen: h.rev, clear: h.clear, at: h.at, acked: 0 })
+}
+
+/// Lines the client has appended. A line already present is ignored.
+pub fn Holder.take_lines(mut h: Holder, lines: [str]) -> bool needs { std.sys.Fs } {
+    let incoming = player.log.parse(std.bytes.of_str(std.text.join(lines.to_vec(), "\n")), false, "", "")
+    let incoming = after_clear(incoming, h.at)
+    rewrite_log(mut incoming, h.library)
+    h.log = logs(h.log, incoming)
+    h.log = after_clear(h.log, h.at)
+    h.store()
+    true
+}
+
+/// Full saved list and the revision it started from. False: holder already moved on; caller reads `h.list`.
+pub fn Holder.take_list(mut h: Holder, json: str, rev: u64, playing: bool) -> bool needs { std.sys.Fs } {
+    let .Ok(list) = try player.List.load(json, h.list.dice) else { return false }
+    if rev == h.rev {
+        h.list = list
+        h.rev += 1
+        rewrite_list(mut h.list, h.library)
+        h.store()
+        return true
+    }
+    // holder already moved on: the client reconciles with the pair we return
+    false
+}
+
+/// Home-wide cut. Old lines must not return.
+pub fn Holder.clear_log(mut h: Holder, at: f64) needs { std.sys.Fs } {
+    h.clear += 1
+    h.at = at
+    h.log.plays = []
+    h.log.choices = []
+    h.log.recount()
+    let _ = try std.sys.Fs.remove(log_path(h.folder))
+    h.store()
+}
+
+@derive(std.Json)
+pub struct Ask {
+    pub op: str
+    @std.Json(omit_empty: true) pub device: Option<str>
+    @std.Json(omit_empty: true) pub lines: Option<Vec<str>>
+    @std.Json(omit_empty: true) pub list: Option<str>
+    @std.Json(omit_empty: true) pub rev: Option<u64>
+    @std.Json(omit_empty: true) pub playing: Option<bool>
+    @std.Json(omit_empty: true) pub at: Option<f64>
+}
+
+@derive(std.Json)
+pub struct Answer {
+    pub op: str
+    pub log: str
+    pub list: str
+    pub rev: u64
+    pub clear: u64
+    pub at: f64
+    pub ok: bool
+}
+
+pub fn Holder.pair(h: Holder) -> Answer {
+    Answer { op: "pair", log: h.log.text(), list: h.list.save(), rev: h.rev, clear: h.clear, at: h.at, ok: true }
+}
+
+pub fn Holder.answer(mut h: Holder, ask: Ask) -> Answer needs { std.sys.Fs } {
+    match ask.op {
+        "lines" => {
+            let _ = h.take_lines(ask.lines ?? [])
+            h.pair()
+        }
+        "list" => {
+            let ok = h.take_list(ask.list ?? "", ask.rev ?? 0, ask.playing ?? false)
+            let a = h.pair()
+            a.ok = ok
+            a
+        }
+        "clear" => {
+            h.clear_log(ask.at ?? 0.0)
+            h.pair()
+        }
+        _ => h.pair()
+    }
+}
+
+pub fn local_hosts() -> Vec<str> needs { std.sys.Net } {
+    let out: Vec<str> = ["127.0.0.1"]
+    if (try std.sys.Net.local_addrs()) is .Ok(all) {
+        for ip in all { out.push(ip.text()) }
+    }
+    out
+}
