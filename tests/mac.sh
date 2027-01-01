@@ -11,7 +11,22 @@ sh packaging/passed.sh eta-player || sh eta-player/tests/mac.sh
 make -C linux eta-send-mac
 sh tests/run.sh
 sh tests/mac_updates_test.sh
-(cd eta-receiver/tools/eta-tui && sh ../../../eta-player/tests/no-warnings.sh cargo build --release --locked)   # Rust 1.99 to 1.100.1 cannot strip on a Mac and warn: rustup update stable
+# cargo can finish after a crates.io DNS blip and still print "warning: spurious network error".
+# no-warnings.sh treats that recovered warning as a failed build. Retry the TUI build once.
+tui_warnings=$(mktemp)
+if ! (cd eta-receiver/tools/eta-tui && sh ../../../eta-player/tests/no-warnings.sh cargo build --release --locked) >"$tui_warnings" 2>&1; then
+    cat "$tui_warnings"
+    if grep -q 'spurious network error' "$tui_warnings"; then
+        echo "eta-tui: retrying cargo build after a recovered crates.io network warning"
+        (cd eta-receiver/tools/eta-tui && sh ../../../eta-player/tests/no-warnings.sh cargo build --release --locked)
+    else
+        rm -f "$tui_warnings"
+        exit 1
+    fi
+else
+    cat "$tui_warnings"
+fi
+rm -f "$tui_warnings"
 rm -rf dist
 ARCH=x86_64 sh eta-player/tests/no-warnings.sh sh packaging/mac-pkg.sh dist   # neither package is run: one of them is cross-compiled
 ARCH=arm64 sh eta-player/tests/no-warnings.sh sh packaging/mac-pkg.sh dist   # the one build of ETA Player for this chip: the tests above make their own programs
