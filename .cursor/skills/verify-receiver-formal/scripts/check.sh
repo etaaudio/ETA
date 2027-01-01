@@ -2,9 +2,6 @@
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SPEC="$SKILL_DIR/ReceiverLifecycle.tla"
-CFG="${1:-$SKILL_DIR/ReceiverLifecycle.cfg}"
-CFG="$(cd "$(dirname "$CFG")" && pwd)/$(basename "$CFG")"
 
 JAR="${TLA2TOOLS:-$HOME/.local/share/tla2tools/tla2tools-1.7.4.jar}"
 EXPECTED_SHA="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
@@ -40,11 +37,37 @@ else
   exit 2
 fi
 
-TMP_META="$(mktemp -d "${TMPDIR:-/tmp}/eta-tlc-meta.XXXXXX")"
-trap 'rm -rf "$TMP_META"' EXIT
+run_tlc() {
+  local spec="$1" cfg="$2"
+  cfg="$(cd "$(dirname "$cfg")" && pwd)/$(basename "$cfg")"
+  local tmp
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/eta-tlc-meta.XXXXXX")"
+  echo "=== $(basename "$spec") ==="
+  set +e
+  "$JAVA_BIN" -XX:+UseParallelGC -cp "$JAR" tlc2.TLC \
+    -workers auto \
+    -metadir "$tmp" \
+    -config "$cfg" \
+    "$spec"
+  local rc=$?
+  set -e
+  rm -rf "$tmp"
+  return "$rc"
+}
 
-exec "$JAVA_BIN" -XX:+UseParallelGC -cp "$JAR" tlc2.TLC \
-  -workers auto \
-  -metadir "$TMP_META" \
-  -config "$CFG" \
-  "$SPEC"
+if [ "$#" -ge 1 ]; then
+  CFG="$1"
+  case "$(basename "$CFG")" in
+    MacSenderLifecycle.cfg) SPEC="$SKILL_DIR/MacSenderLifecycle.tla" ;;
+    MacLocalDac.cfg) SPEC="$SKILL_DIR/MacLocalDac.tla" ;;
+    *) SPEC="$SKILL_DIR/ReceiverLifecycle.tla" ;;
+  esac
+  run_tlc "$SPEC" "$CFG"
+  exit $?
+fi
+
+rc=0
+run_tlc "$SKILL_DIR/ReceiverLifecycle.tla" "$SKILL_DIR/ReceiverLifecycle.cfg" || rc=$?
+run_tlc "$SKILL_DIR/MacSenderLifecycle.tla" "$SKILL_DIR/MacSenderLifecycle.cfg" || rc=$?
+run_tlc "$SKILL_DIR/MacLocalDac.tla" "$SKILL_DIR/MacLocalDac.cfg" || rc=$?
+exit "$rc"
