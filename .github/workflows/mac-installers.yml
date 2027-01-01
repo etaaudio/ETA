@@ -33,7 +33,7 @@ jobs:
   keychain:
     name: Signing works, with a throwaway key
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ github.event.pull_request.number == 280 && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
+    runs-on: ${{ github.event.pull_request.number == 280 && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15' }}
     timeout-minutes: 90   # a keychain that asks would wait for ever; on our own Mac with the wait for another test
     steps:
       - uses: actions/checkout@v5
@@ -45,7 +45,7 @@ jobs:
   tests:
     name: Mac tests
     needs: [secrets, keychain]
-    runs-on: ${{ github.event.pull_request.number == 280 && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
+    runs-on: ${{ github.event.pull_request.number == 280 && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15' }}
     timeout-minutes: 150   # on our own Mac with the wait for another test
     env: { ALL_TESTS: '1' }
     steps:
@@ -58,13 +58,13 @@ jobs:
               sudo sysctl -w kern.timer.coalescing_enabled=0; sudo mdutil -a -i off
               command -v flac >/dev/null || brew install flac
               rustup update stable --no-self-update
-              rustup target add aarch64-apple-darwin x86_64-apple-darwin
+              rustup target add aarch64-apple-darwin
               export DEVELOPER_DIR=/Applications/Xcode_26.3.app
               exec sh tests/mac.sh
           fi
           PATH=$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin
           command -v flac >/dev/null || { echo "::error::no flac on this Mac: brew install flac"; exit 1; }
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustup target add aarch64-apple-darwin
           git clean -qffdx
           mkdir -p "$HOME/Library/Caches/eta-mac-updates"
           lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" nice -n 15 sh tests/mac.sh
@@ -72,7 +72,7 @@ jobs:
   installers:
     name: Signed installers
     needs: tests
-    runs-on: ${{ github.event.pull_request.number == 280 && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15-intel' }}
+    runs-on: ${{ github.event.pull_request.number == 280 && fromJSON('["self-hosted", "macOS", "ARM64", "eta-mac"]') || 'macos-15' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
@@ -86,9 +86,13 @@ jobs:
               echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           fi
           git clean -qffdx   # nothing that an earlier run built gets into an installer
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          dirname "$(rustup which cargo)" >> "$GITHUB_PATH"   # rustup's cargo before Homebrew's, which can't build for the other chip
-          for a in x86_64 arm64; do ARCH=$a PATH="$(dirname "$(rustup which cargo)"):$PATH" sh packaging/mac-pkg.sh dist; done
+          rustup target add aarch64-apple-darwin
+          dirname "$(rustup which cargo)" >> "$GITHUB_PATH"   # rustup's cargo before Homebrew's
+          curl -fsSL -o /tmp/blood-install.sh "https://raw.githubusercontent.com/anomalyco/blood/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309/tools/install/install.sh"
+          echo "aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e  /tmp/blood-install.sh" | shasum -a 256 -c -
+          sh /tmp/blood-install.sh --version 0.0.30
+          export PATH="$HOME/.blood/bin:$PATH"
+          PATH="$(dirname "$(rustup which cargo)"):$PATH" sh packaging/mac-pkg.sh dist
           rm -rf dist
       - name: Both installers, signed with ETA's key from the secrets
         env:

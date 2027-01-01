@@ -27,7 +27,14 @@ else
     cat "$tui_warnings"
 fi
 rm -f "$tui_warnings"
+# Blood 0.0.30 builds the product package: Blood player, Blood driver, Blood etad. Apple Silicon.
+export PATH="$HOME/.blood/bin:$PATH"
+if ! command -v blood >/dev/null || ! blood --version | grep -q '0\.0\.30'; then
+    curl -fsSL -o /tmp/blood-install.sh "https://raw.githubusercontent.com/anomalyco/blood/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309/tools/install/install.sh"
+    echo "aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e  /tmp/blood-install.sh" | shasum -a 256 -c -
+    sh /tmp/blood-install.sh --version 0.0.30
+    export PATH="$HOME/.blood/bin:$PATH"
+fi
 rm -rf dist
-ARCH=x86_64 sh eta-player/tests/no-warnings.sh sh packaging/mac-pkg.sh dist   # neither package is run: one of them is cross-compiled
-ARCH=arm64 sh eta-player/tests/no-warnings.sh sh packaging/mac-pkg.sh dist   # the one build of ETA Player for this chip: the tests above make their own programs
-sh eta-player/tests/marked_test.sh "eta-player/mac/build/arm64/ETA Player.app"   # as downloaded with a browser
+sh eta-player/tests/no-warnings.sh sh packaging/mac-pkg.sh dist
+sh eta-player/tests/marked_test.sh "build/blood-mac/arm64/ETA Player.app"   # as downloaded with a browser

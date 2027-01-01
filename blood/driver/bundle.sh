@@ -8,6 +8,15 @@ blood=$(cd "$here/.." && pwd)
 out=${1:-"$here/build/ETA.driver"}
 mkdir -p "$out/Contents/MacOS"
 cp "$here/Info.plist" "$out/Contents/Info.plist"
-(cd "$blood" && blood build driver --emit cdylib --release -o "$out/Contents/MacOS/ETA")
-codesign --force -s - "$out"
+if [ -n "${BLOOD_TARGET:-}" ]; then
+    (cd "$blood" && blood build driver --emit cdylib --release --target "$BLOOD_TARGET" -o "$out/Contents/MacOS/ETA")
+else
+    (cd "$blood" && blood build driver --emit cdylib --release -o "$out/Contents/MacOS/ETA")
+fi
+# The package signs again with ETA's key when that key is there; otherwise this ad-hoc signature stays.
+if [ -n "${ETA_SIGN_DRIVER:-}" ]; then
+    sh "$here/../../eta-player/packaging/mac-sign.sh" "$out"
+else
+    codesign --force -s - "$out"
+fi
 echo "$out"

@@ -8,8 +8,7 @@ trap 'sh packaging/mac-keychain.sh remove' EXIT
 trap 'exit 1' HUP INT TERM
 sh packaging/mac-keychain.sh make
 unset ETA_SIGNING_P12 ETA_SIGNING_P12_PASSWORD   # nothing that is built needs them
-for a in x86_64 arm64; do ARCH=$a sh packaging/mac-pkg.sh dist; done
+sh packaging/mac-pkg.sh dist
 v=$(cat VERSION)
-sh packaging/mac-keychain.sh check "dist/ETA-$v-macOS-x86_64.pkg" x86_64
 sh packaging/mac-keychain.sh check "dist/ETA-$v-macOS.pkg" arm64
 shasum -a 256 dist/*.pkg

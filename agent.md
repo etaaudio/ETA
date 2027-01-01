@@ -41,39 +41,47 @@ With a real DAC, write a config that names the network port and the ALSA device,
 
 ## Mac
 
-Needs Xcode or the Command Line Tools. Apple Silicon is the usual machine. ETA Player needs macOS 14.
+Needs Xcode or the Command Line Tools, Blood 0.0.30, and Rust for `eta-tui`. Apple Silicon. The Blood driver needs macOS 15.
 
-Build the plug-in, `etad`, `eta`, and ETA Player:
+Install Blood 0.0.30 first (the commands are under **Blood 0.0.30** below). Then build the package:
 
 ```sh
-make -C eta-player/mac
+export PATH="$HOME/.blood/bin:$PATH"
+sh packaging/mac-pkg.sh dist
 ```
 
-That writes `eta-player/mac/build/ETA Player.app`, `ETA.driver`, `etad`, and `eta`.
+That writes `dist/ETA-2.8.1-macOS.pkg` and `build/blood-mac/arm64/ETA Player.app`. The app carries the Blood player, the Blood driver, Blood `etad`, and Blood `eta`. The package is unsigned. There is no Apple Developer ID signature and no notarization.
 
-A basic run of the built app, without installing it for every user:
-
-```sh
-open "eta-player/mac/build/ETA Player.app"
-```
-
-To install the Mac parts from this tree (Core Audio restarts):
+Install it (Core Audio restarts):
 
 ```sh
-sudo sh eta-player/mac/dev_install.sh
+sudo installer -pkg dist/ETA-2.8.1-macOS.pkg -target /
 eta status
+open "/Applications/ETA Player.app"
 ```
+
+If `installer` refuses the package, copy the app and run the same install script the package would have run:
+
+```sh
+sudo sh packaging/blood-mac-install.sh
+eta status
+open "/Applications/ETA Player.app"
+```
+
+Gatekeeper may refuse an unsigned app or package. Allow it under System Settings → Privacy & Security → Open Anyway.
+
+Remove it:
+
+```sh
+sudo sh "/Library/Application Support/ETA/uninstall.sh"
+```
+
+The Swift `make -C eta-player/mac` build is still in the tree. The product package does not install that player, the C driver, or C `etad`.
 
 The macOS test sender:
 
 ```sh
 make -C linux eta-send-mac
-```
-
-`eta-tui` needs Rust 1.85 or newer:
-
-```sh
-cd eta-receiver/tools/eta-tui && cargo build --release --locked
 ```
 
 ## Blood 0.0.30
