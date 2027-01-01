@@ -1,0 +1,380 @@
+#!/usr/bin/env bash
+# Isolated Linux verification of eta-rx, eta-send, and eta-tui.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+RX_BIN="$REPO_ROOT/eta-receiver/linux/eta-rx/eta-rx"
+TX_BIN="$REPO_ROOT/eta-sender/linux/eta-send/eta-send"
+TUI_BIN="$REPO_ROOT/eta-receiver/tools/eta-tui/target/release/eta-tui"
+export PATH="/usr/sbin:/usr/bin:/bin:${PATH:-}"
+
+usage() {
+  cat <<'EOF'
+usage: control-eta <command> [options]
+  launch [--run-id ID] [--rebuild]
+  doctor [--run-id ID]
+  status [--run-id ID]
+  sock [--run-id ID] [--allow-mutate] -- <status-socket command>
+  tui [--run-id ID] [--once|--once-pairing|--once-buffer|--once-outputs] [--wait SEC]
+  stream [--run-id ID] [--seconds N] [--format FMT] [--rate HZ]
+  capture --out PATH [--run-id ID]
+  cleanup [--run-id ID]
+EOF
+}
+
+die() { echo "error: $*" >&2; exit 1; }
+
+default_run_id() {
+  if [[ -n "${ETA_VERIFY_RUN_ID:-}" ]]; then
+    echo "$ETA_VERIFY_RUN_ID"
+  elif [[ -f /tmp/verify-eta-current ]]; then
+    cat /tmp/verify-eta-current
+  else
+    echo "default"
+  fi
+}
+
+run_dir() { echo "/tmp/verify-eta-$1"; }
+
+need_run() {
+  local id="$1" d
+  d="$(run_dir "$id")"
+  [[ -d "$d" ]] || die "no verification run at $d; launch first"
+  echo "$d"
+}
+
+alive() { [[ -n "${1:-}" && -d "/proc/$1" ]]; }
+
+read_pid() {
+  local f="$1"
+  [[ -f "$f" ]] || return 1
+  tr -d ' \n' < "$f"
+}
+
+exe_of() {
+  local pid="$1"
+  readlink -f "/proc/$pid/exe" 2>/dev/null || true
+}
+
+build_if_needed() {
+  local rebuild="${1:-0}"
+  if [[ ! -d "$REPO_ROOT/eta-receiver/linux" || ! -d "$REPO_ROOT/eta-sender/linux" ]]; then
+    die "submodules missing; run: git submodule update --init --recursive"
+  fi
+  if [[ "$rebuild" == 1 || ! -x "$RX_BIN" || ! -x "$TX_BIN" ]]; then
+    make -C "$REPO_ROOT/linux"
+  fi
+  if [[ "$rebuild" == 1 || ! -x "$TUI_BIN" ]]; then
+    if ! cargo --version | awk '{print $2}' | awk -F. '$1>1 || ($1==1 && $2>=85) {ok=1} END{exit !ok}'; then
+      die "eta-tui needs Rust 1.85+ (cargo $(cargo --version | awk '{print $2}'))"
+    fi
+    (cd "$REPO_ROOT/eta-receiver/tools/eta-tui" && cargo build --release --locked)
+  fi
+}
+
+json_field() {
+  python3 -c 'import json,sys; d=json.load(sys.stdin); print(d'"$1"')'
+}
+
+cmd_launch() {
+  local id="" rebuild=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) id="$2"; shift 2 ;;
+      --rebuild) rebuild=1; shift ;;
+      *) die "launch: unknown arg $1" ;;
+    esac
+  done
+  [[ -n "$id" ]] || id="$(date +%Y%m%d-%H%M%S)-$$"
+  local d
+  d="$(run_dir "$id")"
+  if [[ -f "$d/keeper.pid" ]] && alive "$(read_pid "$d/keeper.pid")"; then
+    die "run $id is already launched (keeper pid $(read_pid "$d/keeper.pid"))"
+  fi
+  command -v unshare >/dev/null || die "unshare is required"
+  command -v ip >/dev/null || die "ip (iproute2) is required and must be on PATH"
+  build_if_needed "$rebuild"
+  mkdir -p "$d/evidence" "$d/state"
+  rm -f "$d/ready" "$d/stop" "$d/stream-request" "$d/stream-done" "$d/keeper.pid" "$d/rx.pid"
+
+  # The keeper owns the user+network namespace, veth pair, and eta-rx.
+  # Status sockets live on the host filesystem so doctor/tui/sock can run outside the namespace.
+  unshare -rn bash -c '
+    set -euo pipefail
+    export PATH="/usr/sbin:/usr/bin:/bin:$PATH"
+    D="$1"
+    RX="$2"
+    TX="$3"
+    cleanup_inner() {
+      if [[ -f "$D/tx.pid" ]]; then kill "$(cat "$D/tx.pid")" 2>/dev/null || true; fi
+      if [[ -f "$D/rx.pid" ]]; then kill "$(cat "$D/rx.pid")" 2>/dev/null || true; fi
+      wait || true
+    }
+    trap cleanup_inner EXIT
+    ip link add name wa type veth peer name wb
+    ip link set wa mtu 9000
+    ip link set wb mtu 9000
+    ip link set wa up
+    ip link set wb up
+    cat > "$D/rx.conf" <<CONF
+interface = wb
+mode = sleep
+dnssd = off
+state_dir = $D/state
+sim_ppm = 0
+name = verify-rx
+buffer_ms = 50
+pair_all = on
+CONF
+    "$RX" --config "$D/rx.conf" --no-alsa --verify --status-socket "$D/rx.sock" >"$D/rx.out" 2>"$D/rx.err" &
+    echo $! > "$D/rx.pid"
+    for _ in $(seq 1 80); do
+      [[ -S "$D/rx.sock" ]] && break
+      sleep 0.1
+    done
+    [[ -S "$D/rx.sock" ]] || { echo "eta-rx did not create $D/rx.sock" >&2; cat "$D/rx.err" >&2; exit 1; }
+    echo READY > "$D/ready"
+    while [[ ! -f "$D/stop" ]]; do
+      if [[ -f "$D/stream-request" && ! -f "$D/stream-busy" ]]; then
+        echo busy > "$D/stream-busy"
+        # shellcheck disable=SC1090
+        source "$D/stream-request"
+        "$TX" --device-id-file "$D/id.tx" --iface wa --format "$FMT" --rate "$RATE" \
+          --max-packet 1500 --seconds "$SECS" --status-socket "$D/tx.sock" \
+          >"$D/tx.out" 2>"$D/tx.err" &
+        echo $! > "$D/tx.pid"
+        wait "$(cat "$D/tx.pid")" || true
+        rm -f "$D/tx.pid" "$D/stream-request" "$D/stream-busy"
+        echo DONE > "$D/stream-done"
+      fi
+      sleep 0.1
+    done
+  ' bash "$d" "$RX_BIN" "$TX_BIN" &
+  echo $! > "$d/keeper.pid"
+  echo "$id" > /tmp/verify-eta-current
+
+  for _ in $(seq 1 80); do
+    [[ -f "$d/ready" ]] && break
+    if ! alive "$(read_pid "$d/keeper.pid")"; then
+      echo "keeper exited during launch" >&2
+      cat "$d/rx.err" 2>/dev/null || true
+      exit 1
+    fi
+    sleep 0.1
+  done
+  [[ -f "$d/ready" ]] || die "eta-rx did not become ready; see $d/rx.err"
+
+  echo "RUN_ID=$id"
+  echo "KEEPER_PID=$(read_pid "$d/keeper.pid")"
+  echo "RX_PID=$(read_pid "$d/rx.pid")"
+  echo "RX_SOCK=$d/rx.sock"
+  echo "EVIDENCE_DIR=$d/evidence"
+}
+
+cmd_doctor() {
+  local id
+  id="$(default_run_id)"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) id="$2"; shift 2 ;;
+      *) die "doctor: unknown arg $1" ;;
+    esac
+  done
+  local d keeper rx
+  d="$(need_run "$id")"
+  keeper="$(read_pid "$d/keeper.pid" || true)"
+  rx="$(read_pid "$d/rx.pid" || true)"
+  alive "$keeper" || die "keeper pid $keeper is not running"
+  alive "$rx" || die "eta-rx pid $rx is not running"
+  local exe
+  exe="$(exe_of "$rx")"
+  [[ "$exe" == "$RX_BIN" ]] || die "pid $rx exe is $exe, expected $RX_BIN"
+  [[ -S "$d/rx.sock" ]] || die "status socket missing: $d/rx.sock"
+  local status
+  status="$("$RX_BIN" --status --status-socket "$d/rx.sock")"
+  python3 - "$status" <<'PY'
+import json,sys
+d=json.loads(sys.argv[1])
+assert d.get("ok") is True, d
+assert d.get("role")=="receiver", d
+assert d.get("name")=="verify-rx", d
+assert d.get("mode")=="sleep", d
+assert (d.get("dac") or {}).get("output")=="simulated", d
+assert d.get("interface")=="wb", d
+print("doctor: OK")
+print("state="+str(d.get("state")))
+print("buffer_ms="+str(d.get("buffer_ms")))
+print("dac="+(d.get("dac") or {}).get("output",""))
+PY
+}
+
+cmd_status() {
+  local id
+  id="$(default_run_id)"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) id="$2"; shift 2 ;;
+      *) die "status: unknown arg $1" ;;
+    esac
+  done
+  local d
+  d="$(need_run "$id")"
+  "$RX_BIN" --status --status-socket "$d/rx.sock"
+}
+
+cmd_sock() {
+  local id allow=0
+  id="$(default_run_id)"
+  local args=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) id="$2"; shift 2 ;;
+      --allow-mutate) allow=1; shift ;;
+      --) shift; args=("$@"); break ;;
+      *) die "sock: unknown arg $1" ;;
+    esac
+  done
+  [[ ${#args[@]} -gt 0 ]] || die "usage: control-eta sock [--run-id ID] [--allow-mutate] -- <command>"
+  local cmd="${args[*]}"
+  case "$cmd" in
+    status|peers|outputs) ;;
+    *)
+      [[ "$allow" == 1 ]] || die "refusing mutating socket command '$cmd' without --allow-mutate"
+      ;;
+  esac
+  local d
+  d="$(need_run "$id")"
+  python3 - "$d/rx.sock" "$cmd" <<'PY'
+import socket,sys
+s=socket.socket(socket.AF_UNIX)
+s.settimeout(2)
+s.connect(sys.argv[1])
+s.sendall((sys.argv[2]+"\n").encode())
+print(s.recv(8192).decode(), end="")
+PY
+}
+
+cmd_tui() {
+  local id once="--once" wait="1"
+  id="$(default_run_id)"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) id="$2"; shift 2 ;;
+      --once|--once-pairing|--once-buffer|--once-outputs) once="$1"; shift ;;
+      --wait) wait="$2"; shift 2 ;;
+      *) die "tui: unknown arg $1" ;;
+    esac
+  done
+  local d
+  d="$(need_run "$id")"
+  [[ -x "$TUI_BIN" ]] || die "eta-tui is not built; launch --rebuild"
+  "$TUI_BIN" --socket "$d/rx.sock" "$once" --wait "$wait"
+}
+
+cmd_stream() {
+  local id secs=3 fmt="S16_LE" rate=44100
+  id="$(default_run_id)"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) id="$2"; shift 2 ;;
+      --seconds) secs="$2"; shift 2 ;;
+      --format) fmt="$2"; shift 2 ;;
+      --rate) rate="$2"; shift 2 ;;
+      *) die "stream: unknown arg $1" ;;
+    esac
+  done
+  local d
+  d="$(need_run "$id")"
+  [[ -f "$d/stream-busy" ]] && die "a stream is already running"
+  rm -f "$d/stream-done"
+  cat > "$d/stream-request" <<EOF
+SECS=$secs
+FMT=$fmt
+RATE=$rate
+EOF
+  for _ in $(seq 1 $((secs * 20 + 80))); do
+    [[ -f "$d/stream-done" ]] && break
+    sleep 0.1
+  done
+  [[ -f "$d/stream-done" ]] || die "stream did not finish; see $d/tx.err and $d/rx.err"
+  echo "----- eta-send stderr -----"
+  cat "$d/tx.err"
+  echo "----- eta-rx stdout -----"
+  cat "$d/rx.out"
+}
+
+cmd_capture() {
+  local id out=""
+  id="$(default_run_id)"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) id="$2"; shift 2 ;;
+      --out) out="$2"; shift 2 ;;
+      *) die "capture: unknown arg $1" ;;
+    esac
+  done
+  [[ -n "$out" ]] || die "usage: control-eta capture --out PATH [--run-id ID]"
+  local d
+  d="$(need_run "$id")"
+  mkdir -p "$(dirname "$out")"
+  cmd_status --run-id "$id" > "$out"
+}
+
+cmd_cleanup() {
+  local id
+  id="$(default_run_id)"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) id="$2"; shift 2 ;;
+      *) die "cleanup: unknown arg $1" ;;
+    esac
+  done
+  local d keeper rx
+  d="$(run_dir "$id")"
+  [[ -d "$d" ]] || { echo "cleanup: nothing at $d"; return 0; }
+  keeper="$(read_pid "$d/keeper.pid" 2>/dev/null || true)"
+  rx="$(read_pid "$d/rx.pid" 2>/dev/null || true)"
+  touch "$d/stop"
+  if alive "$rx"; then
+    local exe
+    exe="$(exe_of "$rx")"
+    if [[ "$exe" == "$RX_BIN" ]]; then
+      kill "$rx" 2>/dev/null || true
+      for _ in $(seq 1 50); do alive "$rx" || break; sleep 0.1; done
+      alive "$rx" && kill -9 "$rx" 2>/dev/null || true
+    fi
+  fi
+  if alive "$keeper"; then
+    kill "$keeper" 2>/dev/null || true
+    for _ in $(seq 1 50); do alive "$keeper" || break; sleep 0.1; done
+    alive "$keeper" && kill -9 "$keeper" 2>/dev/null || true
+  fi
+  # Keep evidence. Remove scratch run state.
+  local evidence="$d/evidence"
+  mkdir -p "$evidence"
+  find "$d" -mindepth 1 -maxdepth 1 ! -name evidence -exec rm -rf {} +
+  if [[ -f /tmp/verify-eta-current ]] && [[ "$(cat /tmp/verify-eta-current)" == "$id" ]]; then
+    rm -f /tmp/verify-eta-current
+  fi
+  echo "cleanup: kept $evidence"
+}
+
+main() {
+  [[ $# -gt 0 ]] || { usage; exit 2; }
+  local cmd="$1"; shift
+  case "$cmd" in
+    launch) cmd_launch "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    status) cmd_status "$@" ;;
+    sock) cmd_sock "$@" ;;
+    tui) cmd_tui "$@" ;;
+    stream) cmd_stream "$@" ;;
+    capture) cmd_capture "$@" ;;
+    cleanup) cmd_cleanup "$@" ;;
+    -h|--help|help) usage ;;
+    *) usage; exit 2 ;;
+  esac
+}
+
+main "$@"
