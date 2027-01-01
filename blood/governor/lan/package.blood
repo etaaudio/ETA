@@ -1,0 +1,8 @@
+/// Home-LAN announcements for the governor. Players and servers name themselves; receivers stay on `_eta._udp`.
+Package {
+    name: "governor.lan"
+    version: "2.8.1"
+    caps: [.Net]
+    test_caps: [.Net]
+    deps: [Dep { name: "governor" }]
+}

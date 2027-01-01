@@ -1,0 +1,166 @@
+/// The governor inside ETA Player. It assigns sender and receiver roles automatically. Nobody picks a sender or a receiver.
+namespace governor
+
+/// A brief miss does not start a new election. Longer than the receiver's 2 s idle, the same few seconds the session uses.
+pub const GRACE_S: f64 = 4.0
+/// A peer that has not announced for this long is gone, unless the grace is still holding its session.
+pub const PEER_S: f64 = 3.0
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Kind { Server, Player, Endpoint }
+
+/// One machine the governor can see, including this one.
+@derive(Eq, Show, std.Json)
+pub struct Peer {
+    pub id: str
+    pub kind: Kind = .Player
+    /// It can read the music of the session.
+    pub can_read: bool = false
+    /// It can hold the session and send.
+    pub can_send: bool = false
+    pub wired: bool = false
+    /// It says it owns a session now.
+    pub owns: bool = false
+    /// Where a client attaches. Filled from the announcement's source.
+    pub host: str = ""
+    pub port: u16 = 0
+    pub seen: f64 = 0.0
+}
+
+pub fn Peer.server(id: str, host: str, port: u16) -> Peer {
+    .{ id: id.clone(), kind: .Server, can_read: true, can_send: true, wired: false, owns: true, host: host.clone(), port, seen: 0.0 }
+}
+
+pub fn Peer.player(id: str, host: str, port: u16, can_read: bool) -> Peer {
+    .{ id: id.clone(), kind: .Player, can_read, can_send: true, wired: false, owns: false, host: host.clone(), port, seen: 0.0 }
+}
+
+/// What this player does. There is no manual choice.
+@derive(Eq, Show)
+pub enum Role {
+    /// This machine holds the session and sends.
+    Owner
+    /// A thin client of that owner.
+    Client { owner: str, host: str, port: u16 }
+    /// The owner just went missing. Keep the last music. Do not elect yet.
+    Waiting
+}
+
+/// One row of the right-side output menu.
+@derive(Eq, Show)
+pub struct Row {
+    pub id: str
+    pub name: str
+    pub direct: bool = false
+    pub on: bool = false
+}
+
+pub struct Seat {
+    pub me: Peer
+    pub peers: Vec<Peer>
+    /// Owner this seat last followed.
+    pub held: Option<str> = .None
+    pub lost_at: Option<f64> = .None
+    /// Music is on screen and playing. A new server does not seize the output.
+    pub playing: bool = false
+}
+
+pub fn Seat.new(move me: Peer) -> Seat { .{ me, peers: [] } }
+
+priv fn live(p: Peer, now: f64) -> bool { now - p.seen <= PEER_S }
+
+priv fn better(a: Peer, b: Peer) -> bool {
+    if a.can_read != b.can_read { return a.can_read }
+    if a.wired != b.wired { return a.wired }
+    a.id < b.id
+}
+
+priv fn Seat.find(s: Seat, id: str, now: f64) -> Option<Peer> {
+    if s.me.id == id { return .Some(s.me.clone()) }
+    for p in s.peers {
+        if p.id == id && live(p, now) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// The machine that should own the session, or none.
+priv fn Seat.elect(s: Seat, now: f64) -> Option<Peer> {
+    let servers: Vec<Peer> = []
+    let players: Vec<Peer> = []
+    if s.me.kind == .Server && s.me.can_send { servers.push(s.me.clone()) }
+    if s.me.kind == .Player && s.me.can_send { players.push(s.me.clone()) }
+    for p in s.peers {
+        if !live(p, now) || !p.can_send || p.kind == .Endpoint { continue }
+        if p.kind == .Server { servers.push(p.clone()) } else if p.kind == .Player { players.push(p.clone()) }
+    }
+    let pool = if !servers.is_empty() { servers } else { players }
+    if pool.is_empty() {
+        if s.me.can_send { return .Some(s.me.clone()) }
+        return .None
+    }
+    let best = pool[0].clone()
+    for i in 1..pool.len() {
+        if better(pool[i], best) { best = pool[i].clone() }
+    }
+    // A player that cannot read still owns its own music when nobody else is here.
+    if servers.is_empty() && !best.can_read && pool.len() == 1 { return .Some(best) }
+    if servers.is_empty() && !best.can_read {
+        let readable = pool.filter({ p => p.can_read })
+        if readable.is_empty() { return .Some(best) }
+        let pick = readable[0].clone()
+        for i in 1..readable.len() {
+            if better(readable[i], pick) { pick = readable[i].clone() }
+        }
+        return .Some(pick)
+    }
+    .Some(best)
+}
+
+priv fn role_of(s: Seat, who: Peer) -> Role {
+    if who.id == s.me.id { .Owner } else { .Client { owner: who.id.clone(), host: who.host.clone(), port: who.port } }
+}
+
+/// Automatic role. A dedicated server wins when it answers, unless music is already playing on the current owner.
+pub fn Seat.role(s: Seat, now: f64) -> Role {
+    if s.held is .Some(id) {
+        if s.find(id, now) is .Some(who) {
+            if s.playing { return role_of(s, who) }
+            if who.kind != .Server {
+                if s.elect(now) is .Some(pick) && pick.kind == .Server { return role_of(s, pick) }
+            }
+            return role_of(s, who)
+        }
+        let lost = s.lost_at ?? now
+        if now - lost < GRACE_S { return .Waiting }
+    }
+    if s.elect(now) is .Some(who) { return role_of(s, who) }
+    if s.me.can_send { .Owner } else { .Waiting }
+}
+
+/// Remember the role that was just applied. A wait starts the grace clock once.
+pub fn Seat.note(mut s: Seat, role: Role, now: f64) {
+    match role {
+        .Owner => { s.held = .Some(s.me.id.clone()); s.lost_at = .None; s.me.owns = true }
+        .Client { owner, .. } => { s.held = .Some(owner.clone()); s.lost_at = .None; s.me.owns = false }
+        .Waiting => {
+            s.me.owns = false
+            if s.lost_at.is_none() { s.lost_at = .Some(now) }
+        }
+    }
+}
+
+/// The right-side menu. ETA outputs, then this machine's direct output. The listener still picks the row.
+pub fn menu(receivers: [Row], current: str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    if receivers.is_empty() {
+        out.push(.{ id: "eta", name: "ETA output", direct: false, on: current == "eta" || current.is_empty() })
+    } else {
+        for r in receivers {
+            out.push(.{ id: r.id.clone(), name: r.name.clone(), direct: false, on: r.id == current })
+        }
+    }
+    out.push(.{ id: "direct", name: "Direct output", direct: true, on: current == "direct" })
+    if !out.any({ r => r.on }) && !out.is_empty() { out[0].on = true }
+    out
+}

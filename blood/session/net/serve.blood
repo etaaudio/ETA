@@ -16,6 +16,11 @@ pub struct Live {
     pub radio_miss: bool = false
 }
 
+/// A thin client with no owner yet. The governor decides whether this process listens or attaches.
+pub fn Live.client(id: str) -> Live {
+    .{ owner: .None, view: session.View.new(id), clients: [], lines: Lines.new(), incoming: [] }
+}
+
 pub fn Live.alone(id: str, now: f64) -> Live {
     let o = session.Owner.new("home", id, now)
     o.offer([session.Output { id: "eta", name: "ETA output", on: true }, session.Output { id: "direct", name: "Direct output", direct: true }], "eta")
@@ -25,6 +30,51 @@ pub fn Live.alone(id: str, now: f64) -> Live {
 }
 
 priv fn wrap(n: i32) -> std.os.Fd needs { std.os.Libc } { std.os.from_raw(n) }
+
+priv fn shut(n: i32) needs { std.sys.Net, std.os.Libc } {
+    if n < 0 { return }
+    std.sys.Net.close_quiet(wrap(n))
+}
+
+/// This process holds the session. Listen on the home port.
+pub fn Live.hold(mut l: Live, id: str, now: f64) needs { std.os.Libc, std.sys.Net } {
+    if l.link >= 0 { shut(l.link); l.link = -1 }
+    if l.owner.is_none() {
+        let o = session.Owner.new("home", id, now)
+        o.offer([session.Output { id: "eta", name: "ETA output", on: true }, session.Output { id: "direct", name: "Direct output", direct: true }], "eta")
+        l.owner = .Some(o)
+    }
+    if l.listener >= 0 { return }
+    match try listen(PORT) {
+        .Ok(fd) => {
+            let _ = try std.sys.Net.set_nonblocking(fd, true)
+            l.listener = std.os.into_raw(move fd)
+        }
+        .Err(_) => {}
+    }
+}
+
+/// Attach to the owner the governor named.
+pub fn Live.follow(mut l: Live, host: str, port: u16) needs { std.os.Libc, std.sys.Net } {
+    if l.owner.is_some() {
+        for c in l.clients { shut(c) }
+        l.clients = []
+        l.incoming = []
+        if l.listener >= 0 { shut(l.listener); l.listener = -1 }
+        l.owner = .None
+    }
+    if l.link >= 0 { return }
+    match try connect_to(host, port) {
+        .Ok(fd) => {
+            let _ = try std.sys.Net.set_nonblocking(fd, true)
+            let hello = session.Hello { client_id: l.view.client_id.clone() }
+            let _ = try send_line(fd, session.Line.of_hello(hello))
+            let _ = try send_line(fd, session.Line { kind: "snapshot", hello: .None, welcome: .None, snapshot: .None, command: .None, result: .None, found: .None })
+            l.link = std.os.into_raw(move fd)
+        }
+        .Err(_) => {}
+    }
+}
 
 /// Listen if the port is free; else connect as a client of whoever already owns it.
 pub fn Live.open(mut l: Live) needs { std.os.Libc, std.sys.Net } {
@@ -137,6 +187,8 @@ priv fn Live.read_owner(mut l: Live, now: f64) needs { std.sys.Net, std.os.Libc 
     let n = (try std.sys.Net.recv_upto(fd, mut buf, 8192)).ok() ?? 0
     let _ = std.os.into_raw(move fd)
     if n == 0 {
+        shut(l.link)
+        l.link = -1
         l.view.miss(now)
         return
     }

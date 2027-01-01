@@ -1,0 +1,65 @@
+/// UDP announcements on the home link. The source address is where a client attaches.
+namespace governor.lan
+
+pub const PORT: u16 = 18767
+
+@derive(Eq, Show, std.Json)
+pub struct Note {
+    pub id: str
+    pub kind: governor.Kind = .Player
+    pub can_read: bool = false
+    pub can_send: bool = false
+    pub wired: bool = false
+    pub owns: bool = false
+    pub port: u16 = 18766
+}
+
+pub struct Lan {
+    pub fd: i32 = -1
+    pub peers: Vec<governor.Peer>
+    pub sent_at: f64 = 0.0
+}
+
+pub fn Lan.new() -> Lan { .{ peers: [] } }
+
+priv fn wrap(n: i32) -> std.os.Fd needs { std.os.Libc } { std.os.from_raw(n) }
+
+pub fn Lan.open(mut l: Lan) needs { std.os.Libc, std.sys.Net } {
+    if l.fd >= 0 { return }
+    let sock = std.sys.bind_udp(std.sys.SocketAddr.unspecified(PORT)) catch { std.sys.IoError { .. } => return }
+    let _ = try std.os.set_option(sock, std.os.SOL_SOCKET, std.os.SO_REUSEADDR, 1)
+    let _ = try std.os.set_option(sock, std.os.SOL_SOCKET, std.os.SO_REUSEPORT, 1)
+    let _ = try std.os.set_option(sock, std.os.SOL_SOCKET, std.os.SO_BROADCAST, 1)
+    let _ = try std.os.set_nonblocking(sock)
+    l.fd = std.os.into_raw(move sock)
+}
+
+pub fn Lan.announce(mut l: Lan, me: governor.Peer, now: f64) needs { std.os.Libc } {
+    if l.fd < 0 || now - l.sent_at < 1.0 { return }
+    l.sent_at = now
+    let note = Note { id: me.id.clone(), kind: me.kind, can_read: me.can_read, can_send: me.can_send, wired: me.wired, owns: me.owns, port: me.port }
+    let bytes = std.bytes.of_str(std.json.encode(note))
+    let fd = wrap(l.fd)
+    let broad = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255, 255, 255, 255]), PORT)
+    let local = std.sys.SocketAddr.localhost(PORT)
+    let _ = try std.os.send_to(fd, broad, bytes)
+    let _ = try std.os.send_to(fd, local, bytes)
+    let _ = std.os.into_raw(move fd)
+}
+
+pub fn Lan.hear(mut l: Lan, me: str, now: f64) needs { std.os.Libc } {
+    if l.fd < 0 { return }
+    let fd = wrap(l.fd)
+    loop {
+        let buf = std.bytes.Bytes.new()
+        let .Ok(got) = try std.os.recv_from_into(fd, mut buf, 2048) else { break }
+        if got.len == 0 { break }
+        if (try std.json.decode_bytes<Note>(buf.view_of()[..got.len])).ok() is .Some(note) && note.id != me {
+            let host = got.addr.ip().text()
+            let peer = governor.Peer { id: note.id.clone(), kind: note.kind, can_read: note.can_read, can_send: note.can_send, wired: note.wired, owns: note.owns, host, port: note.port, seen: now }
+            if l.peers.find_index({ p => p.id == peer.id }) is .Some(i) { l.peers[i] = peer } else { l.peers.push(peer) }
+        }
+    }
+    let _ = std.os.into_raw(move fd)
+    l.peers = l.peers.filter({ p => now - p.seen <= governor.PEER_S + governor.GRACE_S })
+}

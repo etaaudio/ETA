@@ -14,6 +14,8 @@ Package {
         Dep { name: "web", caps: [.Clock, .Process] }
         Dep { name: "session" }
         Dep { name: "session.net", caps: [.Net], allow_ffi: true }
+        Dep { name: "governor" }
+        Dep { name: "governor.lan", caps: [.Net] }
         Dep { name: "share", caps: [.Fs, .Net, .Process, .Random] }
         Dep { name: "eta.disk", caps: [.Fs, .Random] }
         Dep { name: "time", source: .Blood, caps: [.Fs] }

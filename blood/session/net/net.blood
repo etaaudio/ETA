@@ -33,6 +33,12 @@ pub fn connect_local(port: u16) -> std.os.Fd needs { std.os.Libc } fails { std.o
     std.os.tcp_connect(0x7f000001, port, .None)?
 }
 
+/// A session owner on this address. The governor names the host.
+pub fn connect_to(host: str, port: u16) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let addr = std.sys.SocketAddr.parse_ip(host, port) catch { std.Malformed { .. } => std.sys.SocketAddr.localhost(port) }
+    std.os.tcp_connect_addr(addr, .None)?
+}
+
 pub fn send_line(fd: std.os.Fd, line: session.Line) needs { std.sys.Net } fails { std.sys.IoError } {
     std.sys.Net.send(fd, std.bytes.of_str(line.encode()))?
 }

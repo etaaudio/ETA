@@ -1,0 +1,6 @@
+/// Role assignment inside ETA Player. Election is a pure decision. The LAN view is `governor.lan`.
+Package {
+    name: "governor"
+    version: "2.8.1"
+    caps: []
+}

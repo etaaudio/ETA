@@ -18,6 +18,10 @@ priv struct Program {
     asked_paused: bool
     /// The home session: owner if this process holds it, else a thin client.
     pub live_session: Option<session.net.Live>
+    /// Automatic roles. None until the live window starts.
+    pub seat: Option<governor.Seat>
+    pub lan: governor.lan.Lan
+    pub device: str
     client: Option<share.Client>
     holder: Option<share.Holder>
     listen_fd: i32
@@ -76,7 +80,7 @@ pub fn Program.with_shelf(words: [str], at: f64, move shelf: app.Shelf) -> Progr
     w.h = if has(words, "small") { 560.0 } else { H }
     let key = load_key()
     w.player.mac = std.os.target() is .MacOs
-    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0, asked_at: .None, asked_paused: true, live_session: .None, client: .None, holder: .None, listen_fd: -1, hear_fd: -1, remote_key: key, remote_up: false, desk: remote.serve.Desk.new(key, std.os.target() is .MacOs), station: StationPlay.new() }
+    Program { w, deck: app.Deck.new(3), live: false, covers: [], slab: "", frame: 0, asked_at: .None, asked_paused: true, live_session: .None, seat: .None, lan: governor.lan.Lan.new(), device: "", client: .None, holder: .None, listen_fd: -1, hear_fd: -1, remote_key: key, remote_up: false, desk: remote.serve.Desk.new(key, std.os.target() is .MacOs), station: StationPlay.new() }
 }
 
 pub fn stamp(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.f64.floor(t).to_i64() * 1_000_000_000 }) }
@@ -490,19 +494,63 @@ priv fn ask_play(p: Program) needs { std.sys.Fs, etad.xpc.Xpc } {
     keep.drain_with { move fd => std.sys.close_quiet(move fd) }
 }
 
-priv fn Program.open_session(mut p: Program) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
-    let live = session.net.Live.alone("player", now())
-    live.open()
-    if live.owner is .Some(o) {
-        p.w.owner = .Some(o.clone())
-        p.w.session = .Some(live.view.clone())
-    } else {
-        p.w.session = .Some(live.view.clone())
+priv fn device_name() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let dir = folder()
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let id = eta.disk.device_id(std.path.join(dir, share.DEVICE)) catch { std.os.Errno { .. } => .{ id: [0; 16], unsaved: .None } }
+    std.enc.hex_str(id.id)
+}
+
+priv fn menu_rows(current: str) -> Vec<session.Output> {
+    let rows: Vec<session.Output> = []
+    for r in governor.menu([], current) {
+        rows.push(.{ id: r.id.clone(), name: r.name.clone(), direct: r.direct, on: r.on })
+    }
+    rows
+}
+
+priv fn Program.open_session(mut p: Program) needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    p.device = device_name()
+    let me = governor.Peer.player(p.device, "", session.net.PORT, p.w.shelf.albums.len() > 0)
+    me.seen = now()
+    p.seat = .Some(governor.Seat.new(move me))
+    p.lan.open()
+    let live = session.net.Live.client(p.device)
+    p.w.session = .Some(live.view.clone())
+    p.live_session = .Some(live)
+}
+
+priv fn Program.follow_role(mut p: Program, now: f64) needs { std.os.Libc, std.sys.Net } {
+    let .Some(seat0) = p.seat else { return }
+    let seat = seat0.clone()
+    seat.me.can_read = p.w.shelf.albums.len() > 0
+    seat.me.seen = now
+    seat.playing = p.w.session is .Some(v) && v.snap is .Some(s) && s.transport == .Playing
+    p.lan.hear(p.device, now)
+    seat.peers = p.lan.peers.clone()
+    let role = seat.role(now)
+    seat.note(role, now)
+    p.lan.announce(seat.me, now)
+    p.seat = .Some(seat)
+    let .Some(live0) = p.live_session else { return }
+    let live = live0.clone()
+    match role {
+        .Owner => live.hold(p.device, now)
+        .Client { host, port, .. } => live.follow(host, port)
+        .Waiting => {}
+    }
+    if live.owner is .Some(held) {
+        let o = held.clone()
+        let current = if o.snap.output.is_empty() { "eta" } else { o.snap.output.clone() }
+        o.offer(menu_rows(current), current)
+        live.owner = .Some(o)
     }
     p.live_session = .Some(live)
 }
 
 priv fn Program.serve_session(mut p: Program) needs { std.os.Libc, std.sys.Net, std.sys.Clock, web.Web } {
+    if p.live_session.is_none() { return }
+    p.follow_role(now())
     let held = std.mem.replace(mut p.live_session, move .None)
     let .Some(live) = held else { return }
     let asks = std.mem.replace(mut p.w.asks, move [])

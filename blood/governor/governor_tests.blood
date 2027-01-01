@@ -1,0 +1,70 @@
+/// Election, grace, and the output menu. No network and no Mac.
+namespace governor
+
+priv fn seat(id: str, can_read: bool) -> Seat {
+    let me = Peer.player(id, "127.0.0.1", 18766, can_read)
+    me.seen = 10.0
+    Seat.new(me)
+}
+
+test "a player alone is the owner" {
+    let s = seat("aa", true)
+    assert s.role(10.0) is .Owner
+}
+
+test "a dedicated server makes every player a thin client" {
+    let s = seat("bb", true)
+    let server = Peer.server("srv", "192.168.1.2", 18766)
+    server.seen = 10.0
+    s.peers.push(server)
+    assert s.role(10.0) is .Client { owner, .. } && owner == "srv"
+}
+
+test "two players elect the one that can read, then the lower id" {
+    let s = seat("bb", false)
+    let other = Peer.player("aa", "192.168.1.3", 18766, true)
+    other.seen = 10.0
+    s.peers.push(other)
+    assert s.role(10.0) is .Client { owner, .. } && owner == "aa"
+    let t = seat("aa", true)
+    let peer = Peer.player("bb", "192.168.1.4", 18766, true)
+    peer.seen = 10.0
+    t.peers.push(peer)
+    assert t.role(10.0) is .Owner
+}
+
+test "an endpoint is never elected sender" {
+    let s = seat("aa", true)
+    let rx = Peer { id: "rx", kind: .Endpoint, can_read: false, can_send: false, wired: true, owns: false, host: "192.168.1.9", port: 0, seen: 10.0 }
+    s.peers.push(rx)
+    assert s.role(10.0) is .Owner
+}
+
+test "a brief loss waits, and a later election picks a successor" {
+    let s = seat("bb", true)
+    s.held = .Some("aa")
+    s.lost_at = .Some(10.0)
+    assert s.role(12.0) is .Waiting
+    let other = Peer.player("cc", "192.168.1.5", 18766, true)
+    other.seen = 15.0
+    s.peers.push(other)
+    // bb can read and sorts before cc, so this player is the successor
+    assert s.role(15.0) is .Owner
+}
+
+test "a playing session keeps its owner when a server appears" {
+    let s = seat("aa", true)
+    s.held = .Some("aa")
+    s.playing = true
+    let server = Peer.server("srv", "192.168.1.2", 18766)
+    server.seen = 10.0
+    s.peers.push(server)
+    assert s.role(10.0) is .Owner
+}
+
+test "the output menu lists ETA output and direct output" {
+    let rows = menu([], "eta")
+    assert rows.len() == 2 && rows[0].id == "eta" && rows[0].on && rows[1].id == "direct" && rows[1].direct
+    let named = menu([.{ id: "dac", name: "Living room", direct: false, on: false }], "direct")
+    assert named.len() == 2 && named[0].name == "Living room" && named[1].on
+}
