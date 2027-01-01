@@ -1,0 +1,50 @@
+name: Hygiene check
+
+# For every ETA project: no personal emails, home folders, private IPs or MACs, or private project names in
+# tracked files, and a release number that keeps up with eta-protocol's. The rules are scripts/hygiene-check.sh's.
+#   jobs:
+#     hygiene:
+#       uses: etaaudio/eta-protocol/.github/workflows/hygiene-check.yml@main
+#       with: { check_changelog: true }
+#       secrets: { PRIVACY_BLOCKLIST: '${{ secrets.PRIVACY_BLOCKLIST }}' }
+on:
+  workflow_call:
+    inputs:
+      check_version: { type: boolean, default: true, description: "VERSION is X.Y.Z and keeps up with eta-protocol's" }
+      check_changelog: { type: boolean, default: false, description: "CHANGELOG.md has a heading for VERSION" }
+      check_no_gpl: { type: boolean, default: false, description: "No tracked file names a GPL licence" }
+      check_status_sha: { type: boolean, default: true, description: "Workflows post commit statuses on report-sha's commit" }
+    secrets:
+      PRIVACY_BLOCKLIST: { required: false, description: "Private names, comma or newline separated; never printed" }
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    name: Hygiene check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: "${{ inputs.check_version && 'recursive' || 'false' }}" }
+      # The script from eta-protocol's main; eta-protocol itself uses its own, so a change to it is tested first.
+      - if: github.repository != 'etaaudio/eta-protocol'
+        uses: actions/checkout@v5
+        with:
+          repository: etaaudio/eta-protocol
+          path: .hygiene-tool
+          sparse-checkout: scripts/hygiene-check.sh
+          sparse-checkout-cone-mode: false
+      - name: scripts/hygiene-check.sh
+        env:
+          PRIVACY_BLOCKLIST: ${{ secrets.PRIVACY_BLOCKLIST }}
+          FLAGS: >-
+            ${{ inputs.check_version && '--check-version' || '' }}
+            ${{ inputs.check_changelog && '--check-changelog' || '' }}
+            ${{ inputs.check_no_gpl && '--check-no-gpl' || '' }}
+            ${{ inputs.check_status_sha && '--check-status-sha' || '' }}
+        run: |
+          s=.hygiene-tool/scripts/hygiene-check.sh
+          [ "$GITHUB_REPOSITORY" != etaaudio/eta-protocol ] || s=scripts/hygiene-check.sh
+          # shellcheck disable=SC2086
+          bash "$s" $FLAGS

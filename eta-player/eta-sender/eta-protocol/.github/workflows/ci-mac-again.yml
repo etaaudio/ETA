@@ -1,0 +1,16 @@
+name: CI, Mac again
+
+# A release's pull requests get a Mac first: the label release-blocker (docs/RELEASES.md in ETA). A Mac job that got no machine within
+# 10 minutes is started again.
+on:
+  workflow_run: { workflows: [CI], types: [requested, completed] }
+  pull_request_target: { types: [labeled, unlabeled] }   # safe: nothing of the pull request is checked out
+  schedule: [{ cron: '*/5 * * * *' }]
+
+permissions: {}
+
+jobs:
+  again:
+    if: github.event_name != 'pull_request_target' || github.event.label.name == 'release-blocker'
+    permissions: { actions: write, contents: read, pull-requests: write, statuses: write }
+    uses: ./.github/workflows/mac-again.yml

@@ -1,0 +1,42 @@
+name: Mac wait
+
+# For a Mac job that nothing may wait for. If its run got no Mac within
+# 10 minutes, the run is cancelled, which says nothing about the change. So it is if the pull request has a newer commit by then.
+# The Mac job has a workflow of its own, because only whole runs can be cancelled, and beside it:
+#   concurrency: { group: apple-silicon, queue: max }   # one at a time: a waiting job takes one of the organization's 5 places for Macs
+#   jobs:
+#     wait:
+#       permissions: { actions: write, contents: read, pull-requests: read }
+#       uses: etaaudio/eta-protocol/.github/workflows/mac-wait.yml@<commit>
+on:
+  workflow_call:
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+jobs:
+  wait:
+    name: A Mac within 10 minutes?
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          R: repos/${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          TRIES: 40
+          POLL: 15   # seconds
+        run: |
+          stop() { echo "::notice::$1"; gh api -X POST "$R/actions/runs/$GITHUB_RUN_ID/cancel" --silent; exit; }
+          if [ -n "$PR" ] && now=$(gh api "$R/pulls/$PR" -q '"\(.state) \(.head.sha)"') && [ "$now" != "open $SHA" ]; then
+            stop "The pull request has a newer commit, or is closed."
+          fi
+          for _ in $(seq "$TRIES"); do
+            # GitHub's answer, or none: then the next one counts
+            came=$(gh api "$R/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" -q '[.jobs[]|select(any(.labels[]; startswith("macos-")) and ((.runner_id // 0) != 0 or .status == "completed"))]|length') || came=0
+            [ "$came" = 0 ] || exit 0
+            sleep "$POLL"
+          done
+          stop "No Mac came within 10 minutes: not tested there."

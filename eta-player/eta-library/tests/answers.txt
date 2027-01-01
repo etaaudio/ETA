@@ -1,0 +1,86 @@
+# What both players must find in the same songs: ETA Player for Mac reads this in library_test.swift, for Windows in its tests/test_library.c.
+# A change here is a change in both. Fields are separated by |. SPDX-License-Identifier: MIT
+#
+# song|folder/file|title|artist|album|album artist|genre|composer|year|track|seconds|bpm|key|kind|rate|bits      0: not known; year: also with the day, 1959-08-17; key -1: none
+# cover|folder|album, plain|hue|light      hue -1: without color
+song|blue/1.flac|North Window|Odalys Verne|Harbour of Blue||Jazz|Odalys Verne|1959-08-17|1|540|136|2|FLAC|96000|24
+song|blue/2.flac|Blue Shift|Odalys Verne|Harbour of Blue||jazz|Hana Orlov|1959|3|330|60|2|FLAC|96000|24
+cover|blue|harbour of blue|-1|0.1
+song|disco/CD 1/1.flac|Parallax|Copper Fable|Ultramarine||House; Pop|Ivo Lind|2001|1|320|123|9|FLAC|44100|16
+song|disco/CD 2/1.flac|Undertow|Copper Fable|Ultramarine||House|Ivo Lind|2001|1|210|0|-1|FLAC|44100|16
+cover|disco|ultramarine|0.6|0.4
+song|bj/1.dsf|Tíde|Blöma|Kaleido||Electronic|Blöma|1997-09|1|305|90|21|DSF|2822400|1
+cover|bj|kaleido|0|0.5
+song|air/1.mp3|The Lamplighter's Room|Arlo|Paper Moonrise||Electronic||1998|1|428|125|4|MP3|44100|0
+cover|air|paper moonrise|0.1|0.6
+song|liege/1.wav|Rope and Tide|Marlow Finch Trio|Red Clay & Radio||Folk||1969|1|490|0|-1|WAV|192000|24
+song|mix/1.m4a|Slow Traffic|Velvet Parallax|Best of 1974||Hip-Hop||1974|1|1360|128|12|ALAC|48000|24
+song|mix/2.m4a|Painter's Holiday|Tessellate Kids|Best of 1974||hip hop||1979|2|870|112|12|ALAC|48000|24
+cover|mix|best of 1974|0.35|0.5
+#
+# row|order|search|albums from left to right, separated by /      orders: color tempo key genre format both artist date
+row|color||Kaleido/Paper Moonrise/Best of 1974/Ultramarine/Harbour of Blue/Red Clay & Radio
+row|tempo||Kaleido/Best of 1974/Ultramarine/Paper Moonrise/Harbour of Blue/Red Clay & Radio
+row|key||Best of 1974/Kaleido/Harbour of Blue/Ultramarine/Paper Moonrise/Red Clay & Radio
+row|genre||Kaleido/Paper Moonrise/Red Clay & Radio/Best of 1974/Ultramarine/Harbour of Blue
+row|format||Kaleido/Red Clay & Radio/Harbour of Blue/Best of 1974/Ultramarine/Paper Moonrise
+row|both||Kaleido/Paper Moonrise/Red Clay & Radio/Best of 1974/Ultramarine/Harbour of Blue
+row|artist||Paper Moonrise/Kaleido/Ultramarine/Red Clay & Radio/Harbour of Blue/Best of 1974
+row|date||Harbour of Blue/Red Clay & Radio/Best of 1974/Kaleido/Paper Moonrise/Ultramarine
+row|color|blue|Ultramarine/Harbour of Blue
+row|color|color:blue |Ultramarine/Harbour of Blue
+row|color|color:bl|Ultramarine/Harbour of Blue
+row|color|bloma|Kaleido
+row|color|BLÖMA tide|Kaleido
+row|color|ultramairne|Ultramarine
+row|color|xyzzyxyz|
+row|color|artist:"=arlo" |Paper Moonrise
+row|color|artist:arlo|Paper Moonrise/Red Clay & Radio
+row|color|composer:orlov|Harbour of Blue
+row|color|title:blue|Harbour of Blue
+row|color|album:best|Best of 1974
+row|color|genre:hip-hop|Best of 1974
+row|tempo|bpm:<100|Kaleido/Harbour of Blue
+row|tempo|bpm:120-126|Ultramarine/Paper Moonrise
+row|tempo|bpm:|Kaleido/Best of 1974/Ultramarine/Paper Moonrise/Harbour of Blue/Red Clay & Radio
+row|tempo|bpm：90|Kaleido
+row|color|year:1950-1970|Harbour of Blue/Red Clay & Radio
+row|format|format:dsd|Kaleido
+row|format|format:hires|Red Clay & Radio/Harbour of Blue/Best of 1974
+row|format|format:cd|Ultramarine
+row|format|format:flac|Harbour of Blue/Ultramarine
+row|format|format:44.1|Ultramarine/Paper Moonrise
+row|format|format:44.1 kHz|Ultramarine/Paper Moonrise
+row|format|format:44.1 format:flac|Ultramarine
+row|format|format:48|Best of 1974
+row|format|format:9|
+#
+# hints|search|what is suggested, separated by /
+hints|format:|DSD64/Hi-Res/CD/192 kHz/96 kHz/48 kHz/44.1 kHz/FLAC/ALAC/WAV
+hints|format:4|48 kHz/44.1 kHz
+hints|format:441|
+hints|44.1|44.1 kHz
+hints|44.1 kHz|44.1 kHz
+hints|44|44.1 kHz
+hints|48|48 kHz
+hints|192|192 kHz
+hints|19|
+hints|1959|
+hints|cd|CD
+hints|genre:|Electronic/Folk/Hip-Hop/House/Jazz
+hints|artist:oda|Odalys Verne
+hints|odalys form|Format
+#
+# shelf|order|album|where it stands
+shelf|tempo|Ultramarine|120–129 BPM
+shelf|tempo|Red Clay & Radio|No tempo
+shelf|key|Kaleido|8A
+shelf|key|Red Clay & Radio|No key
+shelf|genre|Ultramarine|House
+shelf|format|Paper Moonrise|MP3
+shelf|format|Harbour of Blue|96 kHz
+shelf|both|Harbour of Blue|Jazz · 96 kHz
+shelf|artist|Kaleido|B
+shelf|date|Kaleido|1990s
+shelf|color|Paper Moonrise|Orange
+shelf|color|Red Clay & Radio|No cover

@@ -15,7 +15,7 @@ This skill drives the real Linux build of **ETA** from this checkout: `eta-rx`, 
   - Installed receiver service (`eta-setup`, `/etc/eta-rx.conf`, hardware DAC): do not double-drive a machine that already runs `eta-rx`.
 - **Feature map:** read [`features/README.md`](./features/README.md) before driving any feature, then follow the matching file under `features/`.
 
-A clean clone needs `git submodule update --init --recursive`, `libasound2-dev`, `iproute2` (`ip` on `PATH`, often `/usr/sbin`), `unshare`, and Rust 1.85+ for `eta-tui`.
+A clean clone needs `libasound2-dev`, `iproute2` (`ip` on `PATH`, often `/usr/sbin`), `unshare`, and Rust 1.85+ for `eta-tui`.
 
 ## Launch
 

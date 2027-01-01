@@ -1,0 +1,22 @@
+name: Certificate
+
+# The certificate in this repository's secrets is the one ETA Player knows. It signs nothing.
+on:
+  push:   # not only pull requests: before one there is, too
+    paths: [packaging/check-certificate.sh, mac/App/MetaEngine.swift, .github/workflows/certificate.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  certificate:
+    name: The secrets hold ETA's certificate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: sh packaging/check-certificate.sh
+        env:
+          ETA_SIGNING_P12: ${{ secrets.ETA_SIGNING_P12 }}
+          ETA_SIGNING_P12_PASSWORD: ${{ secrets.ETA_SIGNING_P12_PASSWORD }}

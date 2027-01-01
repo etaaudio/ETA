@@ -1,0 +1,6 @@
+/linux/eta-rx/eta-rx
+/linux/eta-hwstamp
+/tools/eta-tui/target/
+*.o
+.DS_Store
+dist/

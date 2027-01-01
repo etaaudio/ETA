@@ -39,7 +39,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive, ref: '${{ inputs.ref }}' }
+        with: { ref: '${{ inputs.ref }}' }
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libavahi-compat-libdnssd-dev clang flac
       - name: Build receiver, test sender and tools
@@ -100,14 +100,14 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive, ref: '${{ inputs.ref }}' }
+        with: { ref: '${{ inputs.ref }}' }
       - name: Build and test everything, both packages included
         env: { GH_TOKEN: '${{ github.token }}' }   # to look up what the parts passed already
         run: |
           if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then   # our own Mac: change no settings, and one Mac test at a time (packaging/mac-updates.sh's lock)
             command -v flac >/dev/null || brew install flac
             rustup target add x86_64-apple-darwin aarch64-apple-darwin
-            git submodule foreach --quiet --recursive 'git clean -qffdx'   # checkout leaves what an earlier run built in the parts
+            git clean -qffdx   # checkout leaves what an earlier run built
             mkdir -p "$HOME/Library/Caches/eta-mac-updates"
             exec lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" nice -n 15 sh tests/mac.sh
           fi
@@ -156,7 +156,7 @@ jobs:
         shell: msys2 {0}
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive, ref: '${{ inputs.ref }}' }
+        with: { ref: '${{ inputs.ref }}' }
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64

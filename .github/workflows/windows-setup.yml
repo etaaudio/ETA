@@ -25,7 +25,6 @@ jobs:
         shell: msys2 {0}
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive }
       # Finished and private: its source isn't there either. The key can read this one repository and nothing else.
       - name: ETA Meta
         if: ${{ inputs.tidy-up }}

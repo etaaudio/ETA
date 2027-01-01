@@ -4,11 +4,11 @@ Thanks for helping. Read [PROVENANCE.md](PROVENANCE.md) first: the clean-room ru
 
 ## Where a change goes
 
-ETA links to its parts, so most changes belong in one of them: [eta-protocol](https://github.com/etaaudio/eta-protocol) (the protocol, shared code), [eta-sender](https://github.com/etaaudio/eta-sender) or [eta-receiver](https://github.com/etaaudio/eta-receiver) (with `eta-tui`), [eta-player](https://github.com/etaaudio/eta-player) (ETA Player for the Mac and for Windows) or [eta-library](https://github.com/etaaudio/eta-library) (its covers and search). Here: installers, packages and the tests that need both ends.
+The parts live in this repository: `eta-sender/` (with `eta-protocol/`), `eta-receiver/` (with `eta-tui`), and `eta-player/` (with `eta-library` and `eta-radio`). Installers, packages, Blood, and the tests that need both ends are here too.
 
 ## Build
 
-`git clone --recurse-submodules https://github.com/etaaudio/ETA`; in an older clone: `git submodule update --init --recursive`.
+`git clone https://github.com/etaaudio/ETA`
 
 | What | Command | Needs |
 |---|---|---|

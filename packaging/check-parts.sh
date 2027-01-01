@@ -6,7 +6,7 @@
 # newer parts: a new number doesn't come up part by part, but once, with all of them, in this project's release pull request.
 cd "$(dirname "$0")/.." || exit 1
 for p in eta-sender eta-receiver eta-player/eta-sender; do
-    [ -e $p/eta-protocol/common/eta_proto.c ] || { echo "$p is missing. Run: git submodule update --init --recursive" >&2; exit 1; }
+    [ -e $p/eta-protocol/common/eta_proto.c ] || { echo "$p is missing from this repository" >&2; exit 1; }
 done
 sum() { (cd "$1/eta-protocol" && cat common/*.[ch] docs/SPEC.md | cksum); }
 [ "$(sum eta-sender)" = "$(sum eta-receiver)" ] || { echo "eta-sender and eta-receiver carry different versions of eta-protocol" >&2; exit 1; }

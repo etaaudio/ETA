@@ -1,0 +1,107 @@
+name: Bring a release fix to main
+
+# A pull request merged into release/* (release/2.7) is opened again as a pull request into main, so no fix stays
+# behind on the release branch. If git can't do that by itself, an issue says what to port by hand.
+# Here for eta-protocol's own releases; the other projects call it from their backport.yml. Their release
+# branches may have other names: βETA OS's are release-<version>. Nothing below looks at the name.
+# Needs the etaaudio-parts GitHub App with Contents and Pull requests: write (variable PARTS_APP_ID, secret
+# PARTS_APP_KEY): CI doesn't start on a pull request that github.token opened. Without it, every fix gets the issue.
+# A fix to a workflow file gets the issue too: the token doesn't ask for Workflows: write.
+#
+# pull_request_target: a fix from someone else's copy gets the secret too. Safe here: only merged ones count, and
+# nothing from the pull request is run, only cherry-picked. GitHub takes this file from main, not the release branch.
+on:
+  pull_request_target:
+    types: [closed]
+    branches: ['release/*']
+  workflow_call:
+    secrets:
+      PARTS_APP_KEY: { required: false }
+
+permissions: {}
+
+jobs:
+  backport:
+    name: Bring it to main
+    if: github.event.pull_request.merged
+    runs-on: ubuntu-latest
+    permissions: { contents: read, issues: write, pull-requests: write }   # for the issue; the App does the rest
+    concurrency: backport-${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { ref: main, fetch-depth: 0, persist-credentials: false }
+      - id: app
+        continue-on-error: true   # no App, or not allowed: the issue
+        uses: actions/create-github-app-token@v2
+        with:   # no owner: a token for this repository only
+          app-id: ${{ vars.PARTS_APP_ID }}
+          private-key: ${{ secrets.PARTS_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Cherry-pick it onto main   # tests/backport_test.sh runs this script
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          PUSH_URL: https://x-access-token:${{ steps.app.outputs.token }}@github.com/${{ github.repository }}.git
+          GH_REPO: ${{ github.repository }}
+          NUM: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          branch=backport-$NUM
+          pr=$(gh pr list --head "$branch" --base main --state all --json url,isCrossRepository -q 'map(select(.isCrossRepository | not))[0].url // empty')
+          if [ -n "$pr" ]; then echo "Already there: $pr"; exit 0; fi
+
+          # What the merge put on the release branch: a merge commit, a squashed commit, or (rebase) its last n commits.
+          what=("$SHA")
+          commits=$(git log -1 --format='- %H %s' "$SHA")
+          if git rev-parse -q --verify "$SHA^2" >/dev/null; then
+            what=(-m 1 "$SHA")
+            commits=$(git log --reverse --no-merges --format='- %H %s' "$SHA^1..$SHA^2")
+          else
+            git fetch -q origin "refs/pull/$NUM/head"
+            n=$(git rev-list --count --no-merges "$SHA..FETCH_HEAD")
+            tip=$(git rev-list --no-merges -n 1 "$SHA..FETCH_HEAD")
+            # A rebase keeps the last commit's author, date and subject; a squash has its own date.
+            if [ "$n" -gt 1 ] && [ "$(git log -1 --format='%an %at %s' "$SHA")" = "$(git log -1 --format='%an %at %s' "$tip")" ]; then
+              what=("$SHA~$n..$SHA")
+              commits=$(git log --reverse --format='- %H %s' "$SHA~$n..$SHA")
+            fi
+          fi
+
+          by_hand() {   # why. One issue for each pull request, or a comment on it where the project has no issues.
+            local title="Port #$NUM to main by hand" body   # called after ||, so set -e is off in here
+            body=$(printf '%s\n' "$title: #$NUM was merged into \`$BASE\` and has to land on main too. $1" "" \
+              "Merged as $SHA. Commits to port:" "$commits" "" \
+              '```' "git fetch origin && git switch -c $branch origin/main" "git cherry-pick -x ${what[*]}" '```')
+            if [ "$(gh api "repos/$GH_REPO" -q .has_issues)" = true ]; then
+              if gh issue list --state all --limit 1000 --json title -q '.[].title' | grep "^$title:" >/dev/null; then
+                echo "The issue is already there."
+              else gh issue create --title "$title: $TITLE" --body "$body" || exit 1; fi
+            elif gh pr view "$NUM" --json comments -q '.comments[].body' | grep "^$title:" >/dev/null; then
+              echo "The comment is already there."
+            else gh pr comment "$NUM" --body "$body" || exit 1; fi
+            echo "::warning::$title. $1"
+            exit 0
+          }
+
+          git config user.name "ETA Audio"
+          git config user.email 361787505+etaaudio@users.noreply.github.com
+          if git fetch -q origin "refs/heads/$branch" 2>/dev/null; then
+            echo "$branch is there from an earlier run: only the pull request is missing."
+          else
+            git switch -q -c "$branch" origin/main
+            if ! git cherry-pick -x --empty=drop "${what[@]}"; then
+              files=$(git diff --name-only --diff-filter=U | paste -sd ' ' -)
+              git cherry-pick --abort || true
+              by_hand "Git couldn't do it${files:+: conflicts in $files}."
+            fi
+            if git diff --quiet origin/main HEAD; then echo "::notice::main has #$NUM already."; exit 0; fi
+            [ -n "$APP_TOKEN" ] || by_hand "It applies cleanly, but the etaaudio-parts App gave no token that may open pull requests here."
+            git push -q "$PUSH_URL" "HEAD:refs/heads/$branch" || by_hand "It applies cleanly, but the etaaudio-parts App couldn't push it (it may not change workflow files)."
+          fi
+          GH_TOKEN=$APP_TOKEN gh pr create --head "$branch" --base main --title "$TITLE (#$NUM, from $BASE)" \
+            --body "The same change as #$NUM, which was merged into \`$BASE\`: every release fix lands on main too. Cherry-picked by backport.yml." ||
+            by_hand "Its branch \`$branch\` is pushed, but the etaaudio-parts App couldn't open the pull request."

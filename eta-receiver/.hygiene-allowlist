@@ -1,0 +1,3 @@
+# Made-up MACs in comments, tests and mock data; none is a real device.
+:aa:bb:cc:dd:ee:ff$
+^tests/.*:02:00:00:00:00:[0-9a-f]{2}$

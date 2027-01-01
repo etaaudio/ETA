@@ -1,0 +1,2 @@
+# Example path in a test.
+^tests/core_test\.c:[0-9]+:/home/x$

@@ -1,0 +1,252 @@
+name: Mac again
+
+# Who gets a Mac. GitHub runs 5 Mac jobs at once for all the organization's public projects together. In each project, this is the only
+# workflow that acts on ci.yml's Mac jobs that wait:
+# - A release goes first: a run of release.yml, a push to release/*, a pull request into release/* (none of these
+#   from somebody's copy of the project) or one with the label release-blocker.
+#   Once its Mac job has waited a minute, the project's other ci.yml runs that only wait for a Mac are held: cancelled, with the status
+#   "Mac queue" on their commit, which says who goes first. A release of another project in `pool` counts too. As soon as no release waits
+#   for a Mac, the held Mac jobs are started again. The status is set before the cancel and cleared after the new start: so a held run is
+#   told from one that somebody cancelled, and the next look finishes what a dead one began.
+# - The status "Release blocker" on a release's pull request says that it waits. After `overdue` minutes it fails, and so does this run, once.
+# - A Mac job that waited 10 minutes without getting a machine is cancelled and started again. So is one that GitHub gave up on by
+#   itself, which it does after some 15 minutes ("not acquired by Runner of type hosted"). A comment on the
+#   pull request says so. Only for GitHub's own Macs.
+# Nothing else is touched: not a job that had a machine, not one that waits for its turn in a concurrency group ("pending"), not a run that
+# somebody or a newer push cancelled, and not a run whose other jobs aren't done yet, as only whole runs can be cancelled. What GitHub
+# doesn't answer is never guessed: nothing is held or started again on it.
+#
+# In each project, a workflow of its own:
+#   on:
+#     workflow_run: { workflows: [CI], types: [requested, completed] }   # [CI, Release] if release.yml uses a Mac
+#     pull_request_target: { types: [labeled, unlabeled] }   # safe: nothing of the pull request is checked out
+#     schedule: [{ cron: '*/5 * * * *' }]
+#   permissions: {}
+#   jobs:
+#     again:
+#       if: github.event_name != 'pull_request_target' || github.event.label.name == 'release-blocker'
+#       permissions: { actions: write, contents: read, pull-requests: write, statuses: write }
+#       uses: etaaudio/eta-protocol/.github/workflows/mac-again.yml@<commit>
+# A private project has its own Macs, and pays for a schedule's minutes: the same without `schedule` (then "Release blocker" can fail only when
+# another event comes after `overdue` minutes), and
+#       with: { mac: '^eta-mac$', pool: '' }
+on:
+  workflow_call:
+    inputs:
+      attempts: { type: number, default: 12, description: "Give up after this many attempts" }
+      mac: { type: string, default: '^macos-', description: "A Mac job's runner label matches this regex" }
+      pool: { type: string, default: ETA eta-player eta-library eta-protocol eta-radio eta-sender bae-core, description: "The organization's public projects that share GitHub's Macs, separated by spaces" }
+      overdue: { type: number, default: 30, description: "A release may wait this many minutes for a Mac" }
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: write
+  statuses: write
+
+concurrency: mac-again   # two at once would start the same job twice
+
+jobs:
+  again:
+    name: No Mac came?
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          R: repos/${{ github.repository }}
+          MAC: ${{ inputs.mac }}
+          POOL: ${{ inputs.pool }}
+          OVERDUE: ${{ inputs.overdue }}
+          ATTEMPTS: ${{ inputs.attempts }}
+          GRACE: 60   # seconds a release waits before others make way
+          WAIT: 600   # seconds
+          PASSES: 10   # while a release of this project waits, one every
+          EVERY: 60   # seconds
+          POLL: 5
+          SPARE: 300
+        run: |
+          # A run here is GitHub's, with `first`: what to call it if it goes first, and its Mac job: job (id), state (waiting, running, cancelled, ...),
+          # got (a machine), age (seconds), others (jobs that aren't done), and waits: no Mac came for it so far.
+          get() {   # <path> <jq> [<gh's options>]: the answers as one list, or nothing if GitHub doesn't answer
+            local a; a=$(gh api "$1" -q "$2" "${@:3}") && jq -sc . <<< "$a"
+          }
+          runs() {   # <path> [<gh's options>]
+            get "$1" '.workflow_runs[]|{id, path, status, conclusion, run_attempt, event, head_branch, head_sha, html_url, created_at, updated_at,
+              own: (.head_repository.full_name == .repository.full_name), pr: .pull_requests[0].number, ci: (.path|test("/ci[.]yml"))}' "${@:2}"
+          }
+          unfinished() {   # <repo>
+            local q p
+            q=$(runs "$1/actions/runs?status=queued&per_page=100" --paginate) && p=$(runs "$1/actions/runs?status=in_progress&per_page=100" --paginate) \
+              && jq -sc 'add|unique_by(.id)|map(select(.path|test("/(ci|release)[.]yml")))' <<< "$q$p"
+          }
+          pulls() {   # <repo>
+            get "$1/pulls?state=open&per_page=100" '.[]|{number, sha: .head.sha, first: (((.base.ref|startswith("release/")) and .head.repo.full_name == .base.repo.full_name) or any(.labels[]; .name == "release-blocker"))}' --paginate
+          }
+          first() {   # <runs> <open pull requests>
+            jq -c --argjson prs "$2" 'map(.head_sha as $s | .first = ([$prs[]|select(.first and .sha == $s)|"#\(.number)"][0]
+              // if .ci|not then (if .own then "the release \(.head_branch)" else null end) elif .event == "push" and (.head_branch|startswith("release/")) then .head_branch else null end))' <<< "$1"
+          }
+          # shellcheck disable=SC2016   # jq's own variables
+          macs() {   # <repo> <runs>: with their Mac jobs, state unknown if GitHub doesn't answer. Of several, the one that waits
+            local run mac
+            jq -c '.[]' <<< "$2" | while IFS= read -r run; do
+              mac=$(gh api "$1/actions/runs/$(jq .id <<< "$run")/jobs?per_page=100" -q '.jobs as $all | [$all[]|select(any(.labels[]; test(env.MAC)))
+                | {job: .id, got: ((.runner_id // 0) != 0), hosted: any(.labels[]; startswith("macos-")), age: (now - (.created_at|fromdateiso8601)|floor),
+                    state: (if .status == "completed" then .conclusion elif .status == "in_progress" or (.runner_id // 0) != 0 then "running" elif .status == "queued" then "waiting" else .status end),
+                    others: (.id as $id | [$all[]|select(.status != "completed" and .id != $id)]|length)}]
+                | sort_by({waiting: 0, running: 1, cancelled: 2}[.state] // 3, .got)[0] // {state: "none"}') || mac='{"state":"unknown"}'
+              # a run that was cancelled ends as cancelled, one that GitHub gave up on as a failure
+              jq -c --argjson mac "$mac" '. + $mac | .waits = (.state == "waiting" or (.conclusion == "failure" and .state == "cancelled" and .hosted and (.got|not)))
+                | if .first and .state == "none" and .status != "completed" then . + {waits: true, age: 0} else . end' <<< "$run"   # a release's Mac job may be still to come
+            done | jq -sc .
+          }
+          unknown() { known=; echo "::warning::GitHub doesn't say whether a release waits in ${1:-this project}: no held run is started again now."; }
+          ahead() {   # <runs> [<project>]: the release that waits longest, into $who and $age
+            local a w
+            read -r a w < <(jq -r --arg p "${2:+$2 }" '[.[]|select(.first and .waits)]|max_by(.age)|select(.)|"\(.age) \($p)\(.first)"' <<< "$1") || :
+            if [ -n "$w" ] && { [ -z "$who" ] || [ "$a" -gt "$age" ]; }; then age=$a who=$w; fi
+            if jq -e 'any(.[]; .first and .state == "unknown")' <<< "$1" > /dev/null; then unknown "${2:-}"; fi
+          }
+          elsewhere() {   # the same, in the other projects
+            local p r a prs
+            for p in $POOL; do
+              r=repos/${GITHUB_REPOSITORY%/*}/$p prs='[]'
+              [ "$r" != "$R" ] || continue
+              if a=$(unfinished "$r") && { [ "$a" = '[]' ] || prs=$(pulls "$r"); }; then
+                ahead "$(macs "$r" "$(first "$a" "$prs" | jq -c 'map(select(.first))')")" "$p"
+                [ "$age" -lt "$GRACE" ] || return 0
+              else unknown "$p"; fi
+            done
+          }
+
+          # What this workflow said about a commit, the newest first. Nobody else writes these two statuses, so GitHub is asked once.
+          declare -A said
+          recall() {   # <commit>
+            [ -n "${said[$1]:-}" ] || said[$1]=$(get "$R/commits/$1/statuses?per_page=100" '.[]|select(.context == "Mac queue" or .context == "Release blocker")
+              | {context, state, url: .target_url, at: (.created_at|fromdateiso8601)}')
+          }
+          # Apart from the commit, or hygiene-check.sh would want report-sha's: a run's own. These are the heads that GitHub names, never its merge.
+          to=$R/statuses
+          say() {   # <commit> <context> <state> <the run's url> <why>
+            echo "$1: $2: $3. $5"
+            gh api -X POST "$to/$1" -f context="$2" -f state="$3" -f target_url="$4" -f description="${5:0:140}" --silent || { echo "::warning::The status \"$2\" on $1 failed."; return 1; }
+            said[$1]=$(jq -c --arg context "$2" --arg state "$3" --arg url "$4" '[{$context, $state, $url, at: (now|floor)}] + .' <<< "${said[$1]:-[]}")
+          }
+          held() {   # <run>: is its commit's newest "Mac queue" about it pending?
+            local sha url
+            read -r sha url < <(jq -r '"\(.head_sha) \(.html_url)"' <<< "$1")
+            recall "$sha" && jq -e --arg u "$url" '[.[]|select(.context == "Mac queue" and .url == $u)][0].state == "pending"' <<< "${said[$sha]}" > /dev/null
+          }
+
+          look() {   # <run>: no Mac came
+            local id status attempt event own branch sha pr job now body c
+            read -r id status attempt event own branch sha job pr < <(jq -r '"\(.id) \(.status) \(.run_attempt) \(.event) \(.own) \(.head_branch) \(.head_sha) \(.job) \(.pr // "")"' <<< "$1")
+            # an old commit's run would cancel the newer one's
+            if [ "$event" = pull_request ] && [ "$own" = true ]; then
+              now=$(gh api "$R/git/ref/heads/$branch" -q .object.sha) || now=
+              [ "$now" = "$sha" ] || { echo "$id: $branch has moved on."; return 0; }
+            fi
+            [ "$attempt" -lt "$ATTEMPTS" ] || { echo "::error::Run $id: no Mac came in $attempt attempts. Start the job again by hand."; bad=1; return 0; }
+            if [ "$status" != completed ]; then
+              gh api -X POST "$R/actions/runs/$id/cancel" --silent || return 0
+              for _ in $(seq 24); do
+                [ "$(gh api "$R/actions/runs/$id" -q .status)" != completed ] || break
+                sleep "$POLL"
+              done
+            fi
+            gh api -X POST "$R/actions/jobs/$job/rerun" --silent || { echo "::error::Run $id: the Mac job could not be started again."; bad=1; return 0; }
+            body="No Mac came for the Mac job (attempt $attempt), so attempt $((attempt + 1)) asks again: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
+            echo "$body"
+            [ -n "$pr" ] || return 0
+            c=$(gh api "$R/issues/$pr/comments?per_page=100" --paginate -q '.[]|select(.body|startswith("<!-- mac-again -->"))|.id' | head -n 1)
+            body="<!-- mac-again -->"$'\n'"$body"
+            if [ -n "$c" ]; then gh api -X PATCH "$R/issues/comments/$c" -f body="$body" --silent
+            else gh api -X POST "$R/issues/$pr/comments" -f body="$body" --silent; fi || echo "::warning::The comment on #$pr failed."
+          }
+
+          hold() {   # <run>
+            local id sha url
+            read -r id sha url < <(jq -r '"\(.id) \(.head_sha) \(.html_url)"' <<< "$1")
+            say "$sha" "Mac queue" pending "$url" "$who goes first for a Mac. This run starts again by itself." || return 0
+            gh api -X POST "$R/actions/runs/$id/cancel" --silent || echo "::warning::Run $id could not be cancelled."
+          }
+          turn() { say "$(jq -r .head_sha <<< "$1")" "Mac queue" success "$(jq -r .html_url <<< "$1")" "Its turn for a Mac." || :; }   # <run>
+          release() {   # <held run>
+            local id state job
+            read -r id state job < <(macs "$R" "[$1]" | jq -r '.[]|"\(.id) \(.state) \(.job)"')
+            case $state in
+              unknown) return 0 ;;
+              cancelled) gh api -X POST "$R/actions/jobs/$job/rerun" --silent || { echo "::error::Run $id was held for a release, and its Mac job could not be started again."; bad=1; return 0; } ;;
+            esac
+            turn "$1"
+          }
+          blockers() {   # <runs> <open pull requests>: "Release blocker" on the pull requests that go first, and on those that no longer do
+            local sha state at url waits minutes why
+            while read -r sha; do recall "$sha" || :; done < <(jq -r '.[]|select(.first).sha' <<< "$2")
+            for sha in "${!said[@]}"; do
+              [ -n "${said[$sha]}" ] || continue
+              # the newest, and since when it isn't success
+              read -r state at url < <(jq -r 'map(select(.context == "Release blocker"))|.[:(map(.state)|index("success")) // length]|"\(.[0].state // "none") \(.[-1].at // 0) \(.[0].url // "")"' <<< "${said[$sha]}")
+              waits=$(jq -r --arg s "$sha" 'map(select(.head_sha == $s and .state != "none" and (.first // ""|startswith("#"))))|if any(.waits) then map(select(.waits))[0].html_url elif any(.state == "unknown") then "unknown" else "" end' <<< "$1")
+              minutes=$((($(date +%s) - at) / 60))
+              case $state-$waits in
+                *-unknown | none- | failure-?*) ;;
+                *-) say "$sha" "Release blocker" success "$url" "It no longer waits for a Mac." || : ;;
+                none-*) say "$sha" "Release blocker" pending "$waits" "It goes first: the other Mac jobs make way." || : ;;
+                *) [ "$minutes" -ge "$OVERDUE" ] || continue
+                  why="No Mac for $minutes minutes. $(jq 'map(select(.ci and (.first|not) and (.state == "waiting" or .state == "running")))|length' <<< "$1") other Mac jobs of this project wait or run."
+                  echo "::error::$waits: a release waits. $why"; bad=1
+                  say "$sha" "Release blocker" failure "$waits" "$why" || : ;;
+              esac
+            done
+          }
+
+          ready='.ci and (.first|not) and .state == "waiting" and .others == 0'   # to be held
+          pass() {   # <which one>
+            local all more prs run kept='[]' known=1 free='' who='' age=0 since
+            since=$(date -u -d '-3 days' +%FT%TZ)
+            all=$(unfinished "$R") || { echo "::warning::GitHub doesn't say what runs."; return 0; }
+            prs=$(pulls "$R") || { prs=; unknown; }
+            if [ "$1" = 1 ]; then   # those that GitHub gave up on
+              more=$(runs "$R/actions/workflows/ci.yml/runs?status=failure&per_page=100") || { more='[]'; unknown; }
+              all=$(jq -sc --arg t "$(date -u -d '-30 minutes' +%FT%TZ)" '.[0] + (.[1]|map(select(.updated_at >= $t)))|unique_by(.id)' <<< "$all$more")
+            fi
+            all=$(macs "$R" "$(first "$all" "${prs:-[]}")")
+
+            if [ -n "$prs" ]; then   # else nobody knows who goes first
+              # The held ones. Not a pull request's older commit. Nor, for now, one with a newer run on its branch: some ci.yml would cancel that
+              more=$(runs "$R/actions/workflows/ci.yml/runs?status=cancelled&created=>=$since&per_page=100" --paginate) || more='[]'
+              while IFS= read -r run; do
+                if held "$run"; then kept=$(jq -c --argjson r "$run" '. + [$r]' <<< "$kept"); fi
+              done < <(first "$more" "$prs" | jq -c --argjson prs "$prs" --argjson all "$all" 'sort_by(.created_at)[]|. as $r
+                | select((.event != "pull_request" or any($prs[]; .sha == $r.head_sha)) and all($all[]; .id != $r.id and (.status == "completed" or .event != $r.event or .head_branch != $r.head_branch or .created_at <= $r.created_at)))')
+              all=$(jq -c --argjson kept "$kept" '. + ($kept|map(select(.first)|. + {waits: true, age: 0, state: "held"}))' <<< "$all")
+
+              ahead "$all"
+              if [ -n "$who" ]; then again=1; elif [ -n "$known" ]; then again=; fi
+              if [ -z "$who" ] && { [ "$kept" != '[]' ] || jq -e "any(.[]; $ready)" <<< "$all" > /dev/null; }; then elsewhere; fi
+              if [ -z "$who" ] && [ -n "$known" ]; then free=1; fi
+              if [ "$age" -ge "$GRACE" ]; then
+                while IFS= read -r run; do hold "$run"; done < <(jq -c ".[]|select($ready)" <<< "$all")
+              fi
+              while IFS= read -r run; do release "$run"; done < <(jq -c --arg free "$free" '.[]|select(.first or $free != "")' <<< "$kept")
+              # a run that stopped halfway, before the cancel or after the rerun
+              while IFS= read -r run; do
+                if held "$run"; then turn "$run"; fi
+              done < <(jq -c --arg free "$free" '.[]|select(.ci and .status != "completed" and .others == 0 and (.state == "running" or (.state == "waiting" and (.first or $free != ""))))' <<< "$all")
+              blockers "$all" "$prs"
+            fi
+            while IFS= read -r run; do look "$run"; done < <(jq -c --argjson age "$age" --argjson grace "$GRACE" --argjson wait "$WAIT" \
+              ".[]|select(.ci and .hosted and .waits and (.status == \"completed\" or (.age >= \$wait and .others == 0 and (.first or \$age < \$grace))))" <<< "$all")
+          }
+          bad=0 again=
+          for n in $(seq "$PASSES"); do
+            # GitHub gives a project 1000 answers an hour, and CI needs some to record its results. To ask how many are left costs none
+            left=$(gh api rate_limit -q .resources.core.remaining) || left=$SPARE
+            [ "$left" -ge "$SPARE" ] || { echo "::warning::GitHub answers only $left more times this hour. Those are for CI: nothing is looked at now."; break; }
+            pass "$n"
+            [ -n "$again" ] && [ "$n" -lt "$PASSES" ] || break
+            sleep "$EVERY"
+          done
+          exit $bad

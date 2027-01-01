@@ -43,10 +43,18 @@ texts() { b=$(git merge-base origin/main "$1") && [ "$b" != "$(git rev-parse "$1
 
 # <repository> <commit> [<commits to say it of, if others>]: 0 if tests/mac.sh passes, and says so on GitHub. Twice, as a busy Mac can fail a timing test.
 # 1 if it fails, 2 if it was not tested, as there was no getting its files or it is older than these tests.
+files() {   # <commit>: the files of that commit, whether the parts are gitlinks or already in the tree
+    if git cat-file -e "$1:.gitmodules" 2>/dev/null; then
+        git submodule -q deinit -f --all   # else a commit with other parts, or none, leaves them half there
+        git checkout -q -f "$1" && git clean -qffdx && git submodule -q sync --recursive \
+            && git submodule -q update --init --recursive --force && git submodule -q foreach --recursive 'git clean -qffdx'
+    else
+        git checkout -q -f "$1" && git clean -qffdx
+    fi
+}
+
 try() {
-    git submodule -q deinit -f --all   # else a commit with other parts, or none, leaves them half there
-    git checkout -q -f "$2" && git clean -qffdx && git submodule -q sync --recursive \
-        && git submodule -q update --init --recursive --force && git submodule -q foreach --recursive 'git clean -qffdx' || return 2
+    files "$2" || return 2
     [ -e tests/mac.sh ] || return 2   # older than these tests
     echo "$1: testing $(git log -1 --format='%h %s')"
     state=failure
@@ -61,12 +69,13 @@ try() {
 }
 
 update() {   # repository: 0 when there was nothing to do or it passed, 1 when the update failed
+    git cat-file -e origin/main:.gitmodules 2>/dev/null || return 0   # parts already in the tree
     sha=$(git rev-parse -q --verify origin/update-parts-mac) || return 0
     main=$(git rev-parse origin/main)
     [ "$(git rev-parse "$sha^")" = "$main" ] || { echo "$1: main moved since; GitHub makes a new update"; return 0; }
     # only links to parts, and the release number that comes with them, may differ from main
     [ -z "$(git diff --raw "$main" "$sha" | grep -v -e '^:160000 160000 ' -e '[[:blank:]]VERSION$')" ] || { echo "$1: the update changes more than links; left alone"; return 1; }
-    git checkout -q -f "$sha" && git submodule -q sync && git submodule -q update --init --force || return 1
+    files "$sha" || return 1
     new=0
     for p in $(git config -f .gitmodules --get-regexp '\.path$' | cut -d' ' -f2); do
         git -C "$p" diff --quiet "$(git rev-parse "$main:$p")" HEAD 2>/dev/null || new=1
@@ -86,6 +95,7 @@ update() {   # repository: 0 when there was nothing to do or it passed, 1 when t
 
 ask() {   # repository: start its update-parts.yml if a part moved, once for each state of main and the parts
     case $1 in eta-sender|eta-player|ETA) ;; *) return 0 ;; esac
+    git cat-file -e origin/main:.gitmodules 2>/dev/null || return 0   # parts already in the tree
     old='' new=''
     for p in $(git config --blob origin/main:.gitmodules --get-regexp '\.path$' | cut -d' ' -f2); do
         n=$(git ls-remote "$HUB/$p" refs/heads/main | cut -f1); [ -n "$n" ] || return 1

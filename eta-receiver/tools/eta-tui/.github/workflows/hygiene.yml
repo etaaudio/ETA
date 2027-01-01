@@ -1,0 +1,16 @@
+name: Hygiene
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    uses: etaaudio/eta-protocol/.github/workflows/hygiene-check.yml@393eb9b53770ecfa2380c4c2dd236213faf8e11f
+    with: { check_version: false }   # eta-tui has its own version
+    secrets: inherit

@@ -25,8 +25,7 @@ jobs:
       COMMIT: c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
       SUM: aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e
     steps:
-      - uses: actions/checkout@v5
-        with: { submodules: recursive }   # 2.8.1's programs, to play with
+      - uses: actions/checkout@v5   # 2.8.1's programs are in this repository, to play with
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libavahi-compat-libdnssd-dev flac
       - name: Install Blood
         run: &install |

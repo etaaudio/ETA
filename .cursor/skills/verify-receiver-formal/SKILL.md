@@ -7,7 +7,7 @@ description: Formally verify ETA stream and DAC lifecycle with TLA+/TLC. Linux c
 
 ## Target, property, and harm
 
-ETA is one system. The Mac player uses the existing submodules (`eta-player` → `eta-sender`, and `eta-receiver` for the DAC), not a separate fork. Where Mac and Linux share the receiver, the same properties apply.
+ETA is one system. The Mac player uses the in-tree folders (`eta-player` → `eta-sender`, and `eta-receiver` for the DAC), not a separate fork. Where Mac and Linux share the receiver, the same properties apply.
 
 - **Linux receiver target:** `eta-receiver`'s two-thread stream ownership, takeover, and DAC format handoff (`helper.c`, `poll.c`, `alsa_out.c`).
 - **Mac player receiver-session target:** ETA Player talks to `etad` built from `eta-player/eta-sender` (same pin as `eta-sender`). `etad` opens a stream to the same `eta-rx`. Covered Mac files: `eta-sender/mac/Daemon/control.c`, `sender.c`, `status_sock.c`.
@@ -41,15 +41,19 @@ Mac local DAC coverage (`MacLocalDac.tla`):
 Check whether a change touches covered code since the sync commits:
 
 ```sh
-git -C eta-receiver diff c5f015f4c82d696522d794c539fe5906c377f794..HEAD -- \
-  linux/eta-rx/helper.c linux/eta-rx/poll.c linux/eta-rx/alsa_out.c
-git -C eta-sender diff 4fd94c52e856e73798f5d97de79dde2b79c451ce..HEAD -- \
-  mac/Daemon/control.c mac/Daemon/sender.c mac/Daemon/status_sock.c
-git -C eta-player diff dc49f8ad6dd9d0f3d8f2e76ad53efdc3f73341f3..HEAD -- \
-  mac/App/Output.c
+git diff -- \
+  eta-receiver/linux/eta-rx/helper.c eta-receiver/linux/eta-rx/poll.c eta-receiver/linux/eta-rx/alsa_out.c
+git diff -- \
+  eta-sender/mac/Daemon/control.c eta-sender/mac/Daemon/sender.c eta-sender/mac/Daemon/status_sock.c
+git diff -- \
+  eta-player/mac/App/Output.c
+git log -1 --oneline -- \
+  eta-receiver/linux/eta-rx/helper.c eta-receiver/linux/eta-rx/poll.c eta-receiver/linux/eta-rx/alsa_out.c \
+  eta-sender/mac/Daemon/control.c eta-sender/mac/Daemon/sender.c eta-sender/mac/Daemon/status_sock.c \
+  eta-player/mac/App/Output.c
 ```
 
-Also check uncommitted edits in those trees. `packaging/check-parts.sh` requires `eta-player/eta-sender` to match `eta-sender`.
+Those trees were copied from `eta-receiver` `c5f015f4c82d696522d794c539fe5906c377f794`, `eta-sender` `4fd94c52e856e73798f5d97de79dde2b79c451ce`, and `eta-player` `dc49f8ad6dd9d0f3d8f2e76ad53efdc3f73341f3`. Also check uncommitted edits in those folders. `packaging/check-parts.sh` requires `eta-player/eta-sender` to match `eta-sender`.
 
 ## Run the check
 
@@ -118,4 +122,4 @@ When TLC reports a counterexample:
 - Wall-clock durations, modeled as nondeterministic steps.
 - Liveness/fairness.
 - `eta-tui` rendering and status JSON.
-- A Mac-native `eta-rx`: none exists; the Mac player uses the Linux receiver submodule.
+- A Mac-native `eta-rx`: none exists; the Mac player uses the Linux receiver in `eta-receiver/`.

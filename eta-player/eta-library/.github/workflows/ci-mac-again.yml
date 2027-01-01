@@ -1,0 +1,13 @@
+name: CI, Mac again
+
+# GitHub had no Mac for the job macOS within 15 minutes: it is started again.
+on:
+  workflow_run: { workflows: [CI], types: [completed] }
+
+permissions: {}
+
+jobs:
+  again:
+    if: github.event.workflow_run.conclusion == 'failure'
+    permissions: { actions: write, contents: read }
+    uses: etaaudio/eta-protocol/.github/workflows/mac-again.yml@6af5d07d4902d2643125672e3f54f03e1a465f10

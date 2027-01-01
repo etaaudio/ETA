@@ -1,0 +1,3 @@
+# Made-up MACs in the mock data and a test; none is a real device.
+^(mock_status\.py|src/group\.rs):[0-9]+:02:00:00:00:00:[0-9a-f]{2}$
+^mock_status\.py:[0-9]+:(aa:bb:cc:dd:ee:ff|3c:06:30:aa:bb:cc|d8:3a:dd:11:22:33|2c:cf:67:44:55:66)$

@@ -1,0 +1,114 @@
+name: CI
+
+# A push of only docs does not run it; docs/SPEC.md does (test_proto checks the code against it).
+# Pull requests always run it: a required check that never starts can't be merged past, least of all into release/*.
+on:
+  push:
+    branches: [main, 'release/*']
+    paths-ignore: ["**.md", "docs/**", "!docs/SPEC.md"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels its older run. Each commit of main and release/* keeps its own: a merge must not cancel the one before.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tested:   # the pull request had exactly these files and passed: not tested again
+    if: github.event_name == 'push' && (github.ref_name == 'main' || startsWith(github.ref_name, 'release/'))
+    uses: etaaudio/ETA/.github/workflows/tested.yml@main
+  linux:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
+    name: Linux (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y clang flac
+      # clang: with gcc, the timeline test took 6 min on arm64. compiler-rt: arm64's libgcc lacks __muloti4.
+      - name: Unit tests (ASan, UBSan, TSan)
+        run: CC="clang --rtlib=compiler-rt --unwindlib=libgcc" sh tests/run.sh
+      - name: Decoder against the reference flac
+        run: sh tests/decode_test.sh
+
+  parts:
+    name: Who links whom (parts-wake.yml)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: sh tests/parts_wake_test.sh
+        env: { GH_TOKEN: '${{ github.token }}' }
+
+  scope:
+    uses: ./.github/workflows/mac-scope.yml
+    with: { ignore: 'README.md docs/ADVANCED.md docs/LICENSE-SPEC docs/status-socket.md docs/update.md .github/workflows/[!c]* tests/*wake* tests/*hygiene* tests/parts_* tests/backport* tests/report_sha* tests/mac_workflows* scripts/*' }
+  macos:
+    needs: [tested, scope]
+    # GitHub's Intel Macs only. If none comes within 10 minutes, ci-mac-again.yml asks again.
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' && needs.scope.outputs.mac != 'false' }}
+    name: macOS
+    permissions: { contents: read, statuses: write }
+    runs-on: macos-15-intel   # not macos-26-intel: programs built with AddressSanitizer die there with "Illegal instruction" (Xcode 26.3)
+    timeout-minutes: 60
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }
+    steps:
+      - uses: actions/checkout@v5
+      - name: tests/mac.sh
+        run: |
+          command -v flac >/dev/null || brew install flac
+          sh tests/mac.sh
+      - id: report-sha   # a pull request's own commit, not GitHub's merge of it: packaging/mac-updates.sh looks there
+        if: success() || failure()
+        uses: ./.github/actions/report-sha
+      - name: Record it on the commit
+        id: record
+        if: (success() || failure()) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)   # a copy's pull request may not write here
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/statuses/${{ steps.report-sha.outputs.sha }}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on GitHub's Mac (CI)" -q .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: The Mac status is on the pull request's own commit
+        if: steps.record.outputs.id && github.event_name == 'pull_request' && (success() || failure())
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ID: ${{ steps.record.outputs.id }}
+        run: |
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses" --paginate -q ".[] | select(.context == \"Mac\") | .id")
+          grep -qx "${ID:-none}" <<< "$ids" || { echo "::error::the Mac status this run posted (id ${ID:-none}) is not on the pull request's commit $HEAD_SHA"; exit 1; }
+
+  windows:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
+    name: Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Unit tests (portable suites)
+        run: |
+          for t in proto:eta_proto timeline:eta_timeline clock:eta_clock format:eta_proto,eta_format \
+                   testsignal:eta_proto,eta_format,eta_testsignal histo:eta_histo; do
+            n=${t%%:*}; srcs=$(echo ${t#*:} | tr , '\n' | sed 's|^|common/|; s|$|.c|' | tr '\n' ' ')
+            gcc -std=c11 -Wall -Wextra -Werror -O2 -Icommon $srcs tests/test_$n.c -o test_$n.exe -lm
+            ./test_$n.exe
+          done
+          gcc -std=c11 -Wall -Wextra -Werror -O2 -Icommon -Ithird_party/monocypher -Ithird_party/sha-2 common/eta_proto.c common/eta_update.c \
+              third_party/monocypher/*.c third_party/sha-2/sha-256.c tests/test_update.c -o test_update.exe
+          ./test_update.exe

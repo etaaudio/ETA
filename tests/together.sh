@@ -47,8 +47,12 @@ fi
 
 parts() {   # parts <repository>: every part of it is there, and theirs
     git -C "$1" ls-files -s | sed -n 's/^160000 [^	]*	//p' | while IFS= read -r p; do
-        [ -n "$(ls -A "$1/$p")" ] || { echo "$1/$p is empty: git submodule update --init --recursive"; exit 1; }
+        [ -n "$(ls -A "$1/$p")" ] || { echo "$1/$p is empty"; exit 1; }
         parts "$1/$p" || exit 1
+    done || return 1
+    for p in eta-sender eta-receiver eta-player; do
+        git -C "$1" ls-files -- "$p" | grep -q . || continue
+        [ -n "$(ls -A "$1/$p")" ] || { echo "$1/$p is empty"; return 1; }
     done
 }
 n=0

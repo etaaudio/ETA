@@ -1,4 +1,4 @@
-# The receiver (eta-receiver), the sender (eta-sender) and the test tools, from their own repositories.
+# The receiver (eta-receiver), the sender (eta-sender) and the test tools, from the folders in this repository.
 # Run from linux/: make, make test, sudo make install. CC, CFLAGS, WERROR= and DESTDIR reach all of them.
 CC      ?= cc
 CFLAGS  ?= -O2 -g

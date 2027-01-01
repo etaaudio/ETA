@@ -4,7 +4,7 @@ This directory is the maintained source for verifying the Linux user-facing beha
 
 ## Baseline preconditions
 
-- Submodules are present (`git submodule update --init --recursive`).
+- The product folders `eta-receiver/`, `eta-sender/`, and `eta-player/` are in the clone.
 - Launch with `.cursor/skills/verify-eta/scripts/control-eta launch --run-id "$RUN_ID"`.
 - Confirm `control-eta doctor --run-id "$RUN_ID"` prints `doctor: OK`, `name` identity `verify-rx` (via status), simulated DAC, and sleep mode.
 - Never drive `/run/eta-rx/eta-rx.sock`, an installed `eta-rx` service, or a hardware DAC.

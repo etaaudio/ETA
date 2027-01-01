@@ -82,7 +82,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive }
       - run: sh packaging/beta-number.sh
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libavahi-compat-libdnssd-dev
       - name: Build eta-tui (included in the package)
@@ -131,7 +130,6 @@ jobs:
       actions: read   # CI's artifacts
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive }
       - uses: actions/download-artifact@v4   # every job's files, macos-pkg included
         with:
           path: dist

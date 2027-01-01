@@ -1,0 +1,44 @@
+name: Mac scope
+
+# Does a pull request change anything a Mac uses? If not, the caller skips its Mac job, and a skipped job counts as a
+# passed required check (a workflow that a path filter keeps from starting doesn't). Every other event: yes. In a ci.yml:
+#   scope: { uses: etaaudio/eta-protocol/.github/workflows/mac-scope.yml@<commit>, with: { ignore: '*.md docs/*' } }
+#   macos: { needs: scope, if: "!cancelled() && needs.scope.outputs.mac != 'false'", ... }
+# If GitHub doesn't answer, the output is empty and the Mac job runs.
+on:
+  workflow_call:
+    inputs:
+      ignore: { type: string, required: true, description: "Shell patterns of files no Mac uses, separated by spaces; * also matches /" }
+    outputs:
+      mac: { value: "${{ jobs.scope.outputs.mac }}" }
+
+permissions:
+  contents: read   # a public project's pull requests can be read without more
+
+jobs:
+  scope:
+    name: Anything for a Mac?
+    runs-on: ubuntu-latest
+    outputs:
+      mac: ${{ steps.scope.outputs.mac }}
+    steps:
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IGNORE: ${{ inputs.ignore }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -f   # the patterns are for case, not for this folder's files
+          mac=true
+          # both names of a renamed file; GitHub lists 3000 files at most
+          if [ -n "$PR" ] && files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --paginate -q '.[]|.filename, (.previous_filename // empty)') \
+            && [ -n "$files" ] && [ "$(wc -l <<< "$files")" -lt 3000 ]; then
+            mac=false
+            while IFS= read -r f; do
+              hit=
+              # shellcheck disable=SC2254   # a pattern
+              for p in $IGNORE; do case $f in $p) hit=1; break ;; esac; done
+              [ -n "$hit" ] || { echo "A Mac uses $f."; mac=true; break; }
+            done <<< "$files"
+          fi
+          echo "mac=$mac" | tee -a "$GITHUB_OUTPUT"

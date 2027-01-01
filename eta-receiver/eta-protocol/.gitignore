@@ -1,0 +1,7 @@
+/tools/eta-mkfile
+/tools/eta-mkupdate
+*.update
+*.o
+*.dSYM/
+.DS_Store
+dist/

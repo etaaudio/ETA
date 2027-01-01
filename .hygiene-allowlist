@@ -10,3 +10,10 @@
 ^blood/oracle/etad/random_tests\.blood:[0-9]+:02:00:00:00:00:0[14]$
 # A version with four parts, which only looks like an address
 ^blood/oracle/player_net/swift/versions\.txt:[0-9]+:10\.100\.10\.10$
+# Public examples that used to live in the part repositories, now in this tree
+^eta-player/eta-library/(\.hygiene-allowlist|tests/core_test\.c):[0-9]+:/home/x$
+^eta-(sender|receiver|player/eta-sender)/eta-protocol/(\.hygiene-allowlist|docs/SPEC\.md|docs/status-socket\.md):[0-9]+:(aa:bb:cc:dd:ee:ff|3c:06:30:aa:bb:cc|02:00:00:00:00:(3e|d0))$
+^eta-(sender|player/eta-sender)/(linux/eta-send/net_tx\.h|tests/test_play_track\.swift):[0-9]+:(3c:06:30:aa:bb:cc|0a:0b:0c:0d:0e:0f)$
+^eta-receiver/(linux/eta-rx/peers\.c|tests/test_rx_peers\.c):[0-9]+:(aa:bb:cc:dd:ee:ff|02:00:00:00:00:[0-9a-f]{2})$
+^eta-receiver/tools/eta-tui/\.hygiene-allowlist:[0-9]+:(aa:bb:cc:dd:ee:ff|3c:06:30:aa:bb:cc|d8:3a:dd:11:22:33|2c:cf:67:44:55:66)$
+^eta-receiver/tools/eta-tui/(mock_status\.py|src/group\.rs):[0-9]+:(02:00:00:00:00:[0-9a-f]{2}|aa:bb:cc:dd:ee:ff|3c:06:30:aa:bb:cc|d8:3a:dd:11:22:33|2c:cf:67:44:55:66)$

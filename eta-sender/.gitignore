@@ -1,0 +1,10 @@
+/linux/eta-send/eta-send
+/linux/eta-send/eta-send-stub
+/linux/eta-send/eta-send-mac
+/mac/build/
+/windows/*.exe
+/windows/*.dll
+*.o
+*.dSYM/
+.DS_Store
+dist/

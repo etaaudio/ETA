@@ -1,0 +1,26 @@
+name: Hygiene
+
+# Every change, documentation too: that's where emails and addresses end up.
+on:
+  push:
+    branches: [main, 'release/*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/hygiene-check.yml
+    secrets:
+      PRIVACY_BLOCKLIST: ${{ secrets.PRIVACY_BLOCKLIST }}
+  tests:
+    name: The check's own tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash tests/hygiene_check_test.sh
+      - run: bash tests/report_sha_test.sh
+      - run: bash tests/parts_flow_test.sh
+      - run: bash tests/mac_workflows_test.sh
+      - run: bash tests/backport_test.sh

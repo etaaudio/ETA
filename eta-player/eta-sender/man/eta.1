@@ -1,0 +1,141 @@
+.\" SPDX-License-Identifier: MIT
+.TH ETA 1 "2026-12-23" "ETA 0.5.0" "ETA"
+.SH NAME
+eta \- control ETA on the Mac
+.SH SYNOPSIS
+.B eta
+.I command
+.RI [ args ]
+.SH DESCRIPTION
+.B eta
+controls
+.BR etad (8),
+the daemon that sends what the Mac plays to the "ETA" output to an ETA receiver.
+Choose
+.B ETA
+in Sound settings to use it.
+.SH COMMANDS
+.SS Status
+.TP
+.B status
+The sender's state: path, receiver, stream, errors.
+.TP
+.B peers
+Receivers heard in the last 60 seconds.
+.TP
+.B interfaces
+Network ports etad can send on;
+.B *
+marks the one in use.
+.SS Connection
+.TP
+.BR interface " \fIname\fR|" auto
+Choose the port to the receiver, e.g.
+.BR en7 .
+.B auto
+uses wired Ethernet only; Wi-Fi is experimental.
+.TP
+.BR failover " on|off"
+With
+.BR "interface auto" :
+switch to another wired path if this one dies.
+.TP
+.BI pair " id"
+Pair with a receiver listed by
+.BR peers .
+.TP
+.B sudo eta pair \-\-reset
+Forget the pairing.
+.SS Receivers and DACs
+.TP
+.B group
+The receivers played to together: role and sync error.
+.TP
+.BI group " name|id" , name|id ,...
+Play to several receivers at once; the first leads the clock.
+.TP
+.B group \-\-clear
+One receiver again.
+.TP
+.B rx output
+The receiver's DACs;
+.B *
+in use,
+.B L
+the leader.
+.TP
+.BI "rx output" " id " \fR[\fIid\fR...]
+Play on these DACs, up to 4, in sync; the first leads.
+.TP
+.BR "rx usb" " [" auto "|\fIms\fR]"
+For tests: how much sound the receiver hands to its USB controller at a time, 0.125, 0.25, 0.5, 1 or 2 ms, 5 or 10 ms where the receiver takes it,
+or chosen from its buffer (auto). The music breaks for a moment. Alone: what it is now.
+Only for receivers that offer it.
+.TP
+.BI "rx update" " file.update"
+Give the receiver a new system from this file, on receivers that take one over the network.
+Music stops and the receiver restarts; if the new version doesn't work, the old one comes back by itself.
+.SS Sound
+.TP
+.BR autoswitch " " on | off
+Play to another receiver by itself when yours is gone (default on). Off: ETA waits for yours.
+.TP
+.BI cycle " us"
+Send cycle, 125 to 4000 \(mcs (default 500); longer means fewer, bigger packets.
+.TP
+.BR dsd " auto|native|dop|pcm"
+How DSD files go (beta):
+.B auto
+sends native DSD if the DAC takes it, else PCM. DoP is only sent if you choose it, as no DAC says whether it supports it.
+A DAC that can't take what you chose gets PCM.
+.TP
+.BR dither " auto|on|off"
+.B auto
+(the default): only where ETA itself changes the sound: DSD made into PCM, and crossfeed.
+.BR on :
+also when other apps' sound is rounded to the DAC's bits, such as below full volume.
+.BR off :
+never.
+.TP
+.BR crossfeed " off|light|medium|strong|mono|\\fIdB Hz us\\fR"
+For headphones: each ear also hears some of the other side, that much softer, without the highs above
+.I Hz
+and
+.I us
+microseconds later. The music is then not bit-perfect. DSD songs play without it.
+.TP
+.BR album-queue " on|off"
+A long DSD song that doesn't fit in this computer's free memory is loaded while it plays; on by default.
+.BR off :
+every song is loaded whole.
+.SS Bit-perfect player
+These skip macOS's mixer.
+Administrators only.
+.TP
+.BI play " files or folders" ...
+FLAC, ALAC, WAV, AIFF, CAF; DSF and DFF in beta.
+Folders play in name order, up to 200 tracks.
+.TP
+.BR pause ", " resume ", " next ", " prev ", " stop
+Control what
+.B play
+started.
+.TP
+.BI "play \-\-testsignal" " seed " "\-\-format" " S16|S24|S32 " "\-\-rate" " Hz " \fR[\fB\-\-seconds\fR \fIn\fR]
+Play a test signal.
+.SS Diagnostics
+.TP
+.BI "histo \-\-dump" " file.csv"
+Save the timing histogram.
+.SH EXAMPLES
+.nf
+eta status
+eta peers
+eta pair 3f9a1c0d
+eta play ~/Music/Album
+eta group Kitchen,Den
+eta-tui                      # the same, interactively
+.fi
+.SH SEE ALSO
+.BR etad (8),
+.BR eta-tui (1)

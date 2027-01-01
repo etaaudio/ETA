@@ -37,7 +37,6 @@ jobs:
     timeout-minutes: 90   # a keychain that asks would wait for ever; on our own Mac with the wait for another test
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive }
       - run: |
           if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then exec sh tests/mac_keychain_test.sh; fi
           mkdir -p "$HOME/Library/Caches/eta-mac-updates"   # other tests change the list of searched keychains, too
@@ -51,7 +50,6 @@ jobs:
     env: { ALL_TESTS: '1' }
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive }
       - run: sh packaging/beta-number.sh
       - name: tests/mac.sh, all of it
         env: { GH_TOKEN: '${{ github.token }}' }
@@ -67,7 +65,7 @@ jobs:
           PATH=$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin
           command -v flac >/dev/null || { echo "::error::no flac on this Mac: brew install flac"; exit 1; }
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          git submodule foreach --quiet --recursive 'git clean -qffdx'
+          git clean -qffdx
           mkdir -p "$HOME/Library/Caches/eta-mac-updates"
           lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" nice -n 15 sh tests/mac.sh
 
@@ -78,7 +76,6 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive }
       - run: sh packaging/beta-number.sh   # a beta's tag gives its number
       - name: Build both once without the key, so no crate's build script runs beside it (mac-pkg.sh keeps eta-tui)
         run: |
@@ -88,7 +85,7 @@ jobs:
               export DEVELOPER_DIR=/Applications/Xcode_26.3.app   # ETA Player needs the macOS 26 SDK
               echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           fi
-          git submodule foreach --quiet --recursive 'git clean -qffdx'   # nothing that an earlier run built gets into an installer
+          git clean -qffdx   # nothing that an earlier run built gets into an installer
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           dirname "$(rustup which cargo)" >> "$GITHUB_PATH"   # rustup's cargo before Homebrew's, which can't build for the other chip
           for a in x86_64 arm64; do ARCH=$a PATH="$(dirname "$(rustup which cargo)"):$PATH" sh packaging/mac-pkg.sh dist; done

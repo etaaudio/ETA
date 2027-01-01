@@ -19,13 +19,12 @@ concurrency:
   cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 jobs:
-  # The release's own source file, which the Arch and Gentoo packages build from (GitHub's leaves the parts out)
+  # The release's own source file, which the Arch and Gentoo packages build from
   source:
     name: Complete source
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive }
       - run: sh packaging/beta-number.sh
       - run: sh packaging/source-tarball.sh dist
       - uses: actions/upload-artifact@v4
@@ -44,7 +43,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive }
       - run: sh packaging/beta-number.sh
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo build --release --locked

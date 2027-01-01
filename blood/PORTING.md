@@ -5,7 +5,7 @@ Blood. **2.8.1 is the specification**: the same behaviour, not a redesign. This 
 
 ## Where things are
 
-- 2.8.1's code: `git submodule update --init --recursive`, then `eta-receiver/`, `eta-sender/` (with `eta-protocol/`: `docs/SPEC.md` there decides about
+- 2.8.1's code: `eta-receiver/`, `eta-sender/` (with `eta-protocol/`: `docs/SPEC.md` there decides about
   the wire) and `eta-player/`. Never change it.
 - `blood/` is the workspace. `eta/` is the shared library: read `proto`, `timeline`, `clock`, `format`, `feed`, `conf`, `update` before you write, and use
   them. `rx/` and `send/` show what a finished part looks like.

@@ -1,0 +1,3 @@
+# Example MAC addresses in a comment and a test.
+^linux/eta-send/net_tx\.h:[0-9]+:3c:06:30:aa:bb:cc$
+^tests/test_play_track\.swift:[0-9]+:0a:0b:0c:0d:0e:0f$

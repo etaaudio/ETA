@@ -1,0 +1,85 @@
+name: Look for newer parts
+
+# The first step of every ETA project's update-parts.yml (eta-protocol > eta-sender, eta-receiver > ETA, BAE Sender,
+# ODE, Lyte OS): takes newer versions of the repositories the project links to and pushes them, as one commit, to its
+# update-parts branch. parts-land.yml then opens a pull request from it, and merges that once its tests passed.
+# One file here instead of a copy in each project, so a change travels up by itself.
+on:
+  workflow_call:
+    inputs:
+      branch: { type: string, required: true }   # the project's vars.UPDATE_BRANCH || 'main'
+    outputs:
+      sha: { value: "${{ jobs.look.outputs.sha }}" }
+
+permissions:
+  contents: write
+
+jobs:
+  look:
+    name: Look for newer parts
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.look.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ inputs.branch }}
+      # A part's parts-wake.yml starts the project with `woken`. Like the hourly look, that doesn't try again an
+      # update that failed before; only a run by hand does.
+      AGAIN: ${{ github.event_name == 'workflow_dispatch' && !github.event.inputs.woken }}
+      DRY: ${{ github.event.inputs.dry-run == 'true' }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive, fetch-depth: 0, ref: '${{ inputs.branch }}' }
+      - id: look
+        run: |
+          msg=""
+          for p in $(git config -f .gitmodules --get-regexp '\.path$' | cut -d' ' -f2); do
+            git -C "$p" fetch -q origin main
+            old=$(git -C "$p" rev-parse HEAD) new=$(git -C "$p" rev-parse FETCH_HEAD)
+            [ "$old" != "$new" ] || continue
+            git -C "$p" merge-base --is-ancestor "$old" "$new" || { echo "$p: linked to a commit that isn't in its main; left alone"; continue; }
+            msg="$msg$p $(git -C "$p" rev-parse --short "$new"):
+          $(git -C "$p" fetch -q --unshallow 2>/dev/null; git -C "$p" log --format='- %s' "$old..$new")
+
+          "
+            git -C "$p" checkout -q "$new" && git -C "$p" submodule -q update --init --recursive
+            git add "$p"
+          done
+          [ -n "$msg" ] || { echo "Every part is up to date."; exit 0; }
+          # One release number for all ETA projects (ETA's docs/RELEASES.md): it comes up with eta-protocol's VERSION.
+          # A higher last digit of this project's own stays. ETA, where a release starts, sets its own by hand.
+          if [ -e VERSION ] && [ "${GITHUB_REPOSITORY#*/}" != ETA ]; then
+            all=$(find . -path '*/eta-protocol/VERSION' | head -n 1 | xargs cat | cut -d. -f1,2) own=$(cut -d. -f1,2 VERSION)
+            [ "$(printf '%s\n' "$all" "$own" | sort -V | tail -n 1)" = "$own" ] || { echo "$all.0" > VERSION; git add VERSION; msg="${msg}Next release: $all.0"; }
+          fi
+          # ETA links to two parts that must carry the same protocol: until both have it, wait.
+          [ ! -e packaging/check-parts.sh ] || sh packaging/check-parts.sh || { echo "The parts are not in step yet."; exit 0; }
+          # The last update stays on update-parts until it is merged, and its pull request says how it went (parts-land.yml).
+          # The same one is not tried every hour, or each time a part wakes us.
+          if [ "$AGAIN" != true ] && git fetch -q origin update-parts 2>/dev/null; then
+            last=$(git rev-parse FETCH_HEAD) same=false goon=false
+            [ "$(git rev-parse "$last^{tree}" "$last^")" != "$(git write-tree; git rev-parse HEAD)" ] || same=true
+            prs=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=all&base=$BRANCH&head=$GITHUB_REPOSITORY_OWNER:update-parts&per_page=100" -q ".[]|select(.head.sha == \"$last\").state")
+            case $prs in
+              *open*)   # the same parts are enough: the branch may have moved in other files
+                mapfile -t parts < <(git config -f .gitmodules --get-regexp '\.path$' | cut -d' ' -f2)
+                if git diff --cached --quiet "$last" -- "${parts[@]}" VERSION; then goon=true; fi ;;
+              *closed*) [ $same = false ] || { echo "This update failed or was closed before. Run this workflow by hand to try it again."; exit 0; } ;;
+              *) goon=$same ;;   # it never got a pull request
+            esac
+            if [ $goon = true ]; then
+              echo "This update is already on update-parts, and not merged yet: going on with it."
+              [ "$DRY" = true ] || echo "sha=$last" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          git config user.name "ETA Audio"
+          git config user.email 361787505+etaaudio@users.noreply.github.com
+          git commit -q -m "Update parts" -m "$msg"
+          git log -1 --format=%B
+          [ "$DRY" != true ] || { echo "dry-run: nothing pushed."; exit 0; }
+          # Refused when the branch got newer workflow files since the last update: github.token may not change those on
+          # an existing branch. A new one is no change.
+          git push -q -f origin HEAD:refs/heads/update-parts \
+            || { git push -q origin :refs/heads/update-parts; git push -q origin HEAD:refs/heads/update-parts; }
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

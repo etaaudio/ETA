@@ -1,0 +1,32 @@
+name: report-sha
+description: >-
+  The commit a commit status belongs on. A pull request's run checks out GitHub's merge of the pull request
+  (github.sha), but the status must go on the pull request's own commit (packaging/mac-updates.sh and passed.sh
+  look there). Any other checkout (push, workflow_dispatch, workflow_call with a ref, or a pull request run that
+  checked out another ref) gets the checked-out HEAD. Run it after actions/checkout. Every workflow that posts a
+  commit status uses it: scripts/hygiene-check.sh --check-status-sha fails one that doesn't.
+outputs:
+  sha:
+    description: The commit to post the status on
+    value: ${{ steps.sh.outputs.sha || steps.ps.outputs.sha }}
+runs:
+  using: composite
+  steps:
+    - id: sh
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      run: |
+        sha=$(bash "$GITHUB_ACTION_PATH/report-sha.sh")
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"
+    # Windows: "shell: bash" is looked up on the runner's own PATH, which on our PC has no bash; Windows PowerShell
+    # is always there. report-sha.ps1 is report-sha.sh's twin; tests/report_sha_test.sh runs both.
+    - id: ps
+      if: runner.os == 'Windows'
+      shell: powershell
+      env:
+        EVENT: ${{ github.event_name }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      run: '& "$env:GITHUB_ACTION_PATH\report-sha.ps1"'

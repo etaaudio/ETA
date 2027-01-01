@@ -105,7 +105,7 @@ It downloads the latest `ETA-<version>-windows-setup.exe`, checks its SHA-256 ag
 *   **Mac sender:** choose **ETA** in System Settings → Sound → Output (it appears once the receiver answers), then play. `eta status` and `eta-tui` show the link.
 *   **Linux sender:** play to **ETA** (PipeWire / sound settings) or the `eta` ALSA device (MPD, squeezelite, `aplay -D eta`).
 
-From source: `git clone --recurse-submodules https://github.com/etaaudio/ETA`, then `cd linux && sudo sh setup-receiver.sh` (receiver), `make -C eta-player/mac && sudo sh eta-player/mac/dev_install.sh` (Mac sender). Details, Wi-Fi and troubleshooting: [docs/INSTALL.md](INSTALL.md).
+From source: `git clone https://github.com/etaaudio/ETA`, then `cd linux && sudo sh setup-receiver.sh` (receiver), `make -C eta-player/mac && sudo sh eta-player/mac/dev_install.sh` (Mac sender). Details, Wi-Fi and troubleshooting: [docs/INSTALL.md](INSTALL.md).
 
 <a name="sender-windows-beta"></a>
 

@@ -23,11 +23,13 @@ description: Formally verify eta-receiver's two-thread stream ownership, takeove
 Check whether a change touches covered code since the sync commit:
 
 ```sh
-git -C eta-receiver diff 3e995d73cdae362e354f1214365f57b0730ca2ba..HEAD -- \
-  linux/eta-rx/helper.c linux/eta-rx/poll.c linux/eta-rx/alsa_out.c
+git diff -- \
+  eta-receiver/linux/eta-rx/helper.c eta-receiver/linux/eta-rx/poll.c eta-receiver/linux/eta-rx/alsa_out.c
+git log -1 --oneline -- \
+  eta-receiver/linux/eta-rx/helper.c eta-receiver/linux/eta-rx/poll.c eta-receiver/linux/eta-rx/alsa_out.c
 ```
 
-Also check `git -C eta-receiver diff` for uncommitted edits to those three files.
+Also check `git diff` for uncommitted edits to those three files.
 
 ## Run the check
 

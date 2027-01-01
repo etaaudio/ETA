@@ -2,6 +2,7 @@
 # Did this exact commit of a part already pass its own tests, in its own repository, on this kind of machine?
 #   sh packaging/passed.sh eta-sender || sh eta-sender/tests/run.sh
 # 0 only with a record of it on GitHub; no record, no network, changed files or no git: 1, and the tests run.
+# The parts live in this repository, so the "own repository" check fails and the tests run.
 # ALL_TESTS=1 runs them anyway. The records: the status "Mac" (packaging/mac-updates.sh) and ci.yml's Linux jobs.
 PART=$1
 [ -z "${ALL_TESTS:-}" ] && cd "$(dirname "$0")/../$1" 2>/dev/null || exit 1

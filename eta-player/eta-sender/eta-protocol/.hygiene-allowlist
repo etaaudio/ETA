@@ -1,0 +1,3 @@
+# Regexes for findings of scripts/hygiene-check.sh that are fine (matched against "path:line:match").
+# Made-up MAC addresses in the documentation's examples.
+:(aa:bb:cc:dd:ee:ff|3c:06:30:aa:bb:cc|02:00:00:00:00:(3e|d0))$

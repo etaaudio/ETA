@@ -1,0 +1,155 @@
+name: CI
+
+# A push of only docs doesn't run it. Pull requests always run it: a required check that never starts can't be merged past, least of all into release/*.
+on:
+  push:
+    branches: [main, 'release/*']
+    paths: ['**', '!**.md', FEATURES.md]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:   # update-parts.yml tests newer parts with it
+    inputs:
+      ref: { type: string }
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels its older run. Each commit of main and release/* keeps its own: a merge must not cancel the one before.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scripts:
+    name: Scripts and parts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive, ref: '${{ inputs.ref }}', fetch-depth: 0 }
+      - run: for f in packaging/*.sh tests/*.sh mac/*.sh mac/Installer/*.sh mac/Installer/scripts/*; do sh -n "$f"; done
+      - name: The Mac and Windows apps have the same features, or the list says which not
+        run: sh tests/features.sh ${{ github.base_ref && format('origin/{0}', github.base_ref) }}
+      - name: The parts are there
+        run: test -e eta-sender/eta-protocol/common/eta_proto.c && test -e eta-library/Library.swift && test -e eta-radio/Stations.swift
+
+  linux:
+    name: Linux (ubuntu-latest)   # the Windows player's tests that need no Windows; ETA's packaging/passed.sh looks for this name
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive, ref: '${{ inputs.ref }}' }
+      - run: sh tests/run.sh
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive, ref: '${{ inputs.ref }}' }
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc make openssl
+      - run: make -C windows
+      - uses: actions/upload-artifact@v4   # to try it on a PC that has ETA
+        with:
+          name: eta-player-windows-x86_64
+          path: windows/eta-player.exe
+      - name: Lossy songs are marked, for four times their rate, and lossless ones aren't
+        run: |
+          bad=0
+          for f in lossy:tests/lossy/tone.mp3 lossy:tests/lossy/tone-aac.m4a lossy:tests/tagged.wma lossless:tests/lossy/tone-alac.m4a; do
+            rm -f d.wav; says=$(windows/eta-player.exe --decode "${f#*:}" d.wav | tr -d '\r') || says="$says, not decoded"
+            is=lossless; if [ -s d.wav ] && tail -c 8 d.wav | head -c 4 | grep -q lssy; then is=lossy; fi
+            if [ -s d.wav ] && [ $is = "${f%%:*}" ]; then echo "ok   $f ($says)"; else echo "FAIL: $f: $is ($says)"; bad=1; fi
+          done
+          rm -f d.wav; exit $bad
+      - name: The ETA Filter add-on is loaded only with the right signature
+        run: CC=gcc sh tests/eta_filter.sh
+      - name: The suggestions add-on is found, started only with the right signature, and ended in time
+        run: CC=gcc sh tests/suggest_windows.sh
+      - name: Our WMA decoder, to the last bit, and beside Windows' own
+        run: sh tests/wma.sh && cp "${TMPDIR:-/tmp}/eta-player-tests/wma_check.exe" . && mkdir windows-own && ./wma_check.exe -keep windows-own tests/wma/*.wma >/dev/null
+      - uses: actions/upload-artifact@v4   # to try it on a PC's own files
+        with: { name: wma-check-windows-x86_64, path: "wma_check.exe\nwindows-own" }
+      - name: Quick clicks, keys, menus and message boxes in the real window
+        run: gcc -std=gnu11 -Wall -Wextra -Werror tests/player_test.c -o player_test.exe -lws2_32 -lole32 -loleaut32 -luuid -loleacc -static && ./player_test.exe windows/eta-player.exe
+        timeout-minutes: 5
+      - name: The library and Tidy Up in the real windows
+        run: gcc -std=gnu11 -Wall -Wextra -Werror tests/tidy_windows_test.c -o tidy_windows_test.exe -lole32 -loleaut32 -luuid -loleacc -lgdi32 -static && ./tidy_windows_test.exe windows/eta-player.exe
+        timeout-minutes: 3
+
+  # Of windows/, the Mac uses only convert.h, device.h, dsd.h, eta_filter_load.h and lossy.h (mac/App/build.mk), so the others are named here. tests/test_convert.c runs there too (tests/eta_filter.sh).
+  scope:
+    uses: etaaudio/eta-protocol/.github/workflows/mac-scope.yml@6e7d8d8dd23cd499dea41ae8fe89b2657f9fe3fb
+    with:
+      ignore: >-
+        *.md .github/workflows/[!c]*
+        windows/*.c windows/Makefile windows/eta-player.*
+        windows/app.h windows/dates.h windows/draw.h windows/engine.h windows/insights.h windows/json.h windows/library.h windows/listening.h windows/mix.h windows/modes.h windows/release.h windows/suggest_run.h windows/util.h
+        tests/features.sh tests/run.sh tests/player_test.c tests/tidy_windows_test.c tests/lossy_test.c tests/test_device.c tests/test_library.c tests/suggest_windows.sh tests/suggest_windows_test.c tests/test_listening.c tests/test_mix.c tests/test_modes.c
+
+  no-mac:   # main requires the status "Mac", which the job macOS, skipped here, would post
+    needs: scope
+    if: ${{ needs.scope.outputs.mac == 'false' && github.event.pull_request.head.repo.full_name == github.repository }}
+    name: Nothing for a Mac
+    permissions: { contents: read, statuses: write }
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5   # report-sha looks at it
+      - id: report-sha
+        uses: etaaudio/eta-protocol/.github/actions/report-sha@841d5eb60d0fc4cb78f3d627754d752510b7bdb1
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh api "repos/$GITHUB_REPOSITORY/statuses/${{ steps.report-sha.outputs.sha }}" -f context=Mac -f state=success -f description="Nothing changed that a Mac uses" --silent
+
+  macos:
+    needs: scope
+    # GitHub's Mac. If none comes within 10 minutes, ci-mac-again.yml asks again.
+    if: ${{ !cancelled() && needs.scope.outputs.mac != 'false' }}
+    name: macOS   # posts the status "Mac", which main requires
+    permissions: { contents: read, statuses: write }
+    # Intel: it starts within a minute, and builds the app for Apple Silicon too. It isn't run anywhere: the owner's decision, as GitHub is short of such Macs.
+    runs-on: macos-15-intel   # not macos-26-intel: programs built with AddressSanitizer die there with "Illegal instruction" (Xcode 26.3)
+    timeout-minutes: 60
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }   # Liquid Glass needs the macOS 26 SDK
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive, ref: '${{ inputs.ref }}' }
+      - name: tests/mac.sh
+        env: { GH_TOKEN: '${{ github.token }}' }   # to look up what the parts passed already
+        run: |
+          sudo sysctl -w kern.timer.coalescing_enabled=0; sudo mdutil -a -i off   # macOS wakes sleeping programs up to 0.1 s late, and indexes the disk: too much for the tests that play in real time
+          command -v flac >/dev/null || brew install flac
+          sh tests/mac.sh
+      - run: make -C mac app ARCH=arm64 OUT=build/arm64 && ditto -c -k --keepParent "mac/build/arm64/ETA Player.app" eta-player-mac.zip
+      - uses: actions/upload-artifact@v4   # to try it on a Mac that has ETA
+        with: { name: eta-player-mac, path: eta-player-mac.zip }
+      - id: report-sha   # a pull request's own commit, not GitHub's merge of it: packaging/mac-updates.sh looks there
+        if: success() || failure()
+        uses: etaaudio/eta-protocol/.github/actions/report-sha@841d5eb60d0fc4cb78f3d627754d752510b7bdb1
+      - name: Record it on the commit
+        id: record
+        if: (success() || failure()) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)   # a copy's pull request may not write here
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/statuses/${{ steps.report-sha.outputs.sha }}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on a $RUNNER_ENVIRONMENT Mac (CI)" -q .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: The Mac status is on the pull request's own commit
+        if: steps.record.outputs.id && github.event_name == 'pull_request' && (success() || failure())
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ID: ${{ steps.record.outputs.id }}
+        run: |
+          for n in 1 2 3 4 5 6 7 8 9 10; do   # GitHub can take a moment to list it
+            ids=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses" --paginate -q ".[] | select(.context == \"Mac\") | .id") || ids=
+            grep -qx "${ID:-none}" <<< "$ids" && exit 0
+            [ $n = 10 ] || sleep 3
+          done
+          echo "::error::the Mac status this run posted (id ${ID:-none}) is not on the pull request's commit $HEAD_SHA"
+          exit 1

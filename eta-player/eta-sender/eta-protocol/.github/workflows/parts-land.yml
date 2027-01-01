@@ -1,0 +1,177 @@
+name: Land the parts
+
+# The last step of every ETA project's update-parts.yml: a pull request from update-parts (parts-look.yml's commit) to
+# the branch, merged with a merge commit once the project's ci.yml and every check the branch requires passed on it.
+# Nothing is ever pushed to the branch. The pull request says how far an update is, so any later run can go on with it:
+#   open     being tested, or waiting for the Mac: parts-look.yml hands it here again
+#   closed   it failed, or a person closed it: left alone until the parts or the branch move, or a run by hand
+# If there is a beta.yml, it is started after an update with `run`, the ci.yml run of the pull request: the image the
+# tests built is in its artifacts.
+# Needs the GitHub App of parts-wake.yml, with Contents: write and Pull requests: write on the project. Its pull
+# requests start the tests, and its merges start the push workflows (wake.yml); github.token's would not.
+# ponytail: trusts that a part's main is tested: changes get there by pull request.
+on:
+  workflow_call:
+    inputs:
+      branch: { type: string, required: true }
+      sha: { type: string, required: true }     # parts-look.yml's commit
+      wait-for-mac: { type: boolean, default: true }   # with a tests/mac.sh, merge only once the commit has the status Mac too
+    secrets:
+      PARTS_APP_KEY: { required: true }
+
+permissions:
+  contents: write   # the branches update-parts and update-parts-mac
+  actions: write    # start beta.yml
+
+jobs:
+  land:
+    name: Land the parts
+    runs-on: ubuntu-latest
+    timeout-minutes: 58   # the app's token lasts an hour
+    steps:
+      - uses: actions/checkout@v5
+        with: { ref: '${{ inputs.sha }}', fetch-depth: 0 }
+      - id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.PARTS_APP_ID }}
+          private-key: ${{ secrets.PARTS_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Pull request, checks, merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          BRANCH: ${{ inputs.branch }}
+          SHA: ${{ inputs.sha }}
+          MAC: ${{ inputs.wait-for-mac }}
+          WAIT: 3000   # seconds; an update still being tested then is taken up again by the next look
+          POLL: 60
+        run: |
+          R=repos/$GITHUB_REPOSITORY
+          app() { GH_TOKEN=$APP_TOKEN gh api "$@"; }
+          drop() { git push -q --force-with-lease="$1:$SHA" origin ":refs/heads/$1" 2>/dev/null || true; }   # only if it is still this update
+          ci() {   # <jq>: of the pull request's newest ci.yml run; nothing if there is none
+            gh api "$R/actions/workflows/ci.yml/runs?head_sha=$SHA&event=pull_request&per_page=100" \
+              -q "[.workflow_runs[]|select(.conclusion != \"action_required\")]|max_by(.id)|select(.)|$1"
+          }
+
+          # Where the pull request stands: one word, then why. GitHub not answering counts as running.
+          #   passed | merged | closed | failed | running
+          #   absent   a check that has not even started
+          #   again    nothing failed, but this attempt can't go in: the next look makes a new one
+          verdict() {
+            local pr run id status conclusion bad checks statuses c state
+            pr=$(gh api "$R/pulls/$n" -q '"\(.state) \(.merged) \(.head.sha) \(.mergeable_state)"') || { echo running; return; }
+            case $pr in
+              "closed true "*) echo merged; return ;;
+              "closed "*) echo closed; return ;;
+              "open false $SHA dirty" | "open false $SHA behind") echo "again $BRANCH moved, and this update no longer fits it."; return ;;
+              "open false $SHA "*) ;;
+              *) echo running; return ;;   # GitHub has not caught up with the push yet
+            esac
+            run=$(ci '"\(.id) \(.status) \(.conclusion)"') || { echo running; return; }
+            [ -n "$run" ] || { echo "absent ci.yml did not start on the pull request."; return; }
+            read -r id status conclusion <<< "$run"
+            [ "$status" = completed ] || { echo running; return; }
+            if [ "$conclusion" = cancelled ]; then   # mac-again.yml holds it while a release waits for a Mac, and starts it again
+              state=$(gh api "$R/commits/$SHA/status?per_page=100" -q '[.statuses[]|select(.context == "Mac queue")][0].state // "none"') || state=pending
+              [ "$state" != pending ] || { echo running; return; }
+            fi
+            if [ "$conclusion" != success ]; then
+              bad=$(gh api "$R/actions/runs/$id/jobs?per_page=100" --paginate \
+                -q '.jobs[]|select(.conclusion == "failure" or .conclusion == "timed_out" or (.conclusion == "cancelled" and (.runner_id // 0) > 0))|.name') || { echo running; return; }
+              # No free runner is not a failed test. A job that had one and was cancelled is: so ends one that hangs.
+              if [ -z "$bad" ] && [ "$conclusion" != startup_failure ]; then echo "again ci.yml ended without a result ($conclusion)."
+              else echo "failed ci.yml: ${bad:-$conclusion}" | paste -sd, -; fi
+              return
+            fi
+            checks=$(gh api "$R/commits/$SHA/check-runs?per_page=100" --paginate -q '.check_runs[]|"\(.id)\t\(.name)\t\(.conclusion // "running")"') || { echo running; return; }
+            statuses=$(gh api "$R/commits/$SHA/status?per_page=100" -q '.statuses[]|"0\t\(.context)\t\(.state)"') || { echo running; return; }
+            while IFS= read -r c; do
+              [ -n "$c" ] || continue
+              state=$(printf '%s\n' "$statuses" "$checks" | sort -n | C=$c awk -F'\t' '$2 == ENVIRON["C"] { s = $3 } END { print s }')
+              case $state in
+                success | neutral | skipped) ;;
+                "") echo "absent The required check \"$c\" did not start."; return ;;
+                running | pending) echo running; return ;;
+                *) echo "failed The required check \"$c\": $state."; return ;;
+              esac
+            done <<< "$required"
+            echo passed
+          }
+
+          # What the branch requires, by branch protection and by rulesets. Asked here too, not only left to GitHub at
+          # the merge: that would let through an app that may bypass them.
+          required=$(gh api "$R/branches/$BRANCH" -q '.protection.required_status_checks.contexts[]?')
+          rules=$(gh api "$R/rules/branches/$BRANCH" -q '.[]|select(.type == "required_status_checks").parameters.required_status_checks[].context')
+          required=$(printf '%s\n' "$required" "$rules" | sort -u)
+
+          # In a code block: a part's "#12" or "Fixes #12" means nothing here.
+          body=$(printf '%s\n\n~~~text\n%s\n~~~\n' "Newer versions of the linked parts, from *Update parts* ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). It is merged by itself once the tests pass, and closed if they fail. Close it to refuse this update." "$(git log -1 --format=%b)")
+          n=$(app "$R/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:update-parts&base=$BRANCH" -q '.[0].number // ""')
+          if [ -z "$n" ]; then
+            n=$(app "$R/pulls" -f title="Update parts" -f head=update-parts -f base="$BRANCH" -f body="$body" -q .number)
+          else
+            started=$(ci .id)
+            if [ -z "$started" ]; then   # parts-look.yml put a newer update on it, with github.token: that starts no tests, reopening does
+              app -X PATCH "$R/pulls/$n" -f body="$body" -f state=closed --silent
+              for i in 1 2 3; do   # left closed, it would count as failed
+                if app -X PATCH "$R/pulls/$n" -f state=open --silent; then break; fi
+                [ "$i" -lt 3 ] || exit 1
+                sleep "$POLL"
+              done
+            fi
+          fi
+          url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$n
+          echo "$url"
+
+          refused=0 last=
+          while :; do
+            v=$(verdict)
+            if [ "$v" = passed ] && [ "$MAC" = true ] && [ -e tests/mac.sh ]; then   # ETA's packaging/mac-updates.sh tests update-parts-mac
+              mac=$(gh api "$R/commits/$SHA/status?per_page=100" -q '[.statuses[]|select(.context == "Mac")][0].state // "none"') || mac=pending
+              case $mac in
+                success) ;;
+                failure | error) v="failed The Mac tests (the status Mac)." ;;
+                *) git push -q -f origin "$SHA:refs/heads/update-parts-mac"
+                   echo "::notice::$url passed every test but the Mac's: waiting for that."; exit 0 ;;
+              esac
+            fi
+            if [ "$v" = passed ]; then
+              if out=$(app -X PUT "$R/pulls/$n/merge" -f sha="$SHA" -f merge_method=merge 2>&1); then v=merged
+              else
+                echo "$out"
+                case $out in *"(HTTP 4"*) refused=$((refused + 1)) ;; esac   # GitHub being down is no refusal
+                [ $refused -lt 3 ] || { v="failed GitHub refused the merge: $(echo "$out" | tail -n 1)"; break; }
+              fi
+            fi
+            # Closed only when two looks in a row say the same: a Mac job that nobody ran ends its run, and mac-again.yml starts it again a moment later.
+            case $v in
+              again* | failed*) [ "$v" != "$last" ] || break; last=$v v=running ;;
+              passed | running | absent*) last= ;;
+              *) break ;;
+            esac
+            [ $SECONDS -lt "$WAIT" ] || break
+            sleep "$POLL"
+          done
+
+          why=${v#* }
+          case $v in
+            merged)
+              echo "Merged $url into $BRANCH."
+              drop update-parts; drop update-parts-mac
+              [ ! -e .github/workflows/beta.yml ] || gh workflow run beta.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" -f run="$(ci .id)" ;;
+            closed) echo "::notice::Somebody closed $url: this update is left alone." ;;
+            passed | running) echo "::notice::$url is still being tested: the next look goes on with it." ;;
+            again*)
+              drop update-parts; drop update-parts-mac   # no update-parts: the next look makes a new one
+              app "$R/issues/$n/comments" -f body="$why The next look for newer parts tries again." --silent
+              app -X PATCH "$R/pulls/$n" -f state=closed --silent
+              echo "::notice::$url: $why The next look tries again." ;;
+            failed* | absent*)
+              drop update-parts-mac
+              app "$R/issues/$n/comments" -f body="Not merged. $why This update isn't tried again until the parts or $BRANCH move; run *Update parts* by hand to try it sooner." --silent
+              app -X PATCH "$R/pulls/$n" -f state=closed --silent
+              echo "::error::$url: not merged. $why"; exit 1 ;;
+          esac

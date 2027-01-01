@@ -1,0 +1,48 @@
+name: CI
+
+# Docs-only changes do not run it.
+on:
+  push:
+    branches: [main, 'release/*']
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+  workflow_call:   # update-parts.yml tests a newer part with it
+    inputs:
+      ref: { type: string }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tested:   # the pull request had exactly these files and passed: not tested again
+    if: github.event_name == 'push' && github.ref_name == 'main' && !inputs.ref   # inputs.ref: a newer part, always tested
+    uses: etaaudio/ETA/.github/workflows/tested.yml@main
+  linux:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
+    name: Linux (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive, ref: '${{ inputs.ref }}' }
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev shellcheck
+      - run: make -C linux
+      - run: sh tests/run.sh
+      - name: songs sent ahead, over a virtual cable
+        run: sudo sh tests/ahead_test.sh
+      - run: shellcheck -s sh linux/eta-setup linux/eta-tune linux/migrate.sh tests/tune_test.sh tests/migrate_test.sh
+      - name: eta-setup, eta-tune and migrate.sh (fake machines)
+        run: sh tests/setup_test.sh && sh tests/tune_test.sh && sh tests/migrate_test.sh
+      - name: eta-tui
+        run: cargo build --release --locked && cargo test --release --locked
+        working-directory: tools/eta-tui

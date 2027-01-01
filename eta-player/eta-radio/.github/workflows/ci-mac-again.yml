@@ -1,0 +1,14 @@
+name: CI, Mac again
+
+# No Mac for the job macOS within 10 minutes: it is started again.
+on:
+  workflow_run: { workflows: [CI], types: [completed] }
+  schedule: [{ cron: '*/5 * * * *' }]
+
+permissions: {}
+
+jobs:
+  again:
+    if: github.event_name == 'schedule' || github.event.workflow_run.conclusion == 'failure'
+    permissions: { actions: write, contents: read, pull-requests: write }
+    uses: etaaudio/eta-protocol/.github/workflows/mac-again.yml@1f06f412737d87e0d76a5b7bf5c0ddad85b7d281
