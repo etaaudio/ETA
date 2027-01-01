@@ -1,0 +1,155 @@
+/// serve()'s polling: idle and live waits, XPC and status polls live in their own tests, empty song flush, heartbeat against 200 ms, and that a live cycle still sends.
+/// Exact idle or live poll rates may change. These tests keep the bounds: live still paces the send cycle, idle waits longer than a live cycle and stays inside the 200 ms heartbeat, empty work stays empty, and a live cycle still sends.
+namespace etad
+
+priv layer Count(n: view Mutex<u64>): Wire {
+    fn send(_on: u64, _to: [u8; 6], _b: [u8]) -> i32 {
+        n.with { mut x => x += 1 }
+        0
+    }
+}
+
+priv fn sent_of(n: Mutex<u64>) -> u64 { n.with { x => x } }
+
+priv fn start_of() -> Start {
+    .{ dir: "", ports: [], interface: "auto", id: [0; 16], id_lost: false, host: .None, epoch: 1, gen: 1 }
+}
+
+priv fn live_stream() -> Stream {
+    let p = Stream.new()
+    p.live = true
+    p.epoch = 1
+    p.rate = 44_100
+    p.phys = .S16
+    p.wire = .S16
+    p.cycle_us = eta.proto.CYCLE_US
+    p.parts = 1
+    p.part[0] = .{ live: true, on: 0, peer: [2, 0, 0, 0, 0, 1], gen: 7, packets: 1, cap: 64 }
+    p
+}
+
+/// A live PCM stream with a timeline and a ring the sender can read.
+priv fn live_board() -> Board needs { etad.shm.Region } fails { std.os.Errno } {
+    let shm = etad.shm.Shm.new()?
+    shm.set(.Numer, 1)
+    shm.set(.Denom, 1)
+    shm.set(.Rate, 44_100)
+    shm.set(.BytesPerFrame, 4)
+    shm.set(.RingFrames, 11_025)
+    shm.set(.WritePos, 200)
+    shm.set(.SourceOverride, 1)
+    shm.mark(.{ sample: 0, host: 1_000_000, ppb: 0 })
+    let ring = Vec.filled(200 * 4, 1u8)
+    shm.write(0, ring)
+    let w = Board.new(shm, .{ numer: 1, denom: 1 })
+    w.pinned.store(0, .Relaxed)
+    w.publish(live_stream())
+    w
+}
+
+test "idle is Normal or Standby with no live stream, and a live wait is the send cycle" {
+    assert serve_idle(Pace.Normal.code(), false)
+    assert serve_idle(Pace.Standby.code(), false)
+    assert !serve_idle(Pace.Priority.code(), false)
+    assert !serve_idle(Pace.Normal.code(), true)
+    assert !serve_idle(Pace.Priority.code(), true)
+    assert live_wait_ns(500) == 500_000
+    assert live_wait_ns(125) == 125_000
+    assert live_wait_ns(eta.proto.CYCLE_US) < HEARTBEAT_STALE_NS
+}
+
+test "a live control tick is shorter than Normal idle, and still inside the heartbeat" {
+    let c = Control.new(start_of())
+    let idle_ms = c.period()
+    assert idle_ms > 0
+    c.sp.live = true
+    let live_ms = c.period()
+    assert live_ms > 0 && live_ms <= idle_ms
+    assert live_ms * MS <= HEARTBEAT_STALE_NS
+    c.sp.live = false
+    c.mode = .Priority
+    let priority_ms = c.period()
+    assert priority_ms > 0 && priority_ms * MS <= HEARTBEAT_STALE_NS
+}
+
+test "the heartbeat moves on a send cycle and goes stale after 200 ms" {
+    provide { etad.shm.Region } {
+        let shm = etad.shm.Shm.new()?
+        let n = Mutex.new(0u64)
+        provide { Count(n) } {
+            let w = Board.new(shm, .{ numer: 1, denom: 1 })
+            let s = Sender.new()
+            assert w.shm.get(.DaemonHeartbeat) == 0
+            s.cycle(w, 1)
+            s.cycle(w, 2)
+            // Rate may change: after a few cycles the count has still moved, and 200 ms is the stale limit.
+            assert w.shm.get(.DaemonHeartbeat) > 0
+            assert heartbeat_fresh(live_wait_ns(500))
+            assert heartbeat_fresh(HEARTBEAT_STALE_NS)
+            assert !heartbeat_fresh(HEARTBEAT_STALE_NS + 1)
+            w.close()
+            shm.free()
+        }
+        let _ = Mutex.into_inner(move n)
+    }
+}
+
+test "an empty song flush sends nothing, and a queued song packet is sent" {
+    let n = Mutex.new(0u64)
+    provide { Count(n) } {
+        let songs = Songs.new()
+        songs.flush()
+        assert sent_of(n) == 0
+        songs.waiting.push((0, [2, 0, 0, 0, 0, 1], [1, 2, 3]))
+        songs.flush()
+        assert sent_of(n) == 1 && songs.waiting.is_empty()
+        songs.flush()
+        assert sent_of(n) == 1
+    }
+    let _ = Mutex.into_inner(move n)
+}
+
+test "a live cycle still sends, and an empty flush on that turn adds nothing" {
+    provide { etad.shm.Region } {
+        let w = live_board()?
+        let n = Mutex.new(0u64)
+        provide { Count(n) } {
+            let s = Sender.new()
+            let before = w.shm.get(.DaemonHeartbeat)
+            s.cycle(w, 1_000_000 + 500_000)
+            w.songs.with { mut q => q.flush() }
+            let first = sent_of(n)
+            assert first > 0
+            assert w.shm.get(.DaemonHeartbeat) > before
+            assert w.packets.load(.Relaxed) == first
+            assert w.songs.with { q => q.waiting.is_empty() }
+            s.cycle(w, 1_000_000 + 1_000_000)
+            w.songs.with { mut q => q.flush() }
+            assert sent_of(n) > first
+            let shm = w.shm
+            w.close()
+            shm.free()
+        }
+        let _ = Mutex.into_inner(move n)
+    }
+}
+
+test "an idle cycle sends no audio, and the heartbeat still moves" {
+    provide { etad.shm.Region } {
+        let shm = etad.shm.Shm.new()?
+        let n = Mutex.new(0u64)
+        provide { Count(n) } {
+            let w = Board.new(shm, .{ numer: 1, denom: 1 })
+            let s = Sender.new()
+            assert !s.live()
+            s.cycle(w, 1)
+            w.songs.with { mut q => q.flush() }
+            assert sent_of(n) == 0
+            assert w.shm.get(.DaemonHeartbeat) > 0
+            let shm_keep = shm
+            w.close()
+            shm_keep.free()
+        }
+        let _ = Mutex.into_inner(move n)
+    }
+}

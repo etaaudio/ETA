@@ -1,0 +1,14 @@
+/// Polling bounds for `etad`. Rates may change; these are the limits the tests keep.
+namespace etad
+
+/// The plug-in treats the daemon as gone after this.
+pub const HEARTBEAT_STALE_NS: u64 = 200 * MS
+
+/// `pace` is [[Board]]'s: 0 priority, 1 normal, 2 standby. A live stream is never idle.
+pub fn serve_idle(pace: u8, live: bool) -> bool { pace != 0 && !live }
+
+/// Live, or Priority with no stream: wait the send cycle.
+pub fn live_wait_ns(cycle_us: u32) -> u64 { cycle_us.to_u64() * 1000 }
+
+/// The driver keeps IO while the heartbeat moved at most [[HEARTBEAT_STALE_NS]] ago.
+pub fn heartbeat_fresh(since_ns: u64) -> bool { since_ns <= HEARTBEAT_STALE_NS }

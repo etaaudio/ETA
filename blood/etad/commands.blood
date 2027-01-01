@@ -18,7 +18,7 @@ pub struct Start {
     pub gen: u16
 }
 
-priv fn Control.new(s: Start) -> Control {
+pub fn Control.new(s: Start) -> Control {
     Control {
         dir: s.dir.clone(), ports: s.ports.clone(), epoch: s.epoch, next_gen: s.gen, id: s.id, host: s.host, m: [Member.new("")], sp: Stream.new(), out: false
         opened: 0, stream_start: 0, last_sound: 0, sound_pos: 0, sound_since: 0, want_at: 0, noted: false, block: 0, block_auto: false, block_most: 0

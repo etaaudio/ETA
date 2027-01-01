@@ -48,3 +48,54 @@ test "membership is what the other side joined" {
         assert !Xpc.is_member(501, 13)
     }
 }
+
+priv fn poll_empty(l: Listener) -> bool needs { Xpc } {
+    match Xpc.try_next(l) {
+        .None => true
+        .Some(r) => {
+            Xpc.free(move r)
+            false
+        }
+    }
+}
+
+test "an empty XPC poll returns at once" {
+    provide { Pretend } {
+        let plugin = Xpc.listen("com.etaaudio.etad")?
+        let cli = Xpc.listen("com.etaaudio.etad.cli")?
+        assert poll_empty(plugin)
+        assert poll_empty(cli)
+        // idle or live: an empty poll of either listener returns at once
+        assert poll_empty(plugin) && poll_empty(cli)
+    }
+}
+
+test "an XPC poll takes the waiting caller, then the next poll is empty" {
+    provide { Pretend } {
+        let plugin = Xpc.listen("com.etaaudio.etad")?
+        Other.asks(.{ user: 202, process: 4 }, text("type", "attach"))
+        let .Some(r) = Xpc.try_next(plugin) else {
+            assert false
+            return
+        }
+        assert Xpc.caller(r) == .{ user: 202, process: 4 }
+        assert Xpc.text(r, "type") == .Some("attach")
+        Xpc.free(move r)
+        assert poll_empty(plugin)
+    }
+}
+
+test "the CLI XPC poll takes a status ask without waiting" {
+    provide { Pretend } {
+        let cli = Xpc.listen("com.etaaudio.etad.cli")?
+        Other.asks(.{ user: 501, process: 9 }, text("type", "status"))
+        let .Some(r) = Xpc.try_next(cli) else {
+            assert false
+            return
+        }
+        assert Xpc.text(r, "type") == .Some("status")
+        Xpc.answer(move r, text("json", "{}"))
+        assert poll_empty(cli)
+        assert Other.told()[0] is .Answered(_)
+    }
+}
