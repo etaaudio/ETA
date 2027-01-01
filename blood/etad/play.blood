@@ -529,9 +529,9 @@ priv fn Run.stream(mut t: Run, held: std.sync.Shared<Board>) -> Why needs { Stud
         end
     }
     let ends = end < ahead
-    // The sender naps up to 20 ms between streams. The timeline starts with its next cycle, or the first moments would be over before a packet left.
+    // The sender naps up to 100 ms between streams. The timeline starts with its next cycle, or the first moments would be over before a packet left.
     let beat = held.with { w => w.shm.get(.DaemonHeartbeat) }
-    for _ in 0..200 {
+    for _ in 0..750 {
         if (held.with { w => w.shm.get(.DaemonHeartbeat) != beat }) { break }
         Stage.nap(200)
     }

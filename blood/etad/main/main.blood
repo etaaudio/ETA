@@ -1,4 +1,4 @@
-/// `etad`: BPF as root, then the control loop, the sender thread and XPC. Normal idle stays the 20 ms sender wake and the 50 ms control tick.
+/// `etad`: BPF as root, then the control loop, the sender thread and XPC. Normal idle wakes every 100 ms, under the plug-in's 200 ms heartbeat.
 namespace etad.main
 
 @target(os: "macos")
@@ -116,8 +116,8 @@ priv fn serve(shared: Mutex<etad.mac.Desk>, held: std.sync.Shared<etad.Board>, m
         }
         let pace = held.with { board => board.pace.load(.Relaxed) }
         idle = pace != 0 && !sender.live()
-        // 0 priority: every cycle; 1 normal: 20 ms; 2 standby: 100 ms. Same as 2.8.1.
-        deadline = if idle { ticks + etad.mac.ticks_of_ns(if pace == 2 { 100_000_000 } else { 20_000_000 }) } else { deadline + etad.mac.ticks_of_ns(cycle_ns) }
+        // 0 priority: every cycle; 1 normal and 2 standby: 100 ms. The plug-in calls the heartbeat stale after 200 ms.
+        deadline = if idle { ticks + etad.mac.ticks_of_ns(100_000_000) } else { deadline + etad.mac.ticks_of_ns(cycle_ns) }
         let now = etad.mac.now_ns()
         if now >= next_tick {
             held.with { board =>
