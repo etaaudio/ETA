@@ -17,3 +17,6 @@
 ^eta-receiver/(linux/eta-rx/peers\.c|tests/test_rx_peers\.c):[0-9]+:(aa:bb:cc:dd:ee:ff|02:00:00:00:00:[0-9a-f]{2})$
 ^eta-receiver/tools/eta-tui/\.hygiene-allowlist:[0-9]+:(aa:bb:cc:dd:ee:ff|3c:06:30:aa:bb:cc|d8:3a:dd:11:22:33|2c:cf:67:44:55:66)$
 ^eta-receiver/tools/eta-tui/(mock_status\.py|src/group\.rs):[0-9]+:(02:00:00:00:00:[0-9a-f]{2}|aa:bb:cc:dd:ee:ff|3c:06:30:aa:bb:cc|d8:3a:dd:11:22:33|2c:cf:67:44:55:66)$
+# Made-up LAN addresses and a mix path in BTA session tests
+^blood/governor/governor_tests\.blood:[0-9]+:192\.168\.1\.[0-9]+$
+^blood/share/share_tests\.blood:[0-9]+:(10\.0\.[01]\.[0-9]+|/home/mix\.json)$
