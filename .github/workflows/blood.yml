@@ -73,13 +73,15 @@ jobs:
           done
           exit $rc
 
-  # All but the receiver, which is Linux's alone. Blood has no toolchain for Intel Macs, so this is the one job on GitHub's Apple Silicon. It has few of
-  # them, and a job that waits for one holds one of the organization's 5 Mac jobs: a few minutes of tests only.
+  # All but the receiver, which is Linux's alone. Blood 0.0.30 has a toolchain for Apple Silicon only, so this job cannot move to
+  # GitHub's Intel Macs. Hosted Apple Silicon is scarce: GitHub cancels a job that no machine takes in about 15 minutes
+  # ("not acquired by Runner of type hosted"). timeout-minutes starts after a runner is assigned, so raising it does not keep
+  # the job in that queue. macos-15 is a real label; run 53196194248 got one in 3 seconds. A later attempt asks macos-26.
   mac:
-    runs-on: macos-15
+    runs-on: ${{ github.run_attempt > 1 && 'macos-26' || 'macos-15' }}
     timeout-minutes: 15
     env: *version
-    steps:
+    steps: &mac-steps
       - uses: actions/checkout@v5
       - name: Install Blood
         run: *install
@@ -87,3 +89,12 @@ jobs:
         working-directory: blood
       - run: blood test --slowest 12 --timeout 90   # a few oracle cases run past the default 30 s on this runner
         working-directory: blood
+
+  # Same tests, only when GitHub cancelled `mac` without a runner. A successful or failed Mac run does not start this job.
+  mac-again:
+    needs: mac
+    if: ${{ !cancelled() && needs.mac.result == 'cancelled' }}
+    runs-on: macos-26
+    timeout-minutes: 15
+    env: *version
+    steps: *mac-steps

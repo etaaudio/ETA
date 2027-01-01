@@ -1,0 +1,66 @@
+name: Blood, Mac again
+
+# GitHub cancels a hosted Mac job that no machine takes in about 15 minutes. Product CI already asks again
+# (ci-mac-again.yml). Blood needs Apple Silicon, so this reruns only that Mac job, and only when it never started.
+# workflow_run reads this file from the default branch. Until that lands, a cancelled Mac job can still be started
+# again by hand.
+on:
+  workflow_run:
+    workflows: ["2.B (Blood)"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Blood workflow run whose Mac job never got a runner
+        required: true
+
+permissions: {}
+
+jobs:
+  again:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+    steps:
+      - name: Rerun the Mac job if GitHub never assigned a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+        run: |
+          set -eu
+          jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")
+          mac=$(jq -c '[.jobs[] | select(.name == "mac")][0] // empty' <<< "$jobs")
+          if [ -z "$mac" ]; then
+            echo "No mac job on run $RUN_ID."
+            exit 0
+          fi
+          conclusion=$(jq -r .conclusion <<< "$mac")
+          runner=$(jq -r '.runner_id // 0' <<< "$mac")
+          steps=$(jq -r '.steps | length' <<< "$mac")
+          job=$(jq -r .id <<< "$mac")
+          if [ "$conclusion" != cancelled ] || [ "$runner" != 0 ] || [ "$steps" != 0 ]; then
+            echo "Mac job $job ended as $conclusion with runner $runner and $steps steps. Not rerunning."
+            exit 0
+          fi
+          lost=$(gh api --paginate "repos/$REPO/check-runs/$job/annotations?per_page=100" \
+            --jq '.[].message | select(test("not acquired by Runner of type hosted"))')
+          if [ -z "$lost" ]; then
+            echo "Mac job $job was cancelled for another reason. Not rerunning."
+            exit 0
+          fi
+          branch=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .head_branch)
+          event=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .event)
+          workflow=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .workflow_id)
+          newest=$(gh api -X GET "repos/$REPO/actions/workflows/$workflow/runs" \
+            -f branch="$branch" -f event="$event" -F per_page=20 \
+            --jq '.workflow_runs[0].id')
+          if [ "$newest" != "$RUN_ID" ]; then
+            echo "A newer Blood run exists. Not rerunning $RUN_ID."
+            exit 0
+          fi
+          gh api -X POST "repos/$REPO/actions/jobs/$job/rerun" --silent
+          echo "Asked again for a Mac on run $RUN_ID job $job."
