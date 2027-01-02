@@ -3,6 +3,9 @@ namespace governor.lan
 
 pub const PORT: u16 = 18767
 
+/// On macOS broadcast loopback is late and only one socket of a shared port hears it, so the LAN also uses this local-scope multicast group there.
+priv const GROUP: [u8; 4] = [239, 255, 187, 67]
+
 @derive(Eq, Show, std.Json)
 pub struct Note {
     pub id: str
@@ -18,18 +21,35 @@ pub struct Lan {
     pub fd: i32 = -1
     pub peers: Vec<governor.Peer>
     pub sent_at: f64 = 0.0
+    /// UDP port for announcements. Tests may pick another port.
+    pub port: u16 = PORT
 }
 
 pub fn Lan.new() -> Lan { .{ peers: [] } }
 
 priv fn wrap(n: i32) -> std.os.Fd needs { std.os.Libc } { std.os.from_raw(n) }
 
-pub fn Lan.open(mut l: Lan) needs { std.os.Libc, std.sys.Net } {
+pub fn Lan.open(mut l: Lan) needs { std.os.Libc, std.sys.Net } { l.open_on(l.port) }
+
+pub fn Lan.open_on(mut l: Lan, port: u16) needs { std.os.Libc, std.sys.Net } {
     if l.fd >= 0 { return }
-    let sock = std.sys.bind_udp(std.sys.SocketAddr.unspecified(PORT)) catch { std.sys.IoError { .. } => return }
+    l.port = port
+    // Bind after reuse is set, so a player and a headless server on one machine can both hear the LAN.
+    let raw = std.os.socket_of(std.os.SOCK_DGRAM) catch { std.os.Errno { .. } => return }
+    let sock = wrap(raw)
     let _ = try std.os.set_option(sock, std.os.SOL_SOCKET, std.os.SO_REUSEADDR, 1)
-    let _ = try std.os.set_option(sock, std.os.SOL_SOCKET, std.os.SO_REUSEPORT, 1)
+    if std.os.target() is .MacOs { let _ = try std.os.set_option(sock, std.os.SOL_SOCKET, std.os.SO_REUSEPORT, 1) }
     let _ = try std.os.set_option(sock, std.os.SOL_SOCKET, std.os.SO_BROADCAST, 1)
+    if (try std.os.bind(sock, std.sys.SocketAddr.unspecified(port))).is_err() {
+        std.sys.Net.close_quiet(move sock)
+        return
+    }
+    if std.os.target() is .MacOs {
+        std.sys.Net.join_multicast_v4(sock, std.sys.Ipv4Addr.from_octets(GROUP), std.sys.Ipv4Addr.from_octets([0, 0, 0, 0])) catch { std.sys.IoError { .. } => {
+            std.sys.Net.close_quiet(move sock)
+            return
+        } }
+    }
     let _ = try std.os.set_nonblocking(sock)
     l.fd = std.os.into_raw(move sock)
 }
@@ -40,9 +60,13 @@ pub fn Lan.announce(mut l: Lan, me: governor.Peer, now: f64) needs { std.os.Libc
     let note = Note { id: me.id.clone(), kind: me.kind, can_read: me.can_read, can_send: me.can_send, wired: me.wired, owns: me.owns, port: me.port }
     let bytes = std.bytes.of_str(std.json.encode(note))
     let fd = wrap(l.fd)
-    let broad = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255, 255, 255, 255]), PORT)
-    let local = std.sys.SocketAddr.localhost(PORT)
+    let broad = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255, 255, 255, 255]), l.port)
+    let local = std.sys.SocketAddr.localhost(l.port)
     let _ = try std.os.send_to(fd, broad, bytes)
+    if std.os.target() is .MacOs {
+        let group = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets(GROUP), l.port)
+        let _ = try std.os.send_to(fd, group, bytes)
+    }
     let _ = try std.os.send_to(fd, local, bytes)
     let _ = std.os.into_raw(move fd)
 }

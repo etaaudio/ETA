@@ -1,4 +1,4 @@
-/// Role assignment inside ETA Player. Election is a pure decision. The LAN view is `governor.lan`.
+/// Role assignment inside ETA Player and on a headless server. Election is a pure decision. The LAN view is `governor.lan`.
 Package {
     name: "governor"
     version: "2.8.1"

@@ -1,4 +1,4 @@
 Workspace {
-    members: ["eta", "eta/disk", "eta/decode", "eta/wma", "rx", "rx/main", "send", "send/program", "library", "radio", "radio/fetch", "radio/decode", "session", "session/net", "governor", "governor/lan", "etad", "etad/shm", "etad/mac", "etad/xpc", "etad/main", "etad/cli", "player", "share", "web", "updates", "dates", "driver", "driver/device", "app", "app/main", "remote", "remote/main", "oracle", "oracle/library", "oracle/wma", "oracle/etad", "oracle/player", "oracle/player_net"]
+    members: ["eta", "eta/disk", "eta/decode", "eta/wma", "rx", "rx/main", "send", "send/program", "library", "radio", "radio/fetch", "radio/decode", "session", "session/net", "governor", "governor/lan", "server", "server/main", "etad", "etad/shm", "etad/mac", "etad/xpc", "etad/main", "etad/cli", "player", "share", "web", "updates", "dates", "driver", "driver/device", "app", "app/main", "remote", "remote/main", "oracle", "oracle/library", "oracle/wma", "oracle/etad", "oracle/player", "oracle/player_net"]
     toolchain: "0.0.30"
 }

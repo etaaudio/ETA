@@ -1,0 +1,67 @@
+/// A headless server and a player agree who sends. Loopback only.
+namespace server
+
+priv fn player_tick(mut seat: governor.Seat, mut lan: governor.lan.Lan, mut live: session.net.Live, now: f64) needs { std.os.Libc, std.sys.Net } {
+    seat.me.seen = now
+    lan.hear(seat.me.id, now)
+    seat.peers = lan.peers.clone()
+    seat.playing = live.owner is .Some(o) && o.snap.transport == .Playing
+    let role = seat.role(now)
+    seat.note(role, now)
+    match role {
+        .Owner => live.hold(seat.me.id, now)
+        .Client { host, port, .. } => live.follow(host, port)
+        .Waiting => {}
+    }
+    lan.announce(seat.me, now)
+    live.tick(now, [])
+}
+
+test "a music folder makes the server able to read" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("eta-server-music")?
+        defer { dir.close_quiet() }
+        assert !can_read([dir.path()])
+        std.sys.Fs.write("${dir.path()}/song.flac", b"not a real flac")?
+        assert can_read([dir.path()])
+    }
+}
+
+test "a headless server and a player agree that the server sends" {
+    provide { std.os.Libc, std.sys.Net.Live } {
+        let lan_port: u16 = 18771
+        let session_port: u16 = 18772
+        let server = Node.server("srv", true, [])
+        server.lan_port = lan_port
+        server.session_port = session_port
+        server.open()
+        let me = governor.Peer.player("ply", "", session_port, true)
+        let seat = governor.Seat.new(me)
+        let lan = governor.lan.Lan.new()
+        lan.open_on(lan_port)
+        let live = session.net.Live.client("ply")
+        live.port = session_port
+        // First ticks announce. Later ticks hear, elect, and attach.
+        loop (i: u64 = 0) {
+            let t = 10.0 + i.to_f64()
+            server.lan.sent_at = 0.0
+            lan.sent_at = 0.0
+            server.tick(t)
+            player_tick(mut seat, mut lan, mut live, t)
+            if i >= 8 { break }
+            continue(i + 1)
+        }
+        assert server.role(20.0) is .Owner
+        assert seat.role(20.0) is .Client { owner, port, .. } && owner == "srv" && port == session_port
+        assert live.owner.is_none()
+        assert live.view.snap is .Some(s) && s.owner == "srv"
+        assert server.live.owner is .Some(o) && o.snap.owner == "srv"
+    }
+}
+
+test "with no server, a player that can read is the owner" {
+    let me = governor.Peer.player("ply", "", 18766, true)
+    me.seen = 10.0
+    let seat = governor.Seat.new(me)
+    assert seat.role(10.0) is .Owner
+}

@@ -1,0 +1,12 @@
+/// The program `eta-server`. No window. The governor inside it accepts the owner role and publishes the session.
+Package {
+    name: "server.main"
+    version: "2.8.1"
+    entry: "server.main.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio]
+    deps: [
+        Dep { name: "server", caps: [.Fs, .Net], allow_ffi: true }
+        Dep { name: "eta.disk", caps: [.Fs, .Random] }
+    ]
+    ffi: Ffi {}
+}
