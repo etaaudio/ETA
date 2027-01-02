@@ -115,11 +115,11 @@ test "path rewrite: unique library match, else the foreign path stays" {
 
 test "import mix.txt and etaList, then mix.json is the copy" {
     provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/home")?
+        std.sys.Fs.make_dir_all("/mix")?
         let txt = "ETA list 1\nD\t9\t0\nN\t2\tcalm\t1\t/m/a.flac\tA\tArt\tAlb\t0\t10\tFLAC\t44100\t16\t2\nR\t0\tshuffle\t0\t/m/b.flac\tB\tArt\tAlb\t0\t11\tFLAC\t44100\t16\t2\nend\n"
-        let (from_txt, _) = import_mix("/home", 3, .None, .Some(txt))
+        let (from_txt, _) = import_mix("/mix", 3, .None, .Some(txt))
         assert from_txt.dice == 9 && from_txt.rows.len() == 2 && from_txt.at() == .Some(0)
-        assert (try std.sys.Fs.exists("/home/mix.json"))?
+        assert (try std.sys.Fs.exists("/mix/mix.json"))?
         let json = r#"{"rows":[{"path":"/m/c.flac","title":"C","artist":"","album":"","format":"","seconds":1}],"dice":4}"#
         std.sys.Fs.make_dir_all("/mac")?
         let (from_json, rev) = import_mix("/mac", 1, .Some(json), .None)
@@ -161,11 +161,11 @@ test "holder: retry of a line does not add a second play; stale list is refused"
 }
 
 test "holder pick prefers a server; another subnet is absent" {
-    let a = Seen { id: "p", host: "10.0.0.2", port: PORT, server: false }
-    let b = Seen { id: "s", host: "10.0.0.3", port: PORT, server: true }
+    let a = Seen { id: "p", host: "192.0.2.2", port: PORT, server: false }
+    let b = Seen { id: "s", host: "192.0.2.3", port: PORT, server: true }
     assert pick([a, b]) is .Some(s) && s.server
     assert pick([]).is_none()
-    assert on_lan("10.0.0.8", ["10.0.0.2"]) && !on_lan("10.0.1.8", ["10.0.0.2"]) && on_lan("127.0.0.1", [])
+    assert on_lan("192.0.2.8", ["192.0.2.2"]) && !on_lan("192.0.3.8", ["192.0.2.2"]) && on_lan("127.0.0.1", [])
 }
 
 test "a local holder answers without a TCP round trip" {
